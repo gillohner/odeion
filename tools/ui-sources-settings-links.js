@@ -31,6 +31,19 @@ const SIZES = [[1280, {}, '1280'], [1024, {}, '1024'], [768, {}, '768'], [412, {
         await open();
         const links = await page.$$eval('#main [data-goto-settings]', (bs) => bs.map((b) => ({ tab: b.dataset.gotoSettings, text: b.textContent.trim(), row: (b.closest('.set-row')?.querySelector('.set-name') || {}).textContent || '' })));
         check(links.some((l) => l.row === 'Play from'), `${name}: Your library has its Play from row with a Settings button (${JSON.stringify(links)})`);
+        // Both rows' buttons take you to another page (Node library, Settings › Play from), so they
+        // look the same: the plain (ghost) look of every "Open …" in Settings' rows. Before, Node
+        // library's had a border and Play from's none. Its help no longer repeats the row's name and
+        // its button ("Folders, scans, tags and MusicBrainz matches are in Your library").
+        const looks = await page.$$eval('#main .set-panel:not([hidden]) .set-row .set-ctl > button', (bs) => bs.map((b) => {
+          const cs = getComputedStyle(b);
+          return { text: b.textContent.trim(), cls: b.className, look: [cs.borderTopWidth, cs.borderTopStyle, cs.backgroundColor, cs.color, cs.fontWeight].join(' '), help: (b.closest('.set-row').querySelector('.set-help') || {}).textContent || '' };
+        }));
+        const lib = looks.find((l) => l.text === 'Open Your library › Node library');
+        const pf = looks.find((l) => l.text === 'Open Settings › Play from');
+        check(!!lib && !!pf && lib.cls === pf.cls && lib.look === pf.look, `${name}: Node library's and Play from's Open buttons look the same (${JSON.stringify(looks.map(({ text, cls, look }) => ({ text, cls, look })))})`);
+        check(!!lib && /\bghost\b/.test(lib.cls), `${name}: Node library's Open button has the ghost look of Settings' Open buttons (${lib && lib.cls})`);
+        check(!!lib && !/Your library|MusicBrainz/.test(lib.help) && lib.help.length <= 40, `${name}: Node library's help doesn't repeat its name and button ("${lib && lib.help}")`);
         for (const l of links) {
           const what = `${name} "${l.row}" ${JSON.stringify(l.text)}`;
           await open();
