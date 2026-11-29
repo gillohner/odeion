@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-11-29
+
+- **Bookmarks and genres have Shuffle.** Bookmarks had only "Play songs" and a genre only "Play all", so shuffling your bookmarked songs or a genre took two presses (play, then the player's shuffle), and the first song was always the list's first. Both now have a Shuffle button beside their Play, as albums, artists and collections do. It shows from two songs on.
+
 ### 2026-11-28
 
 - **The Sound panel says "Nothing playing" once.** With nothing playing on one of the node's zones, the panel the player's sound pill opens said "Nothing playing" under Source, and then again under a Signal path heading. The Signal path part is now left out until something plays, so the panel goes straight from Source to the zone's DSP. While a song plays, and in this browser's own player, the panel is unchanged.

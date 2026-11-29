@@ -238,7 +238,8 @@
           const place = again ? keepPlace() : null;
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
-          main.innerHTML = pageHead('Bookmarks', favCount, f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '')
+          // (Play songs and Shuffle, as an album's or a collection's Play and Shuffle; Shuffle from two songs)
+          main.innerHTML = pageHead('Bookmarks', favCount, (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('heart', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
@@ -248,7 +249,7 @@
           lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
-          const fp = $('#favplay'); if (fp) fp.onclick = () => playTracks(f.tracks, true, 'end', { shuffle: false });
+          const fp = $('#favplay'); if (fp) fp.onclick = () => playTracks(f.tracks, true, 'end', { shuffle: false }); const fsh = $('#favshuffle'); if (fsh) fsh.onclick = () => playTracks(f.tracks, true, 'end', { shuffle: true });
           state.drawnPage = 'favourites'; if (place) place();
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
@@ -538,11 +539,11 @@
         case 'genre': {
           const d = await api('GET', `/library/genres/${state.viewArg}`);
           if (state.view !== 'genre') return;
-          main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay">${icon('play')} Play all</button></div></div>`
+          main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay">${icon('play')} Play all</button>${d.tracks.length > 1 ? `<button class="btn" id="gshuffle">${icon('shuffle')} Shuffle</button>` : ''}</div></div>`
             + (d.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(d.albums)}</section>` : '')
             + `<section class="section"><div class="section-head"><h3>Songs</h3></div>${trackRows(d.tracks, { key: 'genre' })}</section>`;
           lists.genre = d.tracks;
-          $('#gplay').onclick = () => playTracks(d.tracks, true, 'end', { shuffle: false });
+          $('#gplay').onclick = () => playTracks(d.tracks, true, 'end', { shuffle: false }); const gsh = $('#gshuffle'); if (gsh) gsh.onclick = () => playTracks(d.tracks, true, 'end', { shuffle: true });
           break;
         }
         case 'tracks': {
