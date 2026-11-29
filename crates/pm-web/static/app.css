@@ -1029,8 +1029,10 @@ html[data-shell="phone"] #iversions .list-row .icon-btn { width: 44px; height: 4
    on a dark disc with a light ring, so it reads on light and dark covers; over the cover, no layout shift */
 .src-badge.ico.cover { position: absolute; left: 8px; bottom: 8px; width: 22px; height: 22px; margin: 0; background: rgba(12, 12, 14, 0.88); color: var(--svc, #fff); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3), 0 1px 4px rgba(0, 0, 0, 0.45); pointer-events: none; z-index: var(--z-above); }
 .src-badge.ico.cover svg { width: 13px; height: 13px; }
-.art.sm .src-badge.ico.cover, .thumbwrap .src-badge.ico.cover { left: 3px; bottom: 3px; width: 16px; height: 16px; }
-.art.sm .src-badge.ico.cover svg, .thumbwrap .src-badge.ico.cover svg { width: 10px; height: 10px; }
+.art.sm .src-badge.ico.cover, .thumbwrap .src-badge.ico.cover, .art.pl-thumb .src-badge.ico.cover { left: 3px; bottom: 3px; width: 16px; height: 16px; }
+.art.sm .src-badge.ico.cover svg, .thumbwrap .src-badge.ico.cover svg, .art.pl-thumb .src-badge.ico.cover svg { width: 10px; height: 10px; }
+/* (a badged small cover's initials move up and right, clear of the badge, as a song row's) */
+.art.pl-thumb.badged { padding: 0 0 var(--sp-2h) var(--sp-2h); font-size: var(--fs-xs); }
 .hero .art .src-badge.ico.cover, .portrait .src-badge.ico.cover { left: 10px; bottom: 10px; width: 28px; height: 28px; }
 .hero .art .src-badge.ico.cover svg, .portrait .src-badge.ico.cover svg { width: 16px; height: 16px; }
 .np-big .src-badge.ico.cover { left: 12px; bottom: 12px; width: 32px; height: 32px; }
