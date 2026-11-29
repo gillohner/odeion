@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-11-29
+
+- **A song's page shows its album as a row, not a big tile.** "On the album" drew each album as a cover tile: on a phone one album took half the screen's width and about 240 px of height, for the album the page already names under its title. Each album is now one row, as in Collections: a small cover (with its source mark), the title and year, and Play, which plays the album and keeps you on the song. Tap the row (or press Enter on it) to open the album. On a phone the section is about 90 px tall.
+
 ### 2026-11-28
 
 - **The Sound panel says "Nothing playing" once.** With nothing playing on one of the node's zones, the panel the player's sound pill opens said "Nothing playing" under Source, and then again under a Signal path heading. The Signal path part is now left out until something plays, so the panel goes straight from Source to the zone's DSP. While a song plays, and in this browser's own player, the panel is unchanged.

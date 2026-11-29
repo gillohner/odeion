@@ -1,6 +1,6 @@
 // The fixture's default /v1/item answer (tools/ui-fixture.js itemPage) draws song, album and artist
 // pages as a node's would (1280, 1024 and 768 px): the title, the breadcrumb's artist and album, the
-// page's own songs (an album's, an artist's), Play starting them, and the "On the album" tile. Before,
+// page's own songs (an album's, an artist's), Play starting them, and the "On the album" row. Before,
 // it lacked the page's target, so every item page in a fixture audit said "Cannot convert undefined
 // or null to object" with a Try again, and audits could not look at those pages at all.
 // Isolated API fixtures; no node or external network required.
@@ -31,13 +31,13 @@ async function run(browser, width) {
   const { context, page, state } = await fx.create(browser, width, { tracks, fixtures });
   const at = `${width}`;
   try {
-    // A song page: its title, its artists and album in the breadcrumb, its album's tile
+    // A song page: its title, its artists and album in the breadcrumb, its album's row
     await fx.go(page, '/song/lib-1');
     await page.locator('#main h1').first().waitFor({ timeout: 5000 }).catch(() => {});
     check(await text(page, '#main h1') === 'Journey Through Time', `${at} song: the title is the song's (${await text(page, '#main h1')})`);
     check(!/Cannot convert|Try again/.test(await page.locator('#main').innerText()), `${at} song: no error and Try again in place of the page`);
     if (width >= 900) check(JSON.stringify(await crumbs(page)) === JSON.stringify(['artist:Sefa, Dr. Peacock', 'album:Journey']), `${at} song: the breadcrumb names its artists and album (${await crumbs(page)})`);
-    check(await page.locator('.tile', { hasText: 'Journey' }).count() > 0, `${at} song: On the album shows Journey`);
+    check(await page.locator('#ialbums [data-tile] .name', { hasText: 'Journey' }).count() > 0, `${at} song: On the album shows Journey`);
     await fx.cleanCopy(page).then(() => check(true, `${at} song: no undefined, no overflow`), (e) => check(false, `${at} song: ${e.message}`));
     await page.screenshot({ path: path.join(shots, `after-song-${width}.png`) });
 
