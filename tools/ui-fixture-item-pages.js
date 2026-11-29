@@ -64,7 +64,7 @@ async function run(browser, width) {
     // An id the library doesn't have is a 404, as the node answers: no other page drawn in its place
     await fx.go(page, '/album/lib-99');
     await page.locator('#main .notice, #main h1').first().waitFor({ timeout: 5000 }).catch(() => {});
-    check(await text(page, '#main h1') !== 'Journey' && /no album 99/.test(await page.locator('#main').innerText()), `${at} a missing album says so (${(await page.locator('#main').innerText()).slice(0, 60)})`);
+    check(await text(page, '#main h1') !== 'Journey' && /This album isn’t in the library any more/.test(await page.locator('#main').innerText()), `${at} a missing album says so (${(await page.locator('#main').innerText()).slice(0, 60)})`);
     // A catalogue id (mb-…, deezer-…) is a page the fixture can't reach: a 404 in the node's
     // "no <kind> …" shape (the fixture's own words; a node would ask the service), for song, album and artist alike, never the library's first page in its place (the
     // fixture used to draw Journey for /album/deezer-…, and leave /song/mb-… with no songs unanswered)

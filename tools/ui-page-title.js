@@ -76,7 +76,7 @@ const extras = { body: { collections: [], related: [], concerts: [], similar: []
     check(await titled(page, 'Music and notes · Odeion'), `${at}: a collection's tab says its name (got "${await page.title()}")`);
     await page.locator('#main a[data-ssong="0"]').click();
     await page.waitForURL(/\/song\/lib-1$/);
-    const failedShown = await page.waitForFunction(() => /Not found/.test(document.querySelector('#main').textContent), null, { timeout: 4000 }).then(() => true, () => false);
+    const failedShown = await page.waitForFunction(() => !!document.querySelector('#main .notice'), null, { timeout: 4000 }).then(() => true, () => false);
     // (watched for a while after it draws: the title set after the draw too)
     const seen = new Set(); for (let k = 0; k < 6; k++) { seen.add(await page.title()); await page.waitForTimeout(100); }
     check(failedShown && seen.size === 1 && seen.has('Odeion'), `${at}: a page that failed to load isn't named after the collection before it (got ${[...seen].map((t) => `"${t}"`).join(', ')})`);

@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-11-29
 
+- **A song, album or artist that has left your library says so.** Opening one that is no longer there (removed or merged by a rescan, or an old link or bookmark) showed the node's own words, such as "no album 99", with a Try again button that could never bring it back. Now the page says "This album isn’t in the library any more." with no Try again. On a song's page, Back is now called Songs and leads there, not to Albums.
 - **A song's page shows its album as a row, not a big tile.** "On the album" drew each album as a cover tile: on a phone one album took half the screen's width and about 240 px of height, for the album the page already names under its title. Each album is now one row, as in Collections: a small cover (with its source mark), the title and year, and Play, which plays the album and keeps you on the song. Tap the row (or press Enter on it) to open the album. On a phone the section is about 90 px tall.
 - **Bookmarks and genres have Shuffle.** Bookmarks had only "Play songs" and a genre only "Play all", so shuffling your bookmarked songs or a genre took two presses (play, then the player's shuffle), and the first song was always the list's first. Both now have a Shuffle button beside their Play, as albums, artists and collections do. It shows from two songs on.
 

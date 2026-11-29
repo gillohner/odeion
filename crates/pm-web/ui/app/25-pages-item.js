@@ -13,7 +13,16 @@
           if (!again) loading();
           let pg;
           try { [pg] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
-          catch (e) { if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(kind === 'artist' ? 'artists' : 'albums', kind === 'artist' ? 'Artists' : 'Albums') + failedHtml(e); break; }
+          catch (e) {
+            if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
+            // A library item the node doesn't have (removed or merged by a rescan, an old link or
+            // bookmark, or the page open while it went) says so in words, not "no album 7", and
+            // offers no Try again: asking again can't bring it back. Back leads on.
+            const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
+            const back = { artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums'];
+            main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>` : failedHtml(e));
+            break;
+          }
           if (!live()) return;
           // The node leaves empty lists out of its answer.
           for (const k of ['songs', 'albums', 'versions', 'also_on', 'about', 'open_on', 'connect']) pg[k] = pg[k] || [];
