@@ -228,9 +228,25 @@
     else if (!run.error && failure) failure.remove();
     const rest = facetBar + (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : `Nothing on ${srcName(scope)}. Try Everywhere.`) : sections.join(''));
     // The same goes for a source's own Retry: its line stays put while it says the same thing
+    // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
+    // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
+    // a late source can put covers before it)
+    const rowLeft = run.rowLeft || (run.rowLeft = {});
+    $$('[data-skind] > .grid', content).forEach((g) => { if (g.pmIds && g.scrollWidth > g.clientWidth) rowLeft[g.parentElement.dataset.skind] = { left: g.scrollLeft, ids: g.pmIds }; });
     const kept = $(':scope > .snotes', content);
     if (notes && kept && kept.pmNotes === notes) { [...content.childNodes].forEach((n) => { if (n !== kept) n.remove(); }); kept.insertAdjacentHTML('afterend', rest); }
     else { content.innerHTML = notes + rest; const n = $(':scope > .snotes', content); if (n) n.pmNotes = notes; }
+    for (const k of ['artist', 'album']) {
+      const g = $(`[data-skind="${k}"] > .grid`, content); if (!g) continue;
+      const ids = g.pmIds = byKind[k].slice(0, 12).map((h) => h.id ?? h.title); const was = rowLeft[k];
+      if (was && was.left && g.scrollWidth > g.clientWidth) {
+        // (the covers are one width: the first one in view then, and how far it was slid)
+        const t = $$(':scope > .tile', g); const step = t.length > 1 ? t[1].getBoundingClientRect().left - t[0].getBoundingClientRect().left : 0;
+        const i = step > 0 ? Math.floor((was.left + 1) / step) : -1; const j = i >= 0 ? ids.indexOf(was.ids[i]) : -1;
+        g.scrollLeft = j >= 0 ? j * step + was.left - i * step : was.left;
+      }
+      g.onscroll = () => { if (g.scrollWidth > g.clientWidth) rowLeft[k] = { left: g.scrollLeft, ids }; };
+    }
     if (filtersFocused && document.activeElement === document.body) ($('#sresults .facets [data-facet]') || $('#scopechips [aria-pressed="true"]'))?.focus({ preventScroll: true });
     // A facet chip keeps the focus across the re-render (or it moves to the first chip, after Clear)
     $$('[data-facet]', box).forEach((b) => b.onclick = () => {
@@ -251,7 +267,7 @@
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else if (h.page) openWeb(h.page); });
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(() => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }));
     const tp = $('[data-splaytop]', box); if (tp) tp.onclick = async (e) => { if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, e.currentTarget); try { const pg = await api('GET', `/item/${top.kind}/${top.id}`); playSongs(pg.songs || [], 0, 'replace', pg.plays_from, e.currentTarget, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }); } catch (er) { toast(er.message, 'error'); } };
-    $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope); render(); search.focus(); });
+    $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)
     $$('[data-scontact]', box).forEach((b) => b.onclick = openContact);
     if (retryFocus && !retryFocus.isConnected) { const again = 'scontact' in retryFocus.dataset ? $('[data-scontact]', box) : $$('[data-sretry]', box).find((b) => b.dataset.sretry === retryFocus.dataset.sretry); (again || search).focus(); }
