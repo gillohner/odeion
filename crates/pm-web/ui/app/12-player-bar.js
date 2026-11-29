@@ -377,7 +377,7 @@
     return found.length === 1 ? found[0] : null;
   };
   // (`pressBefore`: the press as it stood just before this click, for a picker's pick below)
-  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, [data-plplay], [data-sticky-play], #shuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
+  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, #favplay, #favshuffle, #gplay, #gshuffle, [data-plplay], [data-sticky-play], #shuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
   // A picker a Play opens to finish it (the 30 s preview of a song not on your services): its pick
   // goes on with that Play's press, so the Play pressed spins while the music starts, as with no
   // picker (the pick's own click took the press away). Wrap the picker's run with it as the picker

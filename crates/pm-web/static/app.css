@@ -496,8 +496,8 @@ html[data-shell="phone"] .hero-zone .lbl { display: none; }
 @media (max-width: 900px) { .hero-zone .lbl { display: none; } }
 html[data-shell="phone"] .actions > .btn { min-height: 44px; }
 html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { min-width: 44px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
-/* (the narrowest phones: a playlist's and a service album's Shuffle is its word, as on an album, so ⋯ stays on the row) */
-@media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+/* (the narrowest phones: a playlist's, a service album's, Bookmarks' and a genre's Shuffle is its word, as on an album, so ⋯ stays on the row) */
+@media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 @media (max-width: 379px) { html[data-shell="phone"] .page-head .actions > #shuffle > .ic { display: none; } html[data-shell="phone"] .page-head .actions > #shuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .page-head .actions > #shuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and wherever the row is short for its words, on a narrow phone or with a larger font size: Shuffle drops its
@@ -3135,7 +3135,7 @@ body:has(> #nowplaying:not([hidden])) .skip { display: none; } /* (nor over Now 
   /* (Play and Shuffle while they spin: the system painted the words that wait unseen under the spinner of a
      button showing only its words; the button now keeps the system's button colours itself, so they stay unseen,
      at once: no fade from the page's own colours. Its keyboard ring is Highlight, as the system draws every other one) */
-  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
+  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #favplay, #favshuffle, #gplay, #gshuffle):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
   /* (and a queue item's length, under the spinner that takes its place) */
   .np-qitem.is-spinning > :last-child { forced-color-adjust: none; color: transparent; }
 }
