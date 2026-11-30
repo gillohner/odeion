@@ -1,6 +1,7 @@
 // On a phone the buttons in an action row (a playlist's Play, Shuffle, Play on…, Share and ⋯; the
 // Songs page's Play all) are 44 px taps and a playlist's row stays one row at 360 px, as an album's
-// does, also at 320 px and with a larger font size; a checkbox's whole line (Import's Roon options) is
+// does, also at 320 px and with a larger font size; its Play on…, Share and ⋯ are plain icons on the
+// right of the row, as an album's are (they were outlined boxes); a checkbox's whole line (Import's Roon options) is
 // a 44 px tap. A playlist has the album page's compact header (the cover beside its name), so its first
 // song shows on the first screen, and its eyebrow there is just "Playlist" (the sharing note under the buttons
 // says where it is kept, once). A queue row's Move up / Move down / Remove are in its ⋯ (no hidden
@@ -35,6 +36,9 @@ const row = (page, scope) => page.evaluate(([scope, icons]) => {
 // The playlist hero's eyebrow as shown (its visible words and line count) and the sharing note's words
 const eyebrow = (page) => page.evaluate(() => { const e = document.querySelector('#main > .hero .eyebrow'); const n = document.querySelector('#main > .hero .actions + p.muted'); const lh = parseFloat(getComputedStyle(e).lineHeight) || parseFloat(getComputedStyle(e).fontSize) * 1.2; return { text: e.innerText.trim().replace(/\s+/g, ' ').replace(/^COLLECTION/, 'Collection'), lines: Math.round(e.getBoundingClientRect().height / lh), note: n ? n.textContent.trim() : '' }; });
 const fmt = (r) => r.buttons.map((b) => `${b.id || b.text}:${b.w.toFixed(0)}×${b.h.toFixed(0)}`).join(' ');
+// How icon buttons look: border, fill, colour, glyph size, and where the row's last one ends
+const look = (page, ids) => page.evaluate((ids) => ids.map((id) => document.getElementById(id)).filter((b) => b && b.getClientRects().length).map((b) => { const cs = getComputedStyle(b); const ic = b.querySelector('.ic'); return { id: b.id, border: cs.borderTopWidth, bg: cs.backgroundColor, color: cs.color, glyph: ic ? Math.round(ic.getBoundingClientRect().width) : 0, right: b.getBoundingClientRect().right, left: b.getBoundingClientRect().left }; }), ids);
+const looks = (l) => l.map((b) => `${b.id}:${b.border}/${b.bg}/${b.glyph}px`).join(' ');
 
 async function phone(browser, width, android) {
   const at = `${android ? 'android' : 'browser'} ${width}`;
@@ -50,6 +54,12 @@ async function phone(browser, width, android) {
   check(pl.rows === 1 && pl.sw <= pl.vw, `${at}: they stay on one row, ⋯ included (${pl.rows} rows, page ${pl.sw} of ${pl.vw})`);
   const shuf = pl.buttons.find((b) => b.id === 'plshuffle');
   check(shuf && shuf.text === 'Shuffle' && shuf.shufIcon === (width < 380 ? 'none' : 'block'), `${at}: Shuffle keeps its word${width < 380 ? ', not its icon (as on an album)' : ' and its icon'} (icon ${shuf && shuf.shufIcon})`);
+  // Its icons look like an album's (plain icons on the right, not outlined boxes): no border, no fill,
+  // a 24 px glyph, and ⋯ ends at the row's right edge; compared with the album page below
+  const plLook = await look(page, ICONS);
+  const [shufR, rowR] = await page.evaluate(() => [document.getElementById('plshuffle').getBoundingClientRect().right, document.querySelector('#main > .hero .actions').getBoundingClientRect().right]);
+  check(plLook.length === 3 && plLook.every((b) => b.border === '0px' && b.bg === 'rgba(0, 0, 0, 0)' && b.glyph === 24), `${at}: a collection's Play on…, Share and ⋯ are plain icons, as on an album (${looks(plLook)})`);
+  check(plLook.length === 3 && Math.abs(plLook[2].right - rowR) < 1.5 && plLook[0].left - shufR > 12, `${at}: they sit on the right of the row, apart from Shuffle (⋯ ends at ${plLook[2] && plLook[2].right.toFixed(0)}, Play on… ${plLook[0] && (plLook[0].left - shufR).toFixed(0)} px after Shuffle)`);
   // its sharing note keeps some air under the row
   const gap = await page.evaluate(() => { const a = document.querySelector('#main > .hero .actions'); const p = a.nextElementSibling; return p ? p.getBoundingClientRect().top - Math.max(...[...a.children].filter((b) => b.getClientRects().length).map((b) => b.getBoundingClientRect().bottom)) : null; });
   check(gap != null && gap >= 6, `${at}: the sharing note sits ${gap != null ? gap.toFixed(1) : '?'} px under the row (at least 6)`);
@@ -84,14 +94,27 @@ async function phone(browser, width, android) {
   await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plunshare'); await page.waitForTimeout(300);
   const pp = await row(page, '#main > .hero');
   check(pp.buttons.length === 5 && pp.buttons.every((b) => b.h >= 44) && pp.rows === 1, `${at}: a public collection's row too (${fmt(pp)}, ${pp.rows} rows)`);
+  const ppLook = await look(page, ICONS);
+  check(ppLook.length === 3 && ppLook.some((b) => b.id === 'plunshare') && ppLook.every((b) => b.border === '0px' && b.bg === 'rgba(0, 0, 0, 0)' && b.glyph === 24), `${at}: its Make private is a plain icon too (${looks(ppLook)})`);
   const peb = await eyebrow(page);
   check(peb.text === 'Collection' && peb.lines === 1 && /^Public/.test(peb.note), `${at}: a public collection's eyebrow is "Collection" too, its note says public ("${peb.text}"; "${peb.note}")`);
+  // With Copy link too (signed in to Pubky: six buttons) the row takes two; ⋯ stays on the right, under
+  // Make private, not alone under Play
+  state.fixtures['/pubky'] = { body: { user: 'o'.repeat(52) } };
+  await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plcopylink'); await page.waitForTimeout(300);
+  const six = await look(page, ['plzone', 'plcopylink', 'plunshare', 'plmore']);
+  const sixTop = await page.evaluate(() => ['plunshare', 'plmore'].map((id) => document.getElementById(id).getBoundingClientRect().top));
+  check(six.length === 4 && six.every((b) => b.border === '0px' && b.glyph === 24) && sixTop[1] > sixTop[0] + 20 && Math.abs(six[3].right - six[2].right) < 1.5, `${at}: with Copy link the row takes two and ⋯ sits under Make private (${looks(six)}; ⋯ ends at ${six[3] && six[3].right.toFixed(0)}, Make private at ${six[2] && six[2].right.toFixed(0)})`);
+  await page.screenshot({ path: path.join(SHOTS, `playlist-copylink-${android ? 'android' : 'browser'}-${width}.png`) });
+  delete state.fixtures['/pubky'];
   delete state.fixtures['/playlists/c1']; state.collections = [fx.summary];
 
   // An album keeps its 48 px row
   await fx.go(page, '/album/lib-7'); await page.waitForSelector('#iplay'); await page.waitForTimeout(300);
   const al = await row(page, '#main > .hero');
   check(al.buttons.length >= 4 && al.buttons.every((b) => b.h >= 48) && al.rows === 1, `${at}: an album's row keeps its 48 px buttons (${fmt(al)})`);
+  const alLook = await look(page, ['izone', 'ifav', 'imore']);
+  check(alLook.length === 3 && plLook.length === 3 && plLook.every((b) => b.color === alLook[0].color && b.border === alLook[0].border && b.bg === alLook[0].bg && b.glyph === alLook[0].glyph) && Math.abs(alLook[2].right - plLook[2].right) < 1.5, `${at}: the collection's icons match the album's (album ${looks(alLook)}, ⋯ ends at ${alLook[2] && alLook[2].right.toFixed(0)})`);
 
   // Songs: Play all is 44 px, as Add music beside it
   await fx.go(page, '/tracks'); await page.waitForSelector('#shuffle'); await page.waitForTimeout(300);
