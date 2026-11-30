@@ -256,3 +256,4 @@ ui-node-library-unread.js node-library-unread-shots
 ui-comments-unread.js comments-unread-shots
 ui-genres-tags-unread.js genres-tags-unread-shots
 ui-settings-group-inset.js settings-group-inset-shots
+ui-move-ends-dimmed.js move-ends-dimmed-shots
