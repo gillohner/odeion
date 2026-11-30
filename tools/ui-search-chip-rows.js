@@ -5,6 +5,8 @@
 // results started only 14 px under the filters, so the filters read as part of the results; now
 // they sit 8 px under the source chips and the results start 22 px higher. Without filters the
 // results keep their 28 px. A phone folds the filters behind Filters (unchanged).
+// On a touch screen every chip's tap area reaches 8 px above and below it, so there the filters sit
+// 16 px under the source chips: a tap just under a source chip picks that source, not the filter under it.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-search-chip-rows.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -29,13 +31,16 @@ const same = (a, b) => LOOK.every((k) => a[k] === b[k]);
 const diff = (a, b) => LOOK.filter((k) => a[k] !== b[k]).map((k) => `${k} ${a[k]} vs ${b[k]}`).join(', ') || 'same';
 const box = (page) => page.evaluate(() => {
   const r = (s) => { const e = document.querySelector(s); if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; };
-  return { scope: r('#scopechips'), facets: r('#sresults .facets'), results: r('#scontent > .section, #scontent > section'), ow: document.documentElement.scrollWidth - innerWidth };
+  // (the source row is padded on a touch screen up to 720 px: measure its lowest chip)
+  const chips = [...document.querySelectorAll('#scopechips .chip')].filter((e) => e.getClientRects().length);
+  const scope = chips.length ? { top: Math.min(...chips.map((e) => e.getBoundingClientRect().top)), bottom: Math.max(...chips.map((e) => e.getBoundingClientRect().bottom)) } : null;
+  return { scope, facets: r('#sresults .facets'), results: r('#scontent > .section, #scontent > section'), ow: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const [w, touch] of [[1280, false], [1024, false], [768, false], [700, true], [412, false], [360, false]]) {
+    for (const [w, touch] of [[1280, false], [1024, false], [768, false], [1024, true], [800, true], [700, true], [412, false], [360, false]]) {
       const at = `${w}${touch ? ' touch' : ''}`;
       const phone = w < 600;
       const { page, context, state } = await fx.create(browser, w, { mobile: phone, touch, searchHits: MIXED });
@@ -64,7 +69,25 @@ const box = (page) => page.evaluate(() => {
           check(!!facet && ['backgroundColor', 'borderTopColor'].every((k) => facet[k] === scopeOff[0][k]), `${at}: the filter chips (smaller) and the source chips have one fill and edge (${facet ? `${facet.backgroundColor} ${facet.borderTopColor} vs ${scopeOff[0].backgroundColor} ${scopeOff[0].borderTopColor}` : 'no filters'})`);
           const up = b.facets && b.scope ? Math.round(b.facets.top - b.scope.bottom) : null;
           const down = b.facets && b.results ? Math.round(b.results.top - b.facets.bottom) : null;
-          check(up != null && up <= 10 && up < down, `${at}: the filters sit under the source chips (${up} px), closer than the results under them (${down} px)`);
+          // (a touch screen: both rows' 8 px reaches fit in the gap, and it stays close)
+          if (touch) check(up != null && up >= 16 && up <= 18, `${at}: the filters sit 16 px under the source chips, room for both rows' tap reach (${up} px)`);
+          else check(up != null && up <= 10 && up < down, `${at}: the filters sit under the source chips (${up} px), closer than the results under them (${down} px)`);
+          if (touch) {
+            // A tap 1-8 px under a source chip presses that chip (or nothing), never a filter chip
+            const wrong = await page.evaluate(() => {
+              const bad = [];
+              for (const c of [...document.querySelectorAll('#scopechips .chip')].filter((e) => e.getClientRects().length)) {
+                const b = c.getBoundingClientRect();
+                for (let dy = 1; dy <= 8; dy++) {
+                  const x = b.left + b.width / 2; const y = b.bottom + dy;
+                  const hit = document.elementFromPoint(x, y); const chip = hit && hit.closest('.chip');
+                  if (chip && chip !== c) bad.push(`${dy} px under ${c.textContent.trim()}: ${chip.textContent.trim()}`);
+                }
+              }
+              return bad;
+            });
+            check(!wrong.length, `${at}: a tap just under a source chip never presses a filter (${wrong.slice(0, 3).join('; ') || 'none'})`);
+          }
           await page.screenshot({ path: path.join(shots, `search-rows-${at.replace(' ', '-')}.png`) });
         } else await page.screenshot({ path: path.join(shots, `search-rows-${w}.png`) });
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
