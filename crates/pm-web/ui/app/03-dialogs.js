@@ -220,12 +220,25 @@
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw
     // doesn't hide the comment just posted)
     let reads = 0;
+    // (the comment or reply box of this section someone is typing in, if any)
+    const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
     const show = async () => {
       const n = ++reads; const fresh = () => n === reads && sec.isConnected;
-      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) { if (fresh()) body.innerHTML = `<div class="notice warn">Couldn’t read the comments: ${esc(e.message)} ${again}</div>`; return; }
+      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
+        if (!fresh()) return;
+        const failed = `<div class="notice warn" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
+        // (someone typing keeps their box, and the focus in it: only the notice changes)
+        const a = typingBox(); const was = a && $('[data-cunread]', body); const top = a && $(':scope > form.comment-form', body);
+        if (was) was.outerHTML = failed; else if (top) top.insertAdjacentHTML('afterend', failed); else body.innerHTML = failed;
+        return;
+      }
       if (!fresh()) return;
       const note = t.indexed === false ? await unread() : t.comments.length ? '' : '<p class="muted small">No comments yet.</p>';
       if (!fresh()) return;
+      // (someone typing in a comment box keeps it: the redraw would drop the focus to the page,
+      // where Space pauses and the arrows skip songs; the same box gets it back, the cursor where it was)
+      const a = typingBox(); const typing = a
+        ? { key: draftKey(a.form), post: a.form.dataset.replyTo, at: [a.selectionStart, a.selectionEnd, a.selectionDirection] } : null;
       body.innerHTML = `${commentForm('Add a comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p class="muted small">A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
       fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
@@ -233,6 +246,10 @@
         const li = u === uri && post ? $$('li.comment', body).find((x) => x.dataset.cpost === post) : null;
         if (li) fill(openReply(li, post), text);
       }
+      // (a reply box still empty has no draft to open it again: it opens for the focus)
+      const li = typing && typing.post ? $$('li.comment', body).find((x) => x.dataset.cpost === typing.post) : null;
+      const box = typing && ($$('form.comment-form', body).find((f) => draftKey(f) === typing.key) || (li ? openReply(li, typing.post) : null));
+      if (box) { const ta = box.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
     };
     const replies = async (li, post) => {
       let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
