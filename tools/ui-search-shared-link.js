@@ -4,7 +4,7 @@
 // the Android app) and desktop. A bare key still opens the person; other text still searches.
 // Opened from the phone's empty Search tab, its Back says Search (it said Results for “”).
 // A link to a post that is no playlist (a comment, an ordinary post) is searched as text instead of
-// an error page; a playlist made private again, or one whose homeserver doesn't answer, still says so.
+// an error page; a playlist made private again says it isn't shared any more, and one whose homeserver doesn't answer says so.
 // Pasted over a search with a query, that search's entry takes it (Back and Escape go where Search was
 // opened from); a post read as no playlist is asked for again after 10 minutes. The box edited while
 // that Back lands: what was typed is searched there (the old query is not put back over it), also when
@@ -163,7 +163,7 @@ async function run(browser, width, { phone, android }) {
       const n = searched(state);
       await paste(page, `pubky://${KEY}/pub/social/v1/posts/${GONE}`);
       check(await until(() => where(page) === `/shared/${KEY}/${GONE}`), `${tag}: a collection made private again opens its page (at ${where(page)})`);
-      check(await until(async () => /private again/.test((await page.locator('#main .notice').textContent().catch(() => '')) || '')), `${tag}: which says it is gone`);
+      check(await until(async () => /isn’t shared any more/.test((await page.locator('#main .notice').textContent().catch(() => '')) || '')), `${tag}: which says it isn't shared any more`);
       await sleep(400);
       check(searched(state) === n && where(page) === `/shared/${KEY}/${GONE}`, `${tag}: and nothing is searched`);
       await page.goBack(); await until(() => where(page) !== `/shared/${KEY}/${GONE}`);
