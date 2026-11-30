@@ -418,9 +418,12 @@
       const who = ids.length ? `<button class="faces tagfaces" data-htag-faces="${g.scope}" data-label="${esc(t.label)}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(ids.map(cardOf), t.count)}</button>` : '';
       return `<span class="tagitem" data-label="${esc(t.label)}">${chip}${wait}${who}</span>`;
     }).join('');
+    const unread = ht.canEdit && !g.own && g.unread;
     const status = pub.state === 'loading' ? '<span class="ptag tag-skel" aria-hidden="true"></span><span class="ptag tag-skel" aria-hidden="true"></span>'
-      : pub.state === 'error' ? '<span class="muted small">Pubky tags didn\'t load</span>' : list.length ? '' : '<span class="muted small">No tags yet</span>';
-    const mineFailed = ht.canEdit && !g.own ? '<span class="muted small">Your tags didn\'t load</span>' : '';
+      : pub.state === 'error' ? '<span class="muted small">Pubky tags didn\'t load</span>' : list.length || unread ? '' : '<span class="muted small">No tags yet</span>';
+    // The node couldn't read your own tags: say so with Try again (it said "No tags yet" beside it,
+    // and with no + there was nothing to press); Try again reads the page again
+    const mineFailed = unread ? `<span class="muted small">Your tags didn't load</span><button class="btn sm" data-htag-retry="${g.scope}" aria-label="Try again: your tags ${esc(lower1(g.name))}">Try again</button>` : '';
     const more = ht.open.has(g.scope) ? '' : `<button class="ptag ptag-more" data-htag-more="${g.scope}" hidden></button>`;
     const add = edit ? `<button class="ptag ptag-add" data-htag-plus="${g.scope}" aria-label="Add a tag ${esc(lower1(g.name))}" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : '';
     return `<div class="tgroup" data-tag-scope="${g.scope}" role="group" aria-label="Tags ${esc(lower1(g.name))}"><span class="tgroup-name">${g.scope === 'link' ? svcBadge(String(ht.linkName).toLowerCase()) : ''}${esc(g.name)}</span>${items}${status}${mineFailed}${more}${add}</div>`;
@@ -432,7 +435,7 @@
     $$('.tgroup', box).forEach((gr) => {
       const more = $('[data-htag-more]', gr); if (!more) return;
       const items = $$('.tagitem', gr); items.forEach((it) => { it.hidden = false; }); more.hidden = true;
-      const shown = () => [...items.filter((it) => !it.hidden), ...$$('.tgroup-name, [data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small', gr)].filter((el) => el.getClientRects().length);
+      const shown = () => [...items.filter((it) => !it.hidden), ...$$('.tgroup-name, [data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small, [data-htag-retry]', gr)].filter((el) => el.getClientRects().length);
       for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { items[k].hidden = true; more.hidden = false; more.textContent = `+${items.length - k} more`; }
     });
   };
@@ -488,6 +491,24 @@
     $$('[data-htag-move]', box).forEach((b) => b.onclick = async () => { const g = groupOf(b.dataset.htagMove); const to = ht.groups.find((x) => x !== g); const label = b.dataset.label; if (!g || !to || b.disabled) return; b.disabled = true; try { await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render(); } catch (er) { b.disabled = false; toast(er.message, 'error'); } });
     // Opening the input is at once: the suggestions it reads after aren't the button's to wait for
     $$('[data-htag-plus]', box).forEach((b) => b.onclick = () => { openHeroAdd(box, ht, b); });
+    // Try again on your tags draws the page again: the focus goes to the group's new Try again when the
+    // read failed again, else to its + (only when the focus fell to the page meanwhile, nothing was
+    // pressed or typed, and the same page is on screen)
+    $$('[data-htag-retry]', box).forEach((b) => b.onclick = () => {
+      if (b.getAttribute('aria-busy')) return; const had = document.activeElement === b; b.setAttribute('aria-busy', 'true'); // (not disabled: that drops the focus)
+      const scope = b.dataset.htagRetry; const page = ht.page;
+      let acted = false; const mine = () => { acted = true; };
+      for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
+      const place = () => {
+        for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
+        if (b.isConnected) b.removeAttribute('aria-busy');
+        if (!had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
+        // (the page itself failed to read this time: its own Try again)
+        const nb = $('#htags'); const to = nb ? nb.querySelector(`[data-htag-retry="${scope}"]`) || nb.querySelector(`[data-htag-plus="${scope}"]`) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
+        if (to) to.focus({ preventScroll: true });
+      };
+      Promise.resolve(render()).then(place, place);
+    });
     const m = $('[data-htag-match]', box); if (m) m.onclick = () => setView('identify', { tracks: ht.match.tracks });
   };
   // The faces come with the people's names and pictures once their profiles are read
@@ -507,6 +528,9 @@
     const typing = $$('input[data-htag-add]', box);
     if (typing.some((t) => t.disabled)) { ht.later = true; return; }
     const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t }]));
+    // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
+    // a Try again gone meanwhile (your tags read) hands it to the group's +
+    const fb = document.activeElement; const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry]') ? fb.dataset.htagPlus || fb.dataset.htagRetry : null;
     // What was typed on this page before it was drawn again, except one being sent
     ht.groups.forEach((g) => { const dk = `${ht.page}|${g.scope}`; if (!open.has(g.scope) && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: false }); });
     // An empty input nobody is in isn't kept (it would never close)
@@ -521,6 +545,7 @@
       const mb = $('[data-htag-match]', slot); if (mb) mb.onclick = () => setView('identify', { tracks: ht.match.tracks });
     }
     bindHeroTags(box, ht);
+    if (fbScope && lostFocus()) { const to = box.querySelector(`[data-htag-retry="${fbScope}"]`) || box.querySelector(`[data-htag-plus="${fbScope}"]`); if (to) to.focus({ preventScroll: true }); }
     drafts.forEach((d) => { const b = $(`[data-htag-plus="${d.scope}"]`, box); if (b) { openHeroAdd(box, ht, b, d.focus); const inp = $(`input[data-htag-add="${d.scope}"]`, box); if (inp) inp.value = d.value; } });
     foldHeroTags(box);
     // One observer, on the current box (a redrawn page has a new one)
