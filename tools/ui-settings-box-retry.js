@@ -12,6 +12,8 @@
 //     page still loading: the outgoing box's new Try again doesn't take the focus (retryBox: navGen;
 //     1280, 1024, 768 px);
 //   * on a phone, both boxes' Try again is a full 44 px target, as a failed page's (.notice.retry).
+// Sources › Spotify's sign-in box (the same code as Last.fm's): fails, Try again, then answers
+// (Connect Spotify), at 1280 and 360 px.
 // Also Search's "Results for …" title: 12 px over its source chips, as every other page head over
 // its chips (Your library's), where it was 4 px; a phone (which hides that title) is unchanged.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js), at 1280, 1024, 768 and 360 px
@@ -183,6 +185,52 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
       await page.unroute('**/v1/listenbrainz', hold).catch(() => {}); slowLib = 0;
     }
     check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
+    await context.close();
+  }
+
+  // Sources › Spotify: its sign-in box (the same signinChooser as Last.fm's) when its read fails, then
+  // answers: the notice with Try again (44 px on a phone), Enter while still failing keeps the focus
+  // on the new Try again, and once it answers the box draws Connect Spotify with the focus on the box
+  const spotify = { id: 'spotify', name: 'Spotify', description: '', status: 'ready', enabled: true };
+  // (the node's answer when its app is set and nobody is signed in: SpotifySignIn::describe)
+  const spotifySignin = { source: 'spotify', line: 'Not signed in', imports: [], places: [], in_use: null,
+    ways: [{ id: 'app', label: 'Your own Spotify app', note: 'Official API', action: 'browser', recommended: true, advanced: false, available: true }],
+    details: { status: { configured: true, signed_in: false, redirect_uri: 'http://127.0.0.1/v1/sources/spotify/callback', requested_scopes: '', app_from: 'settings', client_id: '0123456789abcdef0123456789abcdef' } } };
+  const sbx = { box: 'signin-spotify', read: '/sources/spotify/signin', retry: '[data-sg="retry"]', reason: 'Spotify is busy', drawn: '#spotin' };
+  for (const width of [1280, 360]) {
+    const of = `${width}px Sources › Spotify sign-in:`; const phone = width < 600;
+    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures: { '/sources': { body: [spotify] }, '/sources/spotify/status': { body: { configured: true, signed_in: false } }, [sbx.read]: { status: 500, body: { error: sbx.reason } } } });
+    try {
+      await fx.go(page, '/sources/spotify');
+      let b = await until(async () => { const x = await boxNow(page, sbx); return x && x.retry ? x : null; });
+      check(!!b && /\bnotice warn\b/.test(b.notice) && b.alert === 'alert' && b.retry === 'Try again' && b.text.includes(sbx.reason), `${of} a failed read is the notice (role=alert) with the reason and Try again (${JSON.stringify(b)})`);
+      if (phone) check(!!b && b.h >= 44, `${of} Try again is a 44 px target on a phone (${b && b.h} px)`);
+      else check(!!b && b.h > 0 && b.h < 44, `${of} Try again keeps its small height off the phone (${b && b.h} px)`);
+      let n0 = reads(state, sbx.read);
+      await page.evaluate(([id, retry]) => { document.querySelector(`#${id} ${retry}`).dataset.old = ''; }, [sbx.box, sbx.retry]);
+      await page.focus(`#${sbx.box} ${sbx.retry}`); await page.keyboard.press('Enter');
+      await until(() => page.evaluate(([id, retry]) => { const r = document.querySelector(`#${id} ${retry}`); return !!r && !('old' in r.dataset); }, [sbx.box, sbx.retry]));
+      await sleep(60);
+      check(reads(state, sbx.read) === n0 + 1, `${of} Try again asks ${sbx.read} again (${reads(state, sbx.read) - n0} reads)`);
+      let f = await focusNow(page, sbx);
+      check(f === 'retry', `${of} still failing: the focus is on the new Try again (${f})`);
+      state.fixtures[sbx.read] = { body: spotifySignin };
+      n0 = reads(state, sbx.read);
+      await page.focus(`#${sbx.box} ${sbx.retry}`); await page.keyboard.press('Enter');
+      b = await until(async () => { const x = await boxNow(page, sbx); return x && x.drawn ? x : null; });
+      await sleep(150);
+      check(reads(state, sbx.read) === n0 + 1 && !!b && !b.retry && b.text.includes('Connect Spotify'), `${of} it answers: Connect Spotify, no Try again (${reads(state, sbx.read) - n0} reads, drawn ${!!b}, Try again ${b && b.retry})`);
+      f = await focusNow(page, sbx);
+      check(f === 'box', `${of} it answers: the focus is on the box (${f})`);
+      const ring = await page.evaluate((id) => { const x = document.getElementById(id); return `${x.matches(':focus-visible')} ${getComputedStyle(x).outlineStyle}`; }, sbx.box);
+      check(/ none$/.test(ring), `${of} the box draws no focus ring, it is not a control (focus-visible, outline: ${ring})`);
+      await page.keyboard.press('Tab');
+      check(await page.evaluate((id) => document.getElementById(id).contains(document.activeElement), sbx.box), `${of} Tab goes on into the box`);
+      const tab = await page.evaluate((id) => { const x = document.getElementById(id); return [x.getAttribute('tabindex'), x.hasAttribute('data-navfocus')].join(' '); }, sbx.box);
+      check(tab === ' false', `${of} the box gives up its tabindex once left (${tab})`);
+      await page.screenshot({ path: path.join(SHOTS, `spotify-answered-${width}.png`) });
+    } catch (e) { check(false, `${of} Try again: ${String(e.message).split('\n')[0]}`); }
+    check(!state.errors.length, `${of} no page errors (${state.errors.join('; ')})`);
     await context.close();
   }
 
