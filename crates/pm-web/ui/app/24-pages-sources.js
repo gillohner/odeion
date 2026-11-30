@@ -119,7 +119,7 @@
             if (!bcm.isConnected) return;
             const FMT = { flac: 'FLAC', alac: 'ALAC', 'aiff-lossless': 'AIFF', wav: 'WAV', 'mp3-320': 'MP3 320', 'mp3-v0': 'MP3 V0', 'aac-hi': 'AAC', vorbis: 'Ogg Vorbis' };
             const rows = [row('Bandcamp (unofficial)', esc(u.warning), `<input type="checkbox" class="switch" role="switch" id="bcon" ${u.enabled ? 'checked' : ''} aria-label="Bandcamp (unofficial)">`)];
-            if (u.health && !u.health.ok) rows.push(`<div class="notice warn" role="status">Switched itself off: ${esc(u.health.detail)}. Bandcamp links still open on bandcamp.com.<div class="actions"><button class="btn sm" id="bcretry">Try again</button></div></div>`);
+            if (u.health && !u.health.ok) rows.push(`<div class="notice warn retry" role="status">Switched itself off: ${esc(u.health.detail)}. Bandcamp links still open on bandcamp.com.<div class="actions"><button class="btn sm" id="bcretry">Try again</button></div></div>`);
             if (u.enabled) {
               rows.push(u.signed_in
                 ? row('Signed in', `Your Bandcamp collection${u.user ? ' (' + esc(u.user) + ')' : ''}. The sign-in stays on the node and never comes back.`, '<button class="btn ghost sm" id="bcout">Sign out</button>')
@@ -173,7 +173,7 @@
             const noPlay = !u.running && !(u.supported && u.sound_output);
             if (noPlay) rows.push('<div class="notice" role="status">This machine has no sound output Soloist can play on.</div>');
             if (!noPlay) {
-              if (u.health && !u.health.ok) rows.push(`<div class="notice warn" role="status">${esc(u.health.detail)}<div class="actions"><button class="btn sm" id="slretry">Try again</button></div></div>`);
+              if (u.health && !u.health.ok) rows.push(`<div class="notice warn retry" role="status">${esc(u.health.detail)}<div class="actions"><button class="btn sm" id="slretry">Try again</button></div></div>`);
               if (u.enabled && u.waiting_for) rows.push(`<div class="notice" role="status">Switched on, waiting for ${esc(u.waiting_for)}.</div>`);
               const stateText = !u.running ? (u.enabled ? 'Not running.' : 'Off.') : u.paired === false ? `Running as “${esc(u.device_name)}”. Nobody has picked it yet: open a Spotify app on this network, choose this device from the device picker and press play.` : u.paired ? `Running as “${esc(u.device_name)}”, paired with a Spotify account.` : `Starting as “${esc(u.device_name)}”…`;
               rows.push(row('Status', stateText, u.running ? '<span class="pill ok">Running</span><button class="btn ghost sm" id="slrestart">Restart</button>' : u.enabled ? '<span class="pill">Waiting</span>' : '<span class="pill">Off</span>'));
@@ -221,7 +221,7 @@
             const rows = [row('librespot', `Plays into one of the node’s zones: pick it in a Spotify app on this network. ${esc(splitNote(u.warning)[0])}`, `<input type="checkbox" class="switch" role="switch" id="lson" ${u.enabled ? 'checked' : ''} aria-label="librespot">`)];
             if (lsIn) rows.push(row(`Signed in as ${esc(lsIn.user || 'your Spotify account')}`, esc(lsIn.label), '<button class="btn ghost sm" id="lsout">Sign out</button>'));
             if (gone) rows.push('<div class="notice" role="status">librespot isn’t installed on this machine.</div>');
-            if (!gone && u.health && !u.health.ok) rows.push(`<div class="notice warn" role="status">${esc(u.health.detail)}<div class="actions"><button class="btn sm" id="lsretry">Try again</button></div></div>`);
+            if (!gone && u.health && !u.health.ok) rows.push(`<div class="notice warn retry" role="status">${esc(u.health.detail)}<div class="actions"><button class="btn sm" id="lsretry">Try again</button></div></div>`);
             if (!gone && u.enabled && u.waiting_for) rows.push(`<div class="notice" role="status">Switched on, waiting for ${esc(u.waiting_for)}.</div>`);
             if (!gone) {
               rows.push(row('Program', `${esc(b.version || 'Found')}: ${b.from === 'config' ? 'set in the node config' : b.from === 'data' ? 'in the node’s bin folder' : 'installed on this machine'} (<code>${esc(b.path)}</code>).`, ''));
@@ -250,7 +250,7 @@
             if (!scm.isConnected) return;
             const broke = u.health && !u.health.ok;
             const rows = [`<p class="sg-lead" data-sg="lead">Search and play SoundCloud here; your likes and playlists with your sign-in token. Needs a SoundCloud web client ID.</p>`, row('SoundCloud (unofficial)', esc(splitNote(u.warning)[0]), `<input type="checkbox" class="switch" role="switch" id="scon" ${u.enabled ? 'checked' : ''} aria-label="SoundCloud (unofficial)">`)];
-            if (broke) rows.push(`<div class="notice warn" role="status">Switched itself off: ${esc(u.health.detail)}. SoundCloud links still open on soundcloud.com.<div class="actions"><button class="btn sm" id="scretry">Try again</button></div></div>`);
+            if (broke) rows.push(`<div class="notice warn retry" role="status">Switched itself off: ${esc(u.health.detail)}. SoundCloud links still open on soundcloud.com.<div class="actions"><button class="btn sm" id="scretry">Try again</button></div></div>`);
             if (u.client_from) rows.push(row('Client ID', `<code class="path">${esc(u.client_id || '')}</code> · ${u.client_from === 'config' ? 'set in the node config.' : 'set here.'}`, `${u.client_from === 'settings' ? '<button class="btn ghost sm" id="scclientchange">Change</button><button class="btn ghost sm" id="scclientforget">Forget</button>' : ''}`));
             rows.push(`<form class="set-row set-block" id="scclient" ${u.client_from ? 'hidden' : ''}><div class="set-label"><div class="set-name">Client ID</div>${help('A SoundCloud web client ID you are allowed to use; SoundCloud stays off until one is set.')}</div><div class="set-body"><div class="toolbar"><input class="input" name="id" placeholder="Client ID" autocomplete="off" spellcheck="false" aria-label="SoundCloud client ID" required><button class="btn" type="submit">Save</button></div></div></form>`);
             if (u.client_from) {
