@@ -1,0 +1,102 @@
+// Comments the node couldn't read on an item page. A failed read of /comments showed only the bare
+// error under "Comments", with nothing to press; a thread Nexus didn't give (indexed: false, also
+// every time on a node whose Discover is off: no email or website) said "No comments yet." Now: a failed
+// read says "Couldn’t read the comments: <reason>" with Try again; an unread thread says the
+// comments from people on Pubky couldn't be read just now, with Try again, or, with Discover off
+// (no email or website on the node), that they show up once it has one, with Add it (Settings › Discover, the
+// field focused). Try again reads them again and the focus goes to the new Try again or to the
+// heading. A thread that was read and is empty still says "No comments yet." At 1280, 1024, 768.
+//   node tools/ui-comments-unread.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'comments-unread-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+
+const ME = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const thread = (comments, indexed) => ({ body: { parent: fx.SONG, comments, indexed } });
+const one = { post: `pubky://${ME}/pub/social/v1/posts/0034A`, id: '0034A', author: ME, content: 'Lovely bass line', at: Date.now() - 60000, replies: 0, mine: true, parent: fx.SONG };
+const base = { '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } } };
+const settings = (contact, discovery = !!contact) => ({ body: { contact, discovery, token_replaceable: true } });
+
+const CASES = [
+  { name: 'failed', comments: { body: { error: 'the node didn’t answer in time' }, status: 503 }, contact: 'me@example.com',
+    says: 'Couldn’t read the comments: the node didn’t answer in time', button: 'Try again', form: false,
+    then: thread([one], true), after: 'Lovely bass line' },
+  { name: 'failed-again', comments: { body: { error: 'the node didn’t answer in time' }, status: 503 }, contact: 'me@example.com',
+    says: 'Couldn’t read the comments', button: 'Try again', form: false, then: null },
+  { name: 'unread', comments: thread([], false), contact: 'me@example.com',
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true,
+    then: thread([], true), after: 'No comments yet.' },
+  { name: 'unread-own', comments: thread([one], false), contact: 'me@example.com',
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, list: 1 },
+  { name: 'no-contact', comments: thread([], false), contact: '',
+    says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
+  // a contact the node keeps but Discover is off all the same: Settings › Discover is where to fix it
+  { name: 'discover-off', comments: thread([], false), contact: 'me@example.com', discovery: false,
+    says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
+  // the node's settings didn't answer: it can't tell, so Try again
+  { name: 'settings-unread', comments: thread([], false), settings: { body: { error: 'busy' }, status: 503 },
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, then: thread([one], true), after: 'Lovely bass line' },
+  { name: 'read-empty', comments: thread([], true), contact: '', says: 'No comments yet.', button: null, form: true },
+];
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of [1280, 1024, 768]) {
+      for (const c of CASES) {
+        const at = `${width} ${c.name}`;
+        const fixtures = { ...base, '/comments': c.comments, '/node/settings': c.settings || settings(c.contact, c.discovery) };
+        const { page, context, state } = await fx.create(browser, width, { fixtures });
+        try {
+          await fx.go(page, '/song/lib-1');
+          const sec = page.locator('#icomments');
+          const drawn = await page.waitForFunction(() => { const b = document.querySelector('#icomments .comments-body'); return b && b.isConnected && !b.querySelector('.skeleton') && b.textContent.trim(); }, null, { timeout: 8000 }).then(() => true, () => false);
+          check(drawn, `${at}: the comments section is drawn`);
+          if (!drawn) continue;
+          const text = (await sec.locator('.comments-body').innerText()).replace(/\s+/g, ' ');
+          check(text.includes(c.says), `${at}: it says "${c.says}" (${text})`);
+          if (c.says !== 'No comments yet.') check(!text.includes('No comments yet'), `${at}: not "No comments yet" (${text})`);
+          const buttons = await sec.locator('.comments-body > p button, .comments-body > .notice button').evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
+          check(c.button ? buttons.length === 1 && buttons[0] === c.button : !buttons.length, `${at}: ${c.button ? `one button, ${c.button}` : 'no button'} (${buttons.join(', ')})`);
+          check((await sec.locator('form.comment-form').count()) === (c.form ? 1 : 0), `${at}: ${c.form ? 'the comment form is there' : 'no comment form'}`);
+          if (c.list != null) check((await sec.locator('li.comment').count()) === c.list, `${at}: ${c.list} comment listed`);
+          const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          check(o <= 0, `${at}: nothing wider than the screen (${o})`);
+          await sec.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(SHOTS, `${c.name}-${width}.png`) });
+          if (c.button && !buttons.includes(c.button)) { /* (already failed above: nothing to press) */ } else if (c.contactOpens) {
+            await sec.getByRole('button', { name: 'Add it' }).click();
+            const opened = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
+            check(opened, `${at}: Add it opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
+          } else if (c.button === 'Try again') {
+            if (c.then) fixtures['/comments'] = c.then;
+            const asked = state.hits.filter((h) => h.v === '/comments').length;
+            await sec.getByRole('button', { name: 'Try again' }).focus();
+            await page.keyboard.press('Enter');
+            for (let i = 0; i < 40 && state.hits.filter((h) => h.v === '/comments').length <= asked; i++) await page.waitForTimeout(100);
+            await page.waitForTimeout(400);
+            check(state.hits.filter((h) => h.v === '/comments').length > asked, `${at}: Try again asks for the comments again`);
+            const now = (await sec.locator('.comments-body').innerText()).replace(/\s+/g, ' ');
+            if (c.then) {
+              check(now.includes(c.after), `${at}: after Try again it shows "${c.after}" (${now})`);
+              check(!now.includes(c.says), `${at}: and the notice is gone`);
+              const f = await page.evaluate(() => { const a = document.activeElement; return a && a.matches('#icomments h3') ? 'heading' : a && a.tagName; });
+              check(f === 'heading', `${at}: the focus goes to the Comments heading (${f})`);
+            } else {
+              check(now.includes(c.says), `${at}: failing again, it still says so (${now})`);
+              const f = await page.evaluate(() => { const a = document.activeElement; return a && a.matches('#icomments [data-cagain]') ? 'try again' : a && a.tagName; });
+              check(f === 'try again', `${at}: the focus is on the new Try again (${f})`);
+            }
+          }
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'all passed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });
