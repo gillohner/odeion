@@ -900,7 +900,10 @@ html[data-shell="phone"] .list.queue .list-row { gap: var(--sp-2); }
 html[data-shell="phone"] .list.queue .qgrip { min-width: 34px; }
 html[data-shell="phone"] .list.queue .qgrip::before { inset: 0 -4px 0 -6px; }
 @media (pointer: coarse) { html[data-shell="phone"] .list.queue [data-qi]::before { inset: -6px -4px; } }
-.list.queue .icon-btn:disabled { opacity: 0.3; cursor: default; }
+/* A button that can't act here is dimmed and doesn't answer a hover or a press: the queue's, and a
+   list's ↑/↓ that can't move its row (the first row's ↑, the last row's ↓) in a collection's songs,
+   Edit Home's rows and Settings › Play from. Those were drawn as the ones that move */
+:is(.list.queue .icon-btn, .icon-btn:is([data-pup], [data-pdown], [data-hup], [data-hdown], [data-oup], [data-odown])):disabled { opacity: 0.3; cursor: default; background: none; color: var(--fg-2); transform: none; }
 
 /* ---- DSP editor ---- */
 .dsp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--sp-3) var(--sp-4); align-items: end; }
