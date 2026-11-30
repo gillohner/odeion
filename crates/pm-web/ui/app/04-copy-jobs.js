@@ -266,7 +266,7 @@
     return '';
   };
   const drawHomeFiles = (box, files) => {
-    if (!files.length) { box.innerHTML = '<span>No private files on the homeserver yet. Copy the library, or an album from its ⋯ menu; audio only ever goes under /priv/.</span>'; return; }
+    if (!files.length) { box.innerHTML = '<span>No private files on the homeserver yet. Copy the library, or an album from its ⋯\u00a0menu; audio only ever goes under /priv/.</span>'; return; }
     const names = new Set(files.map((f) => f.path.split('/').pop()));
     const rows = files.map((f) => ({ f, why: brokenWhy(f, names) })).sort((a, b) => (b.why ? 1 : 0) - (a.why ? 1 : 0));
     const broken = rows.filter((r) => r.why);

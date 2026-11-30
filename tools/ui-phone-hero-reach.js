@@ -1,10 +1,11 @@
 // On a phone, the small links in an item page's top card and About are 44 px taps, without anything
 // drawn moving:
-//   * "All about this album/song/artist →" (#iglobal, 14 px tall): its whole paragraph, the "every
-//     source, versions and tags" under it too, and 5 px above and below it; a press on that second
-//     line opens the song's page for every source. The byline's links above (artist, album) keep
-//     their own boxes, and so does the source line's link out above it (the album here has one), and
-//     a press in the top half of the gap above it stays off #iglobal;
+//   * "All about this album/song/artist →" (#iglobal, 14 px tall) is alone on its line beside the
+//     cover: the "every source, versions and tags" after it is the desktop's (a second line on a
+//     phone). Its tap is its whole paragraph, 5 px above it and 13 px below it; a press under the
+//     words opens the song's page for every source. The byline's links above (artist, album) keep
+//     their own boxes, and so does the source line's link out above it (the album here has one), a
+//     press in the top half of the gap above it stays off #iglobal, and the tag + below keeps its own;
 //   * the tag + (.ptag-add, drawn 40 × 40 px) reaches 2 px past its edge (44 × 44 px), and a press
 //     just outside it opens the tag field; the group's name and the chips beside it keep theirs;
 //   * About's "Wikipedia" link (17 px tall) reaches 14 px up and down, 8 px right and 3 px left,
@@ -88,9 +89,12 @@ const reach = (page, sel) => page.evaluate((sel) => {
       if (p && g) {
         const rg = await reach(page, '#iglobal');
         check(rg.h >= 44, `${w}: "All about this ${kind}" is a 44 px tap through its middle (${rg.h} px, drawn ${g.h.toFixed(1)})`);
-        const [second, above, below, wellAbove] = await probe(page, [[p.l + 20, p.b - 6], [g.l + 10, p.t - 4], [p.l + 10, p.b + 4], [g.l + 10, p.t - 6]]);
-        check(second === '#iglobal', `${w}: a press on its second line ("every source…") opens it (${second})`);
-        check(above === '#iglobal' && below === '#iglobal', `${w}: 4 px above and below its paragraph open it too (${above}, ${below})`);
+        // One line: the explanation is the desktop's, and the paragraph is no taller than its 26 px
+        const said = await page.evaluate(() => { const m = document.querySelector('.to-global > .muted'); return { shown: !!m && m.getClientRects().length > 0, lines: document.querySelector('#iglobal').getClientRects().length }; });
+        check(!said.shown && said.lines === 1 && p.h <= 26.5, `${w}: "All about this ${kind} →" is alone on one line, no "every source, versions and tags" (${said.shown ? 'explained' : 'alone'}, ${said.lines} line, ${p.h.toFixed(1)} px)`);
+        const [second, above, below, wellAbove] = await probe(page, [[p.l + 20, p.b - 6], [g.l + 10, p.t - 4], [p.l + 10, p.b + 12], [g.l + 10, p.t - 6]]);
+        check(second === '#iglobal', `${w}: a press under the words opens it (${second})`);
+        check(above === '#iglobal' && below === '#iglobal', `${w}: 4 px above and 12 px below its paragraph open it too (${above}, ${below})`);
         check(wellAbove !== '#iglobal', `${w}: 6 px above its paragraph is not it (${wellAbove})`);
         // The byline's links keep every point of their own box
         for (const sel of ['#iartist', '#ialbum', '#ialso .chiplink']) {
@@ -98,6 +102,9 @@ const reach = (page, sel) => page.evaluate((sel) => {
           const hits = await probe(page, [[b.l + 2, b.t + 2], [b.r - 2, b.b - 2], [b.l + b.w / 2, b.b - 2]]);
           check(hits.every((h) => h !== '#iglobal'), `${w}: ${sel} above keeps its whole box (${hits.join(' ')})`);
         }
+        // The tags row's + below keeps its whole box (and its own reach)
+        const pl = await rect(page, '.item-hero .ptag-add');
+        if (pl) { const hits = await probe(page, [[pl.l + pl.w / 2, pl.t - 1.5], [pl.l + 2, pl.t + 2], [pl.r - 2, pl.t + 2]]); check(hits.every((h) => h === '.ptag-add'), `${w}: the tag + below keeps its whole box and reach (${hits.join(' ')})`); }
         if (kind === 'album') check(!!(await rect(page, '#ialso .chiplink')), `${w}: the album's source line with its link out is drawn above it`);
         // Press the second line: the song's page for every source opens
         if (kind === 'song') {
@@ -106,7 +113,7 @@ const reach = (page, sel) => page.evaluate((sel) => {
           // The address changes before the page's request reaches the fixture's router: wait for both
           const asked = () => state.hits.slice(before).some((h) => h.v.startsWith('/item/song/') && !h.v.endsWith('/lib-1') && !h.v.includes('/lib-1/'));
           const went = await until(async () => (await page.evaluate(() => location.pathname !== '/song/lib-1')) && asked());
-          check(went && asked(), `${w}: pressing "every source, versions and tags" opens the song for every source (${await page.evaluate(() => location.pathname)})`);
+          check(went && asked(), `${w}: pressing under "All about this song →" opens the song for every source (${await page.evaluate(() => location.pathname)})`);
           if (went) { await page.goBack(); await until(() => page.evaluate(() => location.pathname === '/song/lib-1' && !!document.querySelector('.wikilink') && !!document.querySelector('.item-hero .ptag-add'))); await sleep(200); }
         }
       }
@@ -205,6 +212,8 @@ const reach = (page, sel) => page.evaluate((sel) => {
     const g = await rect(page, '#iglobal'); const p = await rect(page, '.to-global');
     const [second] = await probe(page, [[p.r - 10, g.t + g.h / 2]]);
     check(second !== '#iglobal', `1280: the explanation beside the link stays text (${second})`);
+    const said = await page.evaluate(() => (document.querySelector('.to-global > .muted') || {}).textContent || '');
+    check(said === 'every source, versions and tags', `1280: the desktop keeps "every source, versions and tags" (${said})`);
     await context.close();
   }
   await browser.close();

@@ -339,7 +339,7 @@
     const body = d.items.length
       ? section('album', 'Albums') + section('playlist', 'Collections') + section('track', 'Songs')
         + `<div class="actions"><button class="btn ghost" id="dlrmall">${icon('trash')} Remove all downloads</button></div>`
-      : `<div class="empty">${icon('download')}<h3>Nothing on this phone yet</h3><p>Download an album, a collection or a song from its ⋯ menu: it plays here without your node, and saves mobile data.</p></div>`;
+      : `<div class="empty">${icon('download')}<h3>Nothing on this phone yet</h3><p>Download an album, a collection or a song from its ⋯\u00a0menu: it plays here without your node, and saves mobile data.</p></div>`;
     const lists = $('#dllists', main);
     if (listsOnly && lists) { lists.innerHTML = body; const h = $('.page-head', main); if (h) h.outerHTML = `<div class="page-head"><h2>Downloads${d.songs ? `<span class="count">${esc(fmtCount(d.songs))}</span>` : ''}</h2><div class="actions"></div></div>`; }
     else main.innerHTML = pageHead('Downloads', d.songs || null) + `<p class="muted small dl-note" role="status">${storageFacts(d)}</p><div id="dllists">${body}</div><div class="set-group">${limit}</div>`;
