@@ -189,10 +189,13 @@
   // live: whether the menu is still wanted once its reads are in, e.g. that queue row still drawn
   // (or the control to open it at instead: the same song's ⋯ on the queue drawn again);
   // guard: wraps each item's action, e.g. a queue row's: nothing for another zone than the page's)
-  const trackMenu = async (anchor, tracks, { head = [], live = () => true, guard = (f) => f } = {}) => {
+  // With no head of its own, one song's menu is headed by its title, as the same song's ⋯ is in
+  // Search, on an album or a collection (itemMenu): a phone's sheet covers the row it was opened from.
+  const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f } = {}) => {
     if (offers('collections') && !state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
     await pubkyUser();
     const single = tracks.length === 1 ? tracks[0] : null;
+    if (!head) head = single ? [{ title: single.title || 'Untitled' }] : [];
     const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'heart-fill' : 'heart', run: async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) render(); } catch (e) { toast(e.message, 'error'); } } }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
