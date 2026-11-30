@@ -1842,11 +1842,13 @@ html[data-shell="phone"] .ytpanel { bottom: calc(150px + env(safe-area-inset-bot
 .dialog.wide { width: min(640px, calc(100vw - 32px)); }
 .genre-pub { display: flex; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2h); color: var(--muted); }
 .to-global { margin: var(--sp-1h) 0 0; }
-/* Phones: "All about this song →" is a 44 px tap: its whole paragraph (the "every source, versions and
-   tags" under it too) and 5 px past it either way, half the 10 px to the line above (the source line,
-   or the byline). Nothing drawn moves */
-html[data-shell="phone"] .to-global { position: relative; }
-html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; inset: -5px 0; }
+/* Phones: "All about this song →" alone, one line beside the cover (its "every source, versions and
+   tags" was a second line there; the desktop keeps it). It is a 44 px tap: its 26 px paragraph, 5 px
+   above it (half the 10 px to the line above: the source line, or the byline) and 13 px below it
+   (the tags row starts 16 px down, its + reaches 2 px past its edge). Nothing drawn moves */
+html[data-shell="phone"] .to-global { position: relative; min-height: 26px; }
+html[data-shell="phone"] .to-global > .muted { display: none; }
+html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; inset: -5px 0 -13px; }
 .tagged-by { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px; color: var(--accent-strong); }
 .hero .art.monogram { display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.88); font-size: var(--fs-art); font-weight: var(--fw-bold); letter-spacing: 0.02em; }
 .hero .art.monogram > img.loaded { background: var(--surface-3); }
