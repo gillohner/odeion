@@ -154,14 +154,14 @@
   // The same for Try again in one box of a page (a service's sign-in box, Settings' ListenBrainz), which
   // draws only that box again: the focus goes to the box's new Try again (`again`) when the read failed
   // again, else to the box (no ring, it is not a control); only when the focus was in the box and
-  // nothing was clicked or typed meanwhile
+  // nothing was clicked or typed meanwhile, and no other page opened (Back/Forward with no click or key)
   const retryBox = (box, draw, again) => {
-    const had = box.contains(document.activeElement);
+    const had = box.contains(document.activeElement); const gen = navGen;
     let acted = false; const mine = () => { acted = true; };
     for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
     const place = () => {
       for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
-      if (!had || acted || !box.isConnected || !lostFocus()) return;
+      if (!had || acted || gen !== navGen || !box.isConnected || !lostFocus()) return;
       const b = box.querySelector(again);
       if (b) { b.focus({ preventScroll: true }); return; }
       const mark = !box.hasAttribute('tabindex'); const unmark = () => { box.removeAttribute('tabindex'); delete box.dataset.navfocus; };
