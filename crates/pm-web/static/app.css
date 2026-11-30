@@ -1678,6 +1678,9 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
   .set-nav { position: static; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; gap: 0; }
   .set-tab { padding: var(--sp-3h) var(--sp-3h); border-radius: 0; border-top: 1px solid var(--line); font-size: var(--fs-lg); }
   .set-tab:first-child { border-top: 0; }
+  /* (the tabs are one bordered card here: its first group heading gets the same room under the card's
+     edge as the others have under the row above them; the desktop sidebar's 2 px is for no edge) */
+  .set-nav > .set-group-h:first-child { padding-top: var(--sp-3h); }
   .set-tab.on { background: none; color: var(--fg-2); font-weight: var(--fw-regular); }
   .set-tab .chev { display: inline; transform: rotate(-90deg); }
   .set-back { display: inline-flex; }
