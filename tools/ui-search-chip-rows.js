@@ -7,6 +7,9 @@
 // results keep their 28 px. A phone folds the filters behind Filters (unchanged).
 // On a touch screen every chip's tap area reaches 8 px above and below it, so there the filters sit
 // 16 px under the source chips: a tap just under a source chip picks that source, not the filter under it.
+// Wider than 720 px the source chips wrap, so their lines are 16 px apart on a touch screen for the same
+// reason (and at a fractional width such as 720.5 px one of the two width rules still applies).
+// A phone layout keeps its own spacing.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-search-chip-rows.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -50,6 +53,7 @@ const box = (page) => page.evaluate(() => {
         await page.waitForFunction(() => [...document.querySelectorAll('#main .chips .chip')].some((e) => e.getClientRects().length)); await page.waitForTimeout(200);
         const lib = await looks(page, '#main .chips .chip');
         const libOff = lib.find((c) => !c.on); const libOn = lib.find((c) => c.on);
+        check(!!libOff && !!libOn, `${at}: the library page has a chosen and an unchosen chip to compare with (${lib.map((c) => `${c.t}${c.on ? '*' : ''}`).join('|')})`);
         await fx.go(page, '/search?q=journey');
         await page.waitForSelector('#sresults .section, #sresults section'); await page.waitForTimeout(400);
         const scope = await looks(page, '#scopechips .chip.scope');
@@ -103,6 +107,54 @@ const box = (page) => page.evaluate(() => {
           check(!b.facets && gap != null && gap >= 20, `${at} songs only: no filter row, the results keep their room under the source chips (${gap} px)`);
         } finally { await run.context.close(); }
       }
+    }
+    // Many services: wider than 720 px the source chips wrap onto a second line. On a touch screen a tap
+    // 1-8 px under a first-line chip presses that chip, never the one under it (the lines are 16 px
+    // apart there); a mouse keeps the 6 px.
+    const SERVICES = [['tidal', 'TIDAL'], ['qobuz', 'Qobuz'], ['spotify', 'Spotify'], ['deezer', 'Deezer'], ['jamendo', 'Jamendo'], ['soundcloud', 'SoundCloud'], ['bandcamp', 'Bandcamp'], ['youtube', 'YouTube Music'], ['applemusic', 'Apple Music']]
+      .map(([id, name]) => ({ id, name, enabled: true, status: 'signed in', features: ['search'] }));
+    for (const [w, touch] of [[1024, true], [800, true], [768, false]]) {
+      const at = `${w}${touch ? ' touch' : ''} wrapped`;
+      const run = await fx.create(browser, w, { touch, searchHits: MIXED, fixtures: { '/sources': { body: SERVICES } } });
+      try {
+        await fx.go(run.page, '/search?q=journey');
+        await run.page.waitForSelector('#sresults .section, #sresults section'); await run.page.waitForTimeout(400);
+        const lines = await run.page.evaluate(() => {
+          const chips = [...document.querySelectorAll('#scopechips .chip')].filter((e) => e.getClientRects().length).map((e) => ({ e, b: e.getBoundingClientRect() }));
+          const tops = [...new Set(chips.map((c) => Math.round(c.b.top)))].sort((a, b) => a - b);
+          const first = chips.filter((c) => Math.round(c.b.top) === tops[0]);
+          const gap = tops.length > 1 ? Math.round(tops[1] - Math.max(...first.map((c) => c.b.bottom))) : null;
+          const bad = [];
+          for (const c of first) for (let dy = 1; dy <= 8; dy++) {
+            const hit = document.elementFromPoint(c.b.left + c.b.width / 2, c.b.bottom + dy); const chip = hit && hit.closest('.chip');
+            if (chip && chip !== c.e) bad.push(`${dy} px under ${c.e.textContent.trim()}: ${chip.textContent.trim()}`);
+          }
+          return { n: chips.length, lines: tops.length, gap, bad, ow: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(lines.n >= 10 && lines.lines >= 2, `${at}: the source chips wrap onto more than one line (${lines.n} chips, ${lines.lines} lines)`);
+        if (touch) {
+          check(lines.gap != null && lines.gap >= 16 && lines.gap <= 18, `${at}: the lines are 16 px apart, room for both lines' tap reach (${lines.gap} px)`);
+          check(!lines.bad.length, `${at}: a tap just under a first-line chip presses that chip, not the one under it (${lines.bad.slice(0, 3).join('; ') || 'none'})`);
+        } else check(lines.gap != null && lines.gap <= 8, `${at}: with a mouse the lines keep their 6 px (${lines.gap} px)`);
+        check(lines.ow <= 0, `${at}: no sideways scroll (${lines.ow})`);
+        await run.page.screenshot({ path: path.join(shots, `search-rows-${at.replace(/ /g, '-')}.png`) });
+        // A touch screen's two width rules for these chips meet exactly: "up to 720 px" and "not up to
+        // 720 px", so a fractional width (720.5 px, a zoomed window) gets one of them. min-width: 721px
+        // left 720 < width < 721 to neither. (A test window can't be 720.5 px wide, so read the rules.)
+        if (touch && w === 1024) {
+          const media = await run.page.evaluate(() => {
+            const out = [];
+            const walk = (rules, coarse) => { for (const r of rules) {
+              if (r instanceof CSSMediaRule) walk(r.cssRules, coarse || /pointer:\s*coarse/.test(r.conditionText)) ;
+              else if (coarse && r.selectorText && r.selectorText.includes('.scopechips') && r.parentRule instanceof CSSMediaRule && /width/.test(r.parentRule.conditionText)) out.push(r.parentRule.conditionText.replace(/\s+/g, ' '));
+            } };
+            for (const sh of document.styleSheets) { try { walk(sh.cssRules, false); } catch { /* another origin's sheet */ } }
+            return [...new Set(out)];
+          });
+          check(media.includes('(max-width: 720px)') && media.includes('not all and (max-width: 720px)') && !media.some((m) => /min-width:\s*721px/.test(m)), `${at}: the touch rules for the source chips split at 720 px with no gap between them (${media.join(' | ')})`);
+        }
+        check(!run.state.errors.length, `${at}: no page errors (${run.state.errors.join('; ')})`);
+      } finally { await run.context.close(); }
     }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
