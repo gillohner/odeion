@@ -205,10 +205,24 @@
       const sub = $('.comment-sub', li); if (!$(':scope > form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form', sub).dataset.replyTo = post; }
       return $(':scope > form', sub);
     };
+    // The comments the node couldn't read are not "No comments yet": a failed read says why with
+    // Try again (it was the bare error, nothing to press), and a thread Nexus didn't give (indexed:
+    // false) says so, with Try again, or, on a node whose Discover is off (no email or website: it
+    // reads nothing from Pubky then, ever), Add it as Home says (Settings › Discover). No alert role:
+    // a page still being read draws again every few seconds, and would say it again each time
+    const again = '<button class="btn sm" type="button" data-cagain>Try again</button>';
+    const unread = async () => {
+      const ns = await api('GET', '/node/settings').catch(() => null);
+      return ns && ns.discovery === false
+        ? '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>'
+        : `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
+    };
     const show = async () => {
-      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) { body.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; return; }
+      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) { if (sec.isConnected) body.innerHTML = `<div class="notice warn">Couldn’t read the comments: ${esc(e.message)} ${again}</div>`; return; }
       if (!sec.isConnected) return;
-      body.innerHTML = `${commentForm('Add a comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : `<p class="muted small">No comments yet.</p>`}<p class="muted small">A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
+      const note = t.indexed === false ? await unread() : t.comments.length ? '' : '<p class="muted small">No comments yet.</p>';
+      if (!sec.isConnected) return;
+      body.innerHTML = `${commentForm('Add a comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p class="muted small">A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
       fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
         const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
@@ -238,6 +252,14 @@
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
+      if (e.target.closest('[data-ccontact]')) { openContact(); return; }
+      // Try again reads them again; the focus, which was on it, goes to the new Try again when the
+      // read fails again, else to the section's heading (not dropped to the page)
+      if (e.target.closest('[data-cagain]')) {
+        await show();
+        if (sec.isConnected && !sec.contains(document.activeElement)) { const b = $('[data-cagain]', sec); const h = $('h3', sec); if (b) b.focus(); else if (h) { h.tabIndex = -1; h.focus(); } }
+        return;
+      }
       const r = e.target.closest('[data-creply]');
       if (r) { const sub = $('.comment-sub', r.closest('li.comment')); if (!$(':scope > form', sub)) openReply(r.closest('li.comment'), r.dataset.creply).elements.content.focus(); return; }
       const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies); return; }

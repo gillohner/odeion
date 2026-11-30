@@ -91,6 +91,7 @@ async function create(browser, width, opts={}) {
   // pm-offline's GET /v1/offline answer (crates/pm-offline/src/server.rs).
   if(v==='/offline') return json(r,{offline:true,device_id:'fixture-device',synced_at:null,bytes:0,queued:0,tracks:state.tracks||[track],albums:[{...track.album,track_ids:[1],cover:false}],playlists:[{id:'c1',name:summary.name,track_ids:[1],total:1}],favourites:{track_ids:[1]}});
   if(v==='/search') return r.fulfill({contentType:'application/x-ndjson',body:JSON.stringify({source:'library',status:'ok',hits:state.searchHits||[],counts:[]})+'\n'});
+  if(m==='GET'&&v==='/comments') return json(r,{comments:[],indexed:true}); // a thread (comments.rs list) with none yet
   if(v==='/discover/play') return json(r,{uri:SONG,title:track.title,artist:'Sefa, Dr. Peacock',track_id:1});
   state.unhandled.push(v);return json(r,{error:'Fixture endpoint unavailable'},404);
  });
