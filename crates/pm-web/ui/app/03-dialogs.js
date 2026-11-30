@@ -217,11 +217,15 @@
         ? '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>'
         : `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
     };
+    // (only the newest read draws: a slow Try again read that comes back after a post's redraw
+    // doesn't hide the comment just posted)
+    let reads = 0;
     const show = async () => {
-      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) { if (sec.isConnected) body.innerHTML = `<div class="notice warn">Couldn’t read the comments: ${esc(e.message)} ${again}</div>`; return; }
-      if (!sec.isConnected) return;
+      const n = ++reads; const fresh = () => n === reads && sec.isConnected;
+      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) { if (fresh()) body.innerHTML = `<div class="notice warn">Couldn’t read the comments: ${esc(e.message)} ${again}</div>`; return; }
+      if (!fresh()) return;
       const note = t.indexed === false ? await unread() : t.comments.length ? '' : '<p class="muted small">No comments yet.</p>';
-      if (!sec.isConnected) return;
+      if (!fresh()) return;
       body.innerHTML = `${commentForm('Add a comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p class="muted small">A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
       fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
@@ -252,12 +256,17 @@
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
-      if (e.target.closest('[data-ccontact]')) { openContact(); return; }
+      if (e.target.closest('[data-ccontact]')) return openContact();
       // Try again reads them again; the focus, which was on it, goes to the new Try again when the
-      // read fails again, else to the section's heading (not dropped to the page)
+      // read fails again, else to the section's heading (not dropped to the page). Only when nothing
+      // else took it meanwhile: not after a click or key of theirs during a slow read (typing a tag,
+      // Play), as retryPage does for a page
       if (e.target.closest('[data-cagain]')) {
-        await show();
-        if (sec.isConnected && !sec.contains(document.activeElement)) { const b = $('[data-cagain]', sec); const h = $('h3', sec); if (b) b.focus(); else if (h) { h.tabIndex = -1; h.focus(); } }
+        const had = sec.contains(document.activeElement);
+        let acted = false; const mine = () => { acted = true; };
+        for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true });
+        try { await show(); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); }
+        if (had && !acted && sec.isConnected && lostFocus()) { const b = $('[data-cagain]', sec); const h = $('h3', sec); if (b) b.focus({ preventScroll: true }); else if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
         return;
       }
       const r = e.target.closest('[data-creply]');
