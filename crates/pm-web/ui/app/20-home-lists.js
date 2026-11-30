@@ -300,6 +300,10 @@
   // Songs: each draw's number and the newest one shown (an older draw's answer is not put in over
   // a newer one's), and the read under way while the page is drawn again where it stands
   let songsDraw = 0; let songsShown = 0; let songsReading = null;
+  // Genres' publish switch: its saves on their way, the newest change (its number and value), whether
+  // one failed and the last value the node accepted. Kept across draws of the page, so the switch
+  // on screen is set only once the last save is in, from the newest change
+  const genreSaves = { saving: 0, seq: 0, wanted: false, failed: false, accepted: false };
   // Only the latest load's answer counts: on a cold start a slow first answer that lands after a
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.
