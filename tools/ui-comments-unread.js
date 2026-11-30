@@ -6,7 +6,8 @@
 // (no email or website on the node), that they show up once it has one, with Add it (Settings › Discover, the
 // field focused). Try again reads them again and the focus goes to the new Try again or to the
 // heading, unless the person moved on to another control during a slow read (the focus stays
-// there). A slow Try again read that comes back after a post doesn't draw over the comment just
+// there; a comment or reply box they were typing in gets it back, the cursor where it was). Add it
+// shows its loader until Settings opens. A slow Try again read that comes back after a post doesn't draw over the comment just
 // posted. A thread that was read and is empty still says "No comments yet." At 1280, 1024, 768, 360.
 //   node tools/ui-comments-unread.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -47,15 +48,26 @@ const CASES = [
   // focus stays there when the read fails again (it went back to Comments' Try again)
   { name: 'moved-on', comments: { body: { error: 'the node didn’t answer in time' }, status: 503 }, contact: 'me@example.com',
     says: 'Couldn’t read the comments', button: 'Try again', form: false, movedOn: true },
-  // the same, but they start a comment (the read's redraw drops the focus from the comment field):
-  // it doesn't go to Try again either, where their next key would press it, and the words stay
+  // the same, but they start a comment: the read's redraw gives the focus back to the comment box
+  // with the cursor where it was (not Try again, where their next key would press it, nor the page,
+  // where Space pauses), and the words stay
   { name: 'typing', comments: thread([], false), contact: 'me@example.com',
-    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, movedOn: true, typing: true },
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, movedOn: true, typing: 'Nice' },
+  // a reply to a listed comment, and a reply box opened with nothing typed yet (no draft to open it again)
+  { name: 'typing-reply', comments: thread([one], false), contact: 'me@example.com', list: 1,
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, movedOn: true, typing: 'Nice', reply: true },
+  { name: 'typing-reply-empty', comments: thread([one], false), contact: 'me@example.com', list: 1,
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, movedOn: true, typing: '', reply: true },
+  // the read they pressed Try again for fails: the notice says so, the box they type in stays, focused
+  { name: 'typing-fails', comments: thread([], false), contact: 'me@example.com',
+    says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, movedOn: true, typing: 'Nice',
+    then: { body: { error: 'the node didn’t answer in time' }, status: 503 }, againSays: 'Couldn’t read the comments: the node didn’t answer in time' },
   // Try again, then a comment posted while that read is still out: the slow read, coming back
   // last, doesn't draw "couldn't be read" over the comment just posted
   { name: 'post-during-retry', comments: thread([], false), contact: 'me@example.com',
     says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, postDuring: true },
 ];
+const BOX = '.comments-body > form.comment-form textarea'; const REPLY_BOX = 'li.comment form.comment-form textarea';
 const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
 
 (async () => {
@@ -84,17 +96,27 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
           await sec.scrollIntoViewIfNeeded();
           await page.screenshot({ path: path.join(SHOTS, `${c.name}-${width}.png`) });
           if (c.button && !buttons.includes(c.button)) { /* (already failed above: nothing to press) */ } else if (c.contactOpens) {
-            await sec.getByRole('button', { name: 'Add it' }).click();
+            // (Settings reads the node's settings first: Add it shows it is working until it opens)
+            state.delay = (v, m) => (v === '/node/settings' && m === 'GET' ? 800 : 0);
+            // (looked at 60 ms in, before the page's own skeleton takes over at 120 ms: a press that
+            // doesn't wait for Settings clears at once)
+            const busyNow = await page.evaluate(() => new Promise((res) => {
+              const b = document.querySelector('#icomments [data-ccontact]'); b.click();
+              setTimeout(() => res(b.isConnected ? b.getAttribute('aria-busy') : 'gone from the page'), 60);
+            }));
+            check(busyNow === 'true', `${at}: Add it shows its loader while Settings opens (aria-busy ${busyNow})`);
             const opened = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
             check(opened, `${at}: Add it opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
           } else if (c.movedOn) {
+            if (c.then) fixtures['/comments'] = c.then;
             state.delay = (v, m) => (v === '/comments' && m === 'GET' ? 1500 : 0);
             const asked = state.hits.filter((h) => h.v === '/comments').length;
             await sec.getByRole('button', { name: 'Try again' }).focus();
             await page.keyboard.press('Enter');
             let away = false;
-            if (c.typing) {
-              await sec.locator('form.comment-form textarea').click(); await page.keyboard.type('Nice');
+            if (c.typing != null) {
+              if (c.reply) await sec.locator('li.comment [data-creply]').click(); else await sec.locator(BOX).click();
+              if (c.typing) { await page.keyboard.type(c.typing); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); }
               away = true;
             } else {
               await page.locator('.ptag-add').first().click();
@@ -107,11 +129,24 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
             await page.waitForTimeout(2000);
             state.delay = 0;
             check(state.hits.filter((h) => h.v === '/comments').length > asked, `${at}: Try again asks for the comments again`);
-            check(((await sec.locator('.comments-body').innerText()).replace(/\s+/g, ' ')).includes(c.says), `${at}: failing again, it still says so`);
+            const again = ((await sec.locator('.comments-body').innerText()).replace(/\s+/g, ' '));
+            check(again.includes(c.againSays || c.says), `${at}: failing again, it says so (${again})`);
+            if (c.againSays) {
+              check(!again.includes(c.says), `${at}: the notice it had before is replaced, not added to`);
+              check((await sec.locator('[data-cagain]').count()) === 1, `${at}: one Try again`);
+            }
             const f = await page.evaluate(() => { const a = document.activeElement; return a && a.matches('#htags input[data-htag-add]') ? `tag field "${a.value}"` : a && a.matches('#icomments *') ? 'Comments' : a && a.tagName; });
-            if (c.typing) {
-              check(f !== 'Comments', `${at}: the focus doesn't go to Comments' Try again or heading (${f})`);
-              check((await sec.locator('form.comment-form textarea').inputValue()) === 'Nice', `${at}: what they typed is still there`);
+            if (c.typing != null) {
+              const sel = c.reply ? REPLY_BOX : BOX; const cursor = Math.max(0, c.typing.length - 2);
+              const valueOf = async (s) => ((await sec.locator(s).count()) ? sec.locator(s).first().inputValue() : null); // (no box at all: a FAIL, not a stuck run)
+              const box = await page.evaluate((s) => { const a = document.activeElement; return a && a.matches(s) ? [a.selectionStart, a.selectionEnd] : null; }, `#icomments ${sel}`);
+              check(!!box, `${at}: the focus is back in the ${c.reply ? 'reply' : 'comment'} box they were typing in (${f})`);
+              check(!!box && box[0] === cursor && box[1] === cursor, `${at}: the cursor is where it was, at ${cursor} (${box})`);
+              check((await valueOf(sel)) === c.typing, `${at}: what they typed is still there`);
+              await page.screenshot({ path: path.join(SHOTS, `${c.name}-after-retry-${width}.png`) });
+              await page.keyboard.type('!');
+              const want = `${c.typing.slice(0, cursor)}!${c.typing.slice(cursor)}`;
+              check((await valueOf(sel)) === want, `${at}: their next key goes on into the box (${want})`);
             } else if (away) check(f === 'tag field "ja"', `${at}: the focus stays in the tag field they moved to (${f})`);
           } else if (c.postDuring) {
             fixtures['/comments'] = thread([one], true);
