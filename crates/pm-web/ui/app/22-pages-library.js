@@ -531,15 +531,45 @@
           // (so it can still be turned off) or the node didn't say how many songs it has
           // An on/off that saves at once: a switch row as in Settings, not a bare checkbox
           const pubBox = isOwner() && (genres.length || songs !== 0 || ns.genre_tags) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${ns.genre_tags ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
-          const byLabel = new Map(); for (const t of mine) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div>${byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : tagsUnread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${tagsUnread.message || tagsUnread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>'}${pubBox}</section>`;
+          // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
+          const myTags = (list, unread) => {
+            const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
+            return byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
+          };
+          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(mine, tagsUnread)}</div>${pubBox}</section>`;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section"><div class="section-head"><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span></div>` + (genres.length ? `<div class="cards">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
-          $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
+          const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
+          openTags();
           // Saved where it stands, as Settings' switches are: no redraw, so the page doesn't flash and
-          // the keyboard stays on the switch
-          const gt = $('#genretags'); if (gt) gt.onchange = async () => { try { await api('PUT', '/node/settings', { genre_tags: gt.checked }); toast(gt.checked ? 'Your files\u2019 genres are now tags on matched songs; they go to Pubky with the next sync' : 'New genres won\u2019t be published; the tags already made stay (remove them on each song)'); } catch (e) { toast(e.message, 'error'); gt.checked = !gt.checked; } };
+          // the keyboard stays on the switch. Turned on, the node makes the genres tags at once: the
+          // tags above are read again and only their chips drawn anew. Quick changes send a save
+          // each; once the last is in, the switch shows the newest change when all were saved, and
+          // what the node has when one failed (read again; that read failing too, the value of the
+          // last save the node accepted), never simply flipped back. The page drawn again meanwhile:
+          // the switch on screen now is the one set (the saves are counted across draws, genreSaves)
+          const gt = $('#genretags');
+          if (gt) {
+            const gs = genreSaves; if (!gs.saving) gs.accepted = !!ns.genre_tags;
+            gt.onchange = async () => {
+              const on = gt.checked; gs.wanted = on; gs.seq++; gs.saving++;
+              try {
+                await api('PUT', '/node/settings', { genre_tags: on }); gs.accepted = on;
+                toast(on ? 'Your files\u2019 genres are now tags on matched songs; they go to Pubky with the next sync' : 'New genres won\u2019t be published; the tags already made stay (remove them on each song)');
+                if (on) api('GET', '/tags').then((r) => { const box = $('#mytags', main); if (state.view !== 'genres' || !box) return; box.innerHTML = myTags(r.tags || [], null); openTags(); }, () => {});
+              } catch (e) { gs.failed = true; toast(e.message, 'error'); }
+              if (--gs.saving) return;
+              const last = gs.seq; let now = gs.wanted;
+              if (gs.failed) {
+                gs.failed = false; now = gs.accepted;
+                const read = await api('GET', '/node/settings').catch(() => null);
+                if (gs.saving || gs.seq !== last) return; // (changed again meanwhile: that save sets it once it is in)
+                if (read && typeof read.genre_tags === 'boolean') now = gs.accepted = read.genre_tags;
+              }
+              const sw = state.view === 'genres' && $('#genretags', main); if (sw) sw.checked = now;
+            };
+          }
           break;
         }
         case 'genre': {

@@ -9,7 +9,9 @@
 // named "Publish my files’ genres as tags". On a phone the switch takes a 44 px tap like every other
 // switch: a thumb 20 px below its middle still turns it on.
 // It saves where it stands, as Settings' switches do: Space with the keyboard leaves the focus on it
-// and the page is not drawn again (it was: the focus fell to the page's top).
+// and the page is not drawn again (it was: the focus fell to the page's top). Turned on, the
+// genres the node just made tags show under "Your Pubky tags" at once (only those chips drawn
+// again), and two quick changes whose first save fails late leave the switch on the node's value.
 //   node tools/ui-genres-publish.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -90,6 +92,83 @@ const CASES = [
             check(k.focus === 'genretags' && k.on === !!c.checked && again === 0, `${at} ${c.name}: Space with the keyboard turns it back, keeps the focus on it and draws nothing again (focus ${k.focus}, on ${k.on}, reads again ${again})`);
           }
           check(!state.errors.length, `${at} ${c.name}: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+    }
+    // After a save, nothing on the page goes stale or wrong (at 1280 and on a phone):
+    // (a) turning it on makes the genres tags on the node at once: "Your Pubky tags" shows them
+    // without reopening the page (it kept "No tags yet"); (b) on, then off again quickly, the first
+    // save failing slowly after the second was saved: the switch ends on what the node has (off),
+    // not flipped to the opposite (on)
+    for (const [width, phone] of [[1280, false], [360, true]]) {
+      {
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          await page.route((u) => u.pathname === '/v1/node/settings', (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            // (the node publishes the genres while it saves: /tags lists them from now on)
+            state.fixtures['/tags'] = { body: { tags: [{ label: 'jazz', uri: 'pubky://fixture/pub/pubky.app/tags/1' }] } };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#genretags', { timeout: 8000 });
+          const before = await page.locator('[data-mytag]').count();
+          await page.locator('#genretags').click();
+          const shown = await page.waitForSelector('[data-mytag="jazz"]', { timeout: 3000 }).then(() => true, () => false);
+          const reads = state.hits.filter((h) => h.v === '/library/genres').length;
+          const f = await page.evaluate(() => document.activeElement && document.activeElement.id);
+          check(before === 0 && shown && reads === 1 && f === 'genretags', `${width}: turning it on shows the genres just made tags under Your Pubky tags, the rest of the page not drawn again (chips before ${before}, jazz shown ${shown}, genres read ${reads}, focus ${f})`);
+          if (shown) { await page.locator('[data-mytag="jazz"]').click(); const v = await page.waitForFunction(() => /\/discover/.test(location.pathname + location.search) || document.querySelector('.main h1')?.textContent !== 'Genres', null, { timeout: 3000 }).then(() => true, () => false); check(v, `${width}: the new chip opens its tag, as the others do`); }
+          check(!state.errors.length, `${width} chips after a save: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          let puts = 0; let failAt = Infinity;
+          await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            const n = ++puts;
+            // the first save (on) fails, slowly, after the second (off) was saved
+            if (n === 1) { await new Promise((res) => setTimeout(res, 1200)); failAt = Date.now(); return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) }); }
+            state.fixtures['/node/settings'] = settings(false);
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#genretags', { timeout: 8000 });
+          await page.locator('#genretags').click(); await page.waitForTimeout(150); await page.locator('#genretags').click();
+          // (until the switch was set after the failed save: the page read the setting again, or 4 s)
+          for (let i = 0; i < 40 && !state.hits.some((h) => h.v === '/node/settings' && h.m === 'GET' && h.at >= failAt); i++) await page.waitForTimeout(100);
+          await page.waitForTimeout(400);
+          const on = await page.evaluate(() => document.querySelector('#genretags')?.checked);
+          check(puts === 2 && on === false, `${width}: on and off again quickly, the first save failing after the second was saved: the switch ends off, as the node has it (saves ${puts}, on ${on})`);
+          check(!state.errors.length, `${width} two quick saves: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        // (c) Genres drawn again while a slow save turning it on is on its way (Home, then Back):
+        // the page reads the setting before the save is in and draws the switch off; once the save
+        // is in, the switch on screen shows on, as the node has it
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          let doneAt = Infinity;
+          await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            await new Promise((res) => setTimeout(res, 1500)); doneAt = Date.now();
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#genretags', { timeout: 8000 });
+          await page.locator('#genretags').click();
+          const home = await page.evaluate(() => { const b = [...document.querySelectorAll('a, button')].find((e) => e.textContent.trim() === 'Home' && e.offsetParent); if (b) b.click(); return !!b; });
+          await page.waitForFunction(() => location.pathname !== '/genres', null, { timeout: 3000 }).catch(() => {});
+          await page.goBack();
+          const back = await page.waitForSelector('#genretags', { timeout: 3000 }).then(() => true, () => false);
+          const early = back && await page.evaluate(() => document.querySelector('#genretags').checked);
+          for (let i = 0; i < 40 && Date.now() < doneAt + 500; i++) await page.waitForTimeout(100);
+          const on = await page.evaluate(() => document.querySelector('#genretags')?.checked);
+          check(home && back && early === false && on === true, `${width}: Genres drawn again during a slow save turning it on: the switch on screen ends on (Home ${home}, back ${back}, drawn off ${early === false}, on ${on})`);
+          check(!state.errors.length, `${width} drawn again during a save: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
     }
