@@ -225,15 +225,20 @@ async function laterParts(browser, width) {
       await page.locator('#isimilar [data-tile="2"]').waitFor();
       await page.waitForTimeout(300);
       state.delay = (v) => (v === ITEM ? LATE : v === `${ITEM}/extras` ? 4500 : 0);
-      await page.evaluate(() => { const m = document.querySelector('#main'); window.__held = 0; new MutationObserver(() => { if (!window.__held && m.hasAttribute('data-hold')) window.__held = Date.now(); }).observe(m, { attributes: true, attributeFilter: ['data-hold'] }); });
+      // (when the hold first ended is kept: a re-ask answered after that end can start a fresh hold
+      // of its own, so the page can be held again by the time this looks. A redraw ends its hold and
+      // starts the next in one go, so it is never seen as an end here)
+      await page.evaluate(() => { const m = document.querySelector('#main'); window.__held = 0; window.__freed = 0; new MutationObserver(() => { const on = m.hasAttribute('data-hold'); if (!window.__held && on) window.__held = Date.now(); else if (window.__held && !window.__freed && !on) window.__freed = Date.now(); }).observe(m, { attributes: true, attributeFilter: ['data-hold'] }); });
       await scrollTo(page, await page.evaluate(() => { const m = document.querySelector('#main'); return m.scrollHeight - m.clientHeight; }));
       await page.waitForFunction(() => window.__held, null, { timeout: 8000 }).catch(() => assert.fail(`${where}: held while Similar is on its way (the case this checks)`));
       const began = await page.evaluate(() => window.__held);
-      await page.waitForFunction((b) => Date.now() > b + 20600, began, { timeout: 25000, polling: 200 });
+      await page.waitForFunction((b) => Date.now() > b + 22100, began, { timeout: 27000, polling: 200 });
       const late = state.hits.filter((h) => h.v === ITEM && h.m === 'GET' && h.at > began + 15000).length;
       assert.ok(late >= 1, `${where}: the page was asked again past 15 s (the case this checks)`);
       assert.equal(await page.locator('#isimilar').count(), 0, `${where}: Similar still on its way after 20 s (the case this checks)`);
-      assert.equal(await page.evaluate(() => document.querySelector('#main').hasAttribute('data-hold')), false, `${where}: the hold ends 20 s after it began, however often the page is asked again`);
+      const freed = await page.evaluate(() => window.__freed);
+      assert.ok(!freed || freed > began + 6500, `${where}: held across a redraw, past one redraw's 6 s (the case this checks; ended after ${freed - began} ms)`);
+      assert.ok(freed && freed <= began + 21500, `${where}: the hold ends 20 s after it began, however often the page is asked again (${freed ? `ended after ${freed - began} ms` : 'still held'})`);
       state.delay = 0;
     }
     // An error drawn instead of the page ends the hold: no blank space held under the notice
