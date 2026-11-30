@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-11-30
 
+- **On a phone, a song's album and its versions have the same Play button.** On a song's page, the Play beside the album under "On the album" was smaller than the Play beside each recording under "Versions", and its icon sat a little to the right of the one below it. Both are now the same 44 px button in one column.
 - **A collection that no longer exists says so.** Opening a collection that was deleted (here or on another device), or following an old link or bookmark to one, showed the node's own words, such as "no playlist 7", with a Try again button that could never bring it back and no way back. Now the page says "This collection isn’t here any more." with Back to Collections and no Try again. A collection deleted while its page is open says the same.
 - **An album's track numbers and lengths line up with the song titles.** On an album page (and in any song list where a row shows only the title) the track number and length beside the title sat about 1.5 px above the title's line, so the row looked slightly uneven. They now sit on the same line as the title, on a phone and on a computer. Rows with a second line (an artist's songs) look as before.
 

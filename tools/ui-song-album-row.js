@@ -8,7 +8,9 @@
 //   * the cover is 44 px with the album's initials on its colours (never an empty square) and the
 //     tile's source badge, and is decoration for screen readers; the row says the album's name,
 //     year and where it is from;
-//   * Play is a 44 px target on a phone, starts the album's songs and stays on the song's page;
+//   * Play is a 44 px target on a phone, drawn 44 px as Versions' Play and in its column (it was
+//     36 px, its icon a few px left of the one under it), starts the album's songs and stays on the
+//     song's page;
 //   * a tap (or Enter on the row, on a computer) opens the album; no sideways scroll, no page errors.
 // Real candidate assets, isolated responses: node tools/ui-song-album-row.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -44,10 +46,12 @@ const read = (page) => page.evaluate(() => {
       label: r.getAttribute('aria-label'), title: r.title, focusable: r.tabIndex >= 0,
       badge: (() => { const bd = art && art.querySelector('.src-badge.cover'); if (!bd) return null; const bb = bd.getBoundingClientRect(); return { hidden: bd.getAttribute('aria-hidden') === 'true', inside: bb.left >= ab.left && bb.right <= ab.right && bb.top >= ab.top && bb.bottom <= ab.bottom, w: Math.round(bb.width) }; })(),
       art: art && { w: Math.round(ab.width), h: Math.round(ab.height), bg: getComputedStyle(art).backgroundImage, text: (art.querySelector('span') || {}).textContent, hidden: art.getAttribute('aria-hidden') === 'true' },
-      play: play && { w: Math.max(pb.width, rb ? rb.w : 0), h: Math.max(pb.height, rb ? rb.h : 0), label: play.getAttribute('aria-label') },
+      play: play && { w: Math.max(pb.width, rb ? rb.w : 0), h: Math.max(pb.height, rb ? rb.h : 0), drawn: `${Math.round(pb.width)}x${Math.round(pb.height)}`, mid: Math.round(pb.left + pb.width / 2), label: play.getAttribute('aria-label') },
     };
   });
-  return { tiles: sec.querySelectorAll('.tile').length, h: Math.round(sec.getBoundingClientRect().height), rows, over: document.documentElement.scrollWidth - innerWidth };
+  // Versions' Play, the section under it: the same button, drawn the same and in the same column
+  const vp = document.querySelector('#iversions [data-vplay]'); const vb = vp && vp.getBoundingClientRect();
+  return { vplay: vb && { drawn: `${Math.round(vb.width)}x${Math.round(vb.height)}`, mid: Math.round(vb.left + vb.width / 2) }, tiles: sec.querySelectorAll('.tile').length, h: Math.round(sec.getBoundingClientRect().height), rows, over: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
@@ -78,6 +82,7 @@ const read = (page) => page.evaluate(() => {
         check(!!a && a.art && a.art.text === 'J' && !!b && b.art && b.art.text === 'BS', `${at}: the cover shows the album's initials (${r.rows.map((x) => x.art && x.art.text)})`);
         check(r.rows.length > 0 && r.rows.every((x) => x.play && x.play.label === `Play ${x.name}`), `${at}: each row has Play, named for its album`);
         if (phone) check(r.rows.length > 0 && r.rows.every((x) => x.play.w >= 44 && x.play.h >= 44), `${at}: Play is a 44 px target (${r.rows.map((x) => x.play && `${Math.round(x.play.w)}x${Math.round(x.play.h)}`)})`);
+        if (phone) check(!!r.vplay && r.rows.length > 0 && r.rows.every((x) => x.play.drawn === '44x44' && x.play.drawn === r.vplay.drawn && x.play.mid === r.vplay.mid), `${at}: Play is drawn as Versions' Play, 44 px, in the same column (${r.rows.map((x) => x.play && `${x.play.drawn}@${x.play.mid}`)} vs ${r.vplay && `${r.vplay.drawn}@${r.vplay.mid}`})`);
         check(r.over <= 0, `${at}: no sideways scroll (${r.over})`);
         // Play starts the album's songs and stays on the song's page
         await page.locator('#ialbums [data-tileplay="0"]').click();
