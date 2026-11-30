@@ -314,7 +314,7 @@
             let lb, failed; try { lb = await api('GET', '/listenbrainz'); } catch (e) { failed = e; }
             if (!box.isConnected) return;
             if (failed) {
-              box.innerHTML = `<div class="notice warn" role="alert">${esc(failed.message)} <button class="btn sm" type="button" data-lb="retry">Try again</button></div>`;
+              box.innerHTML = `<div class="notice warn retry" role="alert">${esc(failed.message)} <button class="btn sm" type="button" data-lb="retry">Try again</button></div>`;
               const r = box.querySelector('[data-lb="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, loadLb, '[data-lb="retry"]'), ev);
               return;
             }

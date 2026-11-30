@@ -63,7 +63,7 @@
   const runCheck = async (btn, out, path, body) => { btn.disabled = true; out.textContent = 'Checking…'; out.className = 'check-out small'; try { showCheck(out, await api('POST', path, body)); } catch (e) { showCheck(out, { ok: false, detail: e.message }); } btn.disabled = false; };
   const signinChooser = async (cfg, si) => {
     const el = typeof cfg.el === 'string' ? $(cfg.el) : cfg.el; if (!el || !el.isConnected) return;
-    if (!si) { try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { if (el.isConnected) { el.innerHTML = `<div class="notice warn" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
+    if (!si) { try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { if (el.isConnected) { el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
     if (!el.isConnected) return;
     const mem = state.signin = state.signin || {}; const m = mem[cfg.source] = mem[cfg.source] || {};
     const wayOf = (id) => si.ways.find((w) => w.id === id) || {};

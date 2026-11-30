@@ -553,9 +553,9 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 .filter-none:empty { margin: 0; }
 .notice { padding: var(--sp-3) var(--sp-3h); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
 .notice.warn { border-color: rgba(232, 178, 74, 0.4); }
-/* ---- a read that failed (failedHtml in app.js): its Try again is the only way on, a full target on a phone ---- */
-html[data-shell="phone"] .notice[data-failed] .btn.sm { min-height: 44px; }
-.notice[data-failed] .btn { margin-block: var(--sp-1); } /* (under the words on a narrow page: not touching them) */
+/* ---- a read that failed (failedHtml in app.js; .retry: one box of a page, a service's sign-in box in Settings or Sources, or ListenBrainz): its Try again is the only way on, a full target on a phone ---- */
+html[data-shell="phone"] .notice:is([data-failed], .retry) .btn.sm { min-height: 44px; }
+.notice:is([data-failed], .retry) .btn { margin-block: var(--sp-1); } /* (under the words on a narrow page: not touching them) */
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no

@@ -7,7 +7,11 @@
 //   * once it answers: the box draws its content, and the focus is on the box, without a focus ring;
 //   * a click elsewhere during a slow read: the focus is left alone (1280, 1024, 768 px);
 //   * Settings left during a slow read that then answers: the answer draws nothing, no error toast,
-//     and nothing of the box takes the focus on the new page.
+//     and nothing of the box takes the focus on the new page;
+//   * another page opened by Back/Forward (no click or key) during a read that fails again, the next
+//     page still loading: the outgoing box's new Try again doesn't take the focus (retryBox: navGen;
+//     1280, 1024, 768 px);
+//   * on a phone, both boxes' Try again is a full 44 px target, as a failed page's (.notice.retry).
 // Also Search's "Results for …" title: 12 px over its source chips, as every other page head over
 // its chips (Your library's), where it was 4 px; a phone (which hides that title) is unchanged.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js), at 1280, 1024, 768 and 360 px
@@ -43,7 +47,7 @@ const focusNow = (page, bx) => page.evaluate(([id, retry]) => {
 const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
   const b = document.getElementById(id); if (!b) return null;
   const n = b.querySelector('.notice'); const r = b.querySelector(retry);
-  return { notice: n ? n.className : null, alert: n ? n.getAttribute('role') : null, text: b.textContent.replace(/\s+/g, ' ').trim(), retry: r ? r.textContent.trim() : null, button: r ? r.className : null, drawn: drawn ? !!b.querySelector(drawn) : !b.querySelector('.skeleton, .notice') && b.textContent.trim().length > 0 };
+  return { notice: n ? n.className : null, alert: n ? n.getAttribute('role') : null, text: b.textContent.replace(/\s+/g, ' ').trim(), retry: r ? r.textContent.trim() : null, button: r ? r.className : null, h: r ? Math.round(r.getBoundingClientRect().height) : 0, drawn: drawn ? !!b.querySelector(drawn) : !b.querySelector('.skeleton, .notice') && b.textContent.trim().length > 0 };
 }, [bx.box, bx.retry, bx.drawn]);
 
 (async () => {
@@ -51,13 +55,15 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
   for (const width of [1280, 1024, 768, 360]) {
     const at = `${width}px`; const phone = width < 600;
     const fixtures = Object.fromEntries(BOXES.map((bx) => [bx.read, { status: 500, body: { error: bx.reason } }]));
-    let slow = 0; let slowPl = 0;
-    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures, delay: (v) => (v === '/listenbrainz/playlists' ? slowPl : BOXES.some((bx) => bx.read === v) ? slow : 0) });
+    let slow = 0; let slowPl = 0; let slowLib = 0;
+    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures, delay: (v) => (v.startsWith('/library') ? slowLib : v === '/listenbrainz/playlists' ? slowPl : BOXES.some((bx) => bx.read === v) ? slow : 0) });
     await fx.go(page, '/settings/accounts');
     const failedAs = {};
     for (const bx of BOXES) {
       const b = await until(async () => { const x = await boxNow(page, bx); return x && x.retry ? x : null; });
       failedAs[bx.name] = b && [b.notice, b.alert, b.button].join(' | ');
+      if (phone) check(!!b && b.h >= 44, `${at} ${bx.name}: Try again is a 44 px target on a phone (${b && b.h} px)`);
+      else check(!!b && b.h > 0 && b.h < 44, `${at} ${bx.name}: Try again keeps its small height off the phone (${b && b.h} px)`);
       check(!!b && /\bnotice warn\b/.test(b.notice) && b.alert === 'alert' && b.retry === 'Try again' && b.text.includes(bx.reason), `${at} ${bx.name}: a failed read is the notice (role=alert) with the reason and Try again (${JSON.stringify(b)})`);
     }
     check(!!failedAs['ListenBrainz'] && failedAs['ListenBrainz'] === failedAs['Last.fm'], `${at} both boxes draw the same notice and button (${JSON.stringify(failedAs)})`);
@@ -144,6 +150,37 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
         check(after.red.length === 0, `${of} no error toast (${JSON.stringify(after.red)})`);
         check(!after.drawn, `${of} nothing is drawn into the box that was left (its controls: ${after.drawn})`);
       } catch (e) { check(false, `${of} ${String(e.message).split('\n')[0]}`); }
+    }
+
+    // Back/Forward with no click or key while Try again reads (the read held here), the next page
+    // still loading: the read fails again while the outgoing box is still on the page. It draws its
+    // Try again there, but that doesn't take the focus (it did: the focus went into the page being left).
+    // (Desktop widths: on a phone this run did not move the focus there even without the check)
+    if (!phone) {
+      const of = `${at} another page opened during a Try again read that fails again:`;
+      const bx = BOXES[0]; let held = null; const hold = (r) => { held = r; };
+      try {
+        state.fixtures[bx.read] = { status: 500, body: { error: bx.reason } };
+        await fx.go(page, '/settings/accounts');
+        await until(async () => (await boxNow(page, bx))?.retry);
+        await page.route('**/v1/listenbrainz', hold);
+        slowLib = 3000;
+        await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+        await until(async () => held);
+        const left = await page.evaluate(() => {
+          window.__oldBox = document.getElementById('lbbody'); window.__intoOld = [];
+          document.addEventListener('focusin', (e) => { if (window.__oldBox.contains(e.target)) window.__intoOld.push(e.target.outerHTML.slice(0, 60)); }, true);
+          history.pushState(null, '', '/library'); dispatchEvent(new PopStateEvent('popstate'));
+          return window.__oldBox.isConnected;
+        });
+        await held.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: bx.reason }) });
+        await until(() => page.evaluate(() => !!window.__oldBox.querySelector('[data-lb="retry"]')), 2000);
+        await sleep(60);
+        const r = await page.evaluate(() => ({ connected: window.__oldBox.isConnected, redrawn: !!window.__oldBox.querySelector('[data-lb="retry"]'), into: window.__intoOld }));
+        check(left && r.redrawn, `${of} (the case) the box being left is still on the page when the read fails, and draws Try again again (on the page ${left}, Try again ${r.redrawn}; a draw needs the box on the page)`);
+        check(r.into.length === 0, `${of} nothing in the page being left takes the focus (${JSON.stringify(r.into)})`);
+      } catch (e) { check(false, `${of} ${String(e.message).split('\n')[0]}`); }
+      await page.unroute('**/v1/listenbrainz', hold).catch(() => {}); slowLib = 0;
     }
     check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
     await context.close();
