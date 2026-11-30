@@ -418,7 +418,7 @@
             const unread = (e) => ({ unread: e }); // (a list it couldn't read says so, nodeLibraryHtml)
             const [info, folders, shares, drv, ns, hidden, idSt] = await Promise.all([
               api('GET', '/info'), api('GET', '/library/folders').catch(unread), api('GET', '/library/webdav').catch(unread),
-              api('GET', '/library/drives').catch(unread), api('GET', '/node/settings').catch(() => ({})), api('GET', '/library/hidden').catch(() => []),
+              api('GET', '/library/drives').catch(unread), api('GET', '/node/settings').catch(() => ({})), api('GET', '/library/hidden').catch(unread),
               api('GET', '/library/identify').then((st) => ({ st, gen: idGen }), (err) => ({ err, gen: idGen })),
             ]);
             if (state.view !== 'library' || state.viewArg !== 'node') return;
@@ -429,7 +429,8 @@
               : [`${songs} in the library`, ...(lsc ? [`last scan ${ago(lsc.finished_at)}`, ...(lsc.error_count ? [`<button class="lnk" type="button" id="liberrs" aria-controls="scanerrs">${countOf(Number(lsc.error_count).toLocaleString(), 'files')} could not be read</button>`] : [])] : [])];
             main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
-              + (hidden.length ? sGroup('Taken out of the library', hidden.map((h, k) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${k}">Bring back</button>`)).join('')) : ''));
+              // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
+              + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h, k) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${k}">Bring back</button>`)).join('')) : ''));
             bindNodeLibrary(idSt);
             // The line's unreadable files: one press opens their list (in Music folders, often a screen
             // down) and goes to it, instead of saying the same count twice with no way between them

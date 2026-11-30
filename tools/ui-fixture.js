@@ -77,8 +77,8 @@ async function create(browser, width, opts={}) {
   if(v==='/library/tracks/1') return json(r,(state.tracks||[track])[0]);
   if(v==='/library/albums/7') return json(r,{...track.album,tracks:state.tracks||[track],artists});
   if(v.startsWith('/item/')) {const [,,kind,id,more]=v.split('/');if(more==='extras') return json(r,{related:[],concerts:[],similar:[]});const pg=itemPage(kind,decodeURIComponent(id),state.tracks||[track]);return pg.status?json(r,{error:pg.error},pg.status):json(r,pg);}
-  // Node library's lists as a node with none answers them (folders: [path, found]; drives.rs list: both drives, neither set up)
-  if(m==='GET'&&(v==='/library/folders'||v==='/library/webdav')) return json(r,[]);
+  // Node library's lists as a node with none answers them (folders: [path, found]; hidden: nothing taken out; drives.rs list: both drives, neither set up)
+  if(m==='GET'&&(v==='/library/folders'||v==='/library/webdav'||v==='/library/hidden')) return json(r,[]);
   if(m==='GET'&&v==='/library/drives') return json(r,{providers:[{id:'google',name:'Google Drive',configured:false,connected:false,user:null},{id:'onedrive',name:'OneDrive',configured:false,connected:false,user:null}],roots:[]});
   if(v==='/node/settings') return json(r,{contact:'',discovery:false,token_replaceable:true});
   if(v==='/me/prefs') return json(r,{});
