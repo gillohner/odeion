@@ -142,7 +142,8 @@
   const searchKeys = {
     at: -1,
     q: null,
-    items: () => $$('#sresults .srow, #sresults .tile, #sresults [data-sother], #sresults .toprow'),
+    // (a cover still loading, .sk-tile, is no result to move to)
+    items: () => $$('#sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
     reset() {
       this.at = -1; this.key = null; search.removeAttribute('aria-activedescendant');
       $$('#sresults .kfocus').forEach((el) => el.classList.remove('kfocus'));
