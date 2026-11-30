@@ -114,7 +114,10 @@
               }
               if (!typed && shellMode() === 'phone') { setView('search', undefined, 'replace'); return; }
             }
-            main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break;
+            // One its owner deleted or made private again (an old link or bookmark) says so in words, not
+            // "no shared playlist with that id", and offers no Try again: asking again can't bring it
+            // back. A homeserver that doesn't answer keeps its Try again.
+            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This collection isn’t shared any more.</div>' : failedHtml(e)); break;
           }
           if (state.view !== 'shared') return;
           state.itemTitle = sp.summary.name;

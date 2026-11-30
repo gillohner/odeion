@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-11-30
 
+- **A shared collection that is no longer shared says so.** Opening someone's shared collection after they deleted it or made it private again (from an old link, a bookmark or a pasted link) showed the node's own words, "no shared playlist with that id (it may be private again)", as a warning with a Try again button that could never bring it back. Now the page says "This collection isn’t shared any more." with Back to Collections and no Try again. A homeserver that doesn't answer still says so, with Try again.
 - **A collection that no longer exists says so.** Opening a collection that was deleted (here or on another device), or following an old link or bookmark to one, showed the node's own words, such as "no playlist 7", with a Try again button that could never bring it back and no way back. Now the page says "This collection isn’t here any more." with Back to Collections and no Try again. A collection deleted while its page is open says the same.
 - **An album's track numbers and lengths line up with the song titles.** On an album page (and in any song list where a row shows only the title) the track number and length beside the title sat about 1.5 px above the title's line, so the row looked slightly uneven. They now sit on the same line as the title, on a phone and on a computer. Rows with a second line (an artist's songs) look as before.
 
