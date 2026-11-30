@@ -143,7 +143,8 @@ const fmt = (m) => `box ${m.search && m.search.bottom}, heading ${m.head && `${m
         const m = await measure(page);
         check(m.head.h >= 20 && m.h2Text === HEADING && m.chips.top >= m.head.bottom, `desktop-${w}: "${HEADING}" shows above the chips (${fmt(m)})`);
         const facets = await page.evaluate(() => { const r = document.querySelector('#sresults .facets'); return !!r && r.getClientRects().length > 0; });
-        check(!m.filters && facets && m.results.top - m.chips.bottom >= 20, `desktop-${w}: no Filters button, the filters show with the results as before (${facets}, ${m.results.top - m.chips.bottom} px)`);
+        // (the filters lead the results, 8 px under the source chips they narrow: ui-search-chip-rows.js)
+        check(!m.filters && facets && m.results.top - m.chips.bottom >= 6, `desktop-${w}: no Filters button, the filters show with the results, under the source chips (${facets}, ${m.results.top - m.chips.bottom} px)`);
         await page.screenshot({ path: path.join(SHOTS, `desktop-${w}-search.png`) });
       } finally { await context.close(); }
     }
