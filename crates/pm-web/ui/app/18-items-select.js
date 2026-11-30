@@ -459,7 +459,8 @@
   };
   // One tile for albums and artists: click opens the item page, the hover Play plays it.
   // Tiles while a grid loads: the same grid, square covers and the two text lines a tile has
-  const tileSkeleton = (n) => (n ? `<div class="grid" aria-hidden="true">${'<div class="tile sk-tile"><div class="art skeleton"></div><div class="t"><span class="skeleton sk-text">&nbsp;</span></div><div class="a"><span class="skeleton sk-text short">&nbsp;</span></div></div>'.repeat(n)}</div>` : '<p class="muted small"><span class="skeleton sk-text">&nbsp;</span></p>');
+  // (`cls`: more classes for the grid, as Search's .sk-grid)
+  const tileSkeleton = (n, cls = '') => (n ? `<div class="grid${cls ? ' ' + cls : ''}" aria-hidden="true">${'<div class="tile sk-tile"><div class="art skeleton"></div><div class="t"><span class="skeleton sk-text">&nbsp;</span></div><div class="a"><span class="skeleton sk-text short">&nbsp;</span></div></div>'.repeat(n)}</div>` : '<p class="muted small"><span class="skeleton sk-text">&nbsp;</span></p>');
   // Song rows while a list loads: a song row's own parts (number, play, cover, two lines, length,
   // More), so each is as tall as the row that replaces it
   const rowSkeleton = (n) => (n ? `<div class="list" aria-hidden="true">${'<div class="list-row srow sk-srow"><span class="num muted small">&nbsp;</span><span class="icon-btn"></span><span class="thumbwrap"><span class="thumb skeleton"></span></span><div class="grow"><div class="name"><span class="skeleton sk-text">&nbsp;</span></div><div class="sub"><span class="skeleton sk-text short">&nbsp;</span></div></div><span class="muted small">&nbsp;</span><span class="icon-btn"></span></div>'.repeat(n)}</div>` : '');

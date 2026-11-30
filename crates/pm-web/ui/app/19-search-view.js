@@ -180,7 +180,8 @@
     renderSearchScopes(chips, run, rowBefore);
     const problems = run.sources.filter((src) => (run.answers[src] && run.answers[src].status !== 'ok') || (!run.error && !run.answers[src] && run.slow.has(src)));
     const pendingAny = run.pending && (!run.sources.length || run.sources.some((src) => !run.answers[src]));
-    const skel = (n, tiles) => (tiles ? `<div class="sk-grid">${'<div class="skeleton"></div>'.repeat(n)}</div>` : `<div class="skeleton" style="height:${n * 54}px"></div>`);
+    // (Artists and Albums wait as a tile with its title lines, so the row keeps its height when they come)
+    const skel = (n, tiles) => (tiles ? tileSkeleton(n, 'sk-grid') : `<div class="skeleton" style="height:${n * 54}px"></div>`);
     const sections = [];
     const counts = {}; for (const ans of Object.values(run.answers)) for (const [k, c] of ans.counts || []) counts[k] = Math.max(counts[k] || 0, c);
     // A Top result only when it really matches; a fuzzy hit is not promoted
