@@ -1186,6 +1186,9 @@ html[data-shell="phone"] .idbar { max-width: none; }
 .sprog { position: absolute; left: 14px; right: 14px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
 .sprog > span { display: block; height: 100%; width: 8%; background: var(--accent); transition: width var(--dur-slow) var(--ease); }
 .scopechips { display: flex; flex-wrap: wrap; gap: var(--sp-1h); margin: var(--sp-1) 0 var(--sp-4); }
+/* Search's "Results for …" title stood 4 px over its source chips, where every other page head has
+   12 px over its chips (.page-head + .chips); a phone hides that title */
+html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { margin-top: var(--sp-3); } /* (a touch screen up to 720 px: below) */
 /* The source row's box: only a phone puts something beside it (its Filters button, app.js renderSearchBody) */
 .sbar { display: contents; }
 .chip.scope { display: inline-flex; align-items: center; gap: var(--sp-1h); }
@@ -2715,6 +2718,8 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      sheet tabs are a desktop thing and wrap up to 1100 px) */
   .np-jump-chips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   @media (max-width: 720px) { .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); } }
+  /* (Search's title keeps its 12 px over the chips: 4 px of margin over the 8 px of padding) */
+  @media (max-width: 720px) { html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { margin-top: var(--sp-1); } }
   html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
   /* The A–Z letters reach 44 px tall, all of it downwards into the 28 px before the list: the 8 px

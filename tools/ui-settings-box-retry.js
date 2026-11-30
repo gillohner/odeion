@@ -1,0 +1,152 @@
+// Settings › My accounts: the ListenBrainz and Last.fm boxes when their read fails.
+// ListenBrainz showed only the reason, with nothing to press but a reload of Settings, while Last.fm's
+// box under it showed a notice with Try again (whose press dropped the focus to the page, as the box
+// was drawn again). Now both show the same notice (role=alert, the reason, a Try again button), and
+// Try again by keyboard keeps the keyboard in the box (retryBox, 21-setup-nav-render.js):
+//   * still failing: the focus is on the new Try again, and Enter asks again;
+//   * once it answers: the box draws its content, and the focus is on the box, without a focus ring;
+//   * a click elsewhere during a slow read: the focus is left alone (1280, 1024, 768 px);
+//   * Settings left during a slow read: nothing on the new page takes the focus, no page errors.
+// Also Search's "Results for …" title: 12 px over its source chips, as every other page head over
+// its chips (Your library's), where it was 4 px; a phone (which hides that title) is unchanged.
+// Real candidate assets on the fixture origin (tools/ui-fixture.js), at 1280, 1024, 768 and 360 px
+// (Search also at 640 and 700 px with a mouse and with touch).
+//   node tools/ui-settings-box-retry.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'settings-box-retry-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return v; await sleep(40); } };
+
+// A connected Last.fm, as the node's sign-in answer has it (as tools/ui-identify-switches.js)
+const lastfm = { source: 'lastfm', chosen: 'own', in_use: 'own', line: 'Signed in', imports: [], places: [], ways: [],
+  details: { lastfm: { configured: true, connected: true, user: 'gil', submit: true, pending: 0, app_from: 'config' } } };
+const BOXES = [
+  { name: 'ListenBrainz', box: 'lbbody', read: '/listenbrainz', retry: '[data-lb="retry"]', reason: 'ListenBrainz is busy', healed: { connected: false }, drawn: '#lbform' },
+  { name: 'Last.fm', box: 'lfbody', read: '/sources/lastfm/signin', retry: '[data-sg="retry"]', reason: 'Last.fm is busy', healed: lastfm, drawn: null },
+];
+const reads = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'GET').length;
+
+// Where the focus is: the box's Try again, the box, or something else
+const focusNow = (page, bx) => page.evaluate(([id, retry]) => {
+  const a = document.activeElement;
+  if (!a || a === document.body) return 'body';
+  if (a.matches(`#${id} ${retry}`)) return 'retry';
+  if (a.id === id) return 'box';
+  return `${a.tagName.toLowerCase()}${a.id ? '#' + a.id : ''}`;
+}, [bx.box, bx.retry]);
+const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
+  const b = document.getElementById(id); if (!b) return null;
+  const n = b.querySelector('.notice'); const r = b.querySelector(retry);
+  return { notice: n ? n.className : null, alert: n ? n.getAttribute('role') : null, text: b.textContent.replace(/\s+/g, ' ').trim(), retry: r ? r.textContent.trim() : null, button: r ? r.className : null, drawn: drawn ? !!b.querySelector(drawn) : !b.querySelector('.skeleton, .notice') && b.textContent.trim().length > 0 };
+}, [bx.box, bx.retry, bx.drawn]);
+
+(async () => {
+  const browser = await chromium.launch();
+  for (const width of [1280, 1024, 768, 360]) {
+    const at = `${width}px`; const phone = width < 600;
+    const fixtures = Object.fromEntries(BOXES.map((bx) => [bx.read, { status: 500, body: { error: bx.reason } }]));
+    let slow = 0;
+    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures, delay: (v) => (BOXES.some((bx) => bx.read === v) ? slow : 0) });
+    await fx.go(page, '/settings/accounts');
+    const failedAs = {};
+    for (const bx of BOXES) {
+      const b = await until(async () => { const x = await boxNow(page, bx); return x && x.retry ? x : null; });
+      failedAs[bx.name] = b && [b.notice, b.alert, b.button].join(' | ');
+      check(!!b && /\bnotice warn\b/.test(b.notice) && b.alert === 'alert' && b.retry === 'Try again' && b.text.includes(bx.reason), `${at} ${bx.name}: a failed read is the notice (role=alert) with the reason and Try again (${JSON.stringify(b)})`);
+    }
+    check(!!failedAs['ListenBrainz'] && failedAs['ListenBrainz'] === failedAs['Last.fm'], `${at} both boxes draw the same notice and button (${JSON.stringify(failedAs)})`);
+    await page.screenshot({ path: path.join(SHOTS, `failed-${width}.png`) });
+
+    for (const bx of BOXES) {
+      const of = `${at} ${bx.name}:`;
+      // (a tree with no Try again here fails these checks once, and the next box runs)
+      try {
+        // still failing: Enter on Try again asks again, and the focus is on the new Try again
+        let n0 = reads(state, bx.read);
+        await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+        await until(async () => reads(state, bx.read) > n0 && (await boxNow(page, bx))?.retry);
+        await sleep(150);
+        check(reads(state, bx.read) === n0 + 1, `${of} Try again asks ${bx.read} again (${reads(state, bx.read) - n0} reads)`);
+        let f = await focusNow(page, bx);
+        check(f === 'retry', `${of} still failing: the focus is on the new Try again (${f})`);
+        n0 = reads(state, bx.read); await page.keyboard.press('Enter');
+        await until(async () => reads(state, bx.read) > n0); await sleep(150);
+        check(reads(state, bx.read) === n0 + 1, `${of} Enter again asks again (${reads(state, bx.read) - n0} reads)`);
+
+        // a click elsewhere during a slow read (the sidebar's empty foot, which takes no focus: the
+        // focus falls to the body, as after the redraw) leaves the focus alone. (Desktop widths: a
+        // phone has no such spot beside the page)
+        if (!phone) {
+          slow = 600; n0 = reads(state, bx.read);
+          await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+          await until(async () => reads(state, bx.read) > n0);
+          await page.mouse.click(20, 730);
+          await sleep(900);
+          f = await focusNow(page, bx);
+          check(f === 'body', `${of} a click during the read: the focus is left on the body, not moved back to the box (${f})`);
+          slow = 0;
+        }
+
+        // once it answers: the box's content, and the focus is on the box (no ring)
+        state.fixtures[bx.read] = { body: bx.healed };
+        n0 = reads(state, bx.read);
+        await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+        const b = await until(async () => { const x = await boxNow(page, bx); return x && x.drawn ? x : null; });
+        await sleep(150);
+        check(!!b && !b.notice && !b.retry, `${of} it answers: its content, no notice (${JSON.stringify(b)})`);
+        f = await focusNow(page, bx);
+        check(f === 'box', `${of} it answers: the focus is on the box (${f})`);
+        const ring = await page.evaluate((id) => { const b = document.getElementById(id); return `${b.matches(':focus-visible')} ${getComputedStyle(b).outlineStyle}`; }, bx.box);
+        check(/ none$/.test(ring), `${of} the box draws no focus ring, it is not a control (focus-visible, outline: ${ring})`);
+        await page.keyboard.press('Tab');
+        f = await page.evaluate((id) => document.getElementById(id).contains(document.activeElement), bx.box);
+        check(f, `${of} Tab goes on into the box`);
+        const tab = await page.evaluate((id) => { const b = document.getElementById(id); return [b.getAttribute('tabindex'), b.hasAttribute('data-navfocus')].join(' '); }, bx.box);
+        check(tab === ' false', `${of} the box gives up its tabindex once left (${tab})`);
+      } catch (e) { check(false, `${of} Try again: ${String(e.message).split('\n')[0]}`); }
+    }
+    await page.screenshot({ path: path.join(SHOTS, `answered-${width}.png`) });
+
+    // Settings left during a slow read: the page opened meanwhile keeps its focus, no errors
+    try {
+      const bx = BOXES[0];
+      state.fixtures[bx.read] = { status: 500, body: { error: bx.reason } };
+      await fx.go(page, '/settings/accounts');
+      await until(async () => (await boxNow(page, bx))?.retry);
+      slow = 600; const n0 = reads(state, bx.read);
+      await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+      await until(async () => reads(state, bx.read) > n0);
+      await page.evaluate(() => { history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
+      await sleep(1000); slow = 0;
+      const where = await page.evaluate(() => [location.pathname, !!document.getElementById('lbbody'), document.activeElement && document.activeElement.id === 'lbbody'].join(' '));
+      check(where === '/queue false false', `${at} Settings left during the read: the queue shows and nothing of the box takes the focus (${where})`);
+    } catch (e) { check(false, `${at} Settings left during the read: ${String(e.message).split('\n')[0]}`); }
+    check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
+    await context.close();
+  }
+
+  // Search's title over its source chips, beside Your library's title over its chips
+  const searchHits = [{ kind: 'song', id: 'lib-1', track_id: 1, title: 'Journey Through Time', subtitle: 'Sefa', album: 'Journey', sources: ['library'] }];
+  for (const [width, touch] of [[1280, false], [1024, false], [768, false], [700, false], [700, true], [640, false], [640, true], [1024, true], [360, true]]) {
+    const at = `${width}px${touch ? ' touch' : ''}`; const phone = width < 600;
+    const { page, context, state } = await fx.create(browser, width, { searchHits, ...(phone ? { mobile: true } : touch ? { touch: true } : {}) });
+    const gap = (title, chips) => page.evaluate(([t, c]) => { const h = document.querySelector(t); const ch = document.querySelector(c); if (!h || !ch) return null; const s = getComputedStyle(h.parentElement); return { gap: Math.round(ch.getBoundingClientRect().top - h.parentElement.getBoundingClientRect().bottom), hidden: s.position === 'absolute', margin: getComputedStyle(ch.parentElement).marginTop, coarse: matchMedia('(pointer: coarse)').matches }; }, [title, chips]);
+    await fx.go(page, '/library');
+    const lib = await until(() => gap('#main > .page-head h2', '#main > .page-head + .chips > .chip'));
+    await fx.go(page, '/search?q=journey');
+    const srch = await until(() => gap('#main > .page-head.shead h2', '#scopechips > .chip'));
+    if (phone) check(!!srch && srch.hidden && srch.margin === '-4px', `${at} phone: the title is hidden and the chips' margin is as before (${JSON.stringify(srch)})`);
+    else check(!!lib && !!srch && Math.abs(srch.gap - lib.gap) <= 1 && srch.gap >= 10 && srch.coarse === touch, `${at} Search's title is as far over its chips as Your library's (search ${srch && srch.gap} px, library ${lib && lib.gap} px, coarse pointer ${srch && srch.coarse})`);
+    await page.screenshot({ path: path.join(SHOTS, `search-head-${width}${touch ? '-touch' : ''}.png`), clip: { x: 0, y: 0, width, height: 260 } });
+    check(!state.errors.length, `${at} search: no page errors (${state.errors.join('; ')})`);
+    await context.close();
+  }
+  await browser.close();
+  console.log(failed ? `${failed} FAIL` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
