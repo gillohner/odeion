@@ -16,7 +16,12 @@
       if ((listMine && listStale(v, listMine)) || (drawStale && drawStale())) return; // (an older list's or playlist draw's error over a newer one)
       const heldPl = v === 'playlist' ? plHolds.get(state.viewArg) : null; // (its Try again draws it in place, on this visit only: a fresh open is a new navGen)
       if (state.drawnPage === v) state.drawnPage = null; // (Albums, Artists: Try again draws it from the start)
-      main.innerHTML = failedHtml(e, 'navretry');
+      // The page keeps its name above the notice (Songs, Albums, Confirm matches… said only the
+      // reason, not which page it was), with the library's chips where it has them; a collection
+      // keeps its way back
+      const head = NAV_VIEWS.includes(v) && VIEW_LABELS[v] ? pageHead(VIEW_LABELS[v], null) : v === 'playlist' ? backBtn('playlists', 'Collections') : '';
+      main.innerHTML = head + failedHtml(e, 'navretry');
+      $$('[data-back]', main).forEach((b) => b.onclick = () => goBack(b.dataset.back));
       $('#navretry', main).onclick = () => { if (heldPl && plHolds.get(heldPl.id) === heldPl) heldPl.retry = navGen; retryPage(render); };
     }
   };
