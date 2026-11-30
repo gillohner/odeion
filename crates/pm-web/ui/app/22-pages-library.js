@@ -519,7 +519,7 @@
           // One tag idea: your Pubky tags and the genres in your files' metadata, side by side. Tags the
           // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
           // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
-          let tagsUnread = null;
+          let tagsUnread = null; genreSaves.tagsRead++; // (a tags re-read from before this draw doesn't draw over it)
           const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }), api('GET', '/node/settings').catch(() => ({}))]);
           if (state.view !== 'genres') return;
           // No genres: as on Albums, with songs it says their tags have none and opens Songs; with no
@@ -542,6 +542,27 @@
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
           openTags();
+          // The tags read again after a save turning it on: numbered, so only the newest answer draws
+          // (one from before quick saves or a redraw that comes in last is dropped), and the focus on
+          // a chip (or on Try again) stays on it. A read that fails keeps the chips shown and says so
+          // under them, with Try again (it said nothing: "No tags yet" stayed)
+          const readMine = () => {
+            const n = ++genreSaves.tagsRead;
+            const drawn = (draw) => {
+              const box = $('#mytags', main); if (state.view !== 'genres' || !box || n !== genreSaves.tagsRead) return;
+              const a = document.activeElement;
+              const at = a && box.contains(a) ? (a.dataset.mytag != null ? `[data-mytag="${CSS.escape(a.dataset.mytag)}"]` : a.matches('[data-retry]') ? '[data-retry]' : null) : null;
+              box.innerHTML = draw(box); openTags();
+              const r = $('[data-retry]', box); if (r) r.onclick = (ev) => busy(r, readMine, ev);
+              // (the chip or Try again it was on gone: the first chip, else the switch below, not the page)
+              const f = at && ($(at, box) || $('[data-mytag]', box) || $('#genretags', main)); if (f) f.focus();
+            };
+            // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
+            return api('GET', '/tags').then((r) => drawn(() => myTags(r.tags || [], null)), (e) => { if (offers('tags')) drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); });
+          };
+          // The notice drawn with the page when its tags couldn't be read: Try again reads them again
+          // in place too, as after a save (the page isn't drawn again from its skeleton)
+          { const r = $('#mytags [data-retry]', main); if (r) r.onclick = (ev) => busy(r, readMine, ev); }
           // Saved where it stands, as Settings' switches are: no redraw, so the page doesn't flash and
           // the keyboard stays on the switch. Turned on, the node makes the genres tags at once: the
           // tags above are read again and only their chips drawn anew. Quick changes send a save
@@ -557,7 +578,7 @@
               try {
                 await api('PUT', '/node/settings', { genre_tags: on }); gs.accepted = on;
                 toast(on ? 'Your files\u2019 genres are now tags on matched songs; they go to Pubky with the next sync' : 'New genres won\u2019t be published; the tags already made stay (remove them on each song)');
-                if (on) api('GET', '/tags').then((r) => { const box = $('#mytags', main); if (state.view !== 'genres' || !box) return; box.innerHTML = myTags(r.tags || [], null); openTags(); }, () => {});
+                if (on) readMine();
               } catch (e) { gs.failed = true; toast(e.message, 'error'); }
               if (--gs.saving) return;
               const last = gs.seq; let now = gs.wanted;

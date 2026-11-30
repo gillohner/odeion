@@ -12,6 +12,9 @@
 // and the page is not drawn again (it was: the focus fell to the page's top). Turned on, the
 // genres the node just made tags show under "Your Pubky tags" at once (only those chips drawn
 // again), and two quick changes whose first save fails late leave the switch on the node's value.
+// Those tags read again: only the newest answer draws (an older one coming in last is dropped), a
+// chip that has the focus keeps it, and a read that fails says so under the chips with Try again.
+// The page's own notice that the tags couldn't be read: its Try again reads them again in place too.
 //   node tools/ui-genres-publish.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -118,7 +121,7 @@ const CASES = [
           const reads = state.hits.filter((h) => h.v === '/library/genres').length;
           const f = await page.evaluate(() => document.activeElement && document.activeElement.id);
           check(before === 0 && shown && reads === 1 && f === 'genretags', `${width}: turning it on shows the genres just made tags under Your Pubky tags, the rest of the page not drawn again (chips before ${before}, jazz shown ${shown}, genres read ${reads}, focus ${f})`);
-          if (shown) { await page.locator('[data-mytag="jazz"]').click(); const v = await page.waitForFunction(() => /\/discover/.test(location.pathname + location.search) || document.querySelector('.main h1')?.textContent !== 'Genres', null, { timeout: 3000 }).then(() => true, () => false); check(v, `${width}: the new chip opens its tag, as the others do`); }
+          if (shown) { await page.locator('[data-mytag="jazz"]').click(); const v = await page.waitForFunction(() => location.pathname === '/tag/jazz', null, { timeout: 3000 }).then(() => true, () => false); const at = await page.evaluate(() => location.pathname); check(v, `${width}: the new chip opens its tag, as the others do (${at})`); }
           check(!state.errors.length, `${width} chips after a save: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
@@ -169,6 +172,88 @@ const CASES = [
           const on = await page.evaluate(() => document.querySelector('#genretags')?.checked);
           check(home && back && early === false && on === true, `${width}: Genres drawn again during a slow save turning it on: the switch on screen ends on (Home ${home}, back ${back}, drawn off ${early === false}, on ${on})`);
           check(!state.errors.length, `${width} drawn again during a save: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        // (d) The tags read again after quick changes (on, off, on) answered out of order: the older
+        // read comes in last and is dropped (it drew the older chips over the newer ones), and the
+        // chip the keyboard is on keeps the focus when the chips are drawn again (it fell to the page)
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          const tag = (label, n) => ({ label, uri: `pubky://fixture/pub/pubky.app/tags/${n}` });
+          let reads = 0;
+          await page.route((u) => u.pathname === '/v1/tags', async (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            const n = ++reads;
+            if (n === 2) await new Promise((res) => setTimeout(res, 1500));
+            if (n === 3) await new Promise((res) => setTimeout(res, 400));
+            const tags = n === 1 ? [tag('chill', 1), tag('rock', 4)] : n === 2 ? [tag('chill', 1), tag('rock', 4), tag('jazz', 2)] : [tag('chill', 1), tag('rock', 4), tag('jazz', 2), tag('blues', 3)];
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags }) });
+          });
+          await page.route((u) => u.pathname === '/v1/node/settings', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) : r.fallback()));
+          await fx.go(page, '/genres');
+          await page.waitForSelector('[data-mytag="rock"]', { timeout: 8000 });
+          for (let i = 0; i < 3; i++) { await page.locator('#genretags').click(); await page.waitForTimeout(60); }
+          // (the second chip, so focusing the first chip after each draw wouldn't pass)
+          await page.focus('[data-mytag="rock"]');
+          for (let i = 0; i < 30 && reads < 3; i++) await page.waitForTimeout(100);
+          await page.waitForTimeout(2000);
+          const d = await page.evaluate(() => ({ chips: [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(','), focus: document.activeElement?.dataset?.mytag || document.activeElement?.tagName }));
+          check(reads === 3 && d.chips === 'chill,rock,jazz,blues', `${width}: on, off and on again quickly, the older tags read answering last: the newest chips stay (reads ${reads}, chips ${d.chips})`);
+          check(d.focus === 'rock', `${width}: the chip the keyboard is on keeps the focus when the chips are drawn again (focus ${d.focus})`);
+          check(!state.errors.length, `${width} tags read out of order: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        // (e) The tags read again after turning it on fails: the chips shown stay, a notice under
+        // them says the tags couldn't be read, with Try again (it said nothing); Try again with the
+        // keyboard reads them again, the new chip shows, the notice goes and the focus is on a chip
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          const tag = (label, n) => ({ label, uri: `pubky://fixture/pub/pubky.app/tags/${n}` });
+          let reads = 0;
+          await page.route((u) => u.pathname === '/v1/tags', (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            const n = ++reads;
+            if (n === 2) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node is busy' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: n === 1 ? [tag('chill', 1)] : [tag('chill', 1), tag('jazz', 2)] }) });
+          });
+          await page.route((u) => u.pathname === '/v1/node/settings', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) : r.fallback()));
+          await fx.go(page, '/genres');
+          await page.waitForSelector('[data-mytag="chill"]', { timeout: 8000 });
+          await page.locator('#genretags').click();
+          const said = await page.waitForSelector('#mytags [data-failed] [data-retry]', { timeout: 3000 }).then(() => true, () => false);
+          const e = await page.evaluate(() => ({ text: document.querySelector('#mytags [data-failed]')?.textContent.replace(/\s+/g, ' ').trim(), chips: [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(',') }));
+          check(said && /Couldn’t read your Pubky tags: the node is busy/.test(e.text || '') && e.chips === 'chill', `${width}: the tags read again failing says so under the chips, with Try again (notice "${e.text}", chips ${e.chips})`);
+          if (said) {
+            await page.focus('#mytags [data-retry]'); await page.keyboard.press('Enter');
+            const shown = await page.waitForSelector('#mytags [data-mytag="jazz"]', { timeout: 3000 }).then(() => true, () => false);
+            const t = await page.evaluate(() => ({ notice: !!document.querySelector('#mytags [data-failed]'), focus: document.activeElement?.dataset?.mytag || document.activeElement?.tagName }));
+            check(shown && !t.notice && reads === 3 && ['chill', 'jazz'].includes(t.focus), `${width}: Try again reads the tags again: the new chip shows, the notice goes, the focus is on a chip (jazz ${shown}, notice ${t.notice}, reads ${reads}, focus ${t.focus})`);
+          }
+          check(!state.errors.length, `${width} tags read failing: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        // (f) The page drawn with its tags unread: its Try again reads them again in place, as after a
+        // save (it drew the whole page again from its skeleton): the chips show, Genres isn't read again
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          let reads = 0;
+          await page.route((u) => u.pathname === '/v1/tags', (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            if (++reads === 1) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node is busy' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ label: 'chill', uri: 'pubky://fixture/pub/pubky.app/tags/1' }] }) });
+          });
+          await fx.go(page, '/genres');
+          const said = await page.waitForSelector('#mytags [data-failed] [data-retry]', { timeout: 8000 }).then(() => true, () => false);
+          const genresRead = state.hits.filter((h) => h.v === '/library/genres').length;
+          if (said) await page.locator('#mytags [data-retry]').click();
+          const shown = said && await page.waitForSelector('#mytags [data-mytag="chill"]', { timeout: 3000 }).then(() => true, () => false);
+          await page.waitForTimeout(300);
+          const again = state.hits.filter((h) => h.v === '/library/genres').length - genresRead;
+          check(said && shown && again === 0, `${width}: the page's own "Couldn’t read your Pubky tags" Try again reads them again in place (notice ${said}, chip ${shown}, Genres read again ${again})`);
+          check(!state.errors.length, `${width} Try again in place: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
     }
