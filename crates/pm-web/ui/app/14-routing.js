@@ -58,7 +58,7 @@
   const SETTINGS_GROUPS = { you: 'Saved on your homeserver: follows you to every node and device', device: 'Only on this device', node: 'For everyone on this node', homeserver: 'The homeserver this node runs' };
   const settingsTabs = ({ saved = {}, bundled = false, tunnel = false, dac = null }) => [
     { group: 'you', title: 'You', saved: saved.you || SETTINGS_GROUPS.you },
-    ['accounts', 'My accounts', 'artist'], ['home', 'Home', 'home'], ['quality', 'Playback quality', 'zone'], ['playfrom', 'Play from', 'play'], ['privacy', 'Privacy', 'eye-off'],
+    ['accounts', 'My accounts', 'artist'], ['home', 'Home', 'home'], ['quality', 'Playback quality', 'wave'], ['playfrom', 'Play from', 'play'], ['privacy', 'Privacy', 'eye-off'],
     { group: 'device', title: 'This device', saved: saved.device || SETTINGS_GROUPS.device },
     ['appearance', 'Display', 'sun'],
     // The app's own output with a USB DAC on it (`dac`: "This phone"), read-only for now
