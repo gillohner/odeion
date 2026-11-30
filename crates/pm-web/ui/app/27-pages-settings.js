@@ -308,7 +308,14 @@
           loadLf();
           const loadLb = async () => {
             const box = $('#lbbody'); if (!box) return;
-            let lb; try { lb = await api('GET', '/listenbrainz'); } catch (e) { box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; return; }
+            // A failed read is the notice with Try again that Last.fm's box under it shows (it was the
+            // bare reason, with nothing to press but a reload of Settings)
+            let lb; try { lb = await api('GET', '/listenbrainz'); } catch (e) {
+              if (!box.isConnected) return;
+              box.innerHTML = `<div class="notice warn" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-lb="retry">Try again</button></div>`;
+              const r = box.querySelector('[data-lb="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, loadLb, '[data-lb="retry"]'), ev);
+              return;
+            }
             if (!lb.connected) {
               box.innerHTML = `<p class="muted small">Send what you play to ListenBrainz, bring your listens here, and get its recommendations. Your user token is on <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">listenbrainz.org/settings</a>; it stays on this node.</p><form class="row" id="lbform"><input class="input" name="token" type="password" placeholder="User token" autocomplete="off" style="flex:1;min-width:200px" required><button class="btn primary" id="lbconnect" type="submit">Connect</button></form>`;
               $('#lbform').onsubmit = async (e) => { e.preventDefault(); const b = $('#lbconnect'); b.disabled = true; try { await api('PUT', '/listenbrainz', { token: new FormData($('#lbform')).get('token') }); toast('ListenBrainz connected'); loadLb(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };

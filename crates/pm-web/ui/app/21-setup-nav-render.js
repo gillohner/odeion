@@ -151,6 +151,28 @@
     Promise.resolve(out).then(place, place);
     return out;
   };
+  // The same for Try again in one box of a page (a service's sign-in box, Settings' ListenBrainz), which
+  // draws only that box again: the focus goes to the box's new Try again (`again`) when the read failed
+  // again, else to the box (no ring, it is not a control); only when the focus was in the box and
+  // nothing was clicked or typed meanwhile
+  const retryBox = (box, draw, again) => {
+    const had = box.contains(document.activeElement);
+    let acted = false; const mine = () => { acted = true; };
+    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
+    const place = () => {
+      for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
+      if (!had || acted || !box.isConnected || !lostFocus()) return;
+      const b = box.querySelector(again);
+      if (b) { b.focus({ preventScroll: true }); return; }
+      const mark = !box.hasAttribute('tabindex'); const unmark = () => { box.removeAttribute('tabindex'); delete box.dataset.navfocus; };
+      if (mark) { box.setAttribute('tabindex', '-1'); box.dataset.navfocus = ''; box.addEventListener('blur', unmark, { once: true }); }
+      box.focus({ preventScroll: true });
+      if (mark && document.activeElement !== box) { box.removeEventListener('blur', unmark); unmark(); } // (hidden meanwhile: it took no focus)
+    };
+    const out = draw();
+    Promise.resolve(out).then(place, place);
+    return out;
+  };
   const navigate = (fresh, moveFocus = false) => {
     const gen = ++navGen; navCtl.abort(); navCtl = new AbortController();
     navStop(); const superseded = new Promise((res) => { navStop = res; });
