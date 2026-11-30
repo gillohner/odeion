@@ -18,6 +18,7 @@
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
     if (npCompact()) state.npSheet = null;
+    state.npTabMark = null; // (the next open draws the tab line in place, not from where it was)
     // Focus goes back to what had it when it opened (the ⋯ or row N was pressed on, the mini player
     // clicked), if it is still there; else to the mini player, not to the page's top
     if (was && (!document.activeElement || document.activeElement === document.body || overlay.contains(document.activeElement))) {
@@ -110,6 +111,20 @@
   // under a tab of the second (with Queue open, Tags looked open)
   const npTabMark = (on) => ({ x: `${on.offsetLeft}px`, y: `${on.offsetTop + on.offsetHeight}px`, w: String(on.offsetWidth / 100) });
   const setNpTabMark = (tabs, m) => { for (const k of ['x', 'y', 'w']) tabs.style.setProperty(`--tab-${k}`, m[k]); };
+  // (measured where the open tab is now, and kept as the place the next draw slides from)
+  // (the first place is drawn as it is, with no slide in from the row's corner: data-glide, which
+  // turns the slide on, comes once that place is drawn)
+  const markNpTab = (tabs, on) => {
+    if (!on.isConnected || !on.offsetWidth) return;
+    setNpTabMark(tabs, state.npTabMark = npTabMark(on));
+    if (tabs.dataset.glide == null) { void getComputedStyle(tabs, '::after').transform; tabs.dataset.glide = ''; }
+  };
+  // A window resize or a change of text size moves the tabs without a redraw: the line follows the
+  // open tab whenever the tab row or a tab changes size
+  const npTabSized = window.ResizeObserver ? new ResizeObserver(() => {
+    const tabs = !overlay.hidden && !npCompact() && $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
+    if (on) markNpTab(tabs, on);
+  }) : null;
   // (on a phone Details, Sources and Tags are parts of More: asking for one opens More at it; More
   // asked for on a wider screen is its Details)
   const npSheetNow = () => {
@@ -142,6 +157,7 @@
   };
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
+    if (npTabSized) npTabSized.disconnect(); // (the tab row it watched is drawn again, or gone)
     const prevUri = overlay.dataset.npuri || ''; const prevTransport = overlay.dataset.transport || '';
     const prevImg = $('#nowplaying .np-big img'); const prevSrc = prevImg && prevImg.complete && prevImg.naturalWidth ? (prevImg.currentSrc || prevImg.src) : null;
     const z = currentZone(); const np = z && z.now_playing;
@@ -245,10 +261,11 @@
     if (!one) {
       const tabs = $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
       if (tabs && on) {
-        // (from where the last render's mark was, so it slides)
-        const was = state.npTabMark; if (was) setNpTabMark(tabs, was);
-        const next = npTabMark(on); state.npTabMark = next;
-        requestAnimationFrame(() => setNpTabMark(tabs, next));
+        // (from where the last render's mark was, so it slides, measured again in the next frame: a
+        // resize in between has the newer place; the first open draws it in place, no slide in)
+        const was = state.npTabMark;
+        if (was) { setNpTabMark(tabs, was); void on.offsetWidth; tabs.dataset.glide = ''; requestAnimationFrame(() => markNpTab(tabs, on)); } else markNpTab(tabs, on);
+        if (npTabSized) [tabs, ...tabs.children].forEach((el) => npTabSized.observe(el, { box: 'border-box' }));
       }
     }
     // Now playing's own transport (phones: the mini player hides behind it)
@@ -349,13 +366,11 @@
     const free = !document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement); // never take focus someone has moved since
     if (w.focus && free) { const f = $(w.focus, overlay); if (f) { f.focus({ preventScroll: true }); if (f.id === 'nptagadd') f.setSelectionRange(f.value.length, f.value.length); w.focus = null; } }
   };
-  // A change of arrangement (rotating a phone, resizing a window) redraws an open Now playing; a
-  // resize that keeps it moves the open tab's line to where the tabs now are (they rewrap)
+  // A change of arrangement (rotating a phone, resizing a window) redraws an open Now playing (a
+  // resize that keeps it moves the open tab's line by npTabSized, as the tabs rewrap)
   window.addEventListener('resize', () => {
     if (overlay.hidden || !overlay.dataset.layout) return;
-    if (overlay.dataset.layout !== `${shellMode()}-${npCompact()}`) { renderNowPlaying(); return; }
-    const tabs = !npCompact() && $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
-    if (on) setNpTabMark(tabs, state.npTabMark = npTabMark(on));
+    if (overlay.dataset.layout !== `${shellMode()}-${npCompact()}`) renderNowPlaying();
   });
   // The Sources sheet: where else this song plays (the song page's "also on")
   const npSrcCache = new Map(); const npSrcPending = new Map();

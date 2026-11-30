@@ -2,7 +2,9 @@
 // one with a sliding line under it. Under 1100 px the tabs may wrap onto two rows (on a 768 px
 // window they do), and the line was drawn at the bottom of the whole tab row at the open tab's
 // left: with Queue open on a 768 px window it sat under Tags, so the wrong tab looked open. Now the line sits under the open tab, on
-// its own row, at every width and for every tab, and follows the tabs when the window is resized.
+// its own row, at every width and for every tab, and follows the tabs when the window is resized,
+// and when a tab changes size with no resize (a text size or font change). Opening Now playing
+// draws it in place (it slid in from the tab row's top left, or from where it was last time).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-tab-mark.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -82,6 +84,63 @@ const say = (s) => JSON.stringify(s && { open: s.key, tab: s.tab, bar: s.bar, ro
     await page.setViewportSize({ width: 1280, height: 900 });
     const back = await at(1);
     check(under(back) && back.rows === 1, `resized back to 1280: the line follows ${last} back to the one row ${say(back)}`);
+    await context.close();
+  }
+
+  // A tab that changes size with no redraw and no window resize (a text size or font change): the
+  // tabs after it move, and the line follows its tab. Here Queue, the first tab, grows wider, with
+  // Lyrics open (the line moved only on a redraw or a window resize)
+  {
+    const { context, page } = await open(1280);
+    await page.click('#nowplaying .np-sheet-tabs [data-npsheet="lyrics"]');
+    const before = await until(async () => { const v = await mark(page); return v && v.key === 'lyrics' && under(v) ? v : null; }, 1500) || await mark(page);
+    check(under(before), `1280: the line is under Lyrics before Queue grows ${say(before)}`);
+    await page.addStyleTag({ content: '#nowplaying .np-sheet-tabs .chip:first-child { padding-inline: 40px !important }' });
+    const moved = await until(async () => { const v = await mark(page); return v && v.tab.left > before.tab.left + 20 && under(v) ? v : null; }, 1500) || await mark(page);
+    check(!!moved && moved.tab.left > before.tab.left + 20, `1280: Queue grew, so Lyrics moved right (${before.tab.left} -> ${moved && moved.tab.left})`);
+    check(under(moved), `1280: the line follows Lyrics with no redraw and no resize ${say(moved)}`);
+    await page.screenshot({ path: path.join(shots, 'np-tabs-queue-grew-1280.png') });
+    await context.close();
+  }
+
+  // The first open draws the line in place under the open tab: it doesn't slide in from the top
+  // left of the tab row (it did: the line's place was set a frame after the tabs were drawn, with
+  // motion on). Motion on here (the fixture turns it off for every other case)
+  for (const w of [1280, 900]) {
+    const { context, page } = await fx.create(browser, w);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+    await page.click('#main .hero .btn.primary');
+    await until(() => page.evaluate(() => !/Nothing playing/.test(document.querySelector('#np').textContent)));
+    await page.evaluate(() => {
+      window.__tabRuns = [];
+      document.addEventListener('transitionrun', (e) => { if (e.pseudoElement === '::after' && e.target.matches('#nowplaying .np-sheet-tabs')) window.__tabRuns.push(e.propertyName); }, true);
+    });
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-sheet-tabs .chip.on');
+    await sleep(500);
+    const first = await page.evaluate(() => window.__tabRuns.slice());
+    const s = await mark(page);
+    check(first.length === 0, `${w}, motion on: the first open draws the line in place, no slide (${first.length} transition${first.length === 1 ? '' : 's'} of the line: ${first.join(', ')})`);
+    check(under(s), `${w}, motion on: the line is under the open tab after the first open ${say(s)}`);
+    // (and picking another tab still slides the line there)
+    await page.evaluate(() => { window.__tabRuns = []; });
+    await page.click('#nowplaying .np-sheet-tabs [data-npsheet="lyrics"]');
+    const slid = await until(() => page.evaluate(() => window.__tabRuns.length > 0), 1500);
+    await sleep(400);
+    const t = await mark(page);
+    check(!!slid, `${w}, motion on: picking Lyrics slides the line to it`);
+    check(!!t && t.key === 'lyrics' && under(t), `${w}, motion on: the line ends under Lyrics ${say(t)}`);
+    // The last tab open, closed, the window resized (the tabs rewrap at 768 and that tab goes to the
+    // second row), opened again: drawn in place too, not slid from where it was before it closed
+    await page.click('#nowplaying .np-sheet-tabs .chip:last-child'); await sleep(400);
+    await page.keyboard.press('Escape'); await page.waitForSelector('#nowplaying[hidden]', { state: 'attached' });
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.evaluate(() => { window.__tabRuns = []; });
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-sheet-tabs .chip.on');
+    await sleep(500);
+    const again = await page.evaluate(() => window.__tabRuns.slice()); const r = await mark(page);
+    check(again.length === 0, `${w} -> 768, motion on: opened again after a resize, the line is drawn in place (${again.length} transition${again.length === 1 ? '' : 's'}: ${again.join(', ')})`);
+    check(under(r), `${w} -> 768, motion on: the line is under the open tab after opening again ${say(r)}`);
     await context.close();
   }
   await browser.close();

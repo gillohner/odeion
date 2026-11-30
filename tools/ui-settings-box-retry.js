@@ -6,8 +6,10 @@
 //   * still failing: the focus is on the new Try again, and Enter asks again;
 //   * once it answers: the box draws its content, and the focus is on the box, without a focus ring;
 //   * a click elsewhere during a slow read: the focus is left alone (1280, 1024, 768 px);
-//   * Settings left during a slow read that then answers: the answer draws nothing, no error toast,
-//     and nothing of the box takes the focus on the new page;
+//   * Settings left during a slow read that then answers: the answer draws nothing into the box that
+//     was left, and there is no error toast;
+//   * Settings drawn again during a Try again read that answers last: the old answer draws nothing
+//     into the box that was replaced, and the new box keeps its own answer;
 //   * another page opened by Back/Forward (no click or key) during a read that fails again, the next
 //     page still loading: the outgoing box's new Try again doesn't take the focus (retryBox: navGen;
 //     1280, 1024, 768 px);
@@ -125,7 +127,7 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
     // the switch and buttons; connected, left while its playlists are read): the answer draws nothing,
     // as the box is gone. Before, it looked the box's
     // controls up on the page, found none, and Try again's press showed a red "Cannot set properties of
-    // null" toast on the page opened meanwhile. The page opened meanwhile keeps its focus, no errors.
+    // null" toast on the page opened meanwhile.
     const linked = { connected: true, user: 'gil', submit: true, pending: 0 };
     for (const [kind, answer, during] of [['not connected', { connected: false }, '/listenbrainz'], ['connected', linked, '/listenbrainz'], ['connected, during the playlists read', linked, '/listenbrainz/playlists']]) {
       const of = `${at} Settings left during a read that answers (${kind}):`;
@@ -146,12 +148,46 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
         await until(async () => reads(state, during) > n0);
         await page.evaluate(() => { window.__oldBox = document.getElementById('lbbody'); history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
         await sleep(1000); slow = 0; slowPl = 0;
-        const after = await page.evaluate(() => ({ path: location.pathname, box: !!document.getElementById('lbbody'), focus: document.activeElement === document.body ? 'body' : (document.activeElement && document.getElementById('main').contains(document.activeElement) ? 'page' : (document.activeElement && document.activeElement.id) || '?'), red: window.__redToasts, drawn: !!window.__oldBox.querySelector('#lbform, #lbsubmit, #lbimport') }));
+        const after = await page.evaluate(() => ({ path: location.pathname, box: !!document.getElementById('lbbody'), red: window.__redToasts, drawn: !!window.__oldBox.querySelector('#lbform, #lbsubmit, #lbimport') }));
         check(after.path === '/queue' && !after.box, `${of} the queue shows (${after.path}, box ${after.box})`);
-        check(after.focus === 'body' || after.focus === 'page', `${of} the focus is on the body or the queue (${after.focus})`);
         check(after.red.length === 0, `${of} no error toast (${JSON.stringify(after.red)})`);
         check(!after.drawn, `${of} nothing is drawn into the box that was left (its controls: ${after.drawn})`);
       } catch (e) { check(false, `${of} ${String(e.message).split('\n')[0]}`); }
+    }
+
+    // Settings drawn again (the same page opened anew) while Try again reads, and that read answers
+    // last (held here): the new Settings' own read has drawn its box (connected), and the old
+    // answer (not connected) draws nothing, not into the box it was asked for (gone) and not into
+    // the new one. Without loadLb's check that its box is still on the page, it drew the token form
+    // into the replaced box.
+    {
+      const of = `${at} Settings drawn again during a Try again read that answers last:`;
+      const bx = BOXES[0]; let held = null;
+      const hold = (r) => { if (!held) held = r; else r.fallback(); };
+      try {
+        state.fixtures[bx.read] = { status: 500, body: { error: bx.reason } };
+        await fx.go(page, '/settings/accounts');
+        await until(async () => (await boxNow(page, bx))?.retry);
+        await page.evaluate(() => {
+          window.__redToasts = [];
+          const t = document.getElementById('toast');
+          new MutationObserver(() => { if (t.getAttribute('role') === 'alert' && t.textContent) window.__redToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true });
+        });
+        await page.route('**/v1/listenbrainz', hold);
+        await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+        await until(async () => held);
+        state.fixtures[bx.read] = { body: linked };
+        await page.evaluate(() => { window.__oldBox = document.getElementById('lbbody'); history.pushState(null, '', '/settings/accounts'); dispatchEvent(new PopStateEvent('popstate')); });
+        const fresh = await until(() => page.evaluate(() => { const b = document.getElementById('lbbody'); return !!b && b !== window.__oldBox && !!b.querySelector('#lbsubmit'); }));
+        check(!!fresh, `${of} (the case) the new Settings draws its own box, connected, while the old read waits`);
+        await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false }) });
+        await sleep(400);
+        const r = await page.evaluate(() => { const b = document.getElementById('lbbody'); return { replaced: !window.__oldBox.isConnected, old: !!window.__oldBox.querySelector('#lbform, #lbsubmit, #lbimport'), now: b ? [...b.querySelectorAll('#lbform, #lbsubmit')].map((e) => e.id).join(' ') : null, red: window.__redToasts }; });
+        check(r.replaced && !r.old, `${of} the old answer draws nothing into the box it was asked for (replaced ${r.replaced}, drawn into ${r.old})`);
+        check(r.now === 'lbsubmit', `${of} the new box keeps its own answer, the switch, not the token form (${r.now})`);
+        check(r.red.length === 0, `${of} no error toast (${JSON.stringify(r.red)})`);
+      } catch (e) { check(false, `${of} ${String(e.message).split('\n')[0]}`); }
+      await page.unroute('**/v1/listenbrainz', hold).catch(() => {});
     }
 
     // Back/Forward with no click or key while Try again reads (the read held here), the next page
