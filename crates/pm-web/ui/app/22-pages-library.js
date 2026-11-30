@@ -516,8 +516,11 @@
         }
         case 'genres': {
           loading();
-          // One tag idea: your Pubky tags and the genres in your files' metadata, side by side
-          const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch(() => []), api('GET', '/node/settings').catch(() => ({}))]);
+          // One tag idea: your Pubky tags and the genres in your files' metadata, side by side. Tags the
+          // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
+          // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
+          let tagsUnread = null;
+          const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }), api('GET', '/node/settings').catch(() => ({}))]);
           if (state.view !== 'genres') return;
           // No genres: as on Albums, with songs it says their tags have none and opens Songs; with no
           // songs (or no answer about them) the owner gets Add music, as on Songs, Albums and Artists
@@ -528,7 +531,7 @@
           // (so it can still be turned off) or the node didn't say how many songs it has
           const pubBox = isOwner() && (genres.length || songs !== 0 || ns.genre_tags) ? `<label class="small genre-pub"><input type="checkbox" id="genretags" ${ns.genre_tags ? 'checked' : ''}> Publish my files' genres as tags too (public on Pubky, on songs that are matched)</label>` : '';
           const byLabel = new Map(); for (const t of mine) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div>${byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>'}${pubBox}</section>`;
+          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div>${byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : tagsUnread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${tagsUnread.message || tagsUnread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>'}${pubBox}</section>`;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section"><div class="section-head"><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span></div>` + (genres.length ? `<div class="cards">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
