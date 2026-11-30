@@ -86,6 +86,7 @@ async function create(browser, width, opts={}) {
   if(v==='/cards') return json(r,{uri:u.searchParams.get('uri'),status:'found',kind:'Article',name:'Liner notes',site:'example.com',description:'How it was made'});
   if(v==='/storage') return json(r,{homeserver:{mode:'none'}});
   if(v==='/smart/preview') return json(r,{tracks:[],matched:0});
+  if(m==='GET'&&v==='/tags'&&!u.search) return json(r,{tags:[]}); // all of the owner's Pubky tags (tags.rs list): none yet
   if(v==='/offline/downloads') return json(r,{tracks:state.tracks||[track],playlists:[{id:'c1',name:summary.name,track_ids:[1],total:1}],favourites:{track_ids:[1]}});
   if(/^\/library\/albums\/\d+\/cover$/.test(v)) return r.fulfill({status:404,body:''}); // no artwork kept
   // pm-offline's GET /v1/offline answer (crates/pm-offline/src/server.rs).
