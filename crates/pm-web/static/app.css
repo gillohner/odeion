@@ -1632,6 +1632,8 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 .set-tab .chev { display: none; margin-left: auto; }
 .set-body-wrap { min-width: 0; max-width: 860px; }
 .set-title { font-size: var(--fs-xl); margin: 0 0 var(--sp-4); }
+/* A Settings or Sources panel's Back (a phone only) is the Back every other page has (.back: the muted
+   label, its 20 px arrow at the page's edge), a little closer to the title under it */
 .set-back { display: none; margin-bottom: var(--sp-2); }
 .set-group { margin-bottom: 28px; }
 .set-h { font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 var(--sp-2); }
@@ -1891,11 +1893,11 @@ html[data-shell="phone"] .track .row-actions .icon-btn { width: 40px; height: 40
 html[data-shell="phone"] .q-actions .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
 /* Phones: a page's other buttons (Settings › Library's Add folder and Scan now, Import's Check, a
-   notice's Open settings) are 44 px taps, like a dialog's buttons. Back keeps its height so the page
-   under it doesn't move (an invisible layer makes it a 44 px tap), and a small button reaches past
+   notice's Open settings) are 44 px taps, like a dialog's buttons. (Back is no .btn: it keeps its
+   height so the page under it doesn't move, and an invisible layer makes it a 44 px tap.) A small button reaches past
    its box on a touch screen (below). A hero's Play, Shuffle and icons keep their own sizes (above).
    An icon button stays square. */
-html[data-shell="phone"] :where(#main) .btn:not(.sm, .back, .set-back, .hero .actions > *) { min-height: 44px; }
+html[data-shell="phone"] :where(#main) .btn:not(.sm, .hero .actions > *) { min-height: 44px; }
 html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-content: center; }
 /* Phones: a text field or a select is a 44 px tap too, as tall as the buttons beside it (Songs'
    Filter next to Play all, Add folder's field, a dialog's fields). A textarea keeps its rows, and
@@ -1967,8 +1969,8 @@ html[data-shell="phone"] .topbar :is(.fb-help, .install-btn) { flex: none; width
 /* Phone: every way back (an item or playlist page's Back, a Settings or Sources panel's Back) takes
    a 44 px tall tap. The button and its margins stay as they are, so the page doesn't move; an
    invisible layer centred on it reaches into the space above and below. */
-html[data-shell="phone"] :is(.back, .set-back) { position: relative; }
-html[data-shell="phone"] :is(.back, .set-back)::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; min-width: 44px; height: 44px; transform: translateY(-50%); }
+html[data-shell="phone"] .back { position: relative; }
+html[data-shell="phone"] .back::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; min-width: 44px; height: 44px; transform: translateY(-50%); }
 /* Nothing in the top bar may be wider than the screen: a too-wide bar made the whole page wider,
    and the WebView then panned it sideways (owner's recording, 2026-11-06). The buttons keep their
    size; the rest gives way. The search shrinks down to its magnifier (44 px, .search), also in the
