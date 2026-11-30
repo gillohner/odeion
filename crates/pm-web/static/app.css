@@ -1019,8 +1019,9 @@ html[data-shell="phone"] .reviewrow :is(#notesbtn, #notessave, #notescancel) { m
 .chips .chip .count { margin-left: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
 .list.compact { margin-top: var(--sp-2); }
 .list.compact .list-row { padding: var(--sp-1h) var(--sp-2h); min-height: 0; }
-/* Phones: a song page's "Play this version" (Versions) is a 44 px tap, like the song rows' buttons (was 36 px) */
-html[data-shell="phone"] #iversions .list-row .icon-btn { width: 44px; height: 44px; flex: none; }
+/* Phones: a song page's "Play this version" (Versions) and an album's Play (On the album) are a
+   44 px tap, like the song rows' buttons (were 36 px), so the two sections' play icons line up */
+html[data-shell="phone"] :is(#iversions, #ialbums) .list-row .icon-btn { width: 44px; height: 44px; flex: none; }
 .page-head .count[data-filtered]:not([data-filtered=''])::after { content: ' · ' attr(data-filtered); color: var(--accent-strong); }
 .list-row .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); object-fit: cover; flex: none; background: var(--surface-3); margin-right: var(--sp-2h); }
 .src-badge { display: inline-block; padding: 0 5px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-bold); letter-spacing: 0.04em; background: var(--surface-3); color: var(--fg-2); vertical-align: 1px; margin-left: var(--sp-1); }
