@@ -6,7 +6,8 @@
 //   * still failing: the focus is on the new Try again, and Enter asks again;
 //   * once it answers: the box draws its content, and the focus is on the box, without a focus ring;
 //   * a click elsewhere during a slow read: the focus is left alone (1280, 1024, 768 px);
-//   * Settings left during a slow read: nothing on the new page takes the focus, no page errors.
+//   * Settings left during a slow read that then answers: the answer draws nothing, no error toast,
+//     and nothing of the box takes the focus on the new page.
 // Also Search's "Results for …" title: 12 px over its source chips, as every other page head over
 // its chips (Your library's), where it was 4 px; a phone (which hides that title) is unchanged.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js), at 1280, 1024, 768 and 360 px
@@ -50,8 +51,8 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
   for (const width of [1280, 1024, 768, 360]) {
     const at = `${width}px`; const phone = width < 600;
     const fixtures = Object.fromEntries(BOXES.map((bx) => [bx.read, { status: 500, body: { error: bx.reason } }]));
-    let slow = 0;
-    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures, delay: (v) => (BOXES.some((bx) => bx.read === v) ? slow : 0) });
+    let slow = 0; let slowPl = 0;
+    const { page, context, state } = await fx.create(browser, width, { ...(phone ? { mobile: true } : {}), fixtures, delay: (v) => (v === '/listenbrainz/playlists' ? slowPl : BOXES.some((bx) => bx.read === v) ? slow : 0) });
     await fx.go(page, '/settings/accounts');
     const failedAs = {};
     for (const bx of BOXES) {
@@ -112,20 +113,38 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
     }
     await page.screenshot({ path: path.join(SHOTS, `answered-${width}.png`) });
 
-    // Settings left during a slow read: the page opened meanwhile keeps its focus, no errors
-    try {
-      const bx = BOXES[0];
-      state.fixtures[bx.read] = { status: 500, body: { error: bx.reason } };
-      await fx.go(page, '/settings/accounts');
-      await until(async () => (await boxNow(page, bx))?.retry);
-      slow = 600; const n0 = reads(state, bx.read);
-      await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
-      await until(async () => reads(state, bx.read) > n0);
-      await page.evaluate(() => { history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
-      await sleep(1000); slow = 0;
-      const where = await page.evaluate(() => [location.pathname, !!document.getElementById('lbbody'), document.activeElement && document.activeElement.id === 'lbbody'].join(' '));
-      check(where === '/queue false false', `${at} Settings left during the read: the queue shows and nothing of the box takes the focus (${where})`);
-    } catch (e) { check(false, `${at} Settings left during the read: ${String(e.message).split('\n')[0]}`); }
+    // Settings left during a slow read that then answers (not connected: the token form; connected:
+    // the switch and buttons; connected, left while its playlists are read): the answer draws nothing,
+    // as the box is gone. Before, it looked the box's
+    // controls up on the page, found none, and Try again's press showed a red "Cannot set properties of
+    // null" toast on the page opened meanwhile. The page opened meanwhile keeps its focus, no errors.
+    const linked = { connected: true, user: 'gil', submit: true, pending: 0 };
+    for (const [kind, answer, during] of [['not connected', { connected: false }, '/listenbrainz'], ['connected', linked, '/listenbrainz'], ['connected, during the playlists read', linked, '/listenbrainz/playlists']]) {
+      const of = `${at} Settings left during a read that answers (${kind}):`;
+      try {
+        const bx = BOXES[0];
+        state.fixtures[bx.read] = { status: 500, body: { error: bx.reason } };
+        await fx.go(page, '/settings/accounts');
+        await until(async () => (await boxNow(page, bx))?.retry);
+        await page.evaluate(() => {
+          window.__redToasts = [];
+          const t = document.getElementById('toast');
+          new MutationObserver(() => { if (t.getAttribute('role') === 'alert' && t.textContent) window.__redToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true });
+        });
+        state.fixtures[bx.read] = { body: answer };
+        if (during === bx.read) slow = 600; else slowPl = 600;
+        const n0 = reads(state, during);
+        await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
+        await until(async () => reads(state, during) > n0);
+        await page.evaluate(() => { window.__oldBox = document.getElementById('lbbody'); history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
+        await sleep(1000); slow = 0; slowPl = 0;
+        const after = await page.evaluate(() => ({ path: location.pathname, box: !!document.getElementById('lbbody'), focus: document.activeElement === document.body ? 'body' : (document.activeElement && document.getElementById('main').contains(document.activeElement) ? 'page' : (document.activeElement && document.activeElement.id) || '?'), red: window.__redToasts, drawn: !!window.__oldBox.querySelector('#lbform, #lbsubmit, #lbimport') }));
+        check(after.path === '/queue' && !after.box, `${of} the queue shows (${after.path}, box ${after.box})`);
+        check(after.focus === 'body' || after.focus === 'page', `${of} the focus is on the body or the queue (${after.focus})`);
+        check(after.red.length === 0, `${of} no error toast (${JSON.stringify(after.red)})`);
+        check(!after.drawn, `${of} nothing is drawn into the box that was left (its controls: ${after.drawn})`);
+      } catch (e) { check(false, `${of} ${String(e.message).split('\n')[0]}`); }
+    }
     check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
     await context.close();
   }
