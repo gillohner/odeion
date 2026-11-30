@@ -1,4 +1,4 @@
-// On a phone every on/off switch, a section's text action (See all, a playlist's Add one), the
+// On a phone every on/off switch, a section's text action (See all, a playlist description's Edit), the
 // Try again in a playlist's "Couldn't find where these songs play." and forget beside an address added
 // by hand (Zones and outputs) take a 44 px tap, while they keep
 // their size and place and do not take taps from the controls around them. Try again reads as a link
@@ -25,6 +25,8 @@ const discovery = { saved_addresses: ['192.168.1.20', '192.168.1.31', '192.168.1
 const fixtures = { '/sources': { body: sources }, '/me/first-steps': { body: firstSteps }, '/outputs/discovery': { body: discovery } };
 // A playlist whose services didn't answer: its songs show under "Couldn't find where these songs play. Try again".
 const noPlayFrom = { '/playlists/c1/play-from': { status: 500, body: { error: 'services did not answer' } } };
+// A playlist with a description: Edit sits in its Description head (one without has no such section)
+const described = { '/playlists/c1': { body: { ...fx.detail, playlist: { ...fx.detail.playlist, description: 'Songs for the long drive.' } } } };
 const TARGETS = '.switch, .section-head .link, .pfnote .link, #rendsaved .link';
 const SCALED = '.pfnote, #pfretry, #plsongs .section-head, #plsongs .section-head h3, [data-selstart]';
 const size = (b) => `${b.width.toFixed(1)}×${b.height.toFixed(1)}`;
@@ -166,18 +168,19 @@ async function page1(page, at, route, wantMin, scrollTo) {
         }
 
 
-        // A playlist's description: Add one.
+        // A playlist's description: Edit.
+        state.fixtures = { ...fixtures, ...described };
         await page1(page, at, '/playlist/c1', 1, '#pldesc');
         await page.screenshot({ path: path.join(SHOTS, `playlist-${at}.png`) });
         for (const how of ['touch', 'mouse']) {
           await pressBelow(page, '#pldesc', how);
-          check(await until(page, () => !!document.querySelector('dialog.dialog[open] [data-field]')), `${at}: a ${how} press just below Add one opens the description`);
+          check(await until(page, () => !!document.querySelector('dialog.dialog[open] [data-field]')), `${at}: a ${how} press just below Edit opens the description`);
           await page.keyboard.press('Escape');
           await until(page, () => !document.querySelector('dialog.dialog[open]'));
         }
 
         // The same playlist when its services don't answer: Try again under the Songs head.
-        state.fixtures = { ...fixtures, ...noPlayFrom };
+        state.fixtures = { ...fixtures, ...described, ...noPlayFrom };
         await page1(page, at, '/playlist/c1', 2, '#pfretry');
         check(await looksLikeLink(page), `${at}: Try again reads as a link, not a grey button box`);
         // A larger Android font size moves Try again under Select: Select keeps its taps, and Try

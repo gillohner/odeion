@@ -1,0 +1,160 @@
+// A collection without a description has no Description section. The page used to end on a
+// "Description" heading, an "Add one" link and a hint ("A few words about this collection, shown
+// with it when you share it.") for every collection nobody had described, about 130 px on a phone
+// under the songs, while the collection's ⋯ already offers "Add a description…". Now:
+//   * no description: no Description heading, no Add one, no hint; the songs are the page's last
+//     section; ⋯ › Add a description… opens the description box, and saving it sends the words
+//     and draws the Description section with them and Edit;
+//   * a description: the section shows it with Edit (named "Edit description"), which opens the
+//     box with the words in it; emptied there and saved, the section goes and the keyboard focus
+//     goes on to the collection's ⋯ (not lost to the page);
+//   * a listener's collection keeps Add a description… in its ⋯;
+//   * no sideways scroll, no page errors.
+// At 360 and 412 px (phone, also in the Android app), 768 and 1280 px.
+// Real candidate assets, isolated responses: node tools/ui-playlist-description.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'playlist-description-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+let passed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+
+const WORDS = 'Songs for the long drive.';
+const withDesc = (text) => ({ ...fx.detail, playlist: { ...fx.detail.playlist, ...(text == null ? {} : { description: text }) } });
+
+const read = (page) => page.evaluate(() => {
+  const main = document.querySelector('#main');
+  const secs = [...main.querySelectorAll(':scope > .section')].filter((s) => s.getClientRects().length);
+  const heads = secs.map((s) => (s.querySelector('.section-head h3') || {}).textContent || '');
+  const desc = document.querySelector('#pldesc');
+  return {
+    heads, last: secs.length ? secs[secs.length - 1].id : null,
+    desc: desc ? { text: desc.textContent.trim(), label: desc.getAttribute('aria-label') || '' } : null,
+    hint: /A few words about this collection/.test(main.innerText) || /\bAdd one\b/.test(main.innerText),
+    words: (() => { const s = desc && desc.closest('.section'); const p = s && s.querySelector(':scope > p'); return p ? p.textContent : null; })(),
+    overflowX: document.documentElement.scrollWidth - innerWidth,
+  };
+});
+
+const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('.menu [role="menuitem"], .menu button')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()));
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [w, android] of [[360, false], [412, false], [360, true], [412, true], [768, false], [1280, false]]) {
+      const at0 = `${w}${android ? ' android' : ''}`;
+      // 1. No description: no section; ⋯ › Add a description… adds one
+      {
+        const at = `${at0} no description`;
+        const fixtures = { '/playlists/c1': { body: withDesc(null) } };
+        const run = await fx.create(browser, w, { mobile: w < 600, collections: [fx.summary], fixtures });
+        if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        const { page, context, state } = run;
+        const puts = [];
+        await page.route('**/v1/playlists/c1', (r) => {
+          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { '/playlists/c1': { body: withDesc(WORDS) } }; }
+          return r.fallback();
+        });
+        try {
+          await fx.go(page, '/playlist/c1');
+          await page.waitForSelector('#plsongs .srow');
+          await page.waitForTimeout(300);
+          let r = await read(page);
+          check(!r.heads.includes('Description') && !r.desc, `${at}: no Description section (sections: ${r.heads.join(', ')})`);
+          check(!r.hint, `${at}: no "Add one" or hint about descriptions on the page`);
+          check(r.last === 'plsongs', `${at}: the songs are the page's last section (${r.last})`);
+          check(r.overflowX <= 0, `${at}: no sideways scroll (${r.overflowX})`);
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          await page.screenshot({ path: path.join(SHOTS, `none-${at0.replace(' ', '-')}.png`) });
+          await page.click('#plmore');
+          await page.waitForSelector('.menu');
+          const labels = await menuLabels(page);
+          check(labels.some((l) => /^Add a description…/.test(l)), `${at}: the ⋯ menu has Add a description… (${labels.join(' | ')})`);
+          await page.locator('.menu').getByText('Add a description…').click();
+          await page.waitForSelector('dialog.dialog[open] [data-field]');
+          const field = page.locator('dialog.dialog[open] [data-field]');
+          check((await field.inputValue()) === '', `${at}: the description box opens empty`);
+          await field.fill(WORDS);
+          await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
+          await page.waitForSelector('#pldesc', { timeout: 5000 }).catch(() => {});
+          r = await read(page);
+          check(puts.length === 1 && puts[0].description === WORDS, `${at}: saving sends the words (${JSON.stringify(puts)})`);
+          check(r.heads.includes('Description') && r.words === WORDS && r.desc && r.desc.text === 'Edit', `${at}: the Description section shows the words with Edit (${JSON.stringify(r)})`);
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+        } finally { await context.close(); }
+      }
+      // 2. A description: shown with Edit, which opens the box with the words in it
+      {
+        const at = `${at0} with a description`;
+        const fixtures = { '/playlists/c1': { body: withDesc(WORDS) } };
+        const run = await fx.create(browser, w, { mobile: w < 600, collections: [fx.summary], fixtures });
+        if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        const { page, context, state } = run;
+        const puts = [];
+        await page.route('**/v1/playlists/c1', (r) => {
+          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { '/playlists/c1': { body: withDesc('') } }; }
+          return r.fallback();
+        });
+        try {
+          await fx.go(page, '/playlist/c1');
+          await page.waitForSelector('#pldesc');
+          const r = await read(page);
+          check(r.heads.includes('Description') && r.words === WORDS, `${at}: the Description section shows the words`);
+          check(!!r.desc && r.desc.text === 'Edit' && r.desc.label === 'Edit description', `${at}: its button reads Edit, named "Edit description" (${JSON.stringify(r.desc)})`);
+          check(!r.hint, `${at}: no hint about descriptions`);
+          check(r.overflowX <= 0, `${at}: no sideways scroll (${r.overflowX})`);
+          await page.locator('#pldesc').scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(SHOTS, `with-${at0.replace(' ', '-')}.png`) });
+          await page.click('#pldesc');
+          await page.waitForSelector('dialog.dialog[open] [data-field]');
+          check((await page.locator('dialog.dialog[open] [data-field]').inputValue()) === WORDS, `${at}: Edit opens the box with the words in it`);
+          await page.keyboard.press('Escape');
+          await page.click('#plmore');
+          await page.waitForSelector('.menu');
+          const labels = await menuLabels(page);
+          check(labels.some((l) => /^Edit description…/.test(l)), `${at}: the ⋯ menu says Edit description… (${labels.join(' | ')})`);
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('.menu'), null, { timeout: 3000 }).catch(() => {});
+          // Emptied with Edit from the keyboard: the section goes, the focus goes on to ⋯
+          await page.focus('#pldesc');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('dialog.dialog[open] [data-field]');
+          await page.locator('dialog.dialog[open] [data-field]').fill('');
+          await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).press('Enter');
+          await page.waitForFunction(() => !document.querySelector('#pldesc') && !document.querySelector('dialog.dialog[open]'), null, { timeout: 5000 }).catch(() => {});
+          await page.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 2000 }).catch(() => {});
+          const after = await read(page);
+          const focus = await page.evaluate(() => (document.activeElement && document.activeElement.id) || (document.activeElement || {}).tagName);
+          check(puts.length === 1 && puts[0].description === '', `${at}: saving an empty box sends no words (${JSON.stringify(puts)})`);
+          check(!after.heads.includes('Description') && !after.desc, `${at}: emptied, the Description section goes`);
+          check(focus === 'plmore', `${at}: emptied from the keyboard, the focus goes on to the collection's ⋯ (${focus})`);
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+        } finally { await context.close(); }
+      }
+      // 3. A listener's collection without a description: Add a description… stays in its ⋯
+      if (w === 360 || w === 1280) {
+        const at = `${at0} listener`;
+        const run = await fx.create(browser, w, { mobile: w < 600, role: 'listener', collections: [fx.summary], fixtures: { '/playlists/c1': { body: withDesc(null) } } });
+        if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        const { page, context, state } = run;
+        try {
+          await fx.go(page, '/playlist/c1');
+          await page.waitForSelector('#plsongs .srow');
+          await page.waitForTimeout(300);
+          const r = await read(page);
+          check(!r.heads.includes('Description') && !r.hint, `${at}: no Description section`);
+          await page.click('#plmore');
+          await page.waitForSelector('.menu');
+          const labels = await menuLabels(page);
+          check(labels.some((l) => /^Add a description…/.test(l)), `${at}: the ⋯ menu has Add a description… (${labels.join(' | ')})`);
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(`\n${passed} ok, ${failed} FAIL`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -2,7 +2,7 @@
 // 4 min"), who sees it and where it is kept (the small line and the note under the buttons). The
 // About section at the end repeated all three, and got two of them wrong: "Songs 2" counted a web
 // link as a song, and a shared playlist read "Stored: your homeserver (private)". The About section
-// is gone; the top card, the songs and Description stay. The one thing only About said, how many
+// is gone; the top card and the songs stay (Description only when there is one). The one thing only About said, how many
 // songs are in this library, is on the top line where nothing else says it: for a listener (who
 // gets no source chips) and when finding where the songs play failed ("· 1 in this library", as a
 // shared playlist's "N play here"). With the chips there ("1 Library"), the top line doesn't repeat it.
@@ -41,7 +41,6 @@ const cases = [
         try {
           await fx.go(page, '/playlist/c1');
           await page.waitForSelector('#plsongs .srow');
-          await page.waitForSelector('#pldesc');
           const got = await page.evaluate(() => {
             const main = document.querySelector('#main');
             return {
@@ -60,7 +59,7 @@ const cases = [
           check(!got.heads.includes('About'), `${at}: no About section (sections: ${got.heads.join(', ')})`);
           check(got.kv === 0, `${at}: no Songs / Length / Stored list`);
           check(!/\bStored\b/.test(got.text), `${at}: "Stored" is not said again below the songs`);
-          check(got.heads[0] === 'Songs' && got.heads.includes('Description'), `${at}: Songs and Description stay`);
+          check(got.heads[0] === 'Songs' && !got.heads.includes('Description'), `${at}: Songs stays; no Description section without a description (ui-playlist-description.js)`);
           check(got.sub.trim() === c.sub, `${at}: the top line reads ${JSON.stringify(got.sub.trim())} (want ${JSON.stringify(c.sub)})`);
           check(got.chips === c.chips, `${at}: source chips ${got.chips ? 'shown' : 'not shown'} (want ${c.chips ? 'shown' : 'not shown'})`);
           check(!/\b2 · 1 in this library\b/.test(got.text), `${at}: the link is not counted as a second song`);
