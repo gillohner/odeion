@@ -105,6 +105,11 @@
   const npSheets = () => NP_SHEETS_ALL.filter(([k]) => k !== 'tags' || (isOwner() && offers('tags'))); // listeners cannot tag
   // Compact: the phone arrangement (sheets over the player), also in a desktop window narrower than two columns need
   const npCompact = () => shellMode() === 'phone' || window.innerWidth <= 720;
+  // The line under the open tab (two columns): its left, its width and the foot of the tab's own
+  // row. Under 1100 px the tabs may wrap onto two rows, and a line at the foot of the whole row sat
+  // under a tab of the second (with Queue open, Tags looked open)
+  const npTabMark = (on) => ({ x: `${on.offsetLeft}px`, y: `${on.offsetTop + on.offsetHeight}px`, w: String(on.offsetWidth / 100) });
+  const setNpTabMark = (tabs, m) => { for (const k of ['x', 'y', 'w']) tabs.style.setProperty(`--tab-${k}`, m[k]); };
   // (on a phone Details, Sources and Tags are parts of More: asking for one opens More at it; More
   // asked for on a wider screen is its Details)
   const npSheetNow = () => {
@@ -241,9 +246,9 @@
       const tabs = $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
       if (tabs && on) {
         // (from where the last render's mark was, so it slides)
-        const was = state.npTabMark; if (was) { tabs.style.setProperty('--tab-x', was.x); tabs.style.setProperty('--tab-w', was.w); }
-        const next = { x: `${on.offsetLeft}px`, w: String(on.offsetWidth / 100) }; state.npTabMark = next;
-        requestAnimationFrame(() => { tabs.style.setProperty('--tab-x', next.x); tabs.style.setProperty('--tab-w', next.w); });
+        const was = state.npTabMark; if (was) setNpTabMark(tabs, was);
+        const next = npTabMark(on); state.npTabMark = next;
+        requestAnimationFrame(() => setNpTabMark(tabs, next));
       }
     }
     // Now playing's own transport (phones: the mini player hides behind it)
@@ -344,8 +349,14 @@
     const free = !document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement); // never take focus someone has moved since
     if (w.focus && free) { const f = $(w.focus, overlay); if (f) { f.focus({ preventScroll: true }); if (f.id === 'nptagadd') f.setSelectionRange(f.value.length, f.value.length); w.focus = null; } }
   };
-  // A change of arrangement (rotating a phone, resizing a window) redraws an open Now playing
-  window.addEventListener('resize', () => { if (!overlay.hidden && overlay.dataset.layout && overlay.dataset.layout !== `${shellMode()}-${npCompact()}`) renderNowPlaying(); });
+  // A change of arrangement (rotating a phone, resizing a window) redraws an open Now playing; a
+  // resize that keeps it moves the open tab's line to where the tabs now are (they rewrap)
+  window.addEventListener('resize', () => {
+    if (overlay.hidden || !overlay.dataset.layout) return;
+    if (overlay.dataset.layout !== `${shellMode()}-${npCompact()}`) { renderNowPlaying(); return; }
+    const tabs = !npCompact() && $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
+    if (on) setNpTabMark(tabs, state.npTabMark = npTabMark(on));
+  });
   // The Sources sheet: where else this song plays (the song page's "also on")
   const npSrcCache = new Map(); const npSrcPending = new Map();
   const fillNpSources = async (songPage, gen = npGen) => {
