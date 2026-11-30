@@ -415,9 +415,10 @@
           } else if (tab === 'node') {
             const toCard = state.libToIdentify; state.libToIdentify = false; // (Open Identify's, for this draw only: a page left before it loads forgets it)
             const idGen = idRenderGen; // a card drawn since this ask has a fresher answer than it
+            const unread = (e) => ({ unread: e }); // (a list it couldn't read says so, nodeLibraryHtml)
             const [info, folders, shares, drv, ns, hidden, idSt] = await Promise.all([
-              api('GET', '/info'), api('GET', '/library/folders').catch(() => []), api('GET', '/library/webdav').catch(() => []),
-              api('GET', '/library/drives').catch(() => ({ providers: [], roots: [] })), api('GET', '/node/settings').catch(() => ({})), api('GET', '/library/hidden').catch(() => []),
+              api('GET', '/info'), api('GET', '/library/folders').catch(unread), api('GET', '/library/webdav').catch(unread),
+              api('GET', '/library/drives').catch(unread), api('GET', '/node/settings').catch(() => ({})), api('GET', '/library/hidden').catch(() => []),
               api('GET', '/library/identify').then((st) => ({ st, gen: idGen }), (err) => ({ err, gen: idGen })),
             ]);
             if (state.view !== 'library' || state.viewArg !== 'node') return;
