@@ -85,7 +85,7 @@
       const n = node(p); let h = '';
       if (n.kids) for (const k of n.kids) { h += row(k); const c = node(k); if (c.open) h += `<div role="group">${rowsOf(k)}</div>`; }
       if (n.loading) h += `<div class="ctwait" style="--lvl:${level(p)}">${skelRows(n.kids && n.kids.length ? 1 : 3)}${SLOW}</div>`;
-      else if (n.error) h += `<div class="ctwait notice warn small" style="--lvl:${level(p)}">${esc(n.error)} <button class="btn sm" type="button" data-cretry="${esc(p)}">Try again</button></div>`;
+      else if (n.error) h += `<div class="ctwait notice warn small retry" style="--lvl:${level(p)}">${esc(n.error)} <button class="btn sm" type="button" data-cretry="${esc(p)}">Try again</button></div>`;
       else if (n.next) h += `<div class="ctwait" style="--lvl:${level(p)}"><button class="btn ghost sm" type="button" data-cmore="${esc(p)}">Show more</button></div>`;
       return h;
     };
@@ -176,7 +176,7 @@
         // error), and its Try again is the one bound
         if (gen !== loadGen) return;
         partial[kind] = null;
-        if (box.isConnected) { box.innerHTML = `<div class="notice warn small">${esc(e.message)} <button class="btn sm" type="button" id="cplretry">Try again</button></div>`; $('#cplretry', d).onclick = () => loadList(kind); }
+        if (box.isConnected) { box.innerHTML = `<div class="notice warn small retry">${esc(e.message)} <button class="btn sm" type="button" id="cplretry">Try again</button></div>`; $('#cplretry', d).onclick = () => loadList(kind); }
         return;
       }
       if (gen === loadGen) pickList(kind);
@@ -325,7 +325,7 @@
       const qs = new URLSearchParams({ offset: String(more ? st.files.length : 0), limit: String(MINE_PAGE) }); if (st.q) qs.set('q', st.q);
       let r; try { r = await api('GET', `/me/music?${qs}`); } catch (e) {
         if (gen !== st.gen || !box.isConnected) return;
-        box.removeAttribute('aria-busy'); list.innerHTML = `<div class="notice warn">${esc(e.message)} <button class="btn sm" data-mmretry>Try again</button></div>`; $('[data-mmretry]', list).onclick = () => load(more); return;
+        box.removeAttribute('aria-busy'); list.innerHTML = `<div class="notice warn retry">${esc(e.message)} <button class="btn sm" data-mmretry>Try again</button></div>`; $('[data-mmretry]', list).onclick = () => load(more); return;
       }
       if (gen !== st.gen || !box.isConnected) return;
       // Every file came (a node before paging, or one page holds them all): search and page here
