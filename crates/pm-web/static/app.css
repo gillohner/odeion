@@ -1147,7 +1147,7 @@ html[data-shell="phone"] .idbar { max-width: none; }
 .idphase { font-weight: var(--fw-semibold); margin: 0 0 var(--sp-1h); display: flex; align-items: center; gap: var(--sp-2); }
 .idalbum .section-head { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
 .idpick { cursor: pointer; }
-.idpick input[type=radio] { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.idpick input[type=radio] { flex: none; width: 20px; height: 20px; margin: 0; }
 .idpick:has(input:checked) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .idlater { background: transparent; }
 .idhold { margin: var(--sp-1) 0 0; }
@@ -1326,7 +1326,7 @@ html[data-shell="phone"] .wikilink::before { content: ''; position: absolute; in
 .idfile { min-width: 0; }
 .eq-row .eq-kind { text-transform: capitalize; }
 .eq-row .eq-freq, .eq-row .eq-gain, .eq-row .eq-q { font-variant-numeric: tabular-nums; }
-.eq-row .eq-on { accent-color: var(--accent); }
+.eq-row .eq-on { accent-color: var(--accent); } /* (as every checkbox, see "checkboxes and radio buttons"; kept so the class has a rule) */
 .eq-row .eq-del { justify-self: end; }
 .chip .ic { width: 14px; height: 14px; flex: none; }
 .scopeswitch { gap: var(--sp-1h); }
@@ -1723,7 +1723,7 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .way { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-2h) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer; min-width: 0; }
 .way.on { border-color: var(--accent); background: var(--surface-2); }
 .way.off { opacity: 0.6; cursor: default; }
-.way input { margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+.way input { margin: 3px 0 0; flex: none; }
 .way input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .way-text { display: flex; flex-direction: column; gap: var(--sp-0h); min-width: 0; }
 .way-name { font-weight: 550; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); }
@@ -2235,7 +2235,7 @@ body.kiosk .main { padding: 0; }
 @media (max-width: 720px) { .dash-inner { grid-template-columns: 1fr; text-align: center; } .dash-art { width: 60vw; margin: 0 auto; } }
 /* Multi-select: checkboxes on the rows and a bar of actions above the player */
 .selbox { display: inline-flex; align-items: center; padding: 0 var(--sp-1h) 0 var(--sp-0h); cursor: pointer; }
-.selbox input { width: 18px; height: 18px; accent-color: var(--accent); }
+.selbox input { width: 18px; height: 18px; }
 .selbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
 .selcount { font-weight: var(--fw-semibold); margin-right: var(--sp-1); }
 html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; transform: none; justify-content: center; }
@@ -3112,7 +3112,7 @@ body.kiosk #usagenotice { display: none; }
 #tokenout > .pa-newpass { margin-top: var(--sp-2h); }
 /* Zones: the choice, then the zones under "Only these" */
 .pa-zmode { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-5); margin-bottom: var(--sp-2h); }
-.pa-zmode input, .pa-zones input { margin: 0; accent-color: var(--accent); }
+.pa-zmode input, .pa-zones input { margin: 0; }
 .pa-zones, .pa-zhelp { margin: 0 0 var(--sp-2h); }
 .pa-zones .chip { display: inline-flex; align-items: center; gap: var(--sp-1h); }
 .pa-policy { margin: 0; }
@@ -3139,6 +3139,11 @@ body:has(> #nowplaying:not([hidden])) .skip { display: none; } /* (nor over Now 
 /* ---- placeholders ---- */
 /* (the browser's own grey, #757575, is about 3.9:1 on the dark theme's fields) */
 ::placeholder { color: var(--muted); opacity: 1; }
+
+/* ---- checkboxes and radio buttons ---- */
+/* (all in the app's colour: without it the browser draws its own blue, e.g. Import's Roon options and
+   the DSP editor's, beside the purple of a song list's Select boxes) */
+input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
 
 /* ---- forced colours (Windows High Contrast) ---- */
 /* The system paints its own colours over backgrounds and removes shadows: what is drawn only with
