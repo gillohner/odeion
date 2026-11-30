@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-11-30
+
+- **An album's track numbers and lengths line up with the song titles.** On an album page (and in any song list where a row shows only the title) the track number and length beside the title sat about 1.5 px above the title's line, so the row looked slightly uneven. They now sit on the same line as the title, on a phone and on a computer. Rows with a second line (an artist's songs) look as before.
+
 ### 2026-11-29
 
 - **A collection without a description no longer ends on an empty Description section.** Under the songs of every collection nobody had described sat a "Description" heading, an "Add one" button and a line saying what a description is for. That section now shows only when the collection has a description (with Edit, as before); to add one, use the collection's ⋯ › Add a description…, which was already there.
