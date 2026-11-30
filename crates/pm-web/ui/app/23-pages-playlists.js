@@ -171,7 +171,22 @@
           const prevPf = () => (state.plPf && state.plPf.id === plId ? state.plPf.data || state.plPf.prev : null);
           const askPf = () => api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`).then((x) => { state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; return x; }).catch(() => { state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; return null; });
           let pfP = mine ? Promise.resolve(null) : cachedPf ? Promise.resolve(cachedPf) : pfFailed ? Promise.resolve(null) : askPf();
-          const d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone);
+          let d;
+          try { d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone); } catch (e) {
+            // A collection the node doesn't have (deleted here or on another device, an old link or
+            // bookmark) says so in words, not "no playlist 7", with Back to Collections and no Try
+            // again: asking again can't bring it back. Any other failure keeps its Try again. (Drawn
+            // again in place, the focus on one of its controls goes to Back, not to the page's end;
+            // so does the focus a change's hold took from its list, which ends here, plHolds)
+            if (!(e && e.status === 404) || drawStale()) throw e;
+            const held = plHolds.get(plId); plHolds.delete(plId);
+            const at = document.activeElement; const onPage = main.contains(at) && at !== main;
+            const had = onPage || (!!held && !!held.focus && (!at || at === document.body || at === main));
+            state.drawnPage = null; if (state.placeHold) state.placeHold();
+            main.innerHTML = backBtn('playlists', 'Collections') + '<div class="notice" role="status" data-gone>This collection isn’t here any more.</div>';
+            if (had) $('[data-back]', main).focus({ preventScroll: true });
+            break;
+          }
           // The answer kept from before goes by place too: if the list changed meanwhile (another
           // device moved or removed a song), a row would show one song and remove another, so it is
           // asked for again. A list whose order differs from the rows on screen (plShown) is drawn

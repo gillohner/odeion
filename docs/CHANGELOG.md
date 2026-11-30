@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-11-30
+
+- **A collection that no longer exists says so.** Opening a collection that was deleted (here or on another device), or following an old link or bookmark to one, showed the node's own words, such as "no playlist 7", with a Try again button that could never bring it back and no way back. Now the page says "This collection isn’t here any more." with Back to Collections and no Try again. A collection deleted while its page is open says the same.
+
 ### 2026-11-29
 
 - **Search's results no longer jump down when artists and albums arrive.** While a search ran, Artists and Albums each waited as a bare square, but a finished cover has its name (and artist or year) under it, so on a phone each section grew by about 50 px when the answer came and the songs below moved down by about 100 px. They now wait as covers with their two text lines, as Home's rows do, so the sections keep their height.

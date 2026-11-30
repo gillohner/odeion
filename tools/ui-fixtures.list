@@ -247,3 +247,4 @@ ui-song-album-row.js song-album-row-shots
 ui-bookmarks-shuffle.js bookmarks-shuffle-shots
 ui-playlist-description.js playlist-description-shots
 ui-search-tile-wait.js search-tile-wait-shots
+ui-collection-gone.js collection-gone-shots
