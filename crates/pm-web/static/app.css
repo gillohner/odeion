@@ -1914,6 +1914,16 @@ html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-co
 html[data-shell="phone"] :is(.input, .field input):not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"]) { min-height: 44px; }
 html[data-shell="phone"] :has(> .input:not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"])) > .btn.sm { min-height: 44px; }
 html[data-shell="phone"] .porder-grip { padding: var(--sp-3); margin: -8px 0; }
+/* Phones: Settings › Play from's name column is ~85 px at 360 beside the grip, number, badge and
+   two arrows, so a note wrapped into it ("Spotify · plays / on a Spotify / Connect device"). The
+   note is its own line under the name, from the name's start to the row's end, without the "·"
+   (8 px between the columns, not 10, so the longest note fits that line at 360). */
+html[data-shell="phone"] .porder-row { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; column-gap: var(--sp-2); row-gap: 0; }
+html[data-shell="phone"] .porder-row .grow { display: contents; }
+html[data-shell="phone"] .porder-name { grid-row: 1; grid-column: 4; min-width: 0; overflow-wrap: anywhere; }
+html[data-shell="phone"] .porder-note { grid-row: 2; grid-column: 4 / -1; margin: -2px 0 var(--sp-0h); }
+html[data-shell="phone"] .porder-dot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* unseen, still read out: "Spotify · plays on …" */
+html[data-shell="phone"] .porder-row [data-odown] { margin-left: var(--sp-0h); } /* the two arrows stay 10 px apart, as their 6 px touch reach was */
 html[data-shell="phone"] .taginput { min-height: 40px; }
 @media (pointer: coarse) {
   .chip, .btn.sm, .taginput { min-height: 40px; }
