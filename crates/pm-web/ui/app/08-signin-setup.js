@@ -426,7 +426,8 @@
   { const sp = new URLSearchParams(location.search); const d = sp.get('drive'); if (d === 'ok' || d === 'error') { let provider = null; try { provider = sessionStorage.getItem('pm.driveLogin'); sessionStorage.removeItem('pm.driveLogin'); } catch { /* storage off */ } const msg = sp.get('message'); driveBack = d === 'ok' ? { provider, text: 'Drive signed in: add a folder' } : { provider, kind: 'error', why: msg || 'The drive gave no reason', text: 'Drive: ' + (msg || 'sign-in failed') }; history.replaceState(null, '', location.pathname); } }
   const driveFailedHtml = (why) => `<span class="warn-text" data-drv-failed>Last sign-in failed: ${esc(why)}</span>`;
   const driveReturn = (drv) => {
-    if (!driveBack) return; const b = driveBack; driveBack = null;
+    // (drives the node couldn't read: the return waits for a draw that has them, its Try again)
+    if (!driveBack || drv.unread) return; const b = driveBack; driveBack = null;
     const ps = drv.providers.filter((p) => p.configured); const want = !b.why;
     // (the drive whose Sign in was pressed, if its state agrees with the answer; else, e.g. storage
     // off or a Sign in left half-way earlier, the only drive in the state the answer says)
