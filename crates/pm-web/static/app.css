@@ -1024,8 +1024,9 @@ html[data-shell="phone"] .reviewrow :is(#notesbtn, #notessave, #notescancel) { m
 .fmt.hi { background: var(--accent-soft); color: var(--accent-strong); }
 .fmt.lossy { color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-4); }
-.chips .chip { cursor: pointer; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg-2); border-radius: var(--r-pill); padding: 5px var(--sp-3); font-size: var(--fs-sm); }
-.chips .chip:hover { border-color: var(--line-strong); color: var(--fg); }
+/* (Search's source chips, and a phone's Filters after them, are the same chips as every other row of them) */
+:is(.chips, .sbar) .chip { cursor: pointer; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg-2); border-radius: var(--r-pill); padding: 5px var(--sp-3); font-size: var(--fs-sm); }
+:is(.chips, .sbar) .chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .chips .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 .chips .chip .count { margin-left: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
 .list.compact { margin-top: var(--sp-2); }
@@ -1252,6 +1253,10 @@ html[data-shell="phone"] .popover:not([hidden]):not(.menu), .popover.menu.sheet:
 .facets { margin: var(--sp-0h) 0 var(--sp-3h); gap: var(--sp-1h) var(--sp-3h); align-items: center; }
 .facets .facet { display: inline-flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
 .facets .facet > .small { margin-right: var(--sp-0h); }
+/* The filters sit right under the source chips they narrow (8 px), not a block's 28 px away while the
+   results start only 14 px under them; a phone folds them behind Filters */
+html:not([data-shell="phone"]) .sbar:has(+ #sresults > #scontent:first-child > .facets:first-child) > .scopechips { margin-bottom: var(--sp-2); }
+html:not([data-shell="phone"]) .sbar + #sresults:has(> #scontent:first-child > .facets:first-child) { margin-top: var(--sp-2); }
 .chip.sm { padding: 3px 9px; font-size: var(--fs-xs); }
 .kfocus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .list-row .thumb.round { border-radius: 50%; }
@@ -2733,6 +2738,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   @media (max-width: 720px) { .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); } }
   /* (Search's title keeps its 12 px over the chips: 4 px of margin over the 8 px of padding) */
   @media (max-width: 720px) { html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { margin-top: var(--sp-1); } }
+  /* Wider, the filters' 8 px under the source chips was all reach: a tap just under Library pressed the
+     Kind filter. 16 px keeps both rows' 8 px, as the padded row gives up to 720 px (a mouse keeps 8 px) */
+  @media (min-width: 721px) { html:not([data-shell="phone"]) .sbar:has(+ #sresults > #scontent:first-child > .facets:first-child) > .scopechips { margin-bottom: var(--sp-4); } }
   html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
   /* The A–Z letters reach 44 px tall, all of it downwards into the 28 px before the list: the 8 px

@@ -235,16 +235,31 @@ def keyboard_shown():
     return "mInputShown=true" in out or "mIsInputViewShown=true" in out
 
 
+def mini_player_top(nodes):
+    """The top of the mini player fixed over the page's bottom (its "Now playing" button, or its
+    "Nothing playing" line when the button's text is read out instead), or None when it is not there."""
+    mini = re.compile(r"(?:Now|Nothing) playing\b")  # also "Now playing: <song>" once one plays
+    tops = [int(re.search(r'bounds="\[\d+,(\d+)\]', n).group(1)) for n in nodes
+            if any(mini.match(html.unescape(v)) for v in re.findall(r'\s(?:content-desc|text)="([^"]*)"', n))
+            and center(n) != (0, 0)]
+    return min(tops) if tops else None
+
+
 def into_view(pred, what, tries=8):
     """Brings the node `pred` finds on screen: the keyboard closed (BACK closes only the keyboard
-    while it is shown), then the page scrolled up until the node has bounds (off screen it has none)."""
+    while it is shown), then the page scrolled up until the node has bounds (off screen it has none)
+    and its middle is above the mini player (a row under it has bounds, but a tap there opens Now playing)."""
     if keyboard_shown():
         adb("shell", "input", "keyevent", "4")
         time.sleep(1)
     for _ in range(tries):
-        n = until(what, lambda: find(pred), timeout=60)
-        if center(n) != (0, 0):
+        nodes = until(what, lambda: (lambda ns: ns if any(pred(n) for n in ns) else None)(ui_nodes()), timeout=60)
+        x, y = center(next(n for n in nodes if pred(n)))
+        top = mini_player_top(nodes)
+        if (x, y) != (0, 0) and (top is None or y < top):
             return
+        if (x, y) != (0, 0):
+            log(f"{what} is at {x},{y}, under the mini player (from y {top}): scrolling on")
         adb("shell", "input", "swipe", "160", "420", "160", "180", "400")
         time.sleep(1)
 
