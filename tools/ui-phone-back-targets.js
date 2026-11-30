@@ -132,7 +132,7 @@ async function noPush(page, selector, at, most) {
         const set = await reach(page, '#set-appearance .set-back');
         check(big(set), `${at} settings: Back takes a 44 px tap (${size(set)})`);
         check(await margins(page, '#set-appearance .set-back') === '0px 8px', `${at} settings: Back keeps its margins`);
-        await noPush(page, '#set-appearance .set-back', `${at} settings Back`, 47);
+        await noPush(page, '#set-appearance .set-back', `${at} settings Back`, 37);
         await page.screenshot({ path: path.join(SHOTS, `settings-${at}.png`) });
         await tapReachEdge(page, '#set-appearance .set-back');
         await page.waitForFunction(() => location.pathname !== '/settings/appearance');
@@ -144,7 +144,7 @@ async function noPush(page, selector, at, most) {
         const src = await reach(page, '[data-src-back]');
         check(big(src), `${at} sources: Back takes a 44 px tap (${size(src)})`);
         check(await margins(page, '[data-src-back]') === '0px 8px', `${at} sources: Back keeps its margins`);
-        await noPush(page, '[data-src-back]', `${at} sources Back`, 47);
+        await noPush(page, '[data-src-back]', `${at} sources Back`, 37);
         await page.screenshot({ path: path.join(SHOTS, `sources-${at}.png`) });
         await tapReachEdge(page, '[data-src-back]');
         await page.waitForFunction(() => location.pathname === '/sources');
