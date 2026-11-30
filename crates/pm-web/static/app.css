@@ -1537,8 +1537,8 @@ html[data-shell="phone"] .along-pre { position: absolute; width: 1px; height: 1p
 .roonpick { margin-bottom: var(--sp-1h); }
 .roonpick ~ .toolbar { margin-top: var(--sp-2); }
 .roonfile.stale { opacity: 0.5; }
-/* Phones: a checkbox's whole line is a 44 px tap (the box itself is 13 px; Roon, DSP, ListenBrainz, people, Genres' publish) */
-html[data-shell="phone"] :is(label.check, .genre-pub) { min-height: 44px; }
+/* Phones: a checkbox's whole line is a 44 px tap (the box itself is 13 px; Roon, DSP, ListenBrainz, people) */
+html[data-shell="phone"] label.check { min-height: 44px; }
 .steps { padding-left: 18px; margin: var(--sp-1) 0 var(--sp-2); }
 .roonfile { border-top: 1px solid var(--line); padding: var(--sp-2h) 0 var(--sp-1); }
 .roonfile .name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
@@ -1851,7 +1851,7 @@ html[data-shell="phone"] .ytpanel { bottom: calc(150px + env(safe-area-inset-bot
 .hero .art.round { background: none; box-shadow: none; border-radius: 50%; }
 .tag-wait { padding: 0 var(--sp-1h) 0 var(--sp-0h); font-style: italic; }
 .dialog.wide { width: min(640px, calc(100vw - 32px)); }
-.genre-pub { display: flex; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2h); color: var(--muted); }
+.genre-pub { margin-top: var(--sp-2h); }
 .to-global { margin: var(--sp-1h) 0 0; }
 /* Phones: "All about this song →" alone, one line beside the cover (its "every source, versions and
    tags" was a second line there; the desktop keeps it). It is a 44 px tap: its 26 px paragraph, 5 px
