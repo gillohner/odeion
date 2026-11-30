@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-11-30
+
+- **A collection that no longer exists says so.** Opening a collection that was deleted (here or on another device), or following an old link or bookmark to one, showed the node's own words, such as "no playlist 7", with a Try again button that could never bring it back and no way back. Now the page says "This collection isn’t here any more." with Back to Collections and no Try again. A collection deleted while its page is open says the same.
+
 ### 2026-11-29
 
 - **A collection without a description no longer ends on an empty Description section.** Under the songs of every collection nobody had described sat a "Description" heading, an "Add one" button and a line saying what a description is for. That section now shows only when the collection has a description (with Edit, as before); to add one, use the collection's ⋯ › Add a description…, which was already there.
