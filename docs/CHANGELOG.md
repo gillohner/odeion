@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-11-30
 
+- **Node library says when it couldn't read the songs you took out of the library.** If the node failed to read that list, Your library › Node library left out the "Taken out of the library" group, as if nothing had been taken out, so there was no Bring back for those songs. Now the group says it couldn't be read, with the node's reason and a Try again button that brings the list back.
 - **Move buttons that can't move look it.** In Settings › Play from, Edit Home and a collection's songs, the first row's ↑ and the last row's ↓ looked like every other arrow, but a tap on them did nothing. They are now dimmed, as they already were in the queue.
 - **On a phone, Settings' first heading no longer touches the edge of its box.** In Settings on a phone (or a narrow window) the tabs are one box under the headings "You", "This device" and "This node · admin"; "You" sat right against the box's top edge. It now has the same room above it as the other two.
 - **Genres says when your Pubky tags couldn’t be read.** If the node couldn’t read your tags, Genres said "No tags yet. Add them on any song, album or artist page.", as if you had none. It now says "Couldn’t read your Pubky tags" with the reason and a Try again button, which reads them again and shows them. The genres from your files and the publish checkbox stay as they were, and a node with no tags still says "No tags yet".

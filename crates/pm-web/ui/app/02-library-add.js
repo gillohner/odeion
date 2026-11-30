@@ -89,8 +89,8 @@
   // The folders, shares and drives the node plays in place (was Settings › Library folders).
   // A list the node couldn't read ({ unread: error }) says so with Try again, in its own group:
   // not "No folders yet" or a Cloud drives heading with nothing under it, as if there were none.
+  const unreadRow = (what, r) => `<div class="set-row">${failedHtml({ message: `Couldn’t read ${what}: ${(r.unread && r.unread.message) || r.unread}` })}</div>`;
   const nodeLibraryHtml = ({ info, folders, ns, shares, drv }) => {
-    const unreadRow = (what, r) => `<div class="set-row">${failedHtml({ message: `Couldn’t read ${what}: ${(r.unread && r.unread.message) || r.unread}` })}</div>`;
     if (driveFailed && !drv.unread && drv.providers.some((p) => p.id === driveFailed.provider && p.connected)) driveFailed = null; // (signed in since: the old failure is over)
     const row = sRow; const block = sBlock; const group = sGroup;
       const scanErrs = info.last_scan && info.last_scan.error_count ? `<details class="scanerrs small" id="scanerrs"><summary>${countOf(Number(info.last_scan.error_count).toLocaleString(), 'files')} could not be read in the last scan</summary><ul>${info.last_scan.errors.map(([fp, why]) => `<li><code>${esc(fp.split('/').slice(-2).join('/'))}</code>: ${esc(why.replace(fp, '').replace(/^[: ]+/, '') || 'unreadable')}</li>`).join('')}</ul>${info.last_scan.errors.length < info.last_scan.error_count ? `<p class="scanmore">${info.last_scan.errors.length.toLocaleString()} of ${Number(info.last_scan.error_count).toLocaleString()} are listed here; the node’s log has the rest.</p>` : ''}</details>` : ''; // (the node keeps 20 files, and every folder it couldn't read)
