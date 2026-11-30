@@ -517,6 +517,13 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .eyebrow { font-size: var(--fs-2xs); }
+/* (and its icon buttons look like an album's: Play on…, Share, Copy link, Make private and ⋯ are plain
+   icons on the right of the row, not outlined boxes; they keep their 44 px, so the row fits as before;
+   with Copy link too the row takes two, and ⋯ stays on the right, under the others) */
+html[data-shell="phone"] #main > .hero .actions:has(> #plplay) { justify-content: flex-end; }
+html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) { width: 44px; min-width: 44px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) .ic { width: 24px; height: 24px; }
+html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 @container plhero (width < calc(276px + 9.7ch)) { #plshuffle > .ic { display: none; } #plshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } #plshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 @container plhero (width < calc(250px + 9.7ch)) {
   .actions:has(> #plplay) { gap: var(--sp-1); }

@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-11-30
 
+- **On a phone, a collection's buttons look like an album's.** Under a collection's name, Play on…, Share (or Copy link and Make private) and ⋯ were outlined grey boxes with small icons, while an album, song or artist page shows the same buttons as plain, larger icons on the right of the row. A collection now shows them the same way; each is still a 44 px tap and the row still fits on one line.
 - **A collection that no longer exists says so.** Opening a collection that was deleted (here or on another device), or following an old link or bookmark to one, showed the node's own words, such as "no playlist 7", with a Try again button that could never bring it back and no way back. Now the page says "This collection isn’t here any more." with Back to Collections and no Try again. A collection deleted while its page is open says the same.
 - **An album's track numbers and lengths line up with the song titles.** On an album page (and in any song list where a row shows only the title) the track number and length beside the title sat about 1.5 px above the title's line, so the row looked slightly uneven. They now sit on the same line as the title, on a phone and on a computer. Rows with a second line (an artist's songs) look as before.
 
