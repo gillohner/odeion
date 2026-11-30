@@ -301,9 +301,11 @@
   // a newer one's), and the read under way while the page is drawn again where it stands
   let songsDraw = 0; let songsShown = 0; let songsReading = null;
   // Genres' publish switch: its saves on their way, the newest change (its number and value), whether
-  // one failed and the last value the node accepted. Kept across draws of the page, so the switch
-  // on screen is set only once the last save is in, from the newest change
-  const genreSaves = { saving: 0, seq: 0, wanted: false, failed: false, accepted: false };
+  // one failed and the last value the node accepted (the saves are answered in the order sent: api()
+  // keeps one line per path). Kept across draws of the page, so the switch on screen is set only
+  // once the last save is in, from the newest change; tagsRead numbers the reads of Your Pubky tags
+  // (a page draw's and those after a save), so only the newest one draws the chips
+  const genreSaves = { saving: 0, seq: 0, wanted: false, failed: false, accepted: false, tagsRead: 0 };
   // Only the latest load's answer counts: on a cold start a slow first answer that lands after a
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.
