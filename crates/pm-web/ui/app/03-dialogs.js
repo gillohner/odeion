@@ -226,7 +226,7 @@
       const n = ++reads; const fresh = () => n === reads && sec.isConnected;
       let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
         if (!fresh()) return;
-        const failed = `<div class="notice warn" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
+        const failed = `<div class="notice warn retry" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
         // (someone typing keeps their box, and the focus in it: only the notice changes)
         const a = typingBox(); const was = a && $('[data-cunread]', body); const top = a && $(':scope > form.comment-form', body);
         if (was) was.outerHTML = failed; else if (top) top.insertAdjacentHTML('afterend', failed); else body.innerHTML = failed;
