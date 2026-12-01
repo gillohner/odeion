@@ -150,7 +150,7 @@ const pfOf = (keys) => ({ order: { order: ['library'], services: [{ id: 'library
         const r6b = plReads.length;
         asked6.forEach((n) => answer(n, SESSION));
         check(await until(async () => plReads.length > r6b, 2000) && r6b > r6, `${width}: the node's answer after its 15 s draws the collection again (${plReads.length - r6b} more reads)`);
-        // 7. Home's Get started, the node not answering: no "Sign in with Pubky Ring" as if signed out
+        // 7. Home's Get started, the node not answering: no Pubky "Sign in" step as if signed out
         await fx.go(page, '/');
         const a7 = asks.length;
         await until(async () => asks.length > a7, 3000); await sleep(300);

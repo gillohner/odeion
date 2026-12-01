@@ -1,7 +1,7 @@
 // Home's Get started buttons that open a Settings tab at a control do it once, on that press:
 // "Restore it from a backup" (Settings › Backup, the focus on its file picker), "Create account here"
-// (Settings › Accounts, starts the Pubky Ring sign-up) and "Use an existing homeserver" / "Sign in
-// with Pubky Ring" (starts the Pubky Ring sign-in). Before, the press left a note that only the
+// (Settings › Accounts, starts the Pubky Ring sign-up) and "Use an existing homeserver" / "Sign in"
+// (starts the Pubky Ring sign-in). Before, the press left a note that only the
 // control's own draw cleared, so going Back before Settings drew (a slow node) kept it: a later visit
 // to Settings › Accounts started a sign-up or sign-in no one asked for, and a later Settings › Backup
 // jumped to its file picker. A note also fired on whichever Settings tab drew next (the controls of
@@ -47,7 +47,7 @@ const picker = (page) => page.evaluate(() => {
   for (const [width, android] of [[360, false], [360, true], [412, false], [1280, false]]) {
     const tag = `${width}${android ? '-android' : ''}`;
     const phone = width < 600;
-    for (const [what, hs, btn, tab, v] of [['Create account here', hsHere, '#setupcreate', 'accounts', signUp], ['Use an existing homeserver', hsHere, '#setupsignin', 'accounts', '/pubky/login'], ['Sign in with Pubky Ring', noHs, '#setupsignin', 'accounts', '/pubky/login'], ['Restore it from a backup', noHs, '#setuprestore', 'backup', null]]) {
+    for (const [what, hs, btn, tab, v] of [['Create account here', hsHere, '#setupcreate', 'accounts', signUp], ['Use an existing homeserver', hsHere, '#setupsignin', 'accounts', '/pubky/login'], ['Sign in', noHs, '#setupsignin', 'accounts', '/pubky/login'], ['Restore it from a backup', noHs, '#setuprestore', 'backup', null]]) {
       const at = `${tag} ${what}`;
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: FIX(hs) });
       if (phone) await page.setViewportSize({ width, height: 740 }); // (a common phone, shorter than the fixture's 900)
