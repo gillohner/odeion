@@ -212,7 +212,7 @@
     // Home says; with one the node keeps but couldn't start Discover from, Open Settings › Discover
     // (Save there starts it again, or says why not). No alert role: a page still being read draws again every few
     // seconds, and would say it again each time
-    const again = '<button class="btn sm" type="button" data-cagain>Try again</button>';
+    const again = '<button class="btn sm again" type="button" data-cagain>Try again</button>';
     const unread = async () => {
       const ns = await api('GET', '/node/settings').catch(() => null);
       if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>';

@@ -346,7 +346,7 @@
         to = $(`[data-dfopen="${Math.max(k, 0)}"]`, d) || $('#dfadd:not([disabled])', d) || $('[data-dfup]', d) || $('[data-dfclose]', d);
       } catch (e) {
         if (mine !== draws) return;
-        box.innerHTML = `${up}<p class="muted small hfail" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-dfretry>Try again</button></p>`;
+        box.innerHTML = `${up}<p class="muted small hfail" role="alert">${esc(e.message)} <button class="btn sm again" type="button" data-dfretry>Try again</button></p>`;
         $('#dfadd', d).disabled = true;
         $('[data-dfretry]', d).onclick = () => show(null, true);
         to = (!again && $('[data-dfup]', d)) || $('[data-dfretry]', d);
