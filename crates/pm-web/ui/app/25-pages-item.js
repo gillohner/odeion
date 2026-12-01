@@ -89,7 +89,12 @@
           // What Play will do, from the node's one decision (plays_from + plays_note)
           const playsHere = !pf ? (pg.connect.length ? `plays on ${pg.connect.map((c) => SERVICE_NAMES[c] || c).join(', ')}` : '') : pf.service === ownSvc ? (pf.mode === 'preview' ? '30 s preview' : '') : pf.mode === 'connect' ? `plays on your ${SERVICE_NAMES[pf.service] || pf.service} device` : `plays from ${where}${isGlobal ? '' : ' here'}`;
           const eyebrow = [`${{ song: 'Song', album: 'Album', artist: 'Artist' }[kind]}${isGlobal ? '' : ownSvc === 'library' ? ' in your library' : ` on ${pg.source}`}`, pg.plays_note && !isGlobal ? `${pg.plays_note.charAt(0).toLowerCase()}${pg.plays_note.slice(1)}` : '', playsHere].filter(Boolean).join(' · ');
-          const by = [pg.artist ? (pg.artist.id ? `<a class="lnk" id="iartist"${hrefAttr(pathFor('item', { kind: 'artist', id: pg.artist.id }))}>${esc(pg.artist.name)}</a>` : `<a class="lnk" id="iartistq"${hrefAttr(pathFor('search', { q: pg.artist.name }))}>${esc(pg.artist.name)}</a>`) : '', pg.album ? (pg.album.id ? `<a class="lnk" id="ialbum"${hrefAttr(pathFor('item', { kind: 'album', id: pg.album.id }))}>${esc(pg.album.name)}</a>` : esc(pg.album.name)) : '', pg.year].filter(Boolean).join(' · ');
+          // A library song by several artists ("Sefa, Dr. Peacock"): the node names them as one credit
+          // with the first one's page, so the song's track read (hydrateArtistCredits, as in song rows
+          // and the player) makes each artist their own link; until it answers, the one link stays
+          const creditTrack = kind === 'song' && target.track_id != null && pg.artist && pg.artist.id && /[,;&/]/.test(pg.artist.name) ? target.track_id : null;
+          const artistLink = (a) => (creditTrack != null ? `<span data-credit-track="${esc(creditTrack)}">${a}</span>` : a);
+          const by = [pg.artist ? (pg.artist.id ? artistLink(`<a class="lnk" id="iartist"${hrefAttr(pathFor('item', { kind: 'artist', id: pg.artist.id }))}>${esc(pg.artist.name)}</a>`) : `<a class="lnk" id="iartistq"${hrefAttr(pathFor('search', { q: pg.artist.name }))}>${esc(pg.artist.name)}</a>`) : '', pg.album ? (pg.album.id ? `<a class="lnk" id="ialbum"${hrefAttr(pathFor('item', { kind: 'album', id: pg.album.id }))}>${esc(pg.album.name)}</a>` : esc(pg.album.name)) : '', pg.year].filter(Boolean).join(' · ');
           const empty = (t) => `<p class="muted small">${t}</p>`;
           const songsTitle = kind === 'artist' ? 'Top songs' : kind === 'song' ? 'Song' : 'Songs';
           const songsInfo = songs.length ? `${songs.length} song${songs.length === 1 ? '' : 's'}${pg.total_ms ? ' · ' + mins(pg.total_ms) : ''}` : '';
@@ -291,6 +296,7 @@
           if (myReview !== undefined) bindReviewRow(target, myReview);
           $$('[data-view="sources"]', main).forEach((a) => a.onclick = inAppClick(() => openConnect(a)));
           const ia = $('#iartist'); if (ia) ia.onclick = inAppClick(() => setView('item', { kind: 'artist', id: pg.artist.id }));
+          if (creditTrack != null) hydrateArtistCredits($('.item-hero', main) || main);
           const iq = $('#iartistq'); if (iq) iq.onclick = inAppClick(() => { search.value = pg.artist.name; setView('search', { q: pg.artist.name, in: 'everywhere' }); });
           const ial = $('#ialbum'); if (ial) ial.onclick = inAppClick(() => setView('item', { kind: 'album', id: pg.album.id }));
           const playAll = (shuffle, how = 'replace', anchorEl) => { if (pg.unavailable) return toast(pg.unavailable, 'error'); if (!songs.length) return discoverPlay({ uri: pg.uri || '', page: pg.open_on[0] ? pg.open_on[0].url : pg.uri, title: pg.title, artist: fallback.artist, image: pg.image }, null, anchorEl, how === 'replace' ? { shuffle, how } : { how }); return playSongs(songs, 0, how, pf, anchorEl, fallback, how === 'replace' ? { shuffle } : {}); };

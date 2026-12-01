@@ -109,8 +109,10 @@
   const showCredits = (id, t) => creditEls(id).forEach((el) => {
     if (el.dataset.pageArtist != null) { showPageCredits(el, t); return; }
     const focused = el.contains(document.activeElement);
+    const kept = el.querySelector('#iartist'); // (a song page's artist link: its first artist keeps the id)
     el.insertAdjacentHTML('afterend', artistLinksHtml({ track_id: Number(id), artists: t.artists }, el.closest('.srow:not(.card-row), .track') ? rowLinkTab() : ''));
     const fresh = el.nextElementSibling; el.remove();
+    if (kept && fresh) { const a = $('[data-artist-credit]', fresh); if (a) a.id = kept.id; }
     if (focused && fresh) { const a = $('[data-artist-credit]', fresh); if (a) a.focus(); }
   });
   // A song row on an artist page whose flat credit was the page's artist (songRows' pageCredit): the
