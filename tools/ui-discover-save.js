@@ -125,6 +125,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await fx.go(page, '/settings/discover');
           await page.waitForSelector('#contactreload');
           let n = 0; let putSeen; const put = new Promise((res) => { putSeen = res; }); let heldDone; const held = new Promise((res) => { heldDone = res; });
+          let savedShown; const saved = new Promise((res) => { savedShown = res; }); // (Save's answer is on the page)
           const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
           await page.route('**/v1/node/settings', async (r) => {
             const m = r.request().method();
@@ -132,7 +133,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
             if (m !== 'GET') return r.fallback();
             n++;
             if (n === 1) { // Try again's read: held, then the old failure
-              if (when === 'after') await sleep(1500); else { await put; await sleep(50); }
+              if (when === 'after') await sleep(1500); else { await put; await saved; await sleep(50); }
               await r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node didn’t answer in time' }) });
               heldDone(); return undefined;
             }
@@ -145,6 +146,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await page.fill('#contact', 'me@example.com');
           await page.click('#contactsave');
           check(await toastSays(page, 'Contact saved; Discover is on'), `${T} Save says "Contact saved; Discover is on" (${await toastText(page)})`);
+          savedShown();
           const answered = await Promise.race([held.then(() => true), sleep(5000).then(() => false)]);
           check(answered, `${T} the slow read has answered`);
           await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).catch(() => {});
@@ -152,6 +154,64 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           check(await pill(page) === 'Discover on', `${T} the mark stays "Discover on" (${await pill(page)})`);
           check(await page.locator('#contactreload').count() === 0, `${T} no Try again comes back`);
           check((await toastText(page)).includes('Contact saved; Discover is on'), `${T} the message is still "Contact saved; Discover is on" (${await toastText(page)})`);
+          const at = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
+          check(at === 'contact', `${T} the focus isn't left on the page: it is in the field (${at})`);
+          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
+      }
+      // Try again shows its loader while it reads, and a second press reads nothing more
+      {
+        const T = `${width} Settings › Discover, Try again while it reads:`;
+        const fixtures = { '/node/settings': { body: { error: 'the node didn’t answer in time' }, status: 503 } };
+        const { page, context, state } = await fx.create(browser, width, { fixtures });
+        try {
+          await fx.go(page, '/settings/discover');
+          await page.waitForSelector('#contactreload');
+          let release; const open = new Promise((res) => { release = res; }); let reads = 0;
+          await page.route('**/v1/node/settings', async (r) => { if (r.request().method() !== 'GET') return r.fallback(); reads++; await open; return r.fallback(); });
+          let asked = 0; page.on('request', (q) => { if (['/v1/info', '/v1/node/settings', '/v1/node'].includes(new URL(q.url()).pathname)) asked++; }); // (Settings' own reads, not a background poll)
+          await page.click('#contactreload');
+          for (let i = 0; i < 50 && reads === 0; i++) await page.waitForTimeout(100);
+          await page.waitForTimeout(300);
+          const [busyNow, spin] = await page.locator('#contactreload').evaluate((b) => [b.getAttribute('aria-busy'), b.classList.contains('is-spinning')]);
+          check(busyNow === 'true' && spin, `${T} it is busy and shows its loader (aria-busy ${busyNow}, spinning ${spin})`);
+          const before = asked;
+          await page.locator('#contactreload').evaluate((b) => b.click());
+          await page.waitForTimeout(400);
+          check(asked === before && reads === 1, `${T} a second press asks nothing more (${asked - before} requests, ${reads} reads of the settings)`);
+          release();
+          check(await toastSays(page, 'Still couldn’t read Discover: the node didn’t answer in time'), `${T} then it says it still couldn’t read them (${await toastText(page)})`);
+          check(reads === 1, `${T} one read in all (${reads})`);
+          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
+      }
+      // A slow Try again whose read of the node fails after a later Save drew the page: no error page over it
+      {
+        const T = `${width} Settings › Discover, slow Try again failing after Save's redraw:`;
+        const fixtures = { '/node/settings': { body: { error: 'the node didn’t answer in time' }, status: 503 } };
+        const { page, context, state } = await fx.create(browser, width, { fixtures });
+        try {
+          await fx.go(page, '/settings/discover');
+          await page.waitForSelector('#contactreload');
+          let infos = 0; let release; const open = new Promise((res) => { release = res; }); let failedSent; const sent = new Promise((res) => { failedSent = res; });
+          await page.route('**/v1/info', async (r) => {
+            if (r.request().method() !== 'GET' || ++infos !== 1) return r.fallback();
+            await open; // Try again's read of the node: fails once Save's redraw is on the page
+            await r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the node broke' }) });
+            failedSent(); return undefined;
+          });
+          await page.click('#contactreload');
+          for (let i = 0; i < 50 && infos === 0; i++) await page.waitForTimeout(100);
+          fixtures['/node/settings'] = settings('me@example.com', true);
+          await page.fill('#contact', 'me@example.com');
+          await page.click('#contactsave');
+          check(await toastSays(page, 'Contact saved; Discover is on'), `${T} Save says "Contact saved; Discover is on" (${await toastText(page)})`);
+          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).then(() => true, () => false);
+          check(drawn, `${T} Save's redraw marks "Discover on"`);
+          release(); check(await Promise.race([sent.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} the slow read of the node has failed`); await page.waitForTimeout(600);
+          const p = await page.evaluate(() => { const x = document.querySelector('#contact ~ .pill'); return x ? x.textContent.trim() : null; });
+          const failedPage = await page.locator('#main [data-failed]').count();
+          check(p === 'Discover on' && failedPage === 0, `${T} Settings stay drawn: no error page over them (mark ${p}, error pages ${failedPage})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
