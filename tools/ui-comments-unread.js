@@ -7,7 +7,7 @@
 // keeps (Discover couldn't start from it), that they can't be read while Discover is off, with Open
 // Settings › Discover (not "once the node has your email or website": it has). Both open Settings ›
 // Discover, the field focused, holding what the node keeps; with one kept, Discover's mark there says
-// Save turns it on. Try again reads them again and the focus goes to the new Try again or to the
+// Save tries again. Try again reads them again and the focus goes to the new Try again or to the
 // heading, unless the person moved on to another control during a slow read (the focus stays
 // there; a comment or reply box they were typing in gets it back, the cursor where it was). Add it
 // and Open Settings › Discover show their loader until Settings opens. A slow Try again read that comes back after a post doesn't draw over the comment just
@@ -115,7 +115,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
             check(opened, `${at}: ${c.button} opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
             if (opened) {
               check((await page.locator('#contact').inputValue()) === c.contact, `${at}: the field holds what the node keeps ("${c.contact}")`);
-              const pill = (await page.locator('#contact ~ .pill').textContent()).trim(); const want = c.contact ? 'Discover off: Save turns it on' : 'Discover off';
+              const pill = (await page.locator('#contact ~ .pill').textContent()).trim(); const want = c.contact ? 'Discover off: Save tries again' : 'Discover off';
               check(pill === want, `${at}: Discover's mark says "${want}" (${pill})`);
               const ow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
               check(ow <= 0, `${at}: Settings › Discover is no wider than the screen (${ow})`);
