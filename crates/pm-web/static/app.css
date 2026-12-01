@@ -1479,6 +1479,9 @@ html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:ha
 .crumbs li[aria-current] { color: var(--fg-2); max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs .lnk { color: var(--muted); }
 .np-title .lnk, .np-sub .lnk { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The song and album names there are links (a new tab on Ctrl/⌘-click), boxed as the buttons they were: a
+   long name ends in "…" inside its own box, so its focus ring stays whole, and the line keeps its place */
+:is(.player, #nowplaying) a.lnk:is([data-np-song], [data-np-album]) { display: inline-block; vertical-align: top; }
 /* Appearance switch (Settings) */
 .themeswitch, .layoutswitch { gap: var(--sp-1h); }
 /* A field the user is sent to (Sources › Search …): a short ring */
