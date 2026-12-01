@@ -14,7 +14,11 @@
       // puts the focus on the new Try again or the heading, retryPage)
       $$('[data-failed] [data-retry]', main).forEach((b) => { if (!b.onclick) b.onclick = (ev) => busy(b, () => retryPage(() => { if (state.drawnPage === v) state.drawnPage = null; return render(); }), ev); });
     } catch (e) {
-      if ((listMine && listStale(v, listMine)) || (drawStale && drawStale())) return; // (an older list's or playlist draw's error over a newer one)
+      if ((listMine && listStale(v, listMine)) || (drawStale && drawStale())) { // (an older list's or playlist draw's error over a newer one)
+        // (Settings, still open: it ends when the newer draw does, as when its read answers, so Try
+        // again's loader turns until the page is drawn)
+        const newer = lastDrawing; return v === 'settings' && state.view === 'settings' && newer && newer !== ownDrawing ? newer.done : undefined;
+      }
       const heldPl = v === 'playlist' ? plHolds.get(state.viewArg) : null; // (its Try again draws it in place, on this visit only: a fresh open is a new navGen)
       if (state.drawnPage === v) state.drawnPage = null; // (Albums, Artists: Try again draws it from the start)
       // The page keeps its name above the notice (Songs, Albums, Confirm matches… said only the

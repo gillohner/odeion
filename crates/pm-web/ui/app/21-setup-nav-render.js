@@ -253,6 +253,7 @@
     return p;
   };
   const renderPage = async (api) => {
+    const ownDrawing = lastDrawing; // (this draw's own, render above: a stale Settings draw ends when the newer one is drawn)
     // The search box is a combobox over the results page only
     if (state.view !== 'search') { search.setAttribute('aria-expanded', 'false'); search.removeAttribute('aria-controls'); search.removeAttribute('aria-activedescendant'); $('#sprog').hidden = true; }
     const v = state.view;
