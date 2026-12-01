@@ -1,8 +1,8 @@
 // A Home row that didn't answer (the library's Recently played / added and Forgotten favourites,
 // any Pubky row, and a row's See all page) says so with Try again. The library's three rows come in
 // one answer, so the first of them on the page says it once, with one Try again, and the others are
-// hidden until the library answers (also when Edit Home put Recently added first). Try again asks
-// for that row again and draws it in place under a placeholder of the row's height (nothing below moves): no reload of the
+// hidden and emptied (no skeleton left) until the library answers (also when Edit Home put Recently
+// added first). Try again asks for that row again and draws it in place under a placeholder of the row's height (nothing below moves): no reload of the
 // whole page, no other row asked again. A keyboard that pressed Try again is on the new Try again if
 // the row fails again, else on the row. A late See all answer for a window since left draws nothing.
 // A Pubky row's reason (the node's own words: a request URL, an HTTP body) is the line's tooltip,
@@ -45,6 +45,8 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         const said = (await page.locator('#main').innerText()).split('The library did not answer.').length - 1;
         const rows = await lib();
         check(rows === 'played:1 added:hidden forgotten:hidden' && said === 1, `${at}: the library's one answer failed: Recently played says so once, with one Try again; Recently added and Forgotten bookmarks wait hidden (${rows}; said ${said}x)`);
+        const libSkel = () => page.locator('#h-played .skeleton, #h-added .skeleton, #h-forgotten .skeleton').count();
+        check(await libSkel() === 0, `${at}: …no library row is left on its loading skeleton, hidden or not (${await libSkel()})`);
         await page.locator('#h-trending-songs [data-hretry]').waitFor().catch(() => {});
         check(await page.locator('#h-trending-songs [data-hretry]').isVisible(), `${at}: a Pubky row that did not answer has Try again`);
         // One line each, the reason only as a tooltip (nothing technical on the main path)
@@ -85,6 +87,7 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         await page.locator('#h-played [data-hretry]').waitFor().catch(() => {});
         const again = await lib();
         check(again === 'played:1 added:hidden forgotten:hidden' && asked('/library/home') === lib0 + 1, `${at}: failing again, Recently played says so once again, the others still hidden (${again}; ${asked('/library/home') - lib0} asked)`);
+        check(await libSkel() === 0, `${at}: …and none is left on its skeleton (${await libSkel()})`);
         check(Math.abs(await topOf('#h-trending-songs h3') - y0) <= 1, `${at}: …and the rows below are where they were`);
         if (!mobile) check(await focused('#h-played [data-hretry]'), `${at}: failing again, the keyboard is on Recently played's new Try again`);
         hold.delete('/library/home');
@@ -179,6 +182,8 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         const rows = await page.evaluate(() => ['added', 'forgotten', 'played'].map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden ? 'hidden' : s.querySelectorAll('[data-hretry]').length}`; }).join(' '));
         const said = (await page.locator('#main').innerText()).split('The library did not answer.').length - 1;
         check(rows === 'added:1 forgotten:hidden played:hidden' && said === 1, `${at}: the first library row on the page says so, once (${rows}; said ${said}x)`);
+        const skel = await page.locator('#h-played .skeleton, #h-added .skeleton, #h-forgotten .skeleton').count();
+        check(skel === 0, `${at}: …and the hidden rows are not left on their skeleton (${skel})`);
         state.fixtures['/library/home'] = { body: { ...HOME.body, forgotten: [{ ...fx.track, id: 1 }] } };
         const b = page.locator('#h-added [data-hretry]');
         if (mobile) await b.tap(); else await b.click();
