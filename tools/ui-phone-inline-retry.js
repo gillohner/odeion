@@ -9,7 +9,13 @@
 //   * Home with the library and a Pubky row failing, an item page's Comments that Nexus didn't give,
 //     and a cloud drive's folders that can't be read (Add a folder): at 360 and 412 px (phone shell)
 //     each Try again is >= 44 px tall, on one line with its words (Home) or beside or under them,
-//     not touching (Comments, the folder list); at 1280 px it keeps its desktop size.
+//     not touching (Comments, the folder list); at 1280 px it keeps its desktop size;
+//   * one word for it: no small button says "Retry" (an artist's releases and its View all page
+//     said Retry, 40 px on a phone; Settings' rows that couldn't be read said Retry, already 44 px
+//     in their lists) but the two the scan names
+//     (Search's, which another change is moving, and a failed download's, which starts the download
+//     again); an artist's releases that didn't arrive, a View all page that couldn't be read and
+//     People & access with its lists failing: each Try again 44 px at 360/412, its desktop size at 1280.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js).
 //   node tools/ui-phone-inline-retry.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -82,6 +88,22 @@ for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
 }
 check(small >= 20, `the scan found the small Try again buttons (${small}, at least 20)`);
 check(inline >= 7, `…and the ones at the end of a line of words (${inline}, at least 7)`);
+// The same action has one word: a small button that says only "Retry" is one of these two, each
+// named (Search's per-source and whole-search ones, data-sretry; a Bandcamp download that failed,
+// data-bcdl, which downloads again), so a Retry added or left elsewhere fails here
+const RETRY = /<button\b([^>]*)>\s*Retry\s*<\/button>/g;
+const KEPT = /\bdata-(?:sretry|bcdl)\b/;
+let retries = 0;
+for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
+  const text = fs.readFileSync(path.join(PARTS, f), 'utf8');
+  for (const m of text.matchAll(RETRY)) {
+    const cls = (/\bclass="([^"]*)"/.exec(m[1]) || [])[1] || '';
+    if (!/\bbtn\b/.test(cls) || !/\bsm\b/.test(cls)) continue;
+    retries++;
+    check(KEPT.test(m[1]), `${f}:${text.slice(0, m.index).split('\n').length} a small button says Try again, not Retry (${m[1].trim()})`);
+  }
+}
+check(retries >= 3, `the Retry scan finds the ones it keeps (${retries}, at least 3)`);
 
 const BUSY = { status: 503, body: { error: 'busy' } };
 const WHY = { body: { section: 'trending-songs', items: [], tags: [], error: 'transport: error sending request' } };
@@ -89,7 +111,16 @@ const UNREAD = { body: { parent: fx.SONG, comments: [], indexed: false } };
 // (Your library › Node library with one cloud drive, whose folders the test makes fail)
 const drive = { id: 'google', name: 'Google Drive', configured: true, connected: true, user: 'me@example.com' };
 const library = { '/library/folders': { body: [['/srv/music', true]] }, '/library/webdav': { body: [] }, '/library/hidden': { body: [] }, '/library/drives': { body: { providers: [drive], roots: [] } } };
-const base = { ...library, '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } }, '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } } };
+// An artist whose releases didn't arrive (item.rs: albums empty, the catalogue's error), and another
+// whose page can't be read at all (its View all page says so)
+const artistPage = (id, extra) => ({ kind: 'artist', id, uri: null, target: { uri: `https://example.invalid/${id}` }, title: 'Synthetic artist', artist: null, album: null, year: null, image: null, source: 'TIDAL', source_id: 'tidal', section: 'artists', plays_from: { service: 'tidal', kind: 'artist', id, label: 'TIDAL', mode: 'full' }, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], ...extra });
+const artists = {
+  '/item/artist/tidal-1': { body: artistPage('tidal-1', { catalogue: { source: 'tidal', complete: false, error: 'tidal answered 502 Bad Gateway' } }) },
+  '/item/artist/tidal-2': { status: 502, body: { error: 'TIDAL answered 502 Bad Gateway' } },
+};
+// People & access with its people, its own sign-ins and the apps' passwords failing to read
+const people = { '/people': { status: 500, body: { error: 'the people list can’t be read' } }, '/me/sign-ins': { status: 500, body: { error: 'the sign-ins could not be read' } }, '/node/app-passwords': { status: 500, body: { error: 'the apps could not be read' } } };
+const base = { ...library, ...artists, ...people, '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } }, '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } } };
 
 (async () => {
   const browser = await chromium.launch();
@@ -139,6 +170,38 @@ const base = { ...library, '/reviews': { body: { reviews: [] } }, '/tags': { bod
         check(/refused to list/.test(said || ''), `${at}: the folder list says the drive's error (${JSON.stringify((said || '').trim())})`);
         look(await measure('dialog.dialog[open] #dfbox [data-dfretry]'), 'a drive folder list\'s Try again');
         await page.locator('dialog.dialog[open]').screenshot({ path: path.join(SHOTS, `drive-folders-${width}.png`) }).catch(() => {});
+        await page.keyboard.press('Escape');
+        // The words on the button: Try again, as every other failed read says it
+        const label = (sel) => page.evaluate((q) => { const b = document.querySelector(q); return b ? b.textContent.trim() : null; }, sel);
+        // An artist's releases that didn't arrive: the error and Try again (the notice under the hero)
+        await fx.go(page, '/artist/tidal-1');
+        await page.locator('#ialbums #irelretry').waitFor({ timeout: 8000 }).catch(() => {});
+        await page.locator('#ialbums #irelretry').scrollIntoViewIfNeeded().catch(() => {});
+        check(await label('#ialbums #irelretry') === 'Try again', `${at}: an artist's releases that didn't arrive say Try again (${JSON.stringify(await label('#ialbums #irelretry'))})`);
+        look(await measure('#ialbums #irelretry'), 'an artist\'s releases\' Try again ("TIDAL didn’t list the releases")');
+        await page.locator('#ialbums').screenshot({ path: path.join(SHOTS, `artist-releases-${width}.png`) }).catch(() => {});
+        // A View all page whose artist can't be read: one box, its Try again
+        await fx.go(page, '/artist/tidal-2/releases/albums');
+        await page.locator('#main .notice #irelretry').waitFor({ timeout: 8000 }).catch(() => {});
+        check(await label('#main .notice #irelretry') === 'Try again', `${at}: a View all page that couldn't be read says Try again (${JSON.stringify(await label('#main .notice #irelretry'))})`);
+        look(await measure('#main .notice #irelretry'), 'a View all page\'s Try again ("The service isn’t answering right now")');
+        await page.screenshot({ path: path.join(SHOTS, `releases-page-${width}.png`) }).catch(() => {});
+        // People & access with three lists failing: each row's Try again (a phone's sections folded: opened)
+        await fx.go(page, '/settings/people');
+        await page.locator('#main [data-pa-error] [data-pa-retry]').first().waitFor({ timeout: 8000 }).catch(() => {});
+        await page.evaluate(() => document.querySelectorAll('#main details[data-fold]').forEach((d) => { d.open = true; }));
+        for (const [sel, what, row] of [['#main [data-pa-error] [data-pa-retry]', 'who else can use this node', 'the people row'], ['#pmine [data-si-error] [data-si-retry]', 'the other sign-ins', 'the sign-ins row'], ['#papps [data-ap-error] [data-ap-retry]', 'the apps', 'the apps row']]) {
+          await page.locator(sel).first().waitFor({ timeout: 8000 }).catch(() => {});
+          await page.locator(sel).first().scrollIntoViewIfNeeded().catch(() => {});
+          check(await label(sel) === 'Try again', `${at}: People & access, "Couldn’t read ${what}" says Try again (${JSON.stringify(await label(sel))})`);
+          const m = await measure(sel);
+          if (!m) { check(false, `${at}: ${row}'s Try again is drawn`); continue; }
+          if (phone) check(m.h >= 44, `${at}: ${row}'s Try again is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          else check(m.h < 44, `${at}: ${row}'s Try again keeps its desktop size (${m.h} px)`);
+        }
+        await page.screenshot({ path: path.join(SHOTS, `people-${width}.png`), fullPage: true }).catch(() => {});
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        check(wide <= 0, `${at}: People & access is no wider than the screen (${wide} px over)`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

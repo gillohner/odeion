@@ -6,8 +6,8 @@
 //   * View all: a paged grid (48 a page, Previous/Next), its own path, Back to the artist; the
 //     sections page on their own (paging one never moves another); a deep link to page 2;
 //   * a 130-album catalogue (three pages), releases with no type ("Releases"), compilations;
-//   * blank, loading (the page asks again), an error with Retry, a partial list, a list cut at the
-//     bound, and a list still on its way after every re-ask (Retry);
+//   * blank, loading (the page asks again), an error with Try again, a partial list, a list cut at the
+//     bound, and a list still on its way after every re-ask (Try again);
 //   * desktop (1280), tablet (768) and phone (390): no sideways scroll, screenshots.
 //   npm install playwright@1.49.1 && npx playwright install chromium   (anywhere; run from there)
 //   node tools/ui-release-sections.js <api token> [http://127.0.0.1:7788] [screenshot dir] [--quick]
@@ -216,7 +216,7 @@ const routeItems = async (ctx) => {
   check(/No releases found/.test(await p.textContent('#ialbums').catch(() => '')) && !(await p.$('#ialbums [data-rel]')), 'blank: says no releases were found');
   await shot(p, 'desktop-blank');
 
-  // ---- loading, error and Retry, partial, truncated ----
+  // ---- loading, error and Try again, partial, truncated ----
   await p.goto(BASE + '/artist/tidal-4805923');
   const loading = await waitFor(p, () => { const st = document.querySelector('#ialbums #irelstatus'); return st && document.querySelector('#ialbums .skeleton') ? st.textContent : null; }, null, 8000);
   check(!!loading && /Getting the releases from TIDAL/.test(loading), `loading: placeholders and what it waits for (${loading})`);
@@ -229,14 +229,14 @@ const routeItems = async (ctx) => {
   check(!/No releases found/.test(await p.textContent('#ialbums')), 'an error is not "no releases"');
   await shot(p, 'desktop-error');
   await p.click('#ialbums #irelretry');
-  check(!!(await waitFor(p, () => document.querySelectorAll('#ialbums [data-rel]').length === 3, null, 8000)), 'Retry asks again and shows the sections');
+  check(!!(await waitFor(p, () => document.querySelectorAll('#ialbums [data-rel]').length === 3, null, 8000)), 'Try again asks again and shows the sections');
   const asks = ctx.reqLog.filter((x) => x.startsWith('/v1/item/artist/tidal-4805924'));
-  check(asks.length >= 2 && /[?&]refresh=1\b/.test(asks[1]) && !/refresh/.test(asks[0]), `Retry asks the node to fetch again, not for its cache (${asks.join(' | ')})`);
-  check(!asks.slice(2).some((x) => /refresh/.test(x)), 'only the Retry itself skips the cache');
+  check(asks.length >= 2 && /[?&]refresh=1\b/.test(asks[1]) && !/refresh/.test(asks[0]), `Try again asks the node to fetch again, not for its cache (${asks.join(' | ')})`);
+  check(!asks.slice(2).some((x) => /refresh/.test(x)), 'only the Try again itself skips the cache');
   await p.goto(BASE + '/artist/tidal-4805921'); await settled();
   const part = await p.textContent('#ialbums #irelstatus').catch(() => '');
   sec = await sections();
-  check(/Only 40 releases arrived/.test(part) && !!(await p.$('#ialbums #irelretry')), `partial: says only part arrived, with Retry (${part.trim().slice(0, 100)})`);
+  check(/Only 40 releases arrived/.test(part) && !!(await p.$('#ialbums #irelretry')), `partial: says only part arrived, with Try again (${part.trim().slice(0, 100)})`);
   check(sec.length > 0 && sec.every((s) => /\+$/.test(s.count)), `partial counts are "at least" (${sec.map((s) => s.count)})`);
   await shot(p, 'desktop-partial');
   await p.goto(BASE + '/artist/tidal-4805922'); await settled();
@@ -249,7 +249,7 @@ const routeItems = async (ctx) => {
 
   await p.goto(BASE + '/artist/tidal-4805944/releases/albums');
   const ve = await waitFor(p, () => { const st = document.querySelector('#main #irelstatus'); return st ? { text: st.textContent, pager: !!document.querySelector('#main .pager'), retry: !!document.querySelector('#main #irelretry'), back: (document.querySelector('#main .back') || {}).textContent } : null; });
-  check(!!ve && /didn’t list the releases/.test(ve.text) && /503/.test(ve.text) && ve.retry && !ve.pager, `View all with nothing arrived: the error and Retry, no empty pager (${ve && JSON.stringify(ve).slice(0, 160)})`);
+  check(!!ve && /didn’t list the releases/.test(ve.text) && /503/.test(ve.text) && ve.retry && !ve.pager, `View all with nothing arrived: the error and Try again, no empty pager (${ve && JSON.stringify(ve).slice(0, 160)})`);
 
   // ---- answers that arrive late never land on a page they don't belong to ----
   const lateCheck = async (what, id, gone) => {
@@ -278,10 +278,10 @@ const routeItems = async (ctx) => {
   check(stillGrid === 48 && !(await p.evaluate(() => document.querySelector('#main').textContent.includes('late failure'))), `the same View all reopened keeps its newer answer (${stillGrid} tiles)`);
 
   if (!QUICK) {
-    // Still on its way after every re-ask: say so, and offer Retry instead of spinning forever
+    // Still on its way after every re-ask: say so, and offer Try again instead of spinning forever
     await p.goto(BASE + '/artist/tidal-4805925');
     const stuck = await waitFor(p, () => document.querySelector('#ialbums #irelretry') && document.querySelector('#ialbums #irelstatus').textContent, null, 60000);
-    check(!!stuck && /still/i.test(stuck), `a list that never arrives ends with Retry (${(stuck || '').trim().slice(0, 100)})`);
+    check(!!stuck && /still/i.test(stuck), `a list that never arrives ends with Try again (${(stuck || '').trim().slice(0, 100)})`);
   }
 
   // ---- tablet and phone: same sections, no sideways scroll ----
@@ -302,16 +302,16 @@ const routeItems = async (ctx) => {
     await shot(q, `${name}-viewall-eps`);
     await q.click('#main .back');
     check(!!(await waitFor(q, () => location.pathname === '/artist/tidal-4805908' && document.querySelector('#ialbums [data-rel]'))), `${name}: Back to the artist`);
-    // This context's own first answer for the fixture is the error; Retry brings the sections
+    // This context's own first answer for the fixture is the error; Try again brings the sections
     await q.goto(BASE + '/artist/tidal-4805924');
     const shown = await waitFor(q, () => document.querySelector('#ialbums #irelretry') || document.querySelector('#ialbums [data-rel]') ? true : null);
     const eb = await q.evaluate(() => { const st = document.querySelector('#ialbums #irelstatus'); const rb = document.querySelector('#irelretry'); const r = rb ? rb.getBoundingClientRect() : { width: 0, height: 0 }; return { text: st ? st.textContent : '', sections: document.querySelectorAll('#ialbums [data-rel]').length, over: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth, retry: Math.min(r.width, r.height) }; });
     check(!!shown && /didn’t list the releases/.test(eb.text) && /502 Bad Gateway/.test(eb.text) && eb.sections === 0, `${name}: the error itself is shown (${eb.text.trim().slice(0, 80)})`);
-    check(eb.over <= 0 && eb.retry >= 24, `${name}: the error and Retry fit the screen (Retry ${Math.round(eb.retry)} px, sideways ${eb.over})`);
+    check(eb.over <= 0 && eb.retry >= 24, `${name}: the error and Try again fit the screen (Try again ${Math.round(eb.retry)} px, sideways ${eb.over})`);
     await shot(q, `${name}-error`);
     await q.click('#ialbums #irelretry');
     const back = await waitFor(q, () => document.querySelectorAll('#ialbums [data-rel]').length === 3 ? { over: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth, status: !!document.querySelector('#ialbums #irelstatus') } : null, null, 8000);
-    check(!!back && back.over <= 0 && !back.status, `${name}: Retry brings the sections, no error left, no sideways scroll`);
+    check(!!back && back.over <= 0 && !back.status, `${name}: Try again brings the sections, no error left, no sideways scroll`);
     check(c.reqLog.filter((x) => x.startsWith('/v1/item/artist/tidal-4805924')).length === 2, `${name}: one answer per ask in this context (${c.reqLog.filter((x) => x.includes('4805924')).length})`);
     await c.close();
   }

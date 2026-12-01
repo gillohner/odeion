@@ -501,10 +501,10 @@
   // What the list is, said plainly: still coming, failed, partial, cut at the bound; else nothing
   const relStatus = (pg, stuck) => {
     const cat = pg.catalogue; const n = (pg.albums || []).length; const svc = esc(relSvc(pg));
-    const retry = '<button class="btn sm" id="irelretry">Retry</button>';
+    const retry = '<button class="btn sm again" id="irelretry">Try again</button>';
     if (pg.pending && !n) return stuck ? `<p class="muted small relnote" id="irelstatus" role="status">${svc} is still listing this artist’s releases. ${retry}</p>` : `<p class="muted small relnote" id="irelstatus" role="status"><span class="spin"></span> Getting the releases from ${svc}…</p>`;
     if (!cat) return '';
-    if (cat.error && !n) return `<div class="notice relnote" id="irelstatus" role="alert">${svc} didn’t list the releases: ${esc(cat.error)} ${retry}</div>`;
+    if (cat.error && !n) return `<div class="notice retry relnote" id="irelstatus" role="alert">${svc} didn’t list the releases: ${esc(cat.error)} ${retry}</div>`;
     if (cat.error) return `<p class="muted small relnote" id="irelstatus" role="status">Only ${n} releases arrived: ${svc} stopped answering (${esc(cat.error)}). ${retry}</p>`;
     if (cat.truncated) return `<p class="muted small relnote" id="irelstatus">${svc} lists more than ${n} releases for this artist; these are the first ${n} it lists, newest first.</p>`;
     if (cat.complete === false) return `<p class="muted small relnote" id="irelstatus">${svc} didn’t say whether this is the whole list: it may not be every release.</p>`;

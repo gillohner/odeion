@@ -8,7 +8,7 @@
 //    session gone.
 // 4. Log out pressed again while it waits (the account menu's again; Settings' Log out, then the
 //    menu's): the button pressed shows its loader, and the node is asked once, not twice.
-// 5. Settings drawn again while its Log out waits (the sign-ins list's Retry, the page at a library
+// 5. Settings drawn again while its Log out waits (the sign-ins list's Try again, the page at a library
 //    scan's end): the new Log out is busy at once, as the one pressed (its loader; a press on it is
 //    dropped), and the node is still asked once.
 // The waits are skipped with Playwright's clock. Checks at 360, 360 in the Android app, 412 and
@@ -152,7 +152,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       }
     }
 
-    // 5. Settings drawn again while its Log out waits (the sign-ins list's Retry; the whole page at a
+    // 5. Settings drawn again while its Log out waits (the sign-ins list's Try again; the whole page at a
     //    library scan's end): the new Log out is busy at once, as the one pressed; a press on it is dropped
     mode = 'hang';
     {
@@ -170,11 +170,11 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         const r0 = renewals.length; const d0 = deletes.length;
         await page.click('#logout'); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: drawn again: Settings' Log out shows its loader while it waits`);
-        // the sign-ins list drawn again (its Retry: the fixture has no sign-ins list, so it says it couldn't read it)
+        // the sign-ins list drawn again (its Try again: the fixture has no sign-ins list, so it says it couldn't read it)
         await mark();
         const retry = await page.evaluate(() => { const b = document.querySelector('[data-si-retry]'); if (b) b.click(); return !!b; });
         for (let i = 0; i < 30 && !(await fresh()); i++) await page.waitForTimeout(100);
-        check(retry && await fresh(), `${at}: drawn again: the sign-ins list's Retry draws Log out again (${retry})`);
+        check(retry && await fresh(), `${at}: drawn again: the sign-ins list's Try again draws Log out again (${retry})`);
         check(await page.evaluate(() => { const b = document.querySelector('#logout'); return !!b && b.getAttribute('aria-busy') === 'true' && b.getAttribute('aria-disabled') === 'true' && b.classList.contains('is-busy'); }), `${at}: drawn again by the sign-ins list: the new Log out is busy at once, as the one pressed (aria-busy, aria-disabled)`);
         await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: drawn again by the sign-ins list: the new Log out shows its loader`);

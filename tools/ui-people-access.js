@@ -591,7 +591,7 @@ const atLoopback = async (context) => {
         assert.equal(await apps.locator('#apname').inputValue(), '', 'the name field is empty again');
         assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.textContent.trim()), 'Copy', 'the focus on Copy');
 
-        // 8. Party: a list that can't be read says so, with Retry (not "no parties")
+        // 8. Party: a list that can't be read says so, with Try again (not "no parties")
         await openSec('party');
         await box.locator('#ptgo').click();
         const party = box.locator('[data-party="p1"]');

@@ -93,7 +93,7 @@
   // The caller's own sign-ins, drawn into `host` as settings rows: this one first (hereName: "This
   // browser", "This computer", "This phone"), with `control` (the owner's Log out), then every other
   // one with Sign out, and "Sign out all others".
-  // Loading, "Only this one", and an error with Retry. `kept`: the caller's `{ list }`, so a page
+  // Loading, "Only this one", and an error with Try again. `kept`: the caller's `{ list }`, so a page
   // drawn again shows the last answer at once while it asks again. `wire(host)` runs after every draw.
   const mountSignIns = (host, { control = '', kept = {}, wire = null } = {}) => {
     if (!host) return;
@@ -106,7 +106,7 @@
     const draw = (list, error) => {
       const others = (list || []).filter((s) => !s.current);
       host.innerHTML = here(list) + (error
-        ? `<div class="set-row" data-si-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read the other sign-ins: ${esc(error)}</p></div><div class="set-ctl"><button class="btn sm" data-si-retry>Retry</button></div></div>`
+        ? `<div class="set-row" data-si-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read the other sign-ins: ${esc(error)}</p></div><div class="set-ctl"><button class="btn sm again" data-si-retry>Try again</button></div></div>`
         : !list ? '<div class="set-row" data-si-loading aria-busy="true"><div class="skeleton pa-skel"></div></div>'
           : !others.length ? '<div class="set-row" data-si-none><div class="set-label"><p class="set-help">Only this one.</p></div></div>'
             : others.map((s) => row(esc(signInName(s)), esc(signInNote(s)), `<button class="btn sm" data-si-end="${esc(s.id)}" aria-label="Sign out ${esc(signInName(s))}, ${esc(signInNote(s))}">Sign out</button>`, `data-si="${esc(s.id)}"`)).join('')
@@ -147,7 +147,7 @@
   // The apps the owner gave a password of their own (GET /v1/node/app-passwords), drawn into `host`:
   // each with when it was made and last used, and Remove (asked first); then a name field and
   // "Make a password", whose password shows once, with Copy, until the page is drawn again.
-  // Loading, none yet, and an error with Retry.
+  // Loading, none yet, and an error with Try again.
   const mountAppPasswords = (host) => {
     if (!host) return;
     const row = (name, note, ctl, attr = '') => `<div class="set-row" ${attr}><div class="set-label"><div class="set-name">${name}</div>${note ? `<p class="set-help">${note}</p>` : ''}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -160,7 +160,7 @@
     const draw = (list, error) => {
       const typed = $('#apname', host) ? $('#apname', host).value : '';
       host.innerHTML = (error
-        ? `<div class="set-row" data-ap-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read the apps: ${esc(error)}</p></div><div class="set-ctl"><button class="btn sm" data-ap-retry>Retry</button></div></div>`
+        ? `<div class="set-row" data-ap-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read the apps: ${esc(error)}</p></div><div class="set-ctl"><button class="btn sm again" data-ap-retry>Try again</button></div></div>`
         : !list ? '<div class="set-row" data-ap-loading aria-busy="true"><div class="skeleton pa-skel"></div></div>'
           : !list.length ? '<div class="set-row" data-ap-none><div class="set-label"><p class="set-help">No app has a password of its own yet.</p></div></div>'
             : list.map((a) => row(esc(a.name), esc(note(a)), `<button class="btn sm danger" data-ap-del="${esc(a.id)}" aria-label="Remove the password of ${esc(a.name)}">Remove…</button>`, `data-ap="${esc(a.id)}"`)).join(''))

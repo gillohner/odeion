@@ -562,7 +562,8 @@ html[data-shell="phone"] .notice:is([data-failed], .retry) .btn.sm { min-height:
 html[data-shell="phone"] .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubretry]) { min-height: 44px; }
 .notice:is([data-failed], .retry) .btn { margin-block: var(--sp-1); } /* (under the words on a narrow page: not touching them) */
 /* A Try again at the end of a line of words (.again: a Home row's "did not answer", Comments' "couldn't
-   be read just now", a drive's folder list, TIDAL's collection, the copy dialog's totals): the same
+   be read just now", a drive's folder list, TIDAL's collection, the copy dialog's totals, an artist's
+   releases; a Settings row that couldn't be read, already that size in its .pa-rows list): the same
    full target on a phone */
 html[data-shell="phone"] .btn.sm.again { min-height: 44px; }
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
