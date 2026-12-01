@@ -12,10 +12,10 @@
 //     not touching (Comments, the folder list); at 1280 px it keeps its desktop size;
 //   * one word for it: no small button says "Retry" (an artist's releases and its View all page
 //     said Retry, 40 px on a phone; Settings' rows that couldn't be read said Retry, already 44 px
-//     in their lists) but the two the scan names
-//     (Search's, which another change is moving, and a failed download's, which starts the download
-//     again); an artist's releases that didn't arrive, a View all page that couldn't be read and
-//     People & access with its lists failing: each Try again 44 px at 360/412, its desktop size at 1280.
+//     in their lists; Search's whole-search and per-source ones said Retry, 40 px on a phone) but
+//     the one the scan names (a failed download's, which starts the download again); an artist's
+//     releases that didn't arrive, a View all page that couldn't be read and People & access with
+//     its lists failing: each Try again 44 px at 360/412, its desktop size at 1280.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js).
 //   node tools/ui-phone-inline-retry.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -88,11 +88,11 @@ for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
 }
 check(small >= 20, `the scan found the small Try again buttons (${small}, at least 20)`);
 check(inline >= 7, `…and the ones at the end of a line of words (${inline}, at least 7)`);
-// The same action has one word: a small button that says only "Retry" is one of these two, each
-// named (Search's per-source and whole-search ones, data-sretry; a Bandcamp download that failed,
-// data-bcdl, which downloads again), so a Retry added or left elsewhere fails here
+// The same action has one word: a small button that says only "Retry" is the one named here (a
+// Bandcamp download that failed, data-bcdl, which downloads again), so a Retry added or left
+// elsewhere fails here (Search's, data-sretry, says Try again too)
 const RETRY = /<button\b([^>]*)>\s*Retry\s*<\/button>/g;
-const KEPT = /\bdata-(?:sretry|bcdl)\b/;
+const KEPT = /\bdata-bcdl\b/;
 let retries = 0;
 for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
   const text = fs.readFileSync(path.join(PARTS, f), 'utf8');
@@ -103,7 +103,7 @@ for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
     check(KEPT.test(m[1]), `${f}:${text.slice(0, m.index).split('\n').length} a small button says Try again, not Retry (${m[1].trim()})`);
   }
 }
-check(retries >= 3, `the Retry scan finds the ones it keeps (${retries}, at least 3)`);
+check(retries >= 1, `the Retry scan finds the one it keeps (${retries}, at least 1)`);
 
 const BUSY = { status: 503, body: { error: 'busy' } };
 const WHY = { body: { section: 'trending-songs', items: [], tags: [], error: 'transport: error sending request' } };
