@@ -1,6 +1,8 @@
 // A Home row that didn't answer (the library's Recently played / added and Forgotten favourites,
-// any Pubky row, and a row's See all page) says so with Try again, which asks for that row again and
-// draws it in place under a placeholder of the row's height (nothing below moves): no reload of the
+// any Pubky row, and a row's See all page) says so with Try again. The library's three rows come in
+// one answer, so the first of them on the page says it once, with one Try again, and the others are
+// hidden until the library answers (also when Edit Home put Recently added first). Try again asks
+// for that row again and draws it in place under a placeholder of the row's height (nothing below moves): no reload of the
 // whole page, no other row asked again. A keyboard that pressed Try again is on the new Try again if
 // the row fails again, else on the row. A late See all answer for a window since left draws nothing.
 // A Pubky row's reason (the node's own words: a request URL, an HTTP body) is the line's tooltip,
@@ -39,8 +41,10 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         await fx.go(page, '/');
         const played = page.locator('#h-played .hbody');
         await played.getByText('The library did not answer.').waitFor();
-        const tries = await page.locator('#h-played [data-hretry], #h-added [data-hretry]').count();
-        check(tries === 2, `${at}: Recently played and Recently added say the library did not answer, each with Try again (${tries})`);
+        const lib = () => page.evaluate(() => ['played', 'added', 'forgotten'].map((k) => { const s = document.getElementById('h-' + k); return s ? `${k}:${s.hidden || !s.getClientRects().length ? 'hidden' : s.querySelectorAll('[data-hretry]').length}` : `${k}:none`; }).join(' '));
+        const said = (await page.locator('#main').innerText()).split('The library did not answer.').length - 1;
+        const rows = await lib();
+        check(rows === 'played:1 added:hidden forgotten:hidden' && said === 1, `${at}: the library's one answer failed: Recently played says so once, with one Try again; Recently added and Forgotten bookmarks wait hidden (${rows}; said ${said}x)`);
         await page.locator('#h-trending-songs [data-hretry]').waitFor().catch(() => {});
         check(await page.locator('#h-trending-songs [data-hretry]').isVisible(), `${at}: a Pubky row that did not answer has Try again`);
         // One line each, the reason only as a tooltip (nothing technical on the main path)
@@ -74,14 +78,15 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         hold.add('/library/home');
         const lib0 = asked('/library/home'); const trend0 = asked('/home/trending-songs'); const alb0 = asked('/home/trending-albums');
         const y0 = await topOf('#h-trending-songs h3');
-        await go(page.locator('#h-added [data-hretry]'));
+        await go(page.locator('#h-played [data-hretry]'));
         await page.waitForTimeout(250);
         const y1 = await topOf('#h-trending-songs h3');
-        check(Math.abs(y1 - y0) <= 1 && await page.locator('#h-added .skeleton').count() === 1, `${at}: while the library is asked again, the rows below stay where they were (${y0} → ${y1})`);
-        await page.locator('#h-added [data-hretry]').waitFor().catch(() => {});
-        check(await page.locator('#h-played [data-hretry], #h-added [data-hretry]').count() === 2 && asked('/library/home') === lib0 + 1, `${at}: failing again, both library rows have Try again again (${asked('/library/home') - lib0} asked)`);
+        check(Math.abs(y1 - y0) <= 1 && await page.locator('#h-played .skeleton').count() === 1, `${at}: while the library is asked again, the rows below stay where they were (${y0} → ${y1})`);
+        await page.locator('#h-played [data-hretry]').waitFor().catch(() => {});
+        const again = await lib();
+        check(again === 'played:1 added:hidden forgotten:hidden' && asked('/library/home') === lib0 + 1, `${at}: failing again, Recently played says so once again, the others still hidden (${again}; ${asked('/library/home') - lib0} asked)`);
         check(Math.abs(await topOf('#h-trending-songs h3') - y0) <= 1, `${at}: …and the rows below are where they were`);
-        if (!mobile) check(await focused('#h-added [data-hretry]'), `${at}: failing again, the keyboard is on Recently added's new Try again`);
+        if (!mobile) check(await focused('#h-played [data-hretry]'), `${at}: failing again, the keyboard is on Recently played's new Try again`);
         hold.delete('/library/home');
 
         // The library answers now: Try again in one row fills the library rows, in place
@@ -89,7 +94,7 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         const lib1 = asked('/library/home');
         await go(page.locator('#h-played [data-hretry]'));
         await page.locator('#h-played .tile').first().waitFor().catch(() => {});
-        check(await page.locator('#h-played .tile').count() === 1 && await page.locator('#h-added .tile').count() === 1, `${at}: Try again draws Recently played and Recently added`);
+        check(await page.locator('#h-played .tile').count() === 1 && await page.locator('#h-added .tile').count() === 1 && await page.locator('#h-added').isVisible(), `${at}: Try again draws Recently played and Recently added (shown again)`);
         check(asked('/library/home') === lib1 + 1, `${at}: …asking the library once (${asked('/library/home') - lib1})`);
         check(await page.locator('#h-played [data-hretry], #h-added [data-hretry]').count() === 0 && await page.locator('#h-forgotten').count() === 0, `${at}: …with no Try again left, and Forgotten bookmarks (none) gone`);
         check(asked('/home/trending-songs') === trend0 && asked('/home/trending-albums') === alb0, `${at}: the Pubky rows are not asked again`);
@@ -158,6 +163,28 @@ const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'N
         await page.waitForTimeout(1200);
         check(await page.locator('#hsfull').getByText('Nothing trending this month.').isVisible() && !(await page.locator('#hsfull').getByText('Nothing trending this week.').count()), `${at}: a late answer for This week doesn't draw over This month`);
         holdWin = null;
+        await fx.cleanCopy(page);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
+    // Edit Home put Recently added first: the line and its Try again are in Recently added, the
+    // first library row on the page; its Try again fills all three
+    for (const [width, mobile] of [[360, true], [1280, false]]) {
+      const at = `${width} Recently added first`;
+      const order = ['added', 'forgotten', 'played'];
+      const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: { '/library/home': BUSY, '/me/prefs': { body: { home_layout: { value: { order, hidden: [] } } } } } });
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-added').getByText('The library did not answer.').waitFor();
+        const rows = await page.evaluate(() => ['added', 'forgotten', 'played'].map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden ? 'hidden' : s.querySelectorAll('[data-hretry]').length}`; }).join(' '));
+        const said = (await page.locator('#main').innerText()).split('The library did not answer.').length - 1;
+        check(rows === 'added:1 forgotten:hidden played:hidden' && said === 1, `${at}: the first library row on the page says so, once (${rows}; said ${said}x)`);
+        state.fixtures['/library/home'] = { body: { ...HOME.body, forgotten: [{ ...fx.track, id: 1 }] } };
+        const b = page.locator('#h-added [data-hretry]');
+        if (mobile) await b.tap(); else await b.click();
+        await page.locator('#h-played .tile').first().waitFor().catch(() => {});
+        const after = await page.evaluate(() => ['added', 'forgotten', 'played'].map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden ? 'hidden' : s.querySelectorAll('.tile, .srow').length}`; }).join(' '));
+        check(after === 'added:1 forgotten:1 played:1' && !(await page.locator('#h-added [data-hretry], #h-forgotten [data-hretry], #h-played [data-hretry]').count()), `${at}: its Try again fills and shows all three (${after})`);
         await fx.cleanCopy(page);
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
