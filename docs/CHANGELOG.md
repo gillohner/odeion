@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-01
 
+- **A song with no title says "Untitled" when you fix its match.** Confirm matches and Wrong match? showed an empty line where such a song's name goes, and Which song is this? said “” in its question and in a found song with no title of its own, and "Identified: " with nothing after it. They now say "Untitled", as the song's row in Songs does.
 - **The song and album names in the player bar and Now playing open in a new tab.** The playing song's title and its album, in the player bar and in Now playing, now work like the artist names beside them: Ctrl+click (⌘-click on a Mac) or a middle click opens the song's or the album's page in a new tab, and a plain click opens it here as before. Ctrl+click on the player bar's artist no longer opens Now playing as well.
 - **Tab reaches a song's album again after the window gets wider.** When the Songs list was first shown in a narrow window and the window was then made wide, Tab went past the album beside each song until the list was opened again. It now stops on the album, as it does on the song and the artist.
 - **A song with no title says "Untitled" in lists.** In Songs, on an album page and in other song lists, a song with an empty title (rare: the music scan names an untagged file after the file) showed an empty line above its artists, and in the queue it was called "Untitled on another service" though it is in your library. These rows now say "Untitled", as the song's ⋯ menu already did.

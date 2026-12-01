@@ -32,10 +32,10 @@
   const whichSong = async (t) => {
     const who = artists(t);
     // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
-    const looking = `Looking up “${t.title}” on MusicBrainz…`; const slow = setTimeout(() => toast(looking), 400);
+    const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => toast(looking), 400);
     let c; try { c = await api('GET', `/library/tracks/${t.id}/candidates`); } catch (e) { toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
     toastDone(looking);
-    const about = `“${t.title}”${who ? ` by ${who}` : ''}`;
+    const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
     if (c.needs_contact) {
       const go = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song the way other apps understand, by its entry in MusicBrainz (the open music encyclopedia). To look ${about} up there, the node first needs your email or website.`, choices: [{ label: 'Add it', value: 'contact', primary: true }] });
       if (go) openContact();
@@ -46,7 +46,7 @@
       return null;
     }
     const mins = (ms) => (ms ? fmt(ms) : '');
-    const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${x.title || t.title}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
+    const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${x.title || songTitle(t)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
     if (pick == null) return null;
     const picked = c.suggestions.find((x) => x.id === pick);
     try { const done = await api('POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`); rememberTracks([done]); return done; } catch (e) { toast(e.message, 'error'); return null; }
@@ -73,8 +73,8 @@
       const opts = [...g.options, ...(extra.get(t.id) || [])].filter((o) => { const r = recOf(o); if (seen.has(r)) return false; seen.add(r); return true; });
       const now = cur ? `<div class="idopt idpick"><input type="radio" id="fx-${t.id}-keep" name="fx-${t.id}" value="keep" ${chosen.get(t.id) === 'keep' ? 'checked' : ''}><label class="grow" for="fx-${t.id}-keep"><span class="name">Keep this match${cur.auto ? ' <span class="pill" data-auto>auto</span>' : ''}</span><span class="sub">${cur.auto ? 'Picked automatically: used in Odeion, not written into your file until you keep it here' : `Matched by ${esc(MATCH_HOW[cur.source] || cur.source)}`}</span></label><a class="idmb small" href="https://musicbrainz.org/recording/${esc(cur.recording_mbid)}" target="_blank" rel="noopener" aria-label="The match now on MusicBrainz">MusicBrainz ${icon('external')}</a></div>` : '';
       const body = cur && cur.from_tags && !(st && st.write_ids) ? '<p class="small muted">Its file’s tags name this recording: turn on Write IDs into my files (Your library › Node library › Identify) to change it here, or correct the tags.</p>'
-        : `${now}${opts.map((o, k) => optRow(t, o, k)).join('')}<div class="idopt idpick"><input type="radio" id="fx-${t.id}-none" name="fx-${t.id}" value="none" ${chosen.get(t.id) === 'none' ? 'checked' : ''}><label class="grow small" for="fx-${t.id}-none">Not matched <span class="muted">(none of these: the song stays without a match)</span></label></div><div class="idopt idpick idlater"><input type="radio" id="fx-${t.id}-same" name="fx-${t.id}" value="" ${!chosen.get(t.id) ? 'checked' : ''}><label class="grow small muted" for="fx-${t.id}-same">No change</label></div><form class="toolbar" data-find="${t.id}"><input class="input" name="q" placeholder="Title and artist on MusicBrainz" aria-label="${esc(`Search MusicBrainz for ${t.title}`)}" autocomplete="off"><button class="btn sm" type="submit">Search</button></form>`;
-      return `<div class="idrow" data-track="${t.id}" data-status="${esc(g.status)}"><div class="idfile"><div class="name">${t.track_no ? `<span class="muted">${t.track_no}.</span> ` : ''}${esc(t.title)}</div><div class="sub">${esc([artists(t), fmt(t.duration_ms), (t.file.path || '').split('/').pop()].filter(Boolean).join(' · '))}</div>${cur ? '' : '<p class="small muted">No match now.</p>'}</div><div class="idopts" role="radiogroup" aria-label="${esc(t.title)}">${body}</div></div>`;
+        : `${now}${opts.map((o, k) => optRow(t, o, k)).join('')}<div class="idopt idpick"><input type="radio" id="fx-${t.id}-none" name="fx-${t.id}" value="none" ${chosen.get(t.id) === 'none' ? 'checked' : ''}><label class="grow small" for="fx-${t.id}-none">Not matched <span class="muted">(none of these: the song stays without a match)</span></label></div><div class="idopt idpick idlater"><input type="radio" id="fx-${t.id}-same" name="fx-${t.id}" value="" ${!chosen.get(t.id) ? 'checked' : ''}><label class="grow small muted" for="fx-${t.id}-same">No change</label></div><form class="toolbar" data-find="${t.id}"><input class="input" name="q" placeholder="Title and artist on MusicBrainz" aria-label="${esc(`Search MusicBrainz for ${songTitle(t)}`)}" autocomplete="off"><button class="btn sm" type="submit">Search</button></form>`;
+      return `<div class="idrow" data-track="${t.id}" data-status="${esc(g.status)}"><div class="idfile"><div class="name">${t.track_no ? `<span class="muted">${t.track_no}.</span> ` : ''}${esc(songTitle(t))}</div><div class="sub">${esc([artists(t), fmt(t.duration_ms), (t.file.path || '').split('/').pop()].filter(Boolean).join(' · '))}</div>${cur ? '' : '<p class="small muted">No match now.</p>'}</div><div class="idopts" role="radiogroup" aria-label="${esc(songTitle(t))}">${body}</div></div>`;
     };
     const draw = () => {
       // None of the songs is in the library now (Back or a reload brings the page back for songs
@@ -123,7 +123,8 @@
     draw();
   };
   // A song's name on its row: a song with no title says "Untitled", not an empty line above its
-  // artists (also the heading of a ⋯ menu for something with no title)
+  // artists (also the heading of a ⋯ menu for something with no title, and the song on the match
+  // pages and in Which song is this?)
   const songTitle = (t) => t.title || 'Untitled';
   // The album has its own column; where the window is too narrow for it (the desktop layout under
   // 900 px) it joins the artist line instead (.by-album), so the title keeps the width. Its dot
@@ -209,7 +210,7 @@
       // (the album, in its column or the artist line, is a real link, inline in the line so a long name
       // ends in "…": Ctrl or middle click opens a new tab)
       if (act === 'album') { if (btn.tagName === 'A') { if (opensElsewhere(e)) return; e.preventDefault(); } if (phoneMode() && !offers('library')) { setView('item', { kind: 'album', id: 'lib-' + btn.dataset.album }); return; } setView('album', Number(btn.dataset.album)); return; }
-      if (act === 'identify') { const t = tracks[i]; if (!t) return; const done = await whichSong(t); if (done) { tracks[i] = done; btn.remove(); toast(`Identified: ${done.title}`); } return; }
+      if (act === 'identify') { const t = tracks[i]; if (!t) return; const done = await whichSong(t); if (done) { tracks[i] = done; btn.remove(); toast(`Identified: ${songTitle(done)}`); } return; }
       if (act === 'song') {
         // A real link (Tab reaches it, Enter opens it); Ctrl or middle click opens the page in a new tab
         if (opensElsewhere(e)) return;
