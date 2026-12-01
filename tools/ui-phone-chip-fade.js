@@ -1,6 +1,10 @@
 // Phone Library: the sticky chip row's right-hand fade ends in the page colour. The page scrolled under
 // the row must not show through the fade (it did with a mask, which also made the row's own background
 // see-through there), the fade still dims a chip cut by the row's edge, and it goes once the row is at its end.
+// Its left end fades the same way once the row is scrolled from its first chip: Bookmarks opens with
+// the row drawn around its chip, and the chip before it was cut off flat at the left edge. At the row's
+// start there is no left fade. Other chip rows (Search's sources, Albums' Quality and A–Z) are masked
+// at whichever ends have more chips.
 // Real app assets, isolated API fixtures; no live accounts or devices touched.
 // NODE_PATH=/path/to/node_modules node tools/ui-phone-chip-fade.js [repo root] [shots dir]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -13,9 +17,10 @@ let failed = 0;
 const check = (ok, label) => { console.log(`${ok ? 'ok' : 'FAIL'} ${label}`); if (!ok) failed++; };
 const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-// The row's last 28 px (the fade), whole height, as RGBA pixels read from a screenshot (CSS px clip).
-const strip = async (page) => {
-  const box = await page.evaluate(() => { const r = document.querySelector('.main > .libnav').getBoundingClientRect(); return { x: r.right - 28, y: r.top, width: 28, height: r.height }; });
+// The row's last 28 px (the fade), whole height, as RGBA pixels read from a screenshot (CSS px clip);
+// left: its first 28 px.
+const strip = async (page, left = false) => {
+  const box = await page.evaluate((left) => { const r = document.querySelector('.main > .libnav').getBoundingClientRect(); return { x: left ? r.left : r.right - 28, y: r.top, width: 28, height: r.height }; }, left);
   const png = await page.screenshot({ clip: box, scale: 'css' });
   return page.evaluate(async (b64) => {
     const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode();
@@ -104,6 +109,52 @@ const red = (s) => { let n = 0; for (let i = 0; i < s.px.length; i += 4) if (s.p
         const ey = Math.round(end.y - (await page.evaluate(() => document.querySelector('.main > .libnav').getBoundingClientRect().top)));
         const shown = (() => { let best = 0; for (let x = Math.max(0, ex - 3); x <= Math.min(endStrip.w - 1, ex + 3); x++) { const i = (ey * endStrip.w + x) * 4; best = Math.max(best, ...[0, 1, 2].map((k) => Math.abs(endStrip.px[i + k] - bgRGB[k]))); } return best; })();
         check(shown > 20, `${label}: no fade over the last chip's end (border ${shown} levels from the background)`);
+
+        // The left end. At the row's start: no left fade, the first chip's left border drawn.
+        await page.evaluate(() => { const n = document.querySelector('.main > .libnav'); n.style.scrollSnapType = 'none'; n.scrollLeft = 0; });
+        await page.waitForFunction(() => !document.querySelector('.main > .libnav').classList.contains('more-left'));
+        await frames(page);
+        const first = await page.evaluate(() => { const n = document.querySelector('.main > .libnav'), r = n.getBoundingClientRect(), b = n.firstElementChild.getBoundingClientRect(); return { x: Math.round(b.left - r.left + 1), y: Math.round(b.top - r.top + b.height / 2), at: b.left >= r.left - 1 }; });
+        s = await strip(page, true);
+        const startShown = (() => { let best = 0; for (let x = Math.max(0, first.x - 2); x <= Math.min(s.w - 1, first.x + 2); x++) { const i = (first.y * s.w + x) * 4; best = Math.max(best, ...[0, 1, 2].map((k) => Math.abs(s.px[i + k] - bgRGB[k]))); } return best; })();
+        check(first.at && startShown > 20, `${label}: at the row's start there is no left fade (first chip's border ${startShown} levels from the background)`);
+
+        // Scrolled part way: a chip cut by the left edge fades into the row's colour there, with
+        // nothing of the page (the red block still under the row) showing through.
+        const leftCut = await page.evaluate(() => {
+          const n = document.querySelector('.main > .libnav'), c = n.children[3];
+          n.scrollLeft = c.offsetLeft - n.offsetLeft + c.offsetWidth / 2;
+          const r = n.getBoundingClientRect();
+          return { sl: n.scrollLeft, cut: [...n.children].some((e) => { const b = e.getBoundingClientRect(); return b.left < r.left && b.right > r.left + 6; }) };
+        });
+        const leftOn = await page.waitForFunction(() => document.querySelector('.main > .libnav').classList.contains('more-left'), null, { timeout: 2000 }).then(() => true, () => false);
+        await frames(page);
+        s = await strip(page, true);
+        let leftOff = 0;
+        for (let y = 0; y < s.h; y++) for (let x = 0; x < 2; x++) { const i = (y * s.w + x) * 4; if (Math.max(...[0, 1, 2].map((k) => Math.abs(s.px[i + k] - bgRGB[k]))) > 12) leftOff++; }
+        check(leftOn && leftCut.sl > 0 && leftCut.cut && leftOff === 0 && red(s) === 0, `${label}: scrolled ${Math.round(leftCut.sl)} px along, the chip cut by the left edge fades into the row's colour (more-left ${leftOn}, ${leftOff} off, ${red(s)} red)`);
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `fade-left-${width}-${android ? 'android' : 'browser'}.png`), clip: { x: 0, y: 0, width, height: 160 } });
+        await page.evaluate(() => { document.querySelector('.main > .libnav').style.scrollSnapType = ''; });
+
+        // Opened on Bookmarks, the row is drawn around its chip, so it starts with the left fade on.
+        await page.evaluate(() => document.getElementById('fade-probe')?.remove());
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('.main > .libnav [aria-current="page"]');
+        await frames(page);
+        const opened = await page.evaluate(() => { const n = document.querySelector('.main > .libnav'); return { sl: Math.round(n.scrollLeft), left: n.classList.contains('more-left'), fade: getComputedStyle(n, '::before').content !== 'none' && getComputedStyle(n, '::before').opacity === '1' }; });
+        check(opened.sl > 0 && opened.left && opened.fade, `${label}: Bookmarks opens with its row scrolled to its chip and the left fade shown (${JSON.stringify(opened)})`);
+
+        // Another chip row (masked, not sticky): its mask covers the ends that have more chips.
+        const masks = await page.evaluate(async () => {
+          const row = document.createElement('div'); row.className = 'scopechips'; row.style.cssText = 'display:flex;overflow-x:auto;gap:8px;';
+          for (let i = 0; i < 12; i++) { const c = document.createElement('button'); c.className = 'chip'; c.textContent = `Source ${i}`; c.style.flex = 'none'; row.append(c); }
+          document.querySelector('.main').append(row);
+          const read = async (x) => { row.scrollLeft = x; row.dispatchEvent(new Event('scroll')); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const m = getComputedStyle(row).maskImage || getComputedStyle(row).webkitMaskImage; return (m.match(/transparent|rgba\(0, 0, 0, 0\)/g) || []).length + ':' + row.className; };
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const out = { start: await read(0), mid: await read(200), end: await read(row.scrollWidth) };
+          row.remove(); return out;
+        });
+        check(/^1:.*more-right/.test(masks.start) && !/more-left/.test(masks.start) && /^2:.*more-left.*more-right|^2:.*more-right.*more-left/.test(masks.mid) && /^1:.*more-left/.test(masks.end) && !/more-right/.test(masks.end), `${label}: a masked chip row fades its right end at the start, both ends part way, its left end at the end (${JSON.stringify(masks)})`);
 
         check(state.errors.length === 0, `${label}: no page errors ${state.errors.join(' | ')}`);
       } finally {

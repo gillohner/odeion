@@ -60,9 +60,14 @@
     if (up) { if (now === 'desktop') { if (up.parentElement !== $('#sidebar')) $('#sidebar').appendChild(up); } else if (up.parentElement !== $('.topbar')) $('.topbar').insertBefore(up, $('#me')); }
   };
   window.addEventListener('resize', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); });
-  // A scrolling chip row fades at its end only while more chips are off to the right (touch layouts)
+  // A scrolling chip row fades at an end only while more chips are off that way (touch layouts):
+  // its right end until it is scrolled to the last chip, its left end once it is scrolled from the
+  // first (a row drawn around the chosen chip, Songs or Bookmarks, starts part way along)
   const CHIP_ROWS = '.libnav, .scopechips, .np-sheet-tabs, .qualchips, .azbar';
-  const fadeRow = (el) => el.classList.toggle('more-right', el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  const fadeRow = (el) => {
+    el.classList.toggle('more-right', el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    el.classList.toggle('more-left', el.scrollLeft > 1);
+  };
   // A newly drawn Library row (or Albums' Quality row on a phone) starts around the current
   // section or the chosen quality. Remember its size so unrelated updates leave a person's swipe
   // alone; resizing keeps keyboard focus in view.

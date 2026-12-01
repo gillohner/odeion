@@ -1964,6 +1964,9 @@ html[data-shell="phone"] .np-vol { display: flex; }
 /* A chip row that scrolls says so: its end fades, and chips snap into place (UX sweep 11-01, A15) */
 html:not([data-shell="desktop"]) :is(.libnav, .scopechips, .np-sheet-tabs, .qualchips) { scroll-snap-type: x proximity; }
 html:not([data-shell="desktop"]) :is(.libnav, .scopechips, .np-sheet-tabs, .qualchips, .azbar).more-right { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+/* (and its start, once it is scrolled from its first chip: the chip before is not cut off flat) */
+html:not([data-shell="desktop"]) :is(.libnav, .scopechips, .np-sheet-tabs, .qualchips, .azbar).more-left { mask-image: linear-gradient(to right, transparent, #000 28px); -webkit-mask-image: linear-gradient(to right, transparent, #000 28px); }
+html:not([data-shell="desktop"]) :is(.libnav, .scopechips, .np-sheet-tabs, .qualchips, .azbar).more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .libnav > *, .scopechips > *, .np-sheet-tabs > * { scroll-snap-align: start; }
 .libnav::-webkit-scrollbar { display: none; }
 .libnav .chip { flex: none; }
@@ -2621,9 +2624,12 @@ html:not([data-shell="desktop"]) .main > .libnav { position: sticky; top: -24px;
 /* Its fade is drawn over the chips in the page colour, not cut out with a mask: a mask also made the
    row's background see-through there, so the page scrolled under it showed through. The overlay sticks
    to the row's right edge and adds no scroll width (its 28 px and the gap before it are taken back). */
-html:not([data-shell="desktop"]) .main > .libnav.more-right { mask-image: none; -webkit-mask-image: none; }
+html:not([data-shell="desktop"]) .main > .libnav:is(.more-right, .more-left) { mask-image: none; -webkit-mask-image: none; }
 html:not([data-shell="desktop"]) .main > .libnav::after { content: ''; flex: none; align-self: stretch; position: sticky; right: 0; z-index: var(--z-above); width: 28px; margin: calc(-1 * var(--sp-2)) 0 calc(-1 * var(--sp-2)) calc(-28px - var(--sp-2)); background: linear-gradient(to right, transparent, var(--bg)); pointer-events: none; opacity: 0; }
 html:not([data-shell="desktop"]) .main > .libnav.more-right::after { opacity: 1; }
+/* the same at its left edge once it is scrolled from its first chip (its 28 px and the gap after it taken back) */
+html:not([data-shell="desktop"]) .main > .libnav::before { content: ''; flex: none; align-self: stretch; position: sticky; left: 0; z-index: var(--z-above); width: 28px; margin: calc(-1 * var(--sp-2)) calc(-28px - var(--sp-2)) calc(-1 * var(--sp-2)) 0; background: linear-gradient(to left, transparent, var(--bg)); pointer-events: none; opacity: 0; }
+html:not([data-shell="desktop"]) .main > .libnav.more-left::before { opacity: 1; }
 /* the Sources page's side list sticks below the pinned chips */
 html:not([data-shell="desktop"]) .main:has(> .libnav) .set-nav { top: 46px; }
 /* a row the keyboard (or scrollIntoView) moves to stops 8 px below the pinned chips, not under them
