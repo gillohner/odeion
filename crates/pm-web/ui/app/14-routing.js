@@ -64,7 +64,7 @@
     // The app's own output with a USB DAC on it (`dac`: "This phone"), read-only for now
     ...(dac ? [['dac', dac, 'zone']] : []),
     { group: 'node', title: 'This node · admin', saved: saved.node || SETTINGS_GROUPS.node },
-    ['apps', 'Service apps', 'settings'], ['people', 'People & access', 'artist'], ['playback', 'Zones and outputs', 'zone'],
+    ['apps', 'Service apps', 'settings'], ['people', 'People & access', 'people'], ['playback', 'Zones and outputs', 'zone'],
     ['nodehome', 'Home for everyone', 'home'],
     ...(tunnel && !bundled ? [['remote', 'Remote access', 'external']] : []),
     ['discover', 'Discover', 'compass'], ['usage', 'Usage insights', 'eye'], ['backup', 'Backup', 'download'], ['about', 'About and updates', 'info'],
