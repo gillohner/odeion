@@ -1,0 +1,159 @@
+// The song and album names in the player bar and in Now playing are real links, like the artist
+// names beside them and a song row's title and album: a plain click opens the page inside the app,
+// a Ctrl/⌘-click or a middle click opens it in a new tab and leaves this page, the bar and Now
+// playing as they were. A Ctrl/⌘-click on the bar's artist opens a tab and does not open Now
+// playing. The links keep the boxes the buttons had (the line does not move). On a phone the bar
+// stays one tap target and Now playing's song name, tapped, opens the song in the app.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-np-links.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'np-links-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const WIDTHS = [1280, 1024, 768];
+
+const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+const item = { id: 1, uri: 'track:1', title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 };
+const np = { item, index: 0, position_ms: 61000, duration_ms: 240000, source_format: fmt, output_format: fmt, signal_path: { stages: [] }, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } };
+const zones = [{ id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'playing', queue: [item], queue_index: 0, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np }];
+const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }];
+const SONG_PATH = '/song/lib-1';
+const ALBUM_PATH = '/album/lib-7';
+// (near a name's start: a narrow bar cuts a long name with "…", and the "…" is the line's, not the link's)
+const NEAR_START = { x: 15, y: 6 };
+
+const open = async (browser, width) => {
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  return { context, page, state };
+};
+const where = (page) => new URL(page.url()).pathname;
+const npOpen = (page) => page.evaluate(() => !document.getElementById('nowplaying').hidden);
+// (marked before a click: a full reload would lose the mark)
+const mark = (page) => page.evaluate(() => { window.__stayed = true; });
+const stayed = (page) => page.evaluate(() => window.__stayed === true);
+const toLibrary = async (page) => {
+  await fx.go(page, '/library/songs');
+  await page.waitForSelector('#np [data-np-album]', { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(400);
+};
+const openNp = async (page) => {
+  await page.locator('#np .np-art').click(); // the cover opens Now playing
+  await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-album]'), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(300);
+};
+// A click the browser takes to a new tab: the tab's address, and this page as it was
+async function newTab(context, page, sel, how, at) {
+  const before = where(page); const wasOpen = await npOpen(page);
+  await mark(page);
+  const popup = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
+  if (how === 'middle') await page.locator(sel).first().click({ button: 'middle', position: NEAR_START });
+  else await page.locator(sel).first().click({ modifiers: ['Control'], position: NEAR_START });
+  const tab = await popup;
+  if (tab) await tab.waitForLoadState('domcontentloaded').catch(() => {});
+  await page.waitForTimeout(500);
+  const got = tab ? where(tab) : null;
+  const same = where(page) === before && await stayed(page) && await npOpen(page) === wasOpen;
+  if (tab) await tab.close();
+  return { got, same, before, wasOpen };
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const w of WIDTHS) {
+      const at = `${w}px`;
+      const { context, page, state } = await open(browser, w);
+      await toLibrary(page);
+      // the bar's names: links with the page's address, in the box the buttons had
+      const bar = await page.evaluate(() => {
+        const s = document.querySelector('#np [data-np-song]'); const a = document.querySelector('#np [data-np-album]');
+        const box = (e) => e && { tag: e.tagName, href: e.getAttribute('href'), display: getComputedStyle(e).display };
+        return { song: box(s), album: box(a) };
+      });
+      check(bar.song && bar.song.tag === 'A' && bar.song.href === SONG_PATH, `${at}: the bar's song name is a link to its page (${JSON.stringify(bar.song)})`);
+      check(bar.album && bar.album.tag === 'A' && bar.album.href === ALBUM_PATH, `${at}: the bar's album name is a link to its page (${JSON.stringify(bar.album)})`);
+      check(bar.song && bar.song.display === 'inline-block' && bar.album && bar.album.display === 'inline-block', `${at}: the bar's links keep the buttons' box, a long name cut inside it (${bar.song && bar.song.display}, ${bar.album && bar.album.display})`);
+      // (the box sits on its line as the button did: same top and height as the line it is in)
+      const fits = (root, line) => page.evaluate(([root, line]) => ['[data-np-song]', '[data-np-album]'].map((k) => { const e = document.querySelector(`${root} ${k}`); const l = e && (k === '[data-np-song]' ? e.parentElement : e.closest(line)); if (!e || !l) return `${k}: missing`; const a = e.getBoundingClientRect(); const b = l.getBoundingClientRect(); return Math.abs(a.top - b.top) < 0.6 && Math.abs(a.height - b.height) < 0.6 ? 'ok' : `${k}: ${a.top.toFixed(1)}+${a.height.toFixed(1)} in ${b.top.toFixed(1)}+${b.height.toFixed(1)}`; }), [root, line]);
+      const barFit = await fits('#np', '.np-sub');
+      check(barFit.every((x) => x === 'ok'), `${at}: the bar's song and album boxes fill their lines, the text where the buttons had it (${barFit.join(', ')})`);
+      await page.locator('.player').screenshot({ path: path.join(SHOTS, `bar-${w}.png`) });
+
+      // (a narrow bar can cut the artist line before the album: a box that does not fit whole is drawn
+      // as the line's "…", so it is not clicked there)
+      const albumShown = await page.evaluate(() => { const a = document.querySelector('#np [data-np-album]'); if (!a) return false; return a.getBoundingClientRect().right <= a.closest('.np-sub').getBoundingClientRect().right + 0.5; });
+      if (!albumShown) console.log(`note ${at}: the bar's album is cut off behind the artist line's "…" here; its clicks are checked in Now playing`);
+      const barLinks = [['#np [data-np-song]', SONG_PATH, 'song name'], ...(albumShown ? [['#np [data-np-album]', ALBUM_PATH, 'album name']] : [])];
+      for (const [sel, want, how, name] of barLinks.flatMap(([sel, want, name]) => [[sel, want, 'ctrl', name], [sel, want, 'middle', name]])) {
+        const r = await newTab(context, page, sel, how, at);
+        check(r.got === want && r.same && !r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on the bar's ${name} opens ${want} in a new tab, this page stays on ${r.before} with Now playing closed (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      }
+      {
+        const r = await newTab(context, page, '#np [data-artist-credit][data-credit-id="lib-11"]', 'ctrl', at);
+        check(r.got === '/artist/lib-11' && r.same, `${at}: Ctrl+click on the bar's artist opens the artist in a new tab and does not open Now playing (tab: ${r.got}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+        if (await npOpen(page)) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
+      }
+      // a plain click: the page inside the app, no reload
+      for (const [sel, want, name] of barLinks) {
+        await toLibrary(page); await mark(page);
+        await page.locator(sel).first().click({ position: NEAR_START });
+        await page.waitForFunction((p) => location.pathname === p, want, { timeout: 3000 }).catch(() => {});
+        check(where(page) === want && await stayed(page) && !await npOpen(page), `${at}: a click on the bar's ${name} opens ${want} inside the app (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      }
+
+      // Now playing: the same links
+      await toLibrary(page); await openNp(page);
+      const big = await page.evaluate(() => {
+        const s = document.querySelector('#nowplaying [data-np-song]'); const a = document.querySelector('#nowplaying [data-np-album]');
+        const box = (e) => e && { tag: e.tagName, href: e.getAttribute('href'), display: getComputedStyle(e).display };
+        return { song: box(s), album: box(a) };
+      });
+      check(big.song && big.song.tag === 'A' && big.song.href === SONG_PATH && big.song.display === 'inline-block', `${at}: Now playing's song name is a link to its page (${JSON.stringify(big.song)})`);
+      check(big.album && big.album.tag === 'A' && big.album.href === ALBUM_PATH && big.album.display === 'inline-block', `${at}: Now playing's album name is a link to its page (${JSON.stringify(big.album)})`);
+      const npFit = await fits('#nowplaying', '.artist');
+      check(npFit.every((x) => x === 'ok'), `${at}: Now playing's song and album boxes fill their lines (${npFit.join(', ')})`);
+      await page.screenshot({ path: path.join(SHOTS, `np-${w}.png`) });
+      for (const [sel, want, how, name] of [['#nowplaying [data-np-song]', SONG_PATH, 'ctrl', 'song name'], ['#nowplaying [data-np-album]', ALBUM_PATH, 'middle', 'album name']]) {
+        const r = await newTab(context, page, sel, how, at);
+        check(r.got === want && r.same && r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on Now playing's ${name} opens ${want} in a new tab, Now playing stays open (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      }
+      await mark(page);
+      await page.locator('#nowplaying [data-np-album]').first().click({ position: NEAR_START });
+      await page.waitForFunction((p) => location.pathname === p, ALBUM_PATH, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      check(where(page) === ALBUM_PATH && await stayed(page) && !await npOpen(page), `${at}: a click on Now playing's album name closes Now playing and opens the album inside the app (${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+
+      check(state.errors.length === 0, `${at}: no script errors (${state.errors.join(' | ')})`);
+      await context.close();
+    }
+    // A phone: the bar opens Now playing as a whole; a tap on Now playing's song name opens the song here
+    for (const w of [390]) {
+      const at = `${w}px phone`;
+      const { context, page, state } = await fx.create(browser, w, { mobile: true, zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+      await fx.go(page, '/library/songs');
+      await page.waitForFunction(() => document.querySelector('#np .np-title') && document.querySelector('#np .np-title').textContent.trim(), null, { timeout: 8000 }).catch(() => {});
+      check(await page.locator('#np [data-np-song]').count() === 0, `${at}: the bar's title is text (the whole bar opens Now playing)`);
+      await page.locator('#np .np-title').tap();
+      await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-song]'), null, { timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      const a = await page.evaluate(() => { const e = document.querySelector('#nowplaying [data-np-song]'); return e && { tag: e.tagName, href: e.getAttribute('href') }; });
+      check(!!a && a.tag === 'A' && a.href === SONG_PATH, `${at}: Now playing's song name is a link to its page (${JSON.stringify(a)})`);
+      await page.screenshot({ path: path.join(SHOTS, `np-phone-${w}.png`) });
+      await mark(page);
+      if (a) await page.locator('#nowplaying [data-np-song]').first().tap();
+      await page.waitForFunction((p) => location.pathname === p, SONG_PATH, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      check(where(page) === SONG_PATH && await stayed(page) && !await npOpen(page), `${at}: a tap on Now playing's song name opens the song inside the app, Now playing closed (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      check(state.errors.length === 0, `${at}: no script errors (${state.errors.join(' | ')})`);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

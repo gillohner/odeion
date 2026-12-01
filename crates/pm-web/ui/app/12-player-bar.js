@@ -157,17 +157,19 @@
   };
   // A zone's volume slider: the output's hardware range and the zone's level, or this browser's
   // own volume; null when the device sets it
-  // Title, artists and album of what plays, each a link to its page (player bar and Now Playing);
+  // Title, artists and album of what plays, each a link to its page (player bar and Now Playing):
+  // Ctrl/⌘-click or a middle click opens the page in a new tab, as a song row's links do;
   // `plain` is text only, for a bar that opens Now playing as a whole
   const npLinksHtml = (it, live, plain) => {
     if (plain) return { title: esc(live || it.title || it.uri), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')) };
     const songPage = npPageId(it.uri);
-    const title = !live && songPage ? `<button class="lnk" data-np-song="${esc(songPage)}" title="Open this song's page">${esc(it.title || it.uri)}</button>` : esc(live || it.title || it.uri);
-    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<button class="lnk" data-np-album="${albumIdOf(it)}" title="Open the album">${esc(it.album)}</button>` : esc(it.album)) : ''].filter(Boolean).join(' · ');
+    const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(it.title || it.uri)}</a>` : esc(live || it.title || it.uri);
+    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<a class="lnk" data-np-album="${albumIdOf(it)}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albumIdOf(it) }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join(' · ');
     return { title, artistsHtml };
   };
   const bindNpLinks = (root, it, after) => {
-    const go = (fn) => (e) => { e.stopPropagation(); if (after) after(); fn(); };
+    // (a click the browser takes to a new tab leaves the bar and Now playing as they are)
+    const go = (fn) => (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); if (after) after(); fn(); };
     $$('[data-np-song]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'song', id: b.dataset.npSong })));
     $$('[data-np-album]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'album', id: 'lib-' + b.dataset.npAlbum })));
     hydrateArtistCredits(root);
@@ -437,7 +439,8 @@
   audio.addEventListener('pause', () => { if (state.starting && state.starting.zone === BROWSER) startDone(); });
   // The first Tab stop: past the menu and the top bar, to the page
   { const sk = $('#skip'); if (sk) sk.onclick = () => { main.focus({ preventScroll: true }); }; }
-  $('#np').onclick = () => toggleNowPlaying();
+  // (not a Ctrl/⌘-click on its artist's link: that opens the artist in a new tab, the bar stays as it is)
+  $('#np').onclick = (e) => { if (opensElsewhere(e) && e.target.closest('a[href]')) return; toggleNowPlaying(); };
   // (Enter or Space on the bar itself; on its title, artist or cover the key is that control's own.
   // A link has no Space of its own: there it opens Now playing, as it did)
   $('#np').onkeydown = (e) => { const inner = e.target !== e.currentTarget; if (inner && !(e.key === ' ' && e.target.closest('a'))) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleNowPlaying(); } };
