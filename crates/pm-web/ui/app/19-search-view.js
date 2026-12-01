@@ -224,9 +224,10 @@
     // focus loses the browser's native Space activation between keydown and keyup.
     let content = $('#scontent', box);
     if (!content) { box.innerHTML = '<div id="scontent"></div>'; content = $('#scontent', box); }
-    const failure = $('#sfailure', box);
-    if (run.error && !failure) box.insertAdjacentHTML('afterbegin', '<div class="snotes" id="sfailure"><div class="notice" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Retry</button></div></div></div>');
-    else if (!run.error && failure) failure.remove();
+    // "Search couldn't finish" comes after the filters too, as a source's line does, so a stream that
+    // fails after the library answered doesn't push the filters down (kept across redraws, as Retry is)
+    let failure = run.error ? $(':scope > #sfailure', content) : null;
+    if (run.error && !failure) { const t = document.createElement('template'); t.innerHTML = '<div class="snotes" id="sfailure"><div class="notice" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Retry</button></div></div></div>'; failure = t.content.firstElementChild; }
     const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : `Nothing on ${srcName(scope)}. Try Everywhere.`) : sections.join(''));
     // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
     // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
@@ -236,9 +237,13 @@
     // The filters come first and a source's line after them: the line comes 5 s into a search and
     // goes when the source answers, and the filters stay put under the source chips they narrow.
     // As for the search's Retry, so for a source's own Retry: its line stays put while it says the same thing
-    const kept = $(':scope > .snotes', content);
-    if (notes && kept && kept.pmNotes === notes) { [...content.childNodes].forEach((n) => { if (n !== kept) n.remove(); }); kept.insertAdjacentHTML('beforebegin', facetBar); kept.insertAdjacentHTML('afterend', rest); }
-    else { content.innerHTML = facetBar + notes + rest; const n = $(':scope > .snotes', content); if (n) n.pmNotes = notes; }
+    // Order: filters, "Search couldn't finish", the sources' line, the results
+    const old = $(':scope > .snotes:not(#sfailure)', content);
+    const kept = notes && old && old.pmNotes === notes ? old : null;
+    [...content.childNodes].forEach((n) => { if (n !== kept && n !== failure) n.remove(); });
+    if (failure && !failure.isConnected) content.prepend(failure);
+    if (notes && !kept) { if (failure) failure.insertAdjacentHTML('afterend', notes); else content.insertAdjacentHTML('afterbegin', notes); const n = $(':scope > .snotes:not(#sfailure)', content); if (n) n.pmNotes = notes; }
+    content.insertAdjacentHTML('afterbegin', facetBar); content.insertAdjacentHTML('beforeend', rest);
     for (const k of ['artist', 'album']) {
       const g = $(`[data-skind="${k}"] > .grid`, content); if (!g) continue;
       const ids = g.pmIds = byKind[k].slice(0, 12).map((h) => h.id ?? h.title); const was = rowLeft[k];
