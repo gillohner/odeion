@@ -49,7 +49,7 @@
     const changed = document.documentElement.dataset.shell !== now;
     document.documentElement.dataset.shell = now;
     if (changed && state.view) markTabs();
-    if (changed) $$('.srow [data-ssong], .srow [data-salbum], .srow:not(.card-row) .sub [data-artist-credit], .track .main-col .lnk').forEach((a) => { if (now === 'phone') a.tabIndex = -1; else a.removeAttribute('tabindex'); });
+    if (changed) $$('.srow [data-ssong], .srow [data-salbum], .srow:not(.card-row) .sub [data-artist-credit], .track .main-col .lnk, .track .album-col .lnk').forEach((a) => { if (now === 'phone') a.tabIndex = -1; else a.removeAttribute('tabindex'); });
     if (changed) { const pb = $('#peoplebox'); if (pb && pb.reshell) pb.reshell(); }
     // (a list's filter box says just "Filter" on a phone and its list's name elsewhere, as filterBox draws it)
     if (changed) { const f = $('#filter.filter'); if (f && f.getAttribute('aria-label')) f.placeholder = now === 'phone' ? 'Filter' : f.getAttribute('aria-label'); }
