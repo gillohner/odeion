@@ -458,7 +458,7 @@
               api('GET', '/people').catch((e) => { rErr = e.message; return null; }),
               // A list the node can't read keeps the people you added off every zone: said here, not shown as "every zone"
               api('GET', '/people/zones').catch((e) => ({ zones: [], error: e.message })),
-              // (a failed read is said as one, with Retry: not shown as "no parties")
+              // (a failed read is said as one, with Try again: not shown as "no parties")
               api('GET', '/party').catch((e) => ({ error: e.message })),
             ]);
             if (!box.isConnected) return;
@@ -482,7 +482,7 @@
             // (the node's settings could not be read: no choice is known, and none is shown as made)
             const policyRow = ns.unread ? null : SRC_POLICIES.find(([v]) => v === ns.sources_policy) || SRC_POLICIES[1];
             const policy = policyRow ? policyRow[0] : '';
-            const settingsErr = (fk) => `<div class="set-row" data-pa-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read this node’s settings: ${esc(ns.unread)}</p></div><div class="set-ctl"><button class="btn sm" data-pa-reload data-fk="${fk}">Retry</button></div></div>`;
+            const settingsErr = (fk) => `<div class="set-row" data-pa-error><div class="set-label"><p class="set-help pa-err" role="alert">Couldn’t read this node’s settings: ${esc(ns.unread)}</p></div><div class="set-ctl"><button class="btn sm again" data-pa-reload data-fk="${fk}">Try again</button></div></div>`;
             const zonesPhrase = zl.error ? 'on no zone until the zones are saved again'
               : !open.length ? 'on every zone'
                 : `on ${listWords([...open.map(zoneName).filter(Boolean), ...(open.some((id) => !zoneName(id)) ? [`${countOf(open.filter((id) => !zoneName(id)).length, 'zones')} not here now`] : [])])}`;
@@ -503,7 +503,7 @@
               : group(title, body));
             // A list or a link that opens inside a row (never inside the row's <p>)
             const fold = (key, summary, body) => `<details class="pa-fold" data-keepopen="${esc(key)}" ${wasOpen.has(key) ? 'open' : ''}><summary data-fk="${esc(key)}">${summary}</summary>${body}</details>`;
-            const errRow = (text, fk) => `<div class="set-row" data-pa-error><div class="set-label"><p class="set-help pa-err" role="alert">${esc(text)}</p></div><div class="set-ctl"><button class="btn sm" data-pa-retry data-fk="${fk}">Retry</button></div></div>`;
+            const errRow = (text, fk) => `<div class="set-row" data-pa-error><div class="set-label"><p class="set-help pa-err" role="alert">${esc(text)}</p></div><div class="set-ctl"><button class="btn sm again" data-pa-retry data-fk="${fk}">Try again</button></div></div>`;
 
             // 1. Who can use this node: you, then each person with what they can do in one sentence
             const who = (p) => p.name || 'this person';
