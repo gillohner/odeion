@@ -2,7 +2,9 @@
 // (Settings in the sidebar and the account menu, Service apps, Edit Home, DSP) was a small circle
 // with eight rays, nearly the same drawing as Display's sun three rows up, and Playback quality
 // used Zones' speaker, the icon of Zones and outputs and of the Zones tab. Now the settings icon is
-// a cog with teeth and Playback quality has its own sound-bars icon (i-wave).
+// a cog with teeth and Playback quality has its own sound-bars icon (i-wave). My accounts and People
+// & access, a few rows apart in the one list, both had the one-person icon (Artists' and the account
+// button's); People & access, everyone who uses the node, now has a two-person icon (i-people).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-settings-icons.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -16,8 +18,8 @@ let failed = 0; let passed = 0;
 const check = (ok, what) => { if (ok) { passed++; console.log(`ok   ${what}`); } else { failed++; console.log(`FAIL ${what}`); } };
 
 // Rows that may share an icon because they are about the same thing: your Home and everyone's,
-// your sign-ins and the node's people, the phone's own output and the node's outputs
-const SAME_SUBJECT = [['home', 'nodehome'], ['accounts', 'people'], ['dac', 'playback']];
+// the phone's own output and the node's outputs
+const SAME_SUBJECT = [['home', 'nodehome'], ['dac', 'playback']];
 const related = (a, b) => SAME_SUBJECT.some(([x, y]) => (a === x && b === y) || (a === y && b === x));
 
 // How much two sprite symbols cover the same pixels when drawn at 96 px (overlap / union of
@@ -61,6 +63,8 @@ const SIZES = [[360, false], [412, false], [360, true], [1280, false]];
         check(by.quality && by.playback && by.quality.icon !== by.playback.icon, `${at}: Playback quality's icon is not Zones and outputs' (${by.quality?.icon} | ${by.playback?.icon})`);
         check(by.quality && by.quality.icon === '#i-wave', `${at}: Playback quality has the sound-bars icon (${by.quality?.icon})`);
         check(by.apps && by.appearance && by.apps.icon === '#i-settings' && by.appearance.icon === '#i-sun', `${at}: Service apps keeps the settings icon, Display the sun (${by.apps?.icon} | ${by.appearance?.icon})`);
+        check(by.people && by.people.icon === '#i-people', `${at}: People & access has the two-person icon (${by.people?.icon})`);
+        check(by.accounts && by.accounts.icon === '#i-artist', `${at}: My accounts keeps the one-person icon, as the account button (${by.accounts?.icon})`);
         const twins = [];
         for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (list[i].icon === list[j].icon && !related(list[i].id, list[j].id)) twins.push(`${list[i].name} = ${list[j].name}`);
         check(!twins.length, `${at}: no two unrelated Settings rows share an icon (${twins.join('; ') || 'none'})`);
@@ -88,7 +92,7 @@ const SIZES = [[360, false], [412, false], [360, true], [1280, false]];
       try {
         await fx.go(page, '/settings');
         await page.waitForSelector('symbol#i-sun', { state: 'attached' });
-        for (const [a, b, max] of [['i-settings', 'i-sun', 0.3], ['i-wave', 'i-zone', 0.3], ['i-wave', 'i-volume', 0.4]]) {
+        for (const [a, b, max] of [['i-settings', 'i-sun', 0.3], ['i-wave', 'i-zone', 0.3], ['i-wave', 'i-volume', 0.4], ['i-people', 'i-artist', 0.4]]) {
           const o = await overlap(page, a, b);
           check(o != null && o < max, `${a} and ${b} draw different pictures (overlap ${o}, under ${max})`);
         }
