@@ -1954,6 +1954,8 @@ html[data-shell="phone"] .taginput { min-height: 40px; }
 @media (hover: none) { .track .row-actions, .track .row-actions:has(.heart.on) .icon-btn:not(.heart) { opacity: 1; } }
 .np-vol { display: none; align-items: center; gap: var(--sp-2h); max-width: 320px; margin: var(--sp-2h) auto 0; color: var(--muted); }
 .np-vol input { flex: 1; }
+/* (its Mute keeps the 36 px of an icon button to press, in the row's old height: the page below doesn't move) */
+.np-vol #npmute { margin-block: -8px; flex: none; }
 html[data-shell="phone"] .np-vol { display: flex; }
 /* (under 900 px a desktop window's bar goes while Now playing shows a song: its slider is the volume) */
 @media (max-width: 899px) { .np-vol { display: flex; } }
