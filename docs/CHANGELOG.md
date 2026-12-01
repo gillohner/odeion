@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-01
 
+- **The check of Try again for your tags waits for its spinner, and covers more.** The browser check of an item page whose tags didn't load looked once, a quarter second after the press, whether Try again was spinning; the spinner starts on a short timer, so a slow test machine could see it still plain and fail. It now waits up to two seconds for it. It also checks that Try again spins while both reads of the page are held, that the focus comes back to it after a redraw nobody pressed anything for, and that its click and key listeners go the moment another page opens.
 - **Try again for your tags shows that it is working, and asks only once.** On a song, album or artist page whose own tags didn't load, Try again gave no sign while the node read the page again, and the public tags coming in meanwhile drew a fresh Try again, so a second press asked a second time. Now it spins until the page is drawn again, the Try again drawn meanwhile spins too and doesn't ask again, and when the page is drawn twice in that time it waits for the newest one before it puts the focus back. Leaving for another page drops what it was waiting for. On a phone this Try again is now as tall as every other Try again (44 px).
 
 ### 2026-11-30
