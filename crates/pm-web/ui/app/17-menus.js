@@ -21,7 +21,7 @@
     return !!c;
   };
   // (a song or album name in a row is a link for the keyboard and Ctrl+click; right-click or a long press there is still the row's menu)
-  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && row.querySelector('[data-smore], [data-act="more"]'); if (!more || e.target.closest('input, textarea, a[href]:not([data-act="song"], [data-ssong], [data-salbum])')) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
+  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && row.querySelector('[data-smore], [data-act="more"]'); if (!more || e.target.closest('input, textarea, a[href]:not([data-act="song"], [data-act="album"], [data-ssong], [data-salbum])')) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
   // Song rows on touch screens (docs/ux/responsive.md, build step 3): swipe right to play next, left to
   // add to a playlist (the owner's choice); a long press opens the row's menu, also where the browser
   // sends no contextmenu (iOS). Each runs the row's own ⋯ menu, so every kind of song row behaves alike.

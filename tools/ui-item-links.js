@@ -2,6 +2,7 @@
 // names are real links, like song names in lists: Tab reaches them, Enter or a click opens the page
 // inside the app, and Ctrl+click opens it in a new tab while this page stays put. So is "Connect
 // TIDAL" for something none of your services has (an album page, a Favourites row), to TIDAL's tab.
+// An item page's breadcrumb and a song list's album column, too (a middle click also opens a tab).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-item-links.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -280,6 +281,85 @@ async function unknownSource(browser, width, mobile) {
   } finally { await run.context.close(); }
 }
 
+// An item page's breadcrumb (Sefa › Journey › the song) and a song list's album column are real
+// links too: Enter or a click opens the page inside the app, Ctrl+click or a middle click opens it
+// in a new tab while this page stays put (they were buttons: neither opened a tab). A crumb that
+// stands in for Back still goes back on a plain click.
+const crumbFixtures = { ...fixtures, '/item/album/lib-7': { body: { ...plain('album', 'lib-7', 'Journey'), songs: [{ ...songPage.songs[0], id: 'lib-1' }] } } };
+async function crumbLinks(browser, width) {
+  const run = await fx.create(browser, width, { fixtures: crumbFixtures });
+  const { page, state } = run;
+  const where = `breadcrumb ${width}`; const from = '/song/lib-1';
+  const crumbs = [['.crumbs [data-crumb-kind="artist"]', '/artist/lib-11'], ['.crumbs [data-crumb-kind="album"]', '/album/lib-7']];
+  try {
+    await fx.go(page, from);
+    await page.locator(crumbs[1][0]).waitFor();
+    for (const [sel, want] of crumbs) {
+      assert.equal(await page.locator(sel).evaluate((el) => el.tagName), 'A', `${where}: ${sel} is a link`);
+      assert.equal(await page.locator(sel).getAttribute('href'), want, `${where}: ${sel} has its page's address`);
+      await enterOpens(page, sel, want, from, sel, `${where} ${sel}`);
+      await newTab(run, sel, want, from, `${where} ${sel}`);
+    }
+    if (width === 1280) await page.screenshot({ path: path.join(shots, `crumbs-${width}.png`) });
+    // Opened from its album, the album's crumb stands in for Back: a plain click goes back (the song
+    // is still forward), Ctrl+click opens the album in a new tab and this page stays
+    await fx.go(page, '/album/lib-7');
+    await page.locator('[data-ssong="0"]').click();
+    await page.waitForFunction((f) => location.pathname === f && document.querySelector('.crumbs [data-crumb-kind="album"]'), from);
+    const crumb = crumbs[1][0];
+    assert.equal(await page.locator(crumb).getAttribute('data-as-back'), '1', `${where}: the album's crumb stands in for Back`);
+    await newTab(run, crumb, '/album/lib-7', from, `${where} as Back`);
+    await mark(page);
+    await page.locator(crumb).click();
+    await page.waitForFunction(() => location.pathname === '/album/lib-7' && document.querySelector('#iplay'));
+    await inApp(page, `${where} as Back`);
+    await page.goForward();
+    await page.waitForFunction((f) => location.pathname === f, from, { timeout: 5000 })
+      .catch(() => assert.fail(`${where}: the crumb went back, so Forward returns to the song (at ${path0(page)})`));
+    await fx.cleanCopy(page);
+    assert.deepEqual(state.errors, [], `${where}: no page errors`);
+  } finally { await run.context.close(); }
+}
+// Songs: the album a row shows (its own column from 900 px, in the artist line below) is a link;
+// right-click there opens the row's menu, as on the song's name
+async function albumColumn(browser, width) {
+  const run = await fx.create(browser, width, { fixtures });
+  const { page, state } = run;
+  const where = `Songs album ${width}`; const from = '/tracks'; const want = '/album/lib-7';
+  const sel = width > 900 ? '#main .track .album-col [data-act="album"]' : '#main .track .by-album [data-act="album"]';
+  try {
+    await fx.go(page, from);
+    await page.locator(sel).first().waitFor();
+    const shown = await page.locator('#main .track').first().evaluate((r) => [...r.querySelectorAll('[data-act="album"]')].filter((a) => a.getClientRects().length).map((a) => [a.tagName, a.getAttribute('href'), a.tabIndex]));
+    assert.deepEqual(shown, [['A', want, 0]], `${where}: the row shows one album, a link with its address that Tab reaches`);
+    await enterOpens(page, sel, want, from, sel, where);
+    await mark(page);
+    await page.locator(sel).first().click();
+    await page.waitForFunction((w) => location.pathname === w && document.querySelector('#iplay'), want);
+    await inApp(page, `${where} click`);
+    await page.goBack();
+    await page.locator(sel).first().waitFor();
+    await newTab(run, `${sel} >> nth=0`, want, from, where);
+    // A middle click opens it in a new tab as well
+    const opened = run.context.waitForEvent('page', { timeout: 3000 }).catch(() => null);
+    await page.locator(sel).first().click({ button: 'middle' });
+    const tab = await opened;
+    assert.ok(tab, `${where}: a middle click opens a new tab`);
+    await tab.waitForURL((u) => u.pathname === want, { timeout: 7000 }).catch(() => {});
+    assert.equal(new URL(tab.url()).pathname, want, `${where}: the middle click's tab shows the album (${tab.url()})`);
+    await tab.close();
+    assert.equal(path0(page), from, `${where}: a middle click leaves this tab where it was`);
+    // Right-click on it is still the row's menu, as on the song's name (not the browser's link menu)
+    await page.locator(sel).first().click({ button: 'right' });
+    await page.locator('.popover.menu:not([hidden])').waitFor({ timeout: 3000 }).catch(() => assert.fail(`${where}: right-click on the album opens the row's menu`));
+    await page.keyboard.press('Escape');
+    await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+    if (width === 1280) await page.screenshot({ path: path.join(shots, `songs-album-${width}.png`) });
+    await fx.cleanCopy(page);
+    assert.deepEqual(state.errors, [], `${where}: no page errors`);
+  } finally { await run.context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0; let passed = 0;
@@ -294,6 +374,8 @@ async function unknownSource(browser, width, mobile) {
       await run(`${width}: artist name search`, () => nameSearch(browser, width));
       await run(`${width}: Connect a service`, () => connectLinks(browser, width));
       await run(`${width}: unknown service address`, () => unknownSource(browser, width, false));
+      await run(`${width}: breadcrumb links`, () => crumbLinks(browser, width));
+      await run(`${width}: Songs album link`, () => albumColumn(browser, width));
     }
     for (const width of [360, 412]) await run(`${width} phone: unknown service address`, () => unknownSource(browser, width, true));
   } finally { await browser.close(); }

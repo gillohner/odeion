@@ -671,8 +671,7 @@ html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is
 .track .title { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track .by { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track .album-col { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track .album-col button { background: none; border: 0; color: inherit; cursor: pointer; padding: 0; font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.track .album-col button:hover { color: var(--fg); text-decoration: underline; }
+.track .album-col .lnk { display: inline-block; vertical-align: top; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 /* These cut long text with "…" (overflow: hidden), which cut the keyboard focus ring of their links
    and the Match mark to a sliver. 4 px of padding inside the clip holds the ring; the matching
    negative margins keep the text where it was (the artist line's -8 px top margin collapses with

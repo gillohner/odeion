@@ -124,7 +124,8 @@
   };
   // The album has its own column; where the window is too narrow for it (the desktop layout under
   // 900 px) it joins the artist line instead (.by-album), so the title keeps the width. Its dot
-  // (.by-dot) goes when the song has no artists (app.css)
+  // (.by-dot) goes when the song has no artists (app.css). Both are links to the album page, as the
+  // title and artists are: Ctrl/⌘-click or a middle click opens it in a new tab.
   // A list's running number (not an album's track numbers) marks its rows .seq: a phone leaves it
   // out (app.css)
   const trackRows = (tracks, { showAlbum = true, numbers = 'index', key = 'tr', start = 0, bare = false } = {}) => {
@@ -139,7 +140,7 @@
       return `<div class="track ${showAlbum ? '' : 'compact'} ${cur ? 'cur' : ''}${numbers === 'track' ? '' : ' seq'}" data-i="${i}" data-tid="${t.id}"${cur ? ' aria-current="true"' : ''}>
         <div class="no"><span class="num">${numbers === 'track' ? (t.track_no ?? '') : i + 1}</span><button class="rowplay" data-act="play" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button></div>
         <div class="main-col"><div class="title"><a class="lnk" data-act="song" href="${esc(pathFor('item', { kind: 'song', id: trackPageId(t) }))}"${rowLinkTab()}>${esc(t.title)}</a>${dlHas(t.id) ? dlMark() : ''}${can || ownOnly ? '' : `<button class="idmark" data-act="identify" title="Not matched to a known song yet. Matching lets other apps and people on Pubky recognise it; it plays fine either way">Match</button>`}</div><div class="by">${ownOnly ? esc((t.artists || []).map((a) => a.name).join(', ')) : artistLinksHtml({ ...t, track_id: t.id }, rowLinkTab())}${showAlbum && t.album ? `<span class="by-album"><span class="by-dot"> · </span><a class="lnk" data-act="album" data-album="${t.album.id}" href="${esc(pathFor('item', { kind: 'album', id: 'lib-' + t.album.id }))}"${rowLinkTab()}>${esc(t.album.title)}</a></span>` : ''}</div></div>
-        ${showAlbum ? `<div class="album-col">${t.album ? `<button class="lnk" data-act="album" data-album="${t.album.id}">${esc(t.album.title)}</button>` : ''}</div>` : ''}
+        ${showAlbum ? `<div class="album-col">${t.album ? `<a class="lnk" data-act="album" data-album="${t.album.id}" href="${esc(pathFor('item', { kind: 'album', id: 'lib-' + t.album.id }))}"${rowLinkTab()}>${esc(t.album.title)}</a>` : ''}</div>` : ''}
         <div class="fmt-col"><span class="fmt ${LOSSY[t.file && t.file.container] ? 'lossy' : ''}">${esc(fileFormat(t.file))}</span></div>
         <div class="dur">${fmt(t.duration_ms)}</div>
         <div class="row-actions">
@@ -202,7 +203,8 @@
       const tracks = lists[list ? list.dataset.list : 'tr'] || [];
       const i = Number(row ? row.dataset.i : -1);
       const act = btn.dataset.act;
-      // (the artist line's album is a real link, inline so a long name ends in "…": Ctrl or middle click opens a new tab)
+      // (the album, in its column or the artist line, is a real link, inline in the line so a long name
+      // ends in "…": Ctrl or middle click opens a new tab)
       if (act === 'album') { if (btn.tagName === 'A') { if (opensElsewhere(e)) return; e.preventDefault(); } if (phoneMode() && !offers('library')) { setView('item', { kind: 'album', id: 'lib-' + btn.dataset.album }); return; } setView('album', Number(btn.dataset.album)); return; }
       if (act === 'identify') { const t = tracks[i]; if (!t) return; const done = await whichSong(t); if (done) { tracks[i] = done; btn.remove(); toast(`Identified: ${done.title}`); } return; }
       if (act === 'song') {
