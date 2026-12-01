@@ -4,6 +4,7 @@
           // a page left before it drew doesn't jump or start a sign-in on a later visit, nor on another tab
           // (a draw of another tab in that navigation ends it: a redraw later on the tab asked for does nothing)
           const jumpHere = (k) => { const j = state.jump; if (!j || j.gen !== navGen) return false; if (j.tab !== active) { state.jump = null; return false; } if (j.k !== k) return false; state.jump = null; return true; };
+          const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
           if (isOffline()) {
             const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
             const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -121,6 +122,7 @@
             api('GET', '/home/layout').catch(() => null),
           ]);
           if (state.view !== 'settings') return;
+          if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; } // (this draw ends when the newer one is drawn)
           const saved = Object.fromEntries(((nodeMap && nodeMap.groups) || []).map((g) => [g.id, g.saved]));
           // One topic per tab, settings as rows (STEWARD-UX-SETTINGS.md). Every panel is in the page
           // (their controls stay wired); only the chosen one shows. On a phone: the list, then a tab.
@@ -158,7 +160,10 @@
             + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + group('Streaming services', row('TIDAL, Spotify, Deezer, Jamendo, your own servers', 'Sign in to them on Sources.', '<button class="btn ghost" data-goto-sources>Open Sources</button>'));
-          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.discovery ? 'Discover on' : (ns.contact || '').trim() ? 'Discover off: Save tries again' : 'Discover off'}</span></div>`))
+          // What was typed and not saved yet stays through a redraw (Try again while Settings couldn't be read, a scan's redraw)
+          const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
+          const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
+          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read Discover' : ns.discovery ? 'Discover on' : (ns.contact || '').trim() ? 'Discover off: Save tries again' : 'Discover off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
             + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
           const backup = group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
@@ -229,6 +234,7 @@
           // Privacy and Usage insights: their rows start with one called Usage insights, so no group
           // heading over them says it again (the tab's title names the page)
           main.innerHTML = tabs.page(`${dv ? panel('dac', dacTab) : ''}${panel('playfrom', personalPlayFrom)}${panel('home', homeTab)}${panel('quality', qualityTab)}${panel('apps', appsTab)}${panel('nodehome', nodeHomeTab)}${hsTab ? panel('homeserver', hsTab) : ''}${panel('playback', playback)}${panel('accounts', accounts)}${panel('people', '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>')}${tunnel && tunnel.available ? panel('remote', '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>') : ''}${panel('discover', discover)}${panel('backup', backup)}${panel('appearance', appearance)}${panel('about', about)}${panel('privacy', group('', '<div id="usageme"></div>'))}${panel('usage', group('', '<div id="usagenode"></div>'))}`);
+          if (typedContact != null) $('#contact').value = typedContact;
           const showTab = tabs.wire(main, (k) => { state.settingsTab = k; });
           // A row that points to another tab: the focus goes with it, to that tab's button
           const goTab = (b) => { b.onclick = () => { const k = b.dataset.settab; showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); }; };
@@ -277,8 +283,7 @@
           if (state.dspOpen && state.zones[state.dspOpen]) {
             try { const cfg = await api('GET', `/zones/${encodeURIComponent(state.dspOpen)}/dsp`); $('#dspbox').innerHTML = dspEditor(state.zones[state.dspOpen], cfg); bindDspEditor(state.dspOpen, cfg); } catch (e) { $('#dspbox').innerHTML = `<div class="notice warn">${esc(e.message)}</div>`; }
           }
-          const saveContact = async () => { const c = $('#contact').value.trim(); if (!c) return; try { await api('PUT', '/node/settings', { contact: c }); state.discoveryOff = false; homeCache.clear(); toast('Contact saved; Discover is on'); render(); } catch (e) { toast(e.message, 'error'); } };
-          $('#contactsave').onclick = saveContact; $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
+          $('#contactsave').onclick = () => saveContact($('#contact')); { const rb = $('#contactreload'); if (rb) rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { if (mine !== settingsDraw) return; const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); const why = $('#contactwhy'); if (why) toast(`Still couldn’t read Discover: ${why.textContent}`, 'error'); }); }; } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
           api('GET', '/home/location').then((l) => { const c = $('#loccur'); if (c) c.textContent = l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set'; }).catch(() => {});
           $('#locsave').onclick = async () => { const city = $('#loccity').value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
           $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); toast('City cleared'); render(); } catch (e) { toast(e.message, 'error'); } };
