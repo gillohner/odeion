@@ -257,13 +257,16 @@
             $$('[data-iconcert]', main).forEach((r) => r.onclick = () => { const c = pg.concerts[Number(r.dataset.iconcert)]; openWeb(c.page || c.uri); });
           }).catch(() => { /* extras are a bonus */ });
           if (offers('tags')) drawHeroTags(ht);
-          for (const g of tagGroups) {
-            if (g.pub.state !== 'loading' && !g.pub.kept) continue;
+          // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
+          // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try
+          // again drawn meanwhile (the other group's answer) spins with it and asks nothing more
+          const askPub = (g) => {
             const was = g.pub; const at = heroPub.by; const ask = ++heroPubAsk;
-            api('GET', `/discover/uri?${refQs(g.ref)}`).then((r) => ({ state: 'ok', tags: r.tags || [], faces: r.faces || {} }))
+            const asking = api('GET', `/discover/uri?${refQs(g.ref)}`).then((r) => ({ state: 'ok', tags: r.tags || [], faces: r.faces || {} }))
               // No contact for Pubky (412) or no identity (422): nothing to show, not a failure
               .catch((e) => ({ state: [404, 412, 422].includes(e.status) ? 'none' : 'error', tags: [], faces: {}, unknown: e.status === 422 }))
               .then((p) => {
+                if (g.pubAsking === asking) g.pubAsking = null;
                 // A failed ask (network, 5xx) keeps what was kept and shows it: the tags drawn from it stay as they
                 // are (the area doesn't collapse to an error under a thumb, and the next redraw stands it in), or
                 // a newer one kept meanwhile (another redraw's ask) is drawn instead; a newer "no identity" kept
@@ -280,7 +283,11 @@
                 if (p.unknown && g.scope === 'song' && localRef && !g.own) { ht.groups = ht.groups.filter((x) => x !== g); unmatched(); }
                 drawHeroTags(ht);
               });
-          }
+            g.pubAsking = asking;
+            return asking;
+          };
+          ht.askPub = askPub;
+          for (const g of tagGroups) if (g.pub.state === 'loading' || g.pub.kept) askPub(g);
           if (myReview !== undefined) bindReviewRow(target, myReview);
           $$('[data-view="sources"]', main).forEach((a) => a.onclick = inAppClick(() => openConnect(a)));
           const ia = $('#iartist'); if (ia) ia.onclick = inAppClick(() => setView('item', { kind: 'artist', id: pg.artist.id }));
