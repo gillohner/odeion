@@ -2413,6 +2413,11 @@ body.listener .np-tags, body.listener [data-sel="tag"], body.listener [data-sel=
 /* (on a filled button its turning part is in the button's text colour: in the accent it vanished on the accent,
    leaving a faint ring, which is all a words-only Play showed while the music started) */
 .btn.primary:is(.starting, .is-spinning)::after { border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); border-top-color: var(--on-accent); }
+/* (a switch's spinner is its knob turning where it stands, so a switch saving "on" stays on: the turn
+   took the place of the knob's slide, and it swung from on to off every turn) */
+.switch.is-spinning::after { box-sizing: border-box; width: 14px; height: 14px; background: transparent; border: 2px solid color-mix(in srgb, var(--fg-2) 35%, transparent); border-top-color: var(--fg-2); }
+.switch.is-spinning:checked::after { border-color: color-mix(in srgb, #fff 40%, transparent); border-top-color: #fff; animation-name: switch-spin-on; }
+@keyframes switch-spin-on { from { transform: translateX(14px) rotate(0deg); } to { transform: translateX(14px) rotate(360deg); } }
 /* (and in a button that shows only its words, its icon left out for room on a narrow phone or with a larger
    font size: the spinner stands over its words, which wait unseen, so the button keeps its width there too; it
    was 26 px wider and pushed ⋯ to a line of its own. Beside each rule that leaves an icon out.) */
