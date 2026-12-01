@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-01
 
+- **Comments no longer ask for an email or website the node already has.** On a song, album or artist page, a node whose Discover is off said comments from people on Pubky "show up here once the node has your email or website", with Add it, even when the email or website was already saved and only Discover hadn't started. That line is now kept for a node without one. With one saved it says the comments can't be read while Discover is off, and Open Settings › Discover goes there, where the mark beside Save now says "Discover off: Save turns it on"; Save starts it again or says why it can't.
 - **Try again for your tags shows that it is working, and asks only once.** On a song, album or artist page whose own tags didn't load, Try again gave no sign while the node read the page again, and the public tags coming in meanwhile drew a fresh Try again, so a second press asked a second time. Now it spins until the page is drawn again, the Try again drawn meanwhile spins too and doesn't ask again, and when the page is drawn twice in that time it waits for the newest one before it puts the focus back. Leaving for another page drops what it was waiting for. On a phone this Try again is now as tall as every other Try again (44 px).
 
 ### 2026-11-30

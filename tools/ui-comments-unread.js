@@ -2,12 +2,15 @@
 // error under "Comments", with nothing to press; a thread Nexus didn't give (indexed: false, also
 // every time on a node whose Discover is off: no email or website) said "No comments yet." Now: a failed
 // read says "Couldn’t read the comments: <reason>" with Try again; an unread thread says the
-// comments from people on Pubky couldn't be read just now, with Try again, or, with Discover off
-// (no email or website on the node), that they show up once it has one, with Add it (Settings › Discover, the
-// field focused). Try again reads them again and the focus goes to the new Try again or to the
+// comments from people on Pubky couldn't be read just now, with Try again, or, with Discover off:
+// with no email or website on the node, that they show up once it has one, with Add it; with one it
+// keeps (Discover couldn't start from it), that they can't be read while Discover is off, with Open
+// Settings › Discover (not "once the node has your email or website": it has). Both open Settings ›
+// Discover, the field focused, holding what the node keeps; with one kept, Discover's mark there says
+// Save turns it on. Try again reads them again and the focus goes to the new Try again or to the
 // heading, unless the person moved on to another control during a slow read (the focus stays
 // there; a comment or reply box they were typing in gets it back, the cursor where it was). Add it
-// shows its loader until Settings opens. A slow Try again read that comes back after a post doesn't draw over the comment just
+// and Open Settings › Discover show their loader until Settings opens. A slow Try again read that comes back after a post doesn't draw over the comment just
 // posted. A thread that was read and is empty still says "No comments yet." At 1280, 1024, 768, 360.
 //   node tools/ui-comments-unread.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -37,9 +40,11 @@ const CASES = [
     says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, list: 1 },
   { name: 'no-contact', comments: thread([], false), contact: '',
     says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
-  // a contact the node keeps but Discover is off all the same: Settings › Discover is where to fix it
+  // a contact the node keeps but Discover is off all the same (its Pinakes/Nexus clients didn't
+  // start): it doesn't ask for an email or website it has; Settings › Discover (Save) is where to fix it
   { name: 'discover-off', comments: thread([], false), contact: 'me@example.com', discovery: false,
-    says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
+    says: 'Comments from people on Pubky can’t be read while Discover is off.', button: 'Open Settings › Discover', form: true, contactOpens: true,
+    not: 'once the node has your email or website' },
   // the node's settings didn't answer: it can't tell, so Try again
   { name: 'settings-unread', comments: thread([], false), settings: { body: { error: 'busy' }, status: 503 },
     says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, then: thread([one], true), after: 'Lovely bass line' },
@@ -87,6 +92,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
           const text = (await sec.locator('.comments-body').innerText()).replace(/\s+/g, ' ');
           check(text.includes(c.says), `${at}: it says "${c.says}" (${text})`);
           if (c.says !== 'No comments yet.') check(!text.includes('No comments yet'), `${at}: not "No comments yet" (${text})`);
+          if (c.not) check(!text.includes(c.not), `${at}: not "${c.not}" (${text})`);
           const buttons = await sec.locator('.comments-body > p button, .comments-body > .notice button').evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
           check(c.button ? buttons.length === 1 && buttons[0] === c.button : !buttons.length, `${at}: ${c.button ? `one button, ${c.button}` : 'no button'} (${buttons.join(', ')})`);
           check((await sec.locator('form.comment-form').count()) === (c.form ? 1 : 0), `${at}: ${c.form ? 'the comment form is there' : 'no comment form'}`);
@@ -96,7 +102,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
           await sec.scrollIntoViewIfNeeded();
           await page.screenshot({ path: path.join(SHOTS, `${c.name}-${width}.png`) });
           if (c.button && !buttons.includes(c.button)) { /* (already failed above: nothing to press) */ } else if (c.contactOpens) {
-            // (Settings reads the node's settings first: Add it shows it is working until it opens)
+            // (Settings reads the node's settings first: the button shows it is working until it opens)
             state.delay = (v, m) => (v === '/node/settings' && m === 'GET' ? 800 : 0);
             // (looked at 60 ms in, before the page's own skeleton takes over at 120 ms: a press that
             // doesn't wait for Settings clears at once)
@@ -104,9 +110,18 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
               const b = document.querySelector('#icomments [data-ccontact]'); b.click();
               setTimeout(() => res(b.isConnected ? b.getAttribute('aria-busy') : 'gone from the page'), 60);
             }));
-            check(busyNow === 'true', `${at}: Add it shows its loader while Settings opens (aria-busy ${busyNow})`);
+            check(busyNow === 'true', `${at}: ${c.button} shows its loader while Settings opens (aria-busy ${busyNow})`);
             const opened = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
-            check(opened, `${at}: Add it opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
+            check(opened, `${at}: ${c.button} opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
+            if (opened) {
+              check((await page.locator('#contact').inputValue()) === c.contact, `${at}: the field holds what the node keeps ("${c.contact}")`);
+              const pill = (await page.locator('#contact ~ .pill').textContent()).trim(); const want = c.contact ? 'Discover off: Save turns it on' : 'Discover off';
+              check(pill === want, `${at}: Discover's mark says "${want}" (${pill})`);
+              const ow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+              check(ow <= 0, `${at}: Settings › Discover is no wider than the screen (${ow})`);
+              await page.locator('#contact').scrollIntoViewIfNeeded();
+              await page.screenshot({ path: path.join(SHOTS, `${c.name}-settings-${width}.png`) });
+            }
           } else if (c.movedOn) {
             if (c.then) fixtures['/comments'] = c.then;
             state.delay = (v, m) => (v === '/comments' && m === 'GET' ? 1500 : 0);
