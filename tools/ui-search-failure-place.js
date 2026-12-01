@@ -1,11 +1,15 @@
 // Search: when the search's stream breaks after your library answered, "Search couldn't finish ·
-// Retry" comes. It was drawn above the whole results box, before the filters (Kind, Source, …), so
+// Try again" comes. It was drawn above the whole results box, before the filters (Kind, Source, …), so
 // the filters jumped down by the line and its gap, and the 8 px the filters keep under the source
 // chips stopped holding (another 20 px). It now comes after the filters, as a slow source's line
 // does: the filters stay put under the source chips and only the results move. With no filter row
 // (songs only), or a phone's folded Filters, it still leads the results. A source's own line
-// ("TIDAL timed out · Retry") comes after it. The same line node stays when a filter is pressed,
-// so its Retry keeps the keyboard focus.
+// ("TIDAL took too long to answer · Try again") comes after it. The same line node stays when a
+// filter is pressed, so its Try again keeps the keyboard focus.
+// Both buttons say Try again (as every other one in the app does; they said Retry) and on a phone
+// each is a full 44 px target (the whole search's was 40 px, a source's a 40 px box with a wider
+// reach), on the page; desktop keeps its size. A source's line no longer says it twice ("TIDAL took
+// too long to answer; try again" and then its button).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-search-failure-place.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -55,10 +59,13 @@ const place = (page) => page.evaluate((kindSrc) => {
     failure: r(document.querySelector('#sfailure')),
     failureText: ((document.querySelector('#sfailure') || {}).innerText || '').replace(/\s+/g, ' ').trim(),
     note: r(document.querySelector('#scontent > .snotes:not(#sfailure)')),
+    noteText: ((document.querySelector('#scontent > .snotes:not(#sfailure)') || {}).textContent || '').replace(/\s+/g, ' ').trim(),
     results: r(document.querySelector('#scontent > section.section')),
     order: c ? [...c.children].filter((e) => e.getClientRects().length).map(kindOf) : [],
     boxKids: box ? [...box.children].map((e) => e.id || e.className) : [],
     ow: document.documentElement.scrollWidth - innerWidth,
+    // each Try again: its words, its own box's height (not a wider reach), inside the page
+    btns: ['#sfailure [data-sretry]', '#scontent > .snotes:not(#sfailure) [data-sretry]'].map((q) => { const b = document.querySelector(q); if (!b) return null; const x = b.getBoundingClientRect(); return { q, text: b.textContent.trim(), h: Math.round(x.height * 10) / 10, inside: x.left >= 0 && x.right <= innerWidth + 0.5 }; }).filter(Boolean),
   };
 }, kindOf.toString());
 const near = (a, b) => a != null && b != null && Math.abs(a - b) <= 0.5;
@@ -81,13 +88,21 @@ async function scene(browser, w, opts) {
     await page.waitForSelector('#sfailure', { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(250);
     const end = await place(page);
-    check(/Search couldn.t finish/.test(end.failureText) && /Retry/.test(end.failureText), `${at}: "Search couldn't finish" with Retry (${end.failureText})`);
+    check(/Search couldn.t finish/.test(end.failureText) && /Try again/.test(end.failureText) && !/Retry/.test(end.failureText), `${at}: "Search couldn't finish" with Try again (${end.failureText})`);
+    check(end.btns.length === (opts.late ? 2 : 1), `${at}: ${opts.late ? 'the search and TIDAL each have' : 'the search has'} its Try again (${end.btns.map((b) => b.q).join(', ')})`);
+    for (const b of end.btns) {
+      const own = b.q.startsWith('#sfailure') ? 'the search' : 'TIDAL';
+      check(b.text === 'Try again', `${at}: ${own}'s button says Try again ("${b.text}")`);
+      check(phone ? b.h >= 44 : b.h < 44, `${at}: ${own}'s Try again is ${phone ? 'a full 44 px target on a phone' : 'its desktop size'} (${b.h} px)`);
+      check(b.inside, `${at}: ${own}'s Try again is on the page`);
+    }
     check(end.boxKids.length === 1 && end.boxKids[0] === 'scontent', `${at}: the results box holds only its content, so the filters' gap rules still match (${end.boxKids.join(', ')})`);
     if (filters) {
       check(near(end.facets && end.facets.top, before.facets && before.facets.top), `${at}: the filters stay put when the search fails (${before.facets && before.facets.top} → ${end.facets && end.facets.top})`);
       check(end.order[0] === 'filters' && end.order[1] === 'failure', `${at}: the failure comes after the filters (${end.order.join(' > ')})`);
       check(end.failure && end.facets && end.failure.top >= end.facets.bottom, `${at}: the failure is drawn under the filters`);
     } else check(end.order[0] === 'failure', `${at}: the failure leads the results (${end.order.join(' > ')})`);
+    if (opts.late) check(/TIDAL took too long to answer Try again$/.test(end.noteText), `${at}: TIDAL's line says why once, then its button (not "…; try again Try again": ${end.noteText})`);
     if (opts.late) check(end.order.indexOf('note') === end.order.indexOf('failure') + 1 && end.note && end.note.top >= end.failure.bottom, `${at}: TIDAL's own line comes right after the failure (${end.order.join(' > ')})`);
     const last = opts.late ? end.note : end.failure;
     const gap = last && end.results ? end.results.top - last.bottom : null;
@@ -127,6 +142,7 @@ async function scene(browser, w, opts) {
     const all = [];
     for (const [w, touch] of [[1280, false], [1024, false], [768, false], [1024, true], [412, false], [360, false]]) all.push(() => scene(browser, w, { touch, hits: MIXED }));
     all.push(() => scene(browser, 1280, { hits: MIXED, late: true, sources: 'library,tidal,deezer' }), () => scene(browser, 768, { hits: MIXED, late: true, sources: 'library,tidal,deezer' }));
+    all.push(() => scene(browser, 360, { hits: MIXED, late: true, sources: 'library,tidal,deezer' }), () => scene(browser, 412, { hits: MIXED, late: true, touch: true, sources: 'library,tidal,deezer' }));
     all.push(() => scene(browser, 360, { hits: MIXED, open: true }), () => scene(browser, 1280, { hits: SONGS }), () => scene(browser, 360, { hits: SONGS }));
     for (let i = 0; i < all.length; i += 4) await Promise.all(all.slice(i, i + 4).map((f) => f()));
   } finally { await browser.close(); }

@@ -211,23 +211,25 @@
     }
     const short = (e, src) => { const m = humanError(String(e || ''), `/sources/${src}`).replace(/^[a-z]+: /, '').split(/(?<=\.)\s/)[0]; return m.length > 110 ? m.slice(0, 107) + '…' : m; };
     // One line per source: its reason when it gave one ("Spotify needs a Premium plan for this ·
-    // Sources"), else that it didn't answer; Retry only where trying again can help. Retry is the
-    // same small button as the whole search's, so a keyboard reaches it and a finger can hit it
+    // Sources"), else that it didn't answer; Try again only where trying again can help. It is the
+    // same small button as the whole search's, so a keyboard reaches it, and on a phone a full 44 px
+    // target (.again; the whole search's is a .retry notice's), as every other Try again is. Its words
+    // then end where the button begins ("TIDAL took too long to answer", not "…; try again Try again")
     // A source waiting for the node's contact (Pubky: the node says "the upstream contact (Settings)")
     // says so in plain words, and the node's owner gets one press to the field
     const needsContact = (err) => /upstream contact/i.test(err || '');
     const contactWords = (err) => err.replace(/the (node's )?upstream contact( \(Settings\))?/i, isOwner() ? 'your email or website' : 'an email or website from the node’s owner');
-    const notes = problems.length ? `<div class="snotes">${problems.map((src) => { const err = run.answers[src] && run.answers[src].error; const said = (!err ? '' : needsContact(err) ? contactWords(err) : short(err, src)).replace(/[.\s·]+$/, ''); const why = said && !said.toLowerCase().includes(srcName(src).toLowerCase()) ? `${srcName(src)}: ${said}` : said; const again = !err || /answered 5\d\d|timed? ?out|time-?out|took too long|reach|network|busy|later|didn.t answer|isn.t answering|sending request|refused|dns|connect(ion)? (error|reset|closed)/i.test(err); return `<span class="snote" title="${esc(err ? (needsContact(err) ? contactWords(err) : err) : 'still waiting')}">${svcBadge(src)} ${why ? esc(why) : `${esc(srcName(src))} didn’t answer`}${needsContact(err) ? (isOwner() ? ' <button class="btn sm" type="button" data-scontact>Add it</button>' : '') : again ? ` <button class="btn sm" type="button" data-sretry="${src}">Retry</button>` : ''}</span>`; }).join('')}</div>` : '';
+    const notes = problems.length ? `<div class="snotes">${problems.map((src) => { const err = run.answers[src] && run.answers[src].error; const again = !err || /answered 5\d\d|timed? ?out|time-?out|took too long|reach|network|busy|later|didn.t answer|isn.t answering|sending request|refused|dns|connect(ion)? (error|reset|closed)/i.test(err); const told = (!err ? '' : needsContact(err) ? contactWords(err) : short(err, src)).replace(/[.\s·]+$/, ''); const said = again && !needsContact(err) ? told.replace(/[;,]\s*try again(?: later)?$/i, '') : told; const why = said && !said.toLowerCase().includes(srcName(src).toLowerCase()) ? `${srcName(src)}: ${said}` : said; return `<span class="snote" title="${esc(err ? (needsContact(err) ? contactWords(err) : err) : 'still waiting')}">${svcBadge(src)} ${why ? esc(why) : `${esc(srcName(src))} didn’t answer`}${needsContact(err) ? (isOwner() ? ' <button class="btn sm" type="button" data-scontact>Add it</button>' : '') : again ? ` <button class="btn sm again" type="button" data-sretry="${src}">Try again</button>` : ''}</span>`; }).join('')}</div>` : '';
     const nothing = !pendingAny && !SEARCH_KINDS.some(([k]) => byKind[k].length);
     const nothingAtAll = nothing && !(tg && ((tg.mine || []).length || (tg.others || []).length));
-    // Keep Retry attached while late tags/sources redraw the results. Replacing it and restoring
+    // Keep Try again attached while late tags/sources redraw the results. Replacing it and restoring
     // focus loses the browser's native Space activation between keydown and keyup.
     let content = $('#scontent', box);
     if (!content) { box.innerHTML = '<div id="scontent"></div>'; content = $('#scontent', box); }
     // "Search couldn't finish" comes after the filters too, as a source's line does, so a stream that
     // fails after the library answered doesn't push the filters down (kept across redraws, as Retry is)
     let failure = run.error ? $(':scope > #sfailure', content) : null;
-    if (run.error && !failure) { const t = document.createElement('template'); t.innerHTML = '<div class="snotes" id="sfailure"><div class="notice" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Retry</button></div></div></div>'; failure = t.content.firstElementChild; }
+    if (run.error && !failure) { const t = document.createElement('template'); t.innerHTML = '<div class="snotes" id="sfailure"><div class="notice retry" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Try again</button></div></div></div>'; failure = t.content.firstElementChild; }
     const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : `Nothing on ${srcName(scope)}. Try Everywhere.`) : sections.join(''));
     // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
     // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
@@ -236,7 +238,7 @@
     $$('[data-skind] > .grid', content).forEach((g) => { if (g.pmIds && g.scrollWidth > g.clientWidth) rowLeft[g.parentElement.dataset.skind] = { left: g.scrollLeft, ids: g.pmIds }; });
     // The filters come first and a source's line after them: the line comes 5 s into a search and
     // goes when the source answers, and the filters stay put under the source chips they narrow.
-    // As for the search's Retry, so for a source's own Retry: its line stays put while it says the same thing
+    // As for the search's Try again, so for a source's own: its line stays put while it says the same thing
     // Order: filters, "Search couldn't finish", the sources' line, the results
     const old = $(':scope > .snotes:not(#sfailure)', content);
     const kept = notes && old && old.pmNotes === notes ? old : null;
