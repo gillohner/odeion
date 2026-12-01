@@ -1,0 +1,92 @@
+// Home's Get started on a phone: a step's buttons (Shuffle my music, Look for speakers, the Pubky
+// step's sign-in, Create account here, Use an existing homeserver) were 40 px (.btn.sm) beside the
+// 44 px Save of the step with a field. Now each is a full 44 px target on a phone. And the sign-in
+// says Pubky Ring once: the step's sentence names the Pubky Ring app, its button says "Sign in"
+// (before: "Sign in with Pubky Ring"), as Your library's card does; Settings › My accounts' row
+// does the same (before: "Sign in with Pubky").
+//   * Get started with Play, Discover's contact, Speakers and Pubky left, with no homeserver on the
+//     node and with its own one;
+//   * Settings › My accounts signed out, both ways;
+//   at 360 and 412 px (phone shell) every step button is >= 44 px; at 1280 px they keep their
+//   desktop size; no page wider than the screen; Get started's Sign in opens Settings › My accounts.
+//   Real candidate assets on the fixture origin (ui-fixture.js).
+//   node tools/ui-phone-setup-targets.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'phone-setup-targets-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+
+const STEPS = ['play', 'contact', 'speakers', 'pubky'];
+const fixturesFor = (hs) => ({
+  '/me/first-steps': { body: { show: true, hidden: false, steps: STEPS.map((id) => ({ id, done: false, optional: id !== 'play' })) } },
+  '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
+  '/library/folders/suggest': { body: [] },
+  '/homeserver/bundled': { body: { configured: hs, reachable: hs } },
+});
+// (what a step shows: its buttons with their label and height, the Pubky step's words)
+const measure = () => {
+  const r = (b) => Math.round(b.getBoundingClientRect().height * 10) / 10;
+  const btns = [...document.querySelectorAll('.setup-step .btn')].filter((b) => b.getClientRects().length)
+    .map((b) => ({ step: b.closest('[data-step]').dataset.step, text: b.textContent.trim(), sm: b.classList.contains('sm'), h: r(b) }));
+  const pk = document.querySelector('.setup-step[data-step="pubky"]');
+  return { btns, pubky: pk ? pk.textContent.replace(/\s+/g, ' ').trim() : null, wide: document.documentElement.scrollWidth > innerWidth, shell: document.documentElement.dataset.shell || '' };
+};
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of [360, 412, 1280]) {
+      const phone = width < 600;
+      for (const hs of [false, true]) {
+        const at = `${width}px, ${hs ? 'the node has its own homeserver' : 'no homeserver on the node'}`;
+        const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs) });
+        try {
+          await fx.go(page, '/');
+          const drawn = await page.locator('.setup-step[data-step="pubky"] .btn').first().waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
+          check(drawn, `${at}: Get started draws its Pubky step`);
+          if (!drawn) continue;
+          const m = await page.evaluate(measure);
+          const want = hs ? ['Create account here', 'Use an existing homeserver'] : ['Sign in'];
+          const got = m.btns.filter((b) => b.step === 'pubky').map((b) => b.text);
+          check(JSON.stringify(got) === JSON.stringify(want), `${at}: the Pubky step's buttons are ${want.join(' + ')} (${got.join(' + ')})`);
+          if (!hs) check((m.pubky.match(/Pubky Ring/g) || []).length === 1, `${at}: the Pubky step names Pubky Ring once (${m.pubky})`);
+          for (const step of ['play', 'speakers', 'pubky']) check(m.btns.some((b) => b.step === step && b.sm), `${at}: the ${step} step has its small button`);
+          for (const b of m.btns) {
+            if (phone) check(b.h >= 44, `${at}: ${b.step}'s "${b.text}" is a 44 px target on a phone (${b.h} px, shell ${m.shell})`);
+            else check(b.h < 44, `${at}: ${b.step}'s "${b.text}" keeps its desktop size (${b.h} px)`);
+          }
+          check(!m.wide, `${at}: Home is no wider than the screen`);
+          await page.locator('.setup-step[data-step="pubky"]').scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(SHOTS, `getstarted-${hs ? 'hs' : 'nohs'}-${width}.png`) });
+          if (!hs) {
+            // Get started's Sign in still opens Settings › My accounts (its Pubky sign-in)
+            await page.click('#setupsignin');
+            const opened = await page.waitForFunction(() => location.pathname === '/settings/accounts' && !!document.querySelector('#pklogin'), null, { timeout: 8000 }).then(() => true).catch(() => false);
+            check(opened, `${at}: Get started's Sign in opens Settings › My accounts at its sign-in (ui-settings-jump-once.js checks that it starts Pubky Ring)`);
+          }
+          // Settings › My accounts signed out: the row's sentence names Pubky Ring, its button says Sign in
+          await fx.go(page, '/settings/accounts');
+          const row = await page.locator('#pklogin').waitFor({ state: 'attached', timeout: 8000 }).then(() => page.evaluate(() => {
+            const b = document.querySelector('#pklogin'); const r = b.closest('.set-row');
+            return { text: b.textContent.trim(), row: r ? r.textContent.replace(/\s+/g, ' ').trim() : '', h: Math.round(b.getBoundingClientRect().height * 10) / 10, wide: document.documentElement.scrollWidth > innerWidth };
+          })).catch(() => null);
+          check(!!row, `${at}: Settings › My accounts has its sign-in`);
+          if (row) {
+            check(row.text === 'Sign in', `${at}: Settings' button says Sign in ("${row.text}")`);
+            check(/Pubky Ring/.test(row.row), `${at}: Settings' row still names Pubky Ring (${row.row})`);
+            if (phone) check(row.h >= 44, `${at}: Settings' Sign in is a 44 px target on a phone (${row.h} px)`);
+            check(!row.wide, `${at}: Settings is no wider than the screen`);
+          }
+          await page.locator('#pklogin').scrollIntoViewIfNeeded().catch(() => {});
+          await page.screenshot({ path: path.join(SHOTS, `settings-${hs ? 'hs' : 'nohs'}-${width}.png`) });
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})();

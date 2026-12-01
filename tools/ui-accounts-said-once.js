@@ -20,8 +20,8 @@ const check = (ok, what) => { if (ok) { passed++; console.log(`ok   ${what}`); }
 const KEY = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
 // [name, fixtures, the Pubky group's row names, its buttons, signed in]
 const CASES = [
-  ['signed out', {}, ['Not signed in'], ['Sign in with Pubky'], false],
-  ['signed out, the node has its own homeserver', { '/homeserver/bundled': { body: { configured: true, reachable: true } } }, ['Create your Pubky account on this node’s homeserver', 'Use an existing homeserver'], ['Create account here', 'Sign in with Pubky'], false],
+  ['signed out', {}, ['Not signed in'], ['Sign in'], false],
+  ['signed out, the node has its own homeserver', { '/homeserver/bundled': { body: { configured: true, reachable: true } } }, ['Create your Pubky account on this node’s homeserver', 'Use an existing homeserver'], ['Create account here', 'Sign in'], false],
   ['signed in', { '/pubky': { body: { user: KEY } } }, ['Signed in', 'Your music'], ['Open Your library'], true],
 ];
 const SIZES = [[1280, {}, '1280'], [768, {}, '768'], [412, { mobile: true }, '412 phone']];

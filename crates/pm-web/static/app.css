@@ -3116,6 +3116,9 @@ html:not([data-shell="phone"]) .np-bsheet { bottom: max(var(--kb, 0px), var(--pl
 .setup-steps { grid-template-columns: minmax(0, 1fr); }
 .setup-step > .grow { min-width: 0; }
 .setup-step .toolbar .input { flex-basis: 180px; }
+/* A step's buttons (Shuffle my music, Look for speakers, Sign in, Create account here…): the same full
+   target on a phone as the Save beside a step's field */
+html[data-shell="phone"] .setup-step .btn.sm { min-height: 44px; }
 
 /* Usage insights (usage.js): the one-time notice between the top bar and the page (in the flow, so
    it never covers the player, the navigation or the top bar), and its Settings rows */

@@ -4,7 +4,7 @@
 //   * the music folder is suggested; one press adds it and the card counts the files read;
 //   * "Shuffle my music" plays in this browser and the step is ticked;
 //   * at 375 px the card fits;
-//   * "Sign in with Pubky Ring" opens the sign-in on Settings;
+//   * Get started's "Sign in" opens the sign-in on Settings;
 //   * the contact step saves, Home's Pubky sections come back, and the card goes by itself: the
 //     steps left are optional (tools/ui-setup.js covers hiding it).
 // Needs a node started on an empty data dir, with HOME holding Music/ with some audio files
