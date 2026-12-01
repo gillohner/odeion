@@ -227,16 +227,18 @@
     const failure = $('#sfailure', box);
     if (run.error && !failure) box.insertAdjacentHTML('afterbegin', '<div class="snotes" id="sfailure"><div class="notice" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Retry</button></div></div></div>');
     else if (!run.error && failure) failure.remove();
-    const rest = facetBar + (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : `Nothing on ${srcName(scope)}. Try Everywhere.`) : sections.join(''));
-    // The same goes for a source's own Retry: its line stays put while it says the same thing
+    const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : `Nothing on ${srcName(scope)}. Try Everywhere.`) : sections.join(''));
     // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
     // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
     // a late source can put covers before it)
     const rowLeft = run.rowLeft || (run.rowLeft = {});
     $$('[data-skind] > .grid', content).forEach((g) => { if (g.pmIds && g.scrollWidth > g.clientWidth) rowLeft[g.parentElement.dataset.skind] = { left: g.scrollLeft, ids: g.pmIds }; });
+    // The filters come first and a source's line after them: the line comes 5 s into a search and
+    // goes when the source answers, and the filters stay put under the source chips they narrow.
+    // As for the search's Retry, so for a source's own Retry: its line stays put while it says the same thing
     const kept = $(':scope > .snotes', content);
-    if (notes && kept && kept.pmNotes === notes) { [...content.childNodes].forEach((n) => { if (n !== kept) n.remove(); }); kept.insertAdjacentHTML('afterend', rest); }
-    else { content.innerHTML = notes + rest; const n = $(':scope > .snotes', content); if (n) n.pmNotes = notes; }
+    if (notes && kept && kept.pmNotes === notes) { [...content.childNodes].forEach((n) => { if (n !== kept) n.remove(); }); kept.insertAdjacentHTML('beforebegin', facetBar); kept.insertAdjacentHTML('afterend', rest); }
+    else { content.innerHTML = facetBar + notes + rest; const n = $(':scope > .snotes', content); if (n) n.pmNotes = notes; }
     for (const k of ['artist', 'album']) {
       const g = $(`[data-skind="${k}"] > .grid`, content); if (!g) continue;
       const ids = g.pmIds = byKind[k].slice(0, 12).map((h) => h.id ?? h.title); const was = rowLeft[k];
