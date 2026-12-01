@@ -140,7 +140,7 @@
   const retryPage = (draw) => {
     const had = main.contains(document.activeElement); const gen = navGen;
     let acted = false; const mine = () => { acted = true; };
-    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
+    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: navCtl.signal });
     const out = draw();
     const place = () => {
       for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
@@ -158,15 +158,18 @@
   // holdFocus(box) notes, at the press, whether the focus is in the box; the place() it returns, called
   // once the box is drawn again, puts it there (on `again`, else on the box) under the same rules. A
   // press whose own request comes first (ListenBrainz's Connect, Disconnect) notes it before that
-  // request, as a button disabled meanwhile has lost the focus by the time the box is drawn.
-  const holdFocus = (box) => {
-    const had = box.contains(document.activeElement); const gen = navGen;
+  // request, as a button disabled meanwhile has lost the focus by the time the box is drawn. A box with an
+  // id that the page drew again in place meanwhile (Settings while its first Pubky sync runs) is the new
+  // one of that id.
+  const holdFocus = (box0) => {
+    const had = box0.contains(document.activeElement); const gen = navGen;
     let acted = false; let done = false; const mine = () => { acted = true; };
-    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
+    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: navCtl.signal }); // (gone with the page, too)
     return (again) => {
       if (done) return; done = true;
       for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
-      if (!had || acted || gen !== navGen || !box.isConnected || !lostFocus()) return;
+      const box = box0.isConnected ? box0 : box0.id ? document.getElementById(box0.id) : null;
+      if (!had || acted || gen !== navGen || !box || !lostFocus()) return;
       const b = again && box.querySelector(again);
       if (b) { b.focus({ preventScroll: true }); return; }
       const mark = !box.hasAttribute('tabindex'); const unmark = () => { box.removeAttribute('tabindex'); delete box.dataset.navfocus; };
