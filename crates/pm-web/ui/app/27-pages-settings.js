@@ -5,6 +5,7 @@
           // (a draw of another tab in that navigation ends it: a redraw later on the tab asked for does nothing)
           const jumpHere = (k) => { const j = state.jump; if (!j || j.gen !== navGen) return false; if (j.tab !== active) { state.jump = null; return false; } if (j.k !== k) return false; state.jump = null; return true; };
           const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
+          drawStale = () => sDraw !== settingsDraw; // (nor does its error page: a read that fails after a newer draw)
           if (isOffline()) {
             const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
             const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -283,7 +284,11 @@
           if (state.dspOpen && state.zones[state.dspOpen]) {
             try { const cfg = await api('GET', `/zones/${encodeURIComponent(state.dspOpen)}/dsp`); $('#dspbox').innerHTML = dspEditor(state.zones[state.dspOpen], cfg); bindDspEditor(state.dspOpen, cfg); } catch (e) { $('#dspbox').innerHTML = `<div class="notice warn">${esc(e.message)}</div>`; }
           }
-          $('#contactsave').onclick = () => saveContact($('#contact')); { const rb = $('#contactreload'); if (rb) rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { if (mine !== settingsDraw) return; const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); const why = $('#contactwhy'); if (why) toast(`Still couldn’t read Discover: ${why.textContent}`, 'error'); }); }; } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
+          $('#contactsave').onclick = () => saveContact($('#contact')); { const rb = $('#contactreload'); if (rb) {
+            // (it returns its read: Try again shows its loader and a second press reads nothing more; a
+            // newer redraw drew the page, so the focus still goes to the field but the message is left out)
+            rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); if (mine !== settingsDraw) return; const why = $('#contactwhy'); if (why) toast(`Still couldn’t read Discover: ${why.textContent}`, 'error'); }, () => {}); return p; };
+          } } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
           api('GET', '/home/location').then((l) => { const c = $('#loccur'); if (c) c.textContent = l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set'; }).catch(() => {});
           $('#locsave').onclick = async () => { const city = $('#loccity').value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
           $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); toast('City cleared'); render(); } catch (e) { toast(e.message, 'error'); } };
