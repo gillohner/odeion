@@ -568,7 +568,7 @@ html[data-shell="phone"] .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubr
 html[data-shell="phone"] .btn.sm.again { min-height: 44px; }
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }
-/* A line's one way on that is not a Try again (.lineact: Comments' and Home's Add it, Comments' Open
+/* A line's one way on that is not a Try again (.lineact: Comments', Home's and Search's Add it, Comments' Open
    Settings › Discover): the same full target on a phone as the Try again beside it */
 html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
