@@ -215,8 +215,8 @@
     const again = '<button class="btn sm again" type="button" data-cagain>Try again</button>';
     const unread = async () => {
       const ns = await api('GET', '/node/settings').catch(() => null);
-      if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>';
-      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm" type="button" data-ccontact>Open Settings › Discover</button></p>';
+      if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm lineact" type="button" data-ccontact>Add it</button></p>';
+      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm lineact" type="button" data-ccontact>Open Settings › Discover</button></p>';
       return `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
     };
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw
