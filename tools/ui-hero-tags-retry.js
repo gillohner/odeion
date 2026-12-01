@@ -15,8 +15,12 @@
 //     exactly one more page read and one more read of your tags once it is let go;
 //   * a second redraw of the page while it waits (a rating saved): it spins until that newest draw is in
 //     (also when it started later and its read came first);
-//   * another page opened before the answer: its click and key listeners are gone with the page, and
-//     on the next visit Try again asks again;
+//   * a second redraw with no pointer or key event (a rating saved by a click alone, as a screen
+//     reader's activate sends), the focus fallen to the page meanwhile: it spins until that newest
+//     draw is in, and then the focus comes back to the new Try again;
+//   * another page opened before the answer: its click and key listeners are gone as it opens, the
+//     page stays as it is when the late answer comes (a guard: that answer is dropped by the page
+//     load's own abort), and on the next visit Try again asks again;
 //   * many public tags behind "+N more": "Your tags didn't load" and Try again stay in the two rows shown;
 //   * at 360 and 412 px (a phone shell) and 1280 px; no horizontal overflow, no page errors.
 // Pubky's answer (GET /v1/discover/uri) comes 700 ms late and differs on each ask (none the first
@@ -112,6 +116,9 @@ const retryNow = (page) => page.evaluate((sel) => {
   const b = document.querySelector(`${sel} [data-htag-retry]`);
   return b ? { busy: b.getAttribute('aria-busy') === 'true', spin: b.classList.contains('is-spinning'), focus: document.activeElement === b, h: b.getBoundingClientRect().height, el: (window.__retries = window.__retries || []).indexOf(b) < 0 ? (window.__retries.push(b), window.__retries.length) : window.__retries.indexOf(b) + 1 } : null;
 }, GROUP);
+// Waits (up to 2 s) until the group's Try again is busy and spinning (the spinner comes from a 150 ms
+// timer of busy(): one look after a fixed wait can come before it on a slow machine)
+const spinning = (page) => page.waitForFunction((sel) => { const b = document.querySelector(`${sel} [data-htag-retry]`); return !!b && b.getAttribute('aria-busy') === 'true' && b.classList.contains('is-spinning'); }, GROUP, { timeout: 2000 }).then(() => true, () => false);
 // Waits (up to 4 s) for the group to be drawn again (a new element), whatever it shows
 const regrouped = (page) => page.waitForFunction((sel) => { const g = document.querySelector(sel); return g && g !== window.__group; }, GROUP, { timeout: 4000 }).then(() => true, () => false);
 
@@ -178,16 +185,15 @@ async function runWait(browser, width) {
   const items = ctx.items; const asks = ctx.asks;
   await markGroup(page);
   await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
-  await page.waitForTimeout(250);
-  let r = await retryNow(page);
-  check(!!r && r.busy && r.spin, `${where}: Try again spins while the read waits (${JSON.stringify(r)})`);
+  const r0 = await retryNow(page);
+  check(!!r0 && r0.el === 1, `${where}: the first Try again (${r0 && r0.el})`);
+  check(await spinning(page), `${where}: Try again spins while the read waits (${JSON.stringify(await retryNow(page))})`);
   await page.screenshot({ path: path.join(SHOTS, `waiting-${width}.png`) });
   pub.go();
   check(await regrouped(page), `${where}: Pubky's late answer draws the group again meanwhile`);
-  await page.waitForTimeout(250);
-  r = await retryNow(page);
+  check(await spinning(page), `${where}: the new Try again spins too (${JSON.stringify(await retryNow(page))})`);
+  let r = await retryNow(page);
   check(!!r && r.el === 2, `${where}: it is a new Try again (${r && r.el})`);
-  check(!!r && r.busy && r.spin, `${where}: the new Try again spins too (${JSON.stringify(r)})`);
   check(!!r && r.focus, `${where}: the new Try again has the focus (${(await groupState(page))?.focus})`);
   await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
   check(await page.click(`${GROUP} [data-htag-retry]`, { timeout: 3000 }).then(() => true, () => false), `${where}: the new Try again can be clicked`);
@@ -220,11 +226,10 @@ async function runRedraw(browser, width) {
   check(ctx.items === items + 2, `${where}: the rating draws the page again while Try again waits (${ctx.items - items} reads)`);
   first.go(); // (that draw ends early: a newer one is on its way)
   await page.waitForTimeout(400);
-  let r = await retryNow(page);
-  check(!!r && r.busy && r.spin, `${where}: the first read in, the newer draw not yet: Try again still spins (${JSON.stringify(r)})`);
+  check(await spinning(page), `${where}: the first read in, the newer draw not yet: Try again still spins (${JSON.stringify(await retryNow(page))})`);
   second.go();
   await page.waitForFunction((sel) => { const b = document.querySelector(`${sel} [data-htag-retry]`); return b && !b.getAttribute('aria-busy'); }, GROUP, { timeout: 4000 }).catch(() => {});
-  r = await retryNow(page);
+  const r = await retryNow(page);
   check(!!r && !r.busy && !r.spin, `${where}: the newest draw in: Try again doesn't spin (${JSON.stringify(r)})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
@@ -243,11 +248,41 @@ async function runRedrawFirst(browser, width) {
   await page.click('#stars [data-rate="8"]');
   for (let k = 0; k < 80 && ctx.items < items + 2; k++) await page.waitForTimeout(50);
   check(ctx.items === items + 2, `${where}: the rating draws the page again while Try again waits (${ctx.items - items} reads)`);
+  check(await spinning(page), `${where}: both reads held: Try again spins (${JSON.stringify(await retryNow(page))})`);
   second.go();
   const done = await page.waitForFunction((sel) => { const b = document.querySelector(`${sel} [data-htag-retry]`); return b && !b.getAttribute('aria-busy') && !b.classList.contains('is-spinning'); }, GROUP, { timeout: 3000 }).then(() => true, () => false);
   check(done, `${where}: the newest draw in, the older read not yet: Try again doesn't spin (${JSON.stringify(await retryNow(page))})`);
   first.go();
   await page.waitForTimeout(500);
+  check(ctx.items === items + 2, `${where}: no more page reads (${ctx.items - items})`);
+  check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+  await ctx.context.close();
+}
+
+// The page drawn again while Try again waits with no pointer or key event of theirs (a rating saved by
+// a click alone, as a screen reader's activate sends: the click and key listeners see nothing): it
+// spins until that newest draw is in, and then the focus comes back to the new Try again
+async function runQuietRedraw(browser, width) {
+  const where = `song ${width}px, drawn again with no press meanwhile`;
+  const ctx = await setup(browser, width, 'song', 'lib-1', 500, { reviews: true });
+  const { page, state } = ctx;
+  if (!(await page.$('#stars [data-rate="8"]'))) { check(false, `${where}: no rating stars, not tested`); await ctx.context.close(); return; }
+  const first = gate(); const second = gate(); const items = ctx.items;
+  ctx.holds[items + 1] = first.p; ctx.holds[items + 2] = second.p;
+  await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
+  check(await spinning(page), `${where}: Try again spins while the read waits (${JSON.stringify(await retryNow(page))})`);
+  await page.evaluate(() => document.querySelector('#stars [data-rate="8"]').click());
+  for (let k = 0; k < 80 && ctx.items < items + 2; k++) await page.waitForTimeout(50);
+  check(ctx.items === items + 2, `${where}: the rating draws the page again while Try again waits (${ctx.items - items} reads)`);
+  first.go(); // (that draw ends early: a newer one is on its way)
+  await page.waitForTimeout(400);
+  check(await spinning(page), `${where}: the first read in, the newer draw not yet: Try again still spins (${JSON.stringify(await retryNow(page))})`);
+  // (the focus falls to the page meanwhile, with no pointer or key event: a page redraw keeps a focus
+  // that is on Try again by itself, so only the wait's end can bring it back now)
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  check(await page.evaluate(() => document.activeElement === document.body), `${where}: the focus fell to the page before the newest draw`);
+  second.go();
+  check(await focusOn(page, '[data-htag-retry="song"]:not([aria-busy])'), `${where}: the newest draw in: the focus comes back to the new Try again, not busy (${(await groupState(page))?.focus})`);
   check(ctx.items === items + 2, `${where}: no more page reads (${ctx.items - items})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
@@ -263,12 +298,20 @@ async function runLeave(browser, width) {
   await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
   const mine = (await page.evaluate(() => window.__caps())).filter((k) => !before.includes(k));
   check(mine.length === 2, `${where}: Try again listens for a click or key meanwhile (${mine.join(', ')})`);
-  await page.click('#iartist');
+  // (looked at in the same task as the click that opens the artist: the page's own clean-up of them
+  // after its answer comes later, on a 100 ms timer)
+  const left = await page.evaluate((mine) => { document.querySelector('#iartist').click(); return window.__caps().filter((k) => mine.includes(k)); }, mine);
+  check(!left.length, `${where}: another page opened: those listeners are gone at once (${left.join(', ') || 'none'})`);
   await page.waitForFunction(() => /\/artist\//.test(location.pathname) && !!document.querySelector('#main h1'), null, { timeout: 4000 }).catch(() => {});
-  const left = (await page.evaluate(() => window.__caps())).filter((k) => mine.includes(k));
-  check(!left.length, `${where}: another page opened: those listeners are gone (${left.join(', ') || 'none'})`);
+  await page.waitForTimeout(300);
+  const there = () => page.evaluate(() => { const a = document.activeElement; return { path: location.pathname, h1: document.querySelector('#main h1')?.textContent.trim() || null, focus: a ? `${a.tagName.toLowerCase()}#${a.id}` : null }; });
+  const was = await there();
+  check(/\/artist\//.test(was.path) && !!was.h1, `${where}: the artist page is open (${JSON.stringify(was)})`);
   hold.go();
   await page.waitForTimeout(500);
+  const now = await there();
+  check(now.path === was.path && now.h1 === was.h1, `${where}: the late answer draws nothing on the artist page (${JSON.stringify(now)})`);
+  check(now.focus === was.focus, `${where}: the late answer doesn't move the focus (${was.focus} -> ${now.focus})`);
   await page.goBack();
   await page.waitForSelector(`${GROUP} [data-htag-retry]`);
   await page.waitForTimeout(1200);
@@ -311,6 +354,7 @@ async function runFold(browser, width) {
     for (const w of [360, 1280]) await runWait(browser, w);
     await runRedraw(browser, 412);
     await runRedrawFirst(browser, 412);
+    await runQuietRedraw(browser, 412);
     await runLeave(browser, 412);
     for (const w of [360, 1280]) await runFold(browser, w);
   } finally { await browser.close(); }
