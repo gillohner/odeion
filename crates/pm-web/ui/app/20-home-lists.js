@@ -20,7 +20,9 @@
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
     // a rate limit says to wait, so Try again isn't pressed over and over)
     if (sec.error) return `<p class="muted small hfail"><span title="${esc(sec.error)}">${/rate.?limit|too many requests|answered 429/i.test(sec.error) ? 'Pubky is busy. Wait a minute.' : 'Pubky did not answer.'}</span> <button class="btn sm again" type="button" data-hretry>Try again</button></p>`;
-    if (sec.needs === 'pubky') return `<div class="card small">${esc(sec.note)} <button class="btn sm primary" data-home-signin>Sign in with Pubky Ring</button></div>`;
+    // (the node's note already says "Sign in with Pubky Ring to see …": the button is "Sign in", as My
+    // music's card; a full 44 px target on a phone, .lineact, as the Try again on the rows around it)
+    if (sec.needs === 'pubky') return `<div class="card small">${esc(sec.note)} <button class="btn sm primary lineact" type="button" data-home-signin>Sign in</button></div>`;
     if (sec.needs === 'location') return `<div class="card small">${esc(sec.note)} <span class="row" style="gap:6px;display:inline-flex"><input class="input" data-city placeholder="Your city" style="width:180px"><button class="btn sm primary" data-city-save>Save</button></span></div>`;
     if (sec.needs === 'contact') return `<p class="muted small">${esc(sec.note)}</p>`;
     if (name === 'tags') return sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`;
