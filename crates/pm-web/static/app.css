@@ -568,6 +568,9 @@ html[data-shell="phone"] .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubr
 html[data-shell="phone"] .btn.sm.again { min-height: 44px; }
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }
+/* A line's one way on that is not a Try again (.lineact: Comments' and Home's Add it, Comments' Open
+   Settings › Discover): the same full target on a phone as the Try again beside it */
+html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
@@ -1522,6 +1525,8 @@ html[data-shell="phone"] .along-pre { position: absolute; width: 1px; height: 1p
 .copypick { margin: var(--sp-3) 0 var(--sp-2); }
 .copypanel { min-height: 120px; }
 .copytotals { min-height: 2.6em; margin: var(--sp-2h) 0 0; }
+/* (on a phone as tall as its Try again, so Copy doesn't move down when counting fails) */
+html[data-shell="phone"] .copytotals { min-height: max(2.6em, 44px); }
 .ctree { max-height: min(52vh, 460px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--sp-1) 0; overscroll-behavior: contain; }
 .ctrow { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding: var(--sp-0h) var(--sp-2h) var(--sp-0h) calc(10px + var(--lvl, 0) * 20px); cursor: pointer; border-radius: var(--r-sm); }
 .ctrow:hover { background: var(--surface-2); }

@@ -70,7 +70,7 @@
             if (!here()) return;
             if (!$('#h-needcontact')) {
               const first = pubkyRows.map((k) => document.getElementById('h-' + k)).find(Boolean) || s;
-              first.insertAdjacentHTML('beforebegin', `<section class="section fadein" id="h-needcontact" hidden><div class="card small">Trending music, tags and picks from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button">Add it</button></div></section>`);
+              first.insertAdjacentHTML('beforebegin', `<section class="section fadein" id="h-needcontact" hidden><div class="card small">Trending music, tags and picks from people on Pubky show up here once the node has your email or website. <button class="btn sm lineact" type="button">Add it</button></div></section>`);
               const nc = $('#h-needcontact'); $('button', nc).onclick = openContact;
               setupDrawn.then(() => { if (nc.isConnected && !$('[data-step="contact"]:not(.done)', setupBox)) nc.hidden = false; });
             }
