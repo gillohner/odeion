@@ -103,15 +103,18 @@
             }
           }).catch(() => {
             if (!here()) return;
-            for (const k of LOCAL) {
-              const el = $(`#h-${k} .hbody`);
-              if (el && el.querySelector('[aria-hidden="true"], .skeleton')) {
-                el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; el.parentElement.hidden = false;
-                retryOn(el, (kept) => {
-                  for (const j of LOCAL) { const b = $(`#h-${j} .hbody`); if (b && b.querySelector('[data-hretry]')) holdRow(b); }
-                  loadLocal(kept ? k : null);
-                });
-              }
+            // One answer, so one line: the first of its rows on the page (Edit Home can move them) says
+            // the library did not answer, with the one Try again; the others wait, hidden, for the
+            // next answer (before, each row said the same with its own Try again for the same read).
+            // A hidden row is emptied, so it is not left looking as if it still loads
+            let said = false;
+            for (const sect of $$(LOCAL.map((k) => `#h-${k}`).join(', '), main)) {
+              const el = $('.hbody', sect);
+              if (!el || !el.querySelector('[aria-hidden="true"], .skeleton')) continue;
+              if (said) { el.innerHTML = ''; sect.hidden = true; continue; }
+              said = true; const k = sect.id.slice(2);
+              el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
+              retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? k : null); });
             }
           }).then(() => { if (kept && here()) focusRetry($(`#h-${kept} .hbody`) || $('#h-played .hbody'), true); });
           loadLocal(null);
