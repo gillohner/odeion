@@ -7,6 +7,8 @@
 //   * Comments on a song page, Discover off, with no email or website, and with one;
 //   * Home, every Pubky row saying the node needs an email or website (no Get started step for it);
 //   * a song's ⋯ › Copy to my homeserver, the dry run held ("Counting…") and then failing;
+//   * Home signed out: a row that needs a Pubky sign-in ("Sign in with Pubky Ring to see …") ends in
+//     one "Sign in" (before, "Sign in with Pubky Ring" again, 40 px on a phone), which opens Settings;
 //   at 360 and 412 px (phone shell) each button is >= 44 px and Copy stays where it was; at 1280 px
 //   the buttons keep their desktop size. Real candidate assets on the fixture origin (ui-fixture.js).
 //   node tools/ui-phone-line-actions.js [repo] [shots]
@@ -98,6 +100,34 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
         await page.locator('dialog.dialog[open]').screenshot({ path: path.join(SHOTS, `copy-failed-${width}.png`) }).catch(() => {});
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
+
+      // Home signed out: a row that needs a Pubky sign-in says so in the node's words, then one button
+      // "Sign in" (before, "Sign in with Pubky Ring" right after the same words, 40 px on a phone)
+      const signedOut = { ...fixtures, '/pubky': { body: { user: null } } };
+      for (const n of ['following', 'yours']) signedOut[`/home/${n}`] = { body: { section: n, items: [], tags: [], needs: 'pubky', note: n === 'yours' ? 'Sign in with Pubky Ring to see what you tagged.' : 'Sign in with Pubky Ring to see what people you follow tag.' } };
+      const out = await fx.create(browser, width, { mobile: phone, fixtures: signedOut, tracks });
+      try {
+        const p = out.page;
+        await fx.go(p, '/');
+        for (const row of ['following', 'yours']) {
+          const sel = `#h-${row} [data-home-signin]`;
+          await p.locator(sel).waitFor({ timeout: 8000 }).catch(() => {});
+          await p.locator(sel).scrollIntoViewIfNeeded().catch(() => {});
+          const m = await p.evaluate((q) => { const b = document.querySelector(q); if (!b || !b.getClientRects().length) return null; const r = b.getBoundingClientRect(); const card = b.closest('.card'); return { h: Math.round(r.height * 10) / 10, text: b.textContent.trim(), card: card ? card.textContent.replace(/\s+/g, ' ').trim() : '', shell: document.documentElement.dataset.shell || '' }; }, sel);
+          check(!!m && m.text === 'Sign in', `${at}: Home's ${row} row says Sign in (${m && JSON.stringify(m.text)})`);
+          check(!!m && (m.card.match(/Pubky Ring/g) || []).length === 1, `${at}: its card says Pubky Ring once (${m && JSON.stringify(m.card)})`);
+          if (!m) check(false, `${at}: Home's ${row} Sign in is drawn`);
+          else if (phone) check(m.h >= 44, `${at}: Home's ${row} Sign in is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          else check(m.h < 44, `${at}: Home's ${row} Sign in keeps its desktop size (${m.h} px)`);
+          if (row === 'yours') await p.locator(`#h-${row} .card`).screenshot({ path: path.join(SHOTS, `home-signin-${width}.png`) }).catch(() => {});
+        }
+        const over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        check(over <= 0, `${at}: signed-out Home is no wider than the screen (${over} px over)`);
+        await p.locator('#h-yours [data-home-signin]').click().catch(() => {});
+        await p.waitForURL(/\/settings/, { timeout: 5000 }).catch(() => {});
+        check(/\/settings/.test(new URL(p.url()).pathname), `${at}: Sign in opens Settings, where the sign-in is (${new URL(p.url()).pathname})`);
+        check(!out.state.errors.length, `${at}: signed-out Home, no page errors (${out.state.errors.join(' | ')})`);
+      } finally { await out.context.close(); }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
