@@ -558,6 +558,8 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 .notice.warn { border-color: rgba(232, 178, 74, 0.4); }
 /* ---- a read that failed (failedHtml in app.js; .retry: one box of a page, a service's sign-in box in Settings or Sources, ListenBrainz, a service that switched itself off, or a list of the copy dialog / your files): its Try again is the only way on, a full target on a phone ---- */
 html[data-shell="phone"] .notice:is([data-failed], .retry) .btn.sm { min-height: 44px; }
+/* (and the one in an item page's tag group, "Your tags didn't load": the same full target) */
+html[data-shell="phone"] .tgroup > .btn.sm[data-htag-retry] { min-height: 44px; }
 .notice:is([data-failed], .retry) .btn { margin-block: var(--sp-1); } /* (under the words on a narrow page: not touching them) */
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }

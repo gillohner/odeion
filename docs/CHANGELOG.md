@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-01
+
+- **Try again for your tags shows that it is working, and asks only once.** On a song, album or artist page whose own tags didn't load, Try again gave no sign while the node read the page again, and the public tags coming in meanwhile drew a fresh Try again, so a second press asked a second time. Now it spins until the page is drawn again, the Try again drawn meanwhile spins too and doesn't ask again, and when the page is drawn twice in that time it waits for the newest one before it puts the focus back. Leaving for another page drops what it was waiting for. On a phone this Try again is now as tall as every other Try again (44 px).
+
 ### 2026-11-30
 
 - **A song's menu in Songs, Bookmarks, a genre and Downloads says which song it is for.** On a phone, a song's ⋯ opens a sheet over the list, and from these lists it started straight with Play next: the row you pressed could be hidden under it, so nothing said which song Remove from library or Add to collection… was for. It now starts with the song's title, as the same song's ⋯ already did on an album page, in Search, in a collection and in the queue.

@@ -444,6 +444,8 @@
   // Half-typed tags, per page and group: they outlive the page being drawn again (a tag added in the other group,
   // Pubky's answer). One being sent is kept apart until it lands, so it is never offered twice
   const heroDrafts = new Map(); const heroSending = new Set(); let heroNow = null;
+  // A tags Try again whose page read is still on its way, per page (both groups: one read): { gen, p }
+  const heroRetrying = new Map();
   // Pubky's last tags answers for the item page on screen, per group: the page drawn again (a rating
   // saved, a bookmark) shows them while it asks again, so the stars under them don't jump for a round
   // trip. A tag edit forgets them (an earlier answer would show a removed tag again).
@@ -491,23 +493,50 @@
     $$('[data-htag-move]', box).forEach((b) => b.onclick = async () => { const g = groupOf(b.dataset.htagMove); const to = ht.groups.find((x) => x !== g); const label = b.dataset.label; if (!g || !to || b.disabled) return; b.disabled = true; try { await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render(); } catch (er) { b.disabled = false; toast(er.message, 'error'); } });
     // Opening the input is at once: the suggestions it reads after aren't the button's to wait for
     $$('[data-htag-plus]', box).forEach((b) => b.onclick = () => { openHeroAdd(box, ht, b); });
-    // Try again on your tags draws the page again: the focus goes to the group's new Try again when the
-    // read failed again, else to its + (only when the focus fell to the page meanwhile, nothing was
-    // pressed or typed, and the same page is on screen)
-    $$('[data-htag-retry]', box).forEach((b) => b.onclick = () => {
-      if (b.getAttribute('aria-busy')) return; const had = document.activeElement === b; b.setAttribute('aria-busy', 'true'); // (not disabled: that drops the focus)
-      const scope = b.dataset.htagRetry; const page = ht.page;
-      let acted = false; const mine = () => { acted = true; };
-      for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
-      const place = () => {
-        for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
-        if (b.isConnected) b.removeAttribute('aria-busy');
-        if (!had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
-        // (the page itself failed to read this time: its own Try again)
-        const nb = $('#htags'); const to = nb ? nb.querySelector(`[data-htag-retry="${scope}"]`) || nb.querySelector(`[data-htag-plus="${scope}"]`) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
-        if (to) to.focus({ preventScroll: true });
+    // Try again on your tags draws the page again. It spins until the page's latest draw is done (a
+    // second redraw meanwhile, a rating saved, ends the first one early). A Try again drawn while it
+    // waits (Pubky's late answer draws the group again), or the other group's (the same read brings
+    // both), shows the same wait and asks nothing more.
+    // Then the focus goes to the group's new Try again when the read failed again, else to its +
+    // (only when the focus fell to the page meanwhile, nothing was pressed or typed, and the same
+    // page is on screen). Its listeners go with the page (navCtl).
+    $$('[data-htag-retry]', box).forEach((b) => {
+      const scope = b.dataset.htagRetry; const page = ht.page; const rk = page;
+      const waiting = () => { const fl = heroRetrying.get(rk); return fl && fl.gen === navGen ? fl : null; };
+      const was = waiting(); if (was) busy(b, () => was.p);
+      b.onclick = () => {
+        const fl = waiting(); if (fl) return fl.p;
+        const had = document.activeElement === b; const gen = navGen; const sig = navCtl.signal;
+        let acted = false; const mine = () => { acted = true; };
+        for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: sig });
+        const mark = { gen };
+        const place = () => {
+          for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
+          if (heroRetrying.get(rk) === mark) heroRetrying.delete(rk);
+          if (gen !== navGen || !had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
+          // (the page itself failed to read this time: its own Try again)
+          const nb = $('#htags'); const to = nb ? nb.querySelector(`[data-htag-retry="${scope}"]`) || nb.querySelector(`[data-htag-plus="${scope}"]`) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
+          if (to) to.focus({ preventScroll: true });
+        };
+        render();
+        // (the newest draw, looked at again every 100 ms: one that started later and is done first ends
+        // the wait, while the older one's read is still on its way; another page opened ends it too)
+        const latest = () => new Promise((res) => {
+          const seen = new Set(); const over = new Set(); let t = 0;
+          const look = () => {
+            clearTimeout(t); const d = lastDrawing;
+            if (gen !== navGen || over.has(d)) { res(); return; }
+            if (!seen.has(d)) { seen.add(d); d.done.then(() => { over.add(d); look(); }); }
+            t = setTimeout(look, 100);
+          };
+          look();
+        });
+        mark.p = latest().then(place, place);
+        heroRetrying.set(rk, mark);
+        // (the other group's Try again on screen waits with it)
+        $$('[data-htag-retry]', box).forEach((x) => { if (x !== b) busy(x, () => mark.p); });
+        return mark.p;
       };
-      Promise.resolve(render()).then(place, place);
     });
     const m = $('[data-htag-match]', box); if (m) m.onclick = () => setView('identify', { tracks: ht.match.tracks });
   };

@@ -21,6 +21,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 // The source check: each notice's own markup (a <p> up to its </p>; a <div> up to the end of its
 // box, nested .actions included) on one template line
 const PARTS = path.join(ROOT, 'crates/pm-web/ui/app');
+let notices = 0; // (how many it found: a markup reformat that finds none must not pass)
 for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
   const src = fs.readFileSync(path.join(PARTS, f), 'utf8');
   // a Try again kept in a const and put in as ${name} (Comments' `again`) counts too
@@ -34,10 +35,12 @@ for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
       if (m[1] === 'p') own = rest.split('</p>')[0];
       else { let depth = 1; let k = 0; const tag = /<div\b|<\/div>/g; let t; while ((t = tag.exec(rest))) { depth += t[0] === '</div>' ? -1 : 1; if (!depth) { k = t.index; break; } } own = depth ? rest : rest.slice(0, k); }
       if (!hasRetry(own)) continue;
+      notices++;
       check(/\bretry\b/.test(m[2]) || /data-failed/.test(m[3]), `${f}:${i + 1} a notice with Try again is .retry (class "${m[2]}")`);
     }
   });
 }
+check(notices >= 13, `the scan found the notices with Try again (${notices}, at least 13)`);
 
 const broke = (name) => ({ ok: false, detail: `${name} changed its pages`, at: 1 });
 const SERVICES = [
