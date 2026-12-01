@@ -5,7 +5,7 @@
           // (a draw of another tab in that navigation ends it: a redraw later on the tab asked for does nothing)
           const jumpHere = (k) => { const j = state.jump; if (!j || j.gen !== navGen) return false; if (j.tab !== active) { state.jump = null; return false; } if (j.k !== k) return false; state.jump = null; return true; };
           const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
-          drawStale = () => sDraw !== settingsDraw; // (nor does its error page: a read that fails after a newer draw)
+          drawStale = () => sDraw !== settingsDraw || state.view !== 'settings'; // (nor does its error page: a read that fails after a newer draw, or once another page is open)
           if (isOffline()) {
             const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
             const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;

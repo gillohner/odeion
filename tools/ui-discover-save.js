@@ -9,7 +9,9 @@
 // The unread mark also shows why (in words, not only a tooltip a touch screen never shows), and its
 // Try again: is a full-size tap on a phone (.again); keeps what was typed in the field; says so when
 // the settings still can't be read; and, if it answers after a later Save, doesn't draw "Couldn’t read
-// Discover" over the saved state (only Settings' newest read draws).
+// Discover" over the saved state (only Settings' newest read draws). A Try again whose read fails
+// while Save's redraw still reads keeps its loader until the page is drawn, and one that fails once
+// another page is open draws no Settings error page over that page.
 // Real UI in Chromium against fixtures (no node), at 1280, 1024 and 768 px, and 412 and 360 (phone).
 //   node tools/ui-discover-save.js [repo] [screenshot directory]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -133,7 +135,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
             if (m !== 'GET') return r.fallback();
             n++;
             if (n === 1) { // Try again's read: held, then the old failure
-              if (when === 'after') await sleep(1500); else { await put; await saved; await sleep(50); }
+              await put; await saved; await sleep(50); // (after: Save's redraw is drawn; during: Save's toast is in, its read still held)
               await r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node didn’t answer in time' }) });
               heldDone(); return undefined;
             }
@@ -146,6 +148,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await page.fill('#contact', 'me@example.com');
           await page.click('#contactsave');
           check(await toastSays(page, 'Contact saved; Discover is on'), `${T} Save says "Contact saved; Discover is on" (${await toastText(page)})`);
+          if (when === 'after') await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).catch(() => {});
           savedShown();
           const answered = await Promise.race([held.then(() => true), sleep(5000).then(() => false)]);
           check(answered, `${T} the slow read has answered`);
@@ -212,6 +215,80 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           const p = await page.evaluate(() => { const x = document.querySelector('#contact ~ .pill'); return x ? x.textContent.trim() : null; });
           const failedPage = await page.locator('#main [data-failed]').count();
           check(p === 'Discover on' && failedPage === 0, `${T} Settings stay drawn: no error page over them (mark ${p}, error pages ${failedPage})`);
+          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
+      }
+      // A slow Try again whose read of the node fails while Save's redraw still reads: its loader turns
+      // until Save's redraw is drawn (not stopped while the old page, its Try again with it, still shows)
+      {
+        const T = `${width} Settings › Discover, slow Try again failing while Save's redraw reads:`;
+        const fixtures = { '/node/settings': { body: { error: 'the node didn’t answer in time' }, status: 503 } };
+        const { page, context, state } = await fx.create(browser, width, { fixtures });
+        try {
+          await fx.go(page, '/settings/discover');
+          await page.waitForSelector('#contactreload');
+          let infos = 0; let release; const open = new Promise((res) => { release = res; }); let failedSent; const sent = new Promise((res) => { failedSent = res; });
+          let putDone = false; let saveRead; const reading = new Promise((res) => { saveRead = res; }); let letRead; const go = new Promise((res) => { letRead = res; });
+          await page.route('**/v1/info', async (r) => {
+            if (r.request().method() !== 'GET' || ++infos !== 1) return r.fallback();
+            await open; // Try again's read of the node: fails while Save's redraw is held below
+            await r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the node broke' }) });
+            failedSent(); return undefined;
+          });
+          await page.route('**/v1/node/settings', async (r) => {
+            const m = r.request().method();
+            if (m === 'PUT') { await r.fallback(); putDone = true; return undefined; }
+            if (m === 'GET' && putDone) { saveRead(); await go; } // Save's redraw's read: held
+            return r.fallback();
+          });
+          await page.click('#contactreload');
+          for (let i = 0; i < 50 && infos === 0; i++) await page.waitForTimeout(100);
+          check(infos > 0, `${T} Try again reads the node`);
+          fixtures['/node/settings'] = settings('me@example.com', true);
+          await page.fill('#contact', 'me@example.com');
+          await page.click('#contactsave');
+          check(await Promise.race([reading.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} Save's redraw reads the settings`);
+          release(); check(await Promise.race([sent.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} the slow read of the node has failed`);
+          await page.waitForTimeout(400);
+          const mark = await page.evaluate(() => { const b = document.getElementById('contactreload'); return b ? `${b.getAttribute('aria-busy')} ${b.classList.contains('is-spinning')}` : 'gone'; });
+          check(mark === 'true true', `${T} Try again still shows its loader while the page isn't drawn (aria-busy, spinning: ${mark})`);
+          letRead();
+          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).then(() => true, () => false);
+          check(drawn, `${T} Save's redraw then marks "Discover on"`);
+          await page.waitForTimeout(300);
+          const failedPage = await page.locator('#main [data-failed]').count();
+          check(failedPage === 0 && await page.locator('#contactreload').count() === 0, `${T} no error page, no Try again (error pages ${failedPage})`);
+          const at = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
+          check(at === 'contact', `${T} the focus is in the field (${at})`);
+          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
+      }
+      // A slow Try again whose read fails once another page is open: no Settings error page over that page
+      {
+        const T = `${width} Settings › Discover, slow Try again failing after leaving Settings:`;
+        const fixtures = { '/node/settings': { body: { error: 'the node didn’t answer in time' }, status: 503 } };
+        const { page, context, state } = await fx.create(browser, width, { fixtures });
+        try {
+          await fx.go(page, '/settings/discover');
+          await page.waitForSelector('#contactreload');
+          let outs = 0; let release; const open = new Promise((res) => { release = res; }); let failedSent; const sent = new Promise((res) => { failedSent = res; });
+          await page.route('**/v1/outputs', async (r) => {
+            if (r.request().method() !== 'GET' || ++outs !== 1) return r.fallback();
+            await open; // Try again's read of the outputs: fails once Albums is open
+            await r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the node broke' }) });
+            failedSent(); return undefined;
+          });
+          await page.click('#contactreload');
+          for (let i = 0; i < 50 && outs === 0; i++) await page.waitForTimeout(100);
+          check(outs > 0, `${T} Try again reads the outputs`);
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
+          const albums = await page.waitForFunction(() => !document.getElementById('contact') && !!document.querySelector('#main .page-head, #main h1, #main h2'), null, { timeout: 5000 }).then(() => true, () => false);
+          check(albums, `${T} Albums is open`);
+          release(); check(await Promise.race([sent.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} the slow read has failed`); await page.waitForTimeout(600);
+          const failedPage = await page.locator('#main [data-failed]').count();
+          const view = await page.evaluate(() => { const n = document.querySelector('.nav-item.on'); return n ? n.dataset.view : null; });
+          check(failedPage === 0 && view === 'albums', `${T} Albums stays drawn: no error page over it (error pages ${failedPage}, view ${view})`);
+          await page.screenshot({ path: path.join(shots, `settings-left-${width}.png`) });
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
