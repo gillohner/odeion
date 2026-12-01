@@ -2,12 +2,14 @@
 // as a notice's Try again is (.notice.retry, app.css) and the tags' one in an item page's hero. A Home
 // row's "did not answer" (Recently played/added, a Pubky row, a See all page), Comments' "couldn't be
 // read just now", a drive's folder list, TIDAL's collection and the copy dialog's totals were 40 px.
-//   * source check: every small Try again button in the UI parts (one put in as a ${const} too) is in
-//     a notice with .retry or data-failed, is the hero tags' (data-htag-retry, data-htag-pubretry), or carries .again (the
+//   * source check: every small Try again button in the UI parts (one put in as a ${const} too; each
+//     part read whole, so a button split over source lines is found) is in a notice with .retry or
+//     data-failed, is the hero tags' (data-htag-retry, data-htag-pubretry), or carries .again (the
 //     class app.css makes 44 px on a phone), so a Try again added later is not missed;
-//   * Home with the library and a Pubky row failing, and an item page's Comments that Nexus didn't
-//     give: at 360 and 412 px (phone shell) each Try again is >= 44 px tall and still on one line
-//     with its words; at 1280 px it keeps its desktop size.
+//   * Home with the library and a Pubky row failing, an item page's Comments that Nexus didn't give,
+//     and a cloud drive's folders that can't be read (Add a folder): at 360 and 412 px (phone shell)
+//     each Try again is >= 44 px tall, on one line with its words (Home) or beside or under them,
+//     not touching (Comments, the folder list); at 1280 px it keeps its desktop size.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js).
 //   node tools/ui-phone-inline-retry.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -19,37 +21,64 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
-// The source check, one template line at a time
+// The source check, over each part of app.js read whole (not one line at a time), so a button
+// whose markup is split over several source lines is found too
 const PARTS = path.join(ROOT, 'crates/pm-web/ui/app');
 // a button whose words end in Try again, its attributes in any order (an icon before the words too)
-const BUTTON = /<button\b([^>]*)>([^<]*)Try again<\/button>/;
+const BUTTON = /<button\b([^>]*)>([^<]*)Try\s+again\s*<\/button>/;
 const CONST = new RegExp(`const (\\w+) = ['\`](${BUTTON.source})['\`]`, 'g');
+// The small Try again buttons in a part's text: [{ line, cls, inNotice, tags, again }]
+const scan = (text) => {
+  // a Try again kept in a const: where it is put in as ${name} is where it is drawn (the const's
+  // own text draws nothing; blanked to spaces, so every offset and line stays where it was)
+  const consts = new Map();
+  for (const c of text.matchAll(CONST)) consts.set(c[1], c[2].replace(/\n/g, ' '));
+  let drawn = text.replace(CONST, (x) => x.replace(/[^\n]/g, ' '));
+  for (const [name, html] of consts) drawn = drawn.split('${' + name + '}').join(html);
+  const found = [];
+  const re = new RegExp(BUTTON.source, 'g'); let m;
+  while ((m = re.exec(drawn))) {
+    const cls = (/\bclass="([^"]*)"/.exec(m[1]) || [])[1] || '';
+    if (!/\bbtn\b/.test(cls) || !/\bsm\b/.test(cls)) continue; // (a full-size .btn, a link: not this rule's)
+    // Where its notice may be: on its own line, or back to the start of the template it is in when
+    // that began on an earlier line (a notice opened there, the button lines below). A statement
+    // ending in between (a line ending in ;) means that backtick closed another template: then
+    // only its own line counts (a notice can't be taken from code it isn't in)
+    const lineStart = drawn.lastIndexOf('\n', m.index) + 1;
+    const tick = drawn.lastIndexOf('`', m.index);
+    const multi = tick >= 0 && tick < lineStart && !/;[ \t]*\n/.test(drawn.slice(tick, lineStart));
+    const before = drawn.slice(multi ? tick + 1 : lineStart, m.index);
+    // (the last notice opened before it, and not closed again before it)
+    const opened = [...before.matchAll(/<(?:div|p) class="([^"]*\bnotice\b[^"]*)"([^>]*)>/g)].pop();
+    const shut = Math.max(before.lastIndexOf('</div>'), before.lastIndexOf('</p>'));
+    found.push({
+      line: drawn.slice(0, m.index).split('\n').length, cls,
+      inNotice: !!opened && opened.index > shut && (/\bretry\b/.test(opened[1]) || /data-failed/.test(opened[2])),
+      tags: /data-htag-(?:pub)?retry/.test(m[1]), // (your tags' or Pubky tags' Try again in the hero)
+      again: /\bagain\b/.test(cls),
+    });
+  }
+  return found;
+};
+// (the scan itself: a button split over lines is found, its notice lines above it counts, and a
+// one-line button reads as before)
+const probe = (src) => scan(src).map((b) => `${b.line}:${b.inNotice ? 'notice' : b.tags ? 'tags' : b.again ? 'again' : 'bare'}`).join(' ');
+const split = probe('x = `<p>Failed. <button class="btn sm"\n  type="button" data-x>Try again</button></p>`;');
+check(split === '1:bare', `the scan finds a Try again whose button is split over two lines (${split})`);
+const block = probe('x = `<p>Failed.\n  <button class="btn sm" type="button">\n    Try again\n  </button></p>`;');
+check(block === '2:bare', `…and one laid out over three lines, its words on their own line (${block})`);
+check(probe('x = `<p>Failed. <button class="btn sm again" type="button">Try\n again</button></p>`;') === '1:again', 'the scan finds one whose words are split over two lines, with its .again');
+check(probe('x = `<div class="notice retry">Failed.\n  <button class="btn sm" type="button">Try again</button></div>`;') === '2:notice', 'the scan sees the .retry notice opened on the line above');
+check(probe('x = `<div class="notice retry">a</div>`;\ny = "<p>b " +\n  "<button class=\"btn sm\">Try again</button></p>";') === '3:bare', 'a notice in another template, closed, does not count for a button on a later line');
+check(probe("// a `quoted` word\nconst n = '<div class=\"notice retry\">';\nh = n + '<button class=\"btn sm\">Try again</button></div>';") === '3:bare', 'nor a notice in plain code after a template closed above');
+check(probe("const t = '<button class=\"btn sm\" type=\"button\">Try again</button>';\nx = `<p>a ${t}</p>`;") === '2:bare', 'a Try again kept in a const is found where it is put in');
 let small = 0; let inline = 0; // (how many it found: a markup reformat that finds none must not pass)
 for (const f of fs.readdirSync(PARTS).filter((n) => n.endsWith('.js')).sort()) {
-  const lines = fs.readFileSync(path.join(PARTS, f), 'utf8').split('\n');
-  // a Try again kept in a const: where it is put in as ${name} is where it is drawn
-  const consts = new Map();
-  lines.forEach((line) => { for (const c of line.matchAll(CONST)) consts.set(c[1], c[2]); });
-  lines.forEach((line, i) => {
-    // (the const's own line defines it, draws nothing; where ${name} is put in draws it)
-    let drawn = line.replace(CONST, '');
-    for (const [name, html] of consts) drawn = drawn.split('${' + name + '}').join(html);
-    const re = new RegExp(BUTTON.source, 'g'); let m;
-    while ((m = re.exec(drawn))) {
-      const cls = (/\bclass="([^"]*)"/.exec(m[1]) || [])[1] || '';
-      if (!/\bbtn\b/.test(cls) || !/\bsm\b/.test(cls)) continue; // (a full-size .btn, a link: not this rule's)
-      small++;
-      const before = drawn.slice(0, m.index);
-      // (the last notice opened before it, and not closed again before it)
-      const opened = [...before.matchAll(/<(?:div|p) class="([^"]*\bnotice\b[^"]*)"([^>]*)>/g)].pop();
-      const shut = Math.max(before.lastIndexOf('</div>'), before.lastIndexOf('</p>'));
-      const inNotice = !!opened && opened.index > shut && (/\bretry\b/.test(opened[1]) || /data-failed/.test(opened[2]));
-      const tags = /data-htag-(?:pub)?retry/.test(m[1]); // (your tags' or Pubky tags' Try again in the hero)
-      const again = /\bagain\b/.test(cls);
-      if (!inNotice && !tags) inline++;
-      check(inNotice || tags || again, `${f}:${i + 1} a small Try again is in a .retry notice, the hero tags' or .again (class "${cls}"${inNotice ? ', in a notice' : ''})`);
-    }
-  });
+  for (const b of scan(fs.readFileSync(path.join(PARTS, f), 'utf8'))) {
+    small++;
+    if (!b.inNotice && !b.tags) inline++;
+    check(b.inNotice || b.tags || b.again, `${f}:${b.line} a small Try again is in a .retry notice, the hero tags' or .again (class "${b.cls}"${b.inNotice ? ', in a notice' : ''})`);
+  }
 }
 check(small >= 20, `the scan found the small Try again buttons (${small}, at least 20)`);
 check(inline >= 7, `…and the ones at the end of a line of words (${inline}, at least 7)`);
@@ -57,7 +86,10 @@ check(inline >= 7, `…and the ones at the end of a line of words (${inline}, at
 const BUSY = { status: 503, body: { error: 'busy' } };
 const WHY = { body: { section: 'trending-songs', items: [], tags: [], error: 'transport: error sending request' } };
 const UNREAD = { body: { parent: fx.SONG, comments: [], indexed: false } };
-const base = { '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } }, '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } } };
+// (Your library › Node library with one cloud drive, whose folders the test makes fail)
+const drive = { id: 'google', name: 'Google Drive', configured: true, connected: true, user: 'me@example.com' };
+const library = { '/library/folders': { body: [['/srv/music', true]] }, '/library/webdav': { body: [] }, '/library/hidden': { body: [] }, '/library/drives': { body: { providers: [drive], roots: [] } } };
+const base = { ...library, '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } }, '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } } };
 
 (async () => {
   const browser = await chromium.launch();
@@ -97,6 +129,16 @@ const base = { '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [
         await page.locator('#icomments [data-cagain]').scrollIntoViewIfNeeded().catch(() => {});
         look(await measure('#icomments [data-cagain]'), 'Comments\' Try again ("couldn’t be read just now")');
         await page.locator('#icomments').screenshot({ path: path.join(SHOTS, `comments-${width}.png`) }).catch(() => {});
+        // A drive's folder list that can't be read, in the Add a folder dialog: the Try again after the
+        // drive's error is measured too (not only found by the scan), so a dialog rule can't shrink it
+        await page.route('**/v1/library/drives/google/folders*', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The drive refused to list its folders' }) }));
+        await fx.go(page, '/settings/library');
+        await page.locator('[data-dr-add="google"]').click();
+        await page.locator('dialog.dialog[open] #dfbox [data-dfretry]').waitFor({ timeout: 8000 }).catch(() => {});
+        const said = await page.locator('dialog.dialog[open] #dfbox .hfail').textContent().catch(() => '');
+        check(/refused to list/.test(said || ''), `${at}: the folder list says the drive's error (${JSON.stringify((said || '').trim())})`);
+        look(await measure('dialog.dialog[open] #dfbox [data-dfretry]'), 'a drive folder list\'s Try again');
+        await page.locator('dialog.dialog[open]').screenshot({ path: path.join(SHOTS, `drive-folders-${width}.png`) }).catch(() => {});
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
