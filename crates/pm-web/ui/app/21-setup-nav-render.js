@@ -155,20 +155,28 @@
   // draws only that box again: the focus goes to the box's new Try again (`again`) when the read failed
   // again, else to the box (no ring, it is not a control); only when the focus was in the box and
   // nothing was clicked or typed meanwhile, and no other page opened (Back/Forward with no click or key)
-  const retryBox = (box, draw, again) => {
+  // holdFocus(box) notes, at the press, whether the focus is in the box; the place() it returns, called
+  // once the box is drawn again, puts it there (on `again`, else on the box) under the same rules. A
+  // press whose own request comes first (ListenBrainz's Connect, Disconnect) notes it before that
+  // request, as a button disabled meanwhile has lost the focus by the time the box is drawn.
+  const holdFocus = (box) => {
     const had = box.contains(document.activeElement); const gen = navGen;
-    let acted = false; const mine = () => { acted = true; };
+    let acted = false; let done = false; const mine = () => { acted = true; };
     for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true });
-    const place = () => {
+    return (again) => {
+      if (done) return; done = true;
       for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
       if (!had || acted || gen !== navGen || !box.isConnected || !lostFocus()) return;
-      const b = box.querySelector(again);
+      const b = again && box.querySelector(again);
       if (b) { b.focus({ preventScroll: true }); return; }
       const mark = !box.hasAttribute('tabindex'); const unmark = () => { box.removeAttribute('tabindex'); delete box.dataset.navfocus; };
       if (mark) { box.setAttribute('tabindex', '-1'); box.dataset.navfocus = ''; box.addEventListener('blur', unmark, { once: true }); }
       box.focus({ preventScroll: true });
       if (mark && document.activeElement !== box) { box.removeEventListener('blur', unmark); unmark(); } // (hidden meanwhile: it took no focus)
     };
+  };
+  const retryBox = (box, draw, again) => {
+    const hold = holdFocus(box); const place = () => hold(again);
     const out = draw();
     Promise.resolve(out).then(place, place);
     return out;
