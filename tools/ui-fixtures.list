@@ -263,6 +263,7 @@ ui-phone-panel-back.js phone-panel-back-shots
 ui-settings-box-retry.js settings-box-retry-shots
 ui-phone-play-from-notes.js phone-play-from-notes-shots
 ui-np-tab-mark.js np-tab-mark-shots
+ui-np-one-transport.js np-one-transport-shots
 ui-search-chip-rows.js search-chip-rows-shots
 ui-settings-icons.js settings-icons-shots
 ui-phone-health-retry.js phone-health-retry-shots

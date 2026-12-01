@@ -335,7 +335,7 @@ const overflow = (page) => page.evaluate(() => {
     check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
     await context.close();
   }
-  // ---- a desktop window 700 px wide: the phone arrangement above the player bar ----
+  // ---- a desktop window 700 px wide: the phone arrangement (the player bar steps aside under it) ----
   {
     const { page, context, state } = await fx.create(browser, 700, { fixtures });
     await page.setViewportSize({ width: 700, height: 900 });
@@ -343,21 +343,24 @@ const overflow = (page) => page.evaluate(() => {
     await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); localStorage.setItem('pm.theme', 'dark'); });
     await fx.go(page, '/albums'); await page.waitForSelector('#npart'); await sleep(500);
     await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden]) .np-dock'); await sleep(400);
-    const d = await page.evaluate(() => { const bar = document.querySelector('.player').getBoundingClientRect().top; const dock = document.querySelector('.np-dock').getBoundingClientRect().bottom; const pg = document.querySelector('.np-page'); return { shell: document.documentElement.dataset.shell, bar, dock, over: pg.scrollHeight - pg.clientHeight }; });
-    check(d.shell === 'desktop' && d.dock <= d.bar + 0.5 && d.over <= 1, `700x900 desktop: Now playing's first screen ends above the player bar (buttons end at ${Math.round(d.dock)}, the bar at ${Math.round(d.bar)}, overflow ${d.over})`);
+    // (under 900 px the bar steps aside while Now playing shows a song: then the window's foot)
+    const d = await page.evaluate(() => { const b = document.querySelector('.player'); const bar = b.getClientRects().length ? b.getBoundingClientRect().top : innerHeight; const dock = document.querySelector('.np-dock').getBoundingClientRect().bottom; const pg = document.querySelector('.np-page'); return { shell: document.documentElement.dataset.shell, bar, dock, gone: !b.getClientRects().length, over: pg.scrollHeight - pg.clientHeight }; });
+    check(d.gone, '700x900 desktop: the player bar steps aside while Now playing shows the song (its transport is there)');
+    check(d.shell === 'desktop' && d.dock <= d.bar + 0.5 && d.over <= 1, `700x900 desktop: Now playing's first screen ends above the player bar or, the bar gone, the window's foot (buttons end at ${Math.round(d.dock)}, the bar at ${Math.round(d.bar)}, overflow ${d.over})`);
     const reach = await page.evaluate(() => ({ content: document.querySelector('.shell > .content').inert, side: document.querySelector('.shell > .sidebar').inert, bar: document.querySelector('.player').inert || !!document.querySelector('.player').closest('[inert]') }));
     check(reach.content && reach.side && !reach.bar, `700x900 desktop: what Now playing covers is inert, the player bar is not (${JSON.stringify(reach)})`);
-    // a phone turned sideways with Now playing open: the wide layout's player bar comes back, usable
+    // a phone turned sideways with Now playing open: the wide layout, nothing of it left inert; at 851 px
+    // (under 900) the player bar steps aside while Now playing shows the song, whose own Play works
     await page.setViewportSize({ width: 360, height: 800 }); await sleep(400);
     await page.setViewportSize({ width: 851, height: 393 }); await sleep(600);
     const rot = await page.evaluate(() => { const b = document.querySelector('.player'); return { bar: !!b.closest('[inert]'), shown: b.getClientRects().length > 0, content: document.querySelector('.shell > .content').inert }; });
     const tg0 = sent(state, 'toggle') + sent(state, 'pause') + sent(state, 'play');
-    if (rot.shown) await page.click('#toggle'); await sleep(400);
-    check(!rot.bar && rot.content && rot.shown && sent(state, 'toggle') + sent(state, 'pause') + sent(state, 'play') > tg0, `851x393 (turned): the player bar is usable, the covered page is not (${JSON.stringify(rot)})`);
+    await page.click(rot.shown ? '#toggle' : '#nowplaying .np-transport [data-npt="toggle"]'); await sleep(400);
+    check(!rot.bar && rot.content && !rot.shown && sent(state, 'toggle') + sent(state, 'pause') + sent(state, 'play') > tg0, `851x393 (turned): Now playing's Play is usable (the bar stepped aside, not inert), the covered page is not (${JSON.stringify(rot)})`);
     await page.setViewportSize({ width: 700, height: 900 }); await sleep(500);
     await page.click('.np-dock [data-npsheet="lyrics"]'); await page.waitForSelector('.np-bsheet:not([hidden])'); await sleep(400);
-    const sb = await page.evaluate(() => ({ s: document.querySelector('.np-bsheet').getBoundingClientRect().bottom, bar: document.querySelector('.player').getBoundingClientRect().top }));
-    check(sb.s <= sb.bar + 0.5, `700x900 desktop: the sheet ends above the player bar (${Math.round(sb.s)} / ${Math.round(sb.bar)})`);
+    const sb = await page.evaluate(() => { const b = document.querySelector('.player'); return { s: document.querySelector('.np-bsheet').getBoundingClientRect().bottom, bar: b.getClientRects().length ? b.getBoundingClientRect().top : innerHeight }; });
+    check(sb.s <= sb.bar + 0.5, `700x900 desktop: the sheet ends above the player bar or, the bar gone, the window's foot (${Math.round(sb.s)} / ${Math.round(sb.bar)})`);
     await page.goBack(); await sleep(400);
     check(await page.evaluate(() => document.querySelector('.np-bsheet').hidden && !document.querySelector('#nowplaying').hidden), '700x900 desktop: Back closes the sheet first');
     await page.evaluate(() => document.activeElement && document.activeElement.blur()); await page.keyboard.press('/'); await sleep(300);

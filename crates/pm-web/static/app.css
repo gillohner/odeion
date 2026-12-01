@@ -1953,7 +1953,8 @@ html[data-shell="phone"] .taginput { min-height: 40px; }
 .np-vol { display: none; align-items: center; gap: var(--sp-2h); max-width: 320px; margin: var(--sp-2h) auto 0; color: var(--muted); }
 .np-vol input { flex: 1; }
 html[data-shell="phone"] .np-vol { display: flex; }
-@media (max-width: 759px) { .np-vol { display: flex; } }
+/* (under 900 px a desktop window's bar goes while Now playing shows a song: its slider is the volume) */
+@media (max-width: 899px) { .np-vol { display: flex; } }
 .me-btn { display: inline-flex; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--surface-3); color: var(--fg-2); }
 .bnav { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-0h); min-height: 52px; min-width: 44px; background: none; border: 0; color: var(--muted); font: inherit; font-size: var(--fs-xs); cursor: pointer; border-radius: var(--r-md); }
 .bnav .ic { width: 22px; height: 22px; }
@@ -2134,6 +2135,11 @@ html[data-shell="desktop"] body:not(.offline):not(.listener) .player-right:has(>
   html[data-shell="desktop"] .np-transport { display: flex; align-items: center; justify-content: center; gap: var(--sp-3h); margin-top: var(--sp-2h); }
   html[data-shell="desktop"] .np-transport .icon-btn { width: 44px; height: 44px; }
   html[data-shell="desktop"] .np-transport .icon-btn.play { width: 56px; height: 56px; }
+  /* Now playing has the whole transport here: the bar under it would be a second one (Play, seek,
+     title, zone), so it goes while Now playing shows a song, as on a phone (docs/ux tablet design) */
+  html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .player { display: none; }
+  html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .overlay { bottom: 0; }
+  html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .toast { bottom: 18px; }
 }
 @media (max-width: 759px) {
   html[data-shell="desktop"] .player { grid-template-columns: minmax(150px, 1.1fr) minmax(150px, 1fr) auto; gap: var(--sp-2h); padding: 0 var(--sp-3); }
