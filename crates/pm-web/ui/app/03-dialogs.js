@@ -207,15 +207,17 @@
     };
     // The comments the node couldn't read are not "No comments yet": a failed read says why with
     // Try again (it was the bare error, nothing to press), and a thread Nexus didn't give (indexed:
-    // false) says so, with Try again, or, on a node whose Discover is off (no email or website: it
-    // reads nothing from Pubky then, ever), Add it as Home says (Settings › Discover). No alert role:
-    // a page still being read draws again every few seconds, and would say it again each time
+    // false) says so, with Try again, or, on a node whose Discover is off (it reads nothing from Pubky
+    // until it is on), what turns it on in Settings › Discover: with no email or website, Add it as
+    // Home says; with one the node keeps but couldn't start Discover from, Open Settings › Discover
+    // (Save there starts it again, or says why not). No alert role: a page still being read draws again every few
+    // seconds, and would say it again each time
     const again = '<button class="btn sm" type="button" data-cagain>Try again</button>';
     const unread = async () => {
       const ns = await api('GET', '/node/settings').catch(() => null);
-      return ns && ns.discovery === false
-        ? '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>'
-        : `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
+      if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm" type="button" data-ccontact>Add it</button></p>';
+      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm" type="button" data-ccontact>Open Settings › Discover</button></p>';
+      return `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
     };
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw
     // doesn't hide the comment just posted)
