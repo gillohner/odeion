@@ -195,7 +195,7 @@
     if (offers('collections') && !state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
     await pubkyUser();
     const single = tracks.length === 1 ? tracks[0] : null;
-    if (!head) head = single ? [{ title: single.title || 'Untitled' }] : [];
+    if (!head) head = single ? [{ title: songTitle(single) }] : [];
     const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'heart-fill' : 'heart', run: async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) render(); } catch (e) { toast(e.message, 'error'); } } }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
@@ -355,8 +355,9 @@
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
   const npSvc = (np) => (np && np.format && np.format.service ? srcSvc(np.format.service) : coverSvc(np && np.item));
   const discoverTiles = (items) => `<div class="grid">${items.map((it, i) => { const h = hue(it.title || it.uri); const playable = true; return `<button class="tile" data-ditem="${i}" title="${esc(itemName(it))}"><div class="art" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))"><span>${esc(initials(it.title || 'M'))}</span>${it.image ? `<img loading="lazy" alt="" src="${esc(it.image)}" data-err="remove">` : ''}${coverBadge(it.site, true) || svcBadge(it.site)}${playable ? `<span class="tile-play" data-dplay="${i}" role="button" title="Play">${icon('play')}</span>` : ''}</div><div class="t">${esc(itemName(it))}${it.in_library ? ' <span class="pill ok">owned</span>' : ''}</div><div class="a">${esc([it.artist, it.group_size ? `${it.group_size} services` : null].filter(Boolean).join(' · '))}</div></button>`; }).join('')}</div>`;
-  // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown).
-  const itemName = (it) => it.title || `Untitled on ${it.site || 'another service'}`;
+  // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown; a library song's,
+  // track:<id>, is "Untitled", as on Songs).
+  const itemName = (it) => it.title || (/^track:/.test(it.uri || '') ? 'Untitled' : `Untitled on ${it.site || 'another service'}`);
   // Describe music URLs that are not in the library (favourites, playlists, history).
   const describe = async (uris) => { if (!uris.length) return []; try { return await api('POST', '/discover/describe', { uris }); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: 'other' })); } };
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.

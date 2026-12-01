@@ -8,7 +8,10 @@
 //   * a song with no title is headed "Untitled", on Songs and on the album page alike (the album
 //     page's ⋯, itemMenu, said "Item");
 //   * a title with <, & and quotes is the heading's text as it is, not markup;
-//   * a Queue row's ⋯ keeps its own one heading (not two).
+//   * a Queue row's ⋯ keeps its own one heading (not two);
+//   * the rows say "Untitled" for a song with no title too: on Songs and the album page its row had
+//     no name at all (only the artists), and a Queue row said "Untitled on another service" for a
+//     song of your own library; a title with <, & and quotes is the row's text as it is.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-song-menu-title.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -33,7 +36,10 @@ const fixtures = {
   '/library/tracks/3': { body: marked },
   '/item/album/lib-7': { body: albumPage },
 };
-const saved = [{ id: 1, uri: 'track:1', track_id: 1, title: named.title, artist: 'Sefa', album: 'Journey', duration_ms: 60000 }];
+const saved = [{ id: 1, uri: 'track:1', track_id: 1, title: named.title, artist: 'Sefa', album: 'Journey', duration_ms: 60000 },
+  { id: 2, uri: 'track:2', track_id: 2, title: '', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }];
+// The rows' names, in order (the name's own text: not a Match or downloaded mark beside it)
+const names = (page, sel) => page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 
 // The open menu: its headings, its name, its first item, and where the first heading and item are
 const open = (page) => page.evaluate(() => {
@@ -63,6 +69,8 @@ async function run(browser, width) {
     await press(page, '#tracklist .track:nth-child(1) [data-act="more"]', phone);
     await waitMenu(page);
     const songs = await open(page);
+    const songNames = await names(page, '#tracklist .track .title > a.lnk');
+    check(JSON.stringify(songNames) === JSON.stringify([named.title, 'Untitled', marked.title]), `${width}: Songs' rows are named, a song with no title "Untitled", markup as text (${JSON.stringify(songNames)})`);
     await page.screenshot({ path: path.join(shots, `songs-menu-${width}.png`) });
     check(songs.titles.length === 1 && songs.titles[0] === named.title, `${width}: Songs' ⋯ is headed by the song's title, once (${JSON.stringify(songs.titles)})`);
     check(songs.name === named.title, `${width}: the heading names the menu (${songs.name})`);
@@ -87,6 +95,8 @@ async function run(browser, width) {
     // 3. The album page's ⋯ for the same song (itemMenu): the same heading
     await fx.go(page, '/album/lib-7');
     await page.waitForSelector('#isongs [data-smore="0"]');
+    const albumNames = await names(page, '#isongs .srow .name');
+    check(JSON.stringify(albumNames) === JSON.stringify([named.title, 'Untitled', marked.title]), `${width}: the album page's rows are named, a song with no title "Untitled" (${JSON.stringify(albumNames)})`);
     await press(page, '#isongs [data-smore="0"]', phone);
     await waitMenu(page);
     const album = await open(page);
@@ -108,6 +118,9 @@ async function run(browser, width) {
     // 4. Queue: its row's ⋯ keeps its own heading, once
     await fx.go(page, '/queue');
     await page.waitForSelector('.list.queue .list-row [data-qmore]');
+    const queueNames = await names(page, '.list.queue .list-row .name');
+    check(JSON.stringify(queueNames) === JSON.stringify([named.title, 'Untitled']), `${width}: a Queue row of your library's song with no title says "Untitled" (${JSON.stringify(queueNames)})`);
+    if (width === 360) await page.screenshot({ path: path.join(shots, `queue-untitled-${width}.png`) });
     const q = page.locator('.list.queue .list-row').first().locator('[data-qmore]');
     if (phone) await q.tap(); else { await page.locator('.list.queue .list-row').first().hover(); await q.click(); }
     await waitMenu(page);
