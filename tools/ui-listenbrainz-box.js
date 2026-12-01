@@ -12,6 +12,12 @@
 // Disconnect before its read of the box has answered. Before, the older read (still connected)
 // answered last and drew "Connected" with Disconnect again, though the node had disconnected.
 // When Disconnect's own read is the one overtaken, the focus waits for the newest drawing.
+// Settings drawn again in place while Connect or Disconnect waits (here the 2 s follow of the first
+// Pubky sync; also a scan ending, Save, an output change): the new drawing's read answers first with
+// the old state, then the press's own read draws into the new box. Before, that read was for the old
+// box, which was gone, so the box showed Connect though connected (or Connected after Disconnect)
+// until Settings was opened again. By keyboard, the focus then goes on in the new box. And Settings
+// left during Connect: nothing is read or drawn for the box that was left, no error toast.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js), at 1280, 1024, 768 and 360 px.
 //   node tools/ui-listenbrainz-box.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -45,7 +51,9 @@ const boxNow = (page) => page.evaluate(() => {
     const { page, context } = await fx.create(browser, width, phone ? { mobile: true } : {});
     // The node's ListenBrainz answers: each GET answers what was true when it was asked, after the
     // next wait in getWaits (none: at once)
-    const lb = { connected: false, refuse: false, putWait: 0, importWait: 0, getWaits: [], gets: 0 };
+    // (gate: a promise PUT and DELETE wait for; syncing: GET /pubky says the first sync runs)
+    const lb = { connected: false, refuse: false, putWait: 0, importWait: 0, getWaits: [], gets: 0, gate: null, syncing: false };
+    await context.route(/\/v1\/pubky(\?.*)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: null, ...(lb.syncing ? { sync: { running: true } } : {}) }) }));
     await context.route(/\/v1\/listenbrainz(\/.*)?(\?.*)?$/, async (r) => {
       const req = r.request(); const p = new URL(req.url()).pathname.slice(3); const m = req.method();
       const answer = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -54,6 +62,7 @@ const boxNow = (page) => page.evaluate(() => {
         const wait = lb.getWaits.shift() || 0; if (wait) await sleep(wait);
         return answer(now);
       }
+      if (p === '/listenbrainz' && (m === 'PUT' || m === 'DELETE')) { const g = lb.gate; if (g) await g; }
       if (p === '/listenbrainz' && m === 'PUT') {
         if (lb.putWait) await sleep(lb.putWait);
         if (lb.refuse) return answer({ error: 'ListenBrainz did not take that token' }, 400);
@@ -80,8 +89,8 @@ const boxNow = (page) => page.evaluate(() => {
       await settled((b) => b && b.connected);
       let f = await focusNow(page);
       check(f === 'box', `${at} Connect: once connected, the focus is on the box (${f})`);
-      const ring = await page.evaluate(() => { const b = document.getElementById('lbbody'); return `${b.matches(':focus-visible')} ${getComputedStyle(b).outlineStyle}`; });
-      check(/ none$/.test(ring), `${at} Connect: the box draws no focus ring (${ring})`);
+      const ring = await page.evaluate(() => { const b = document.getElementById('lbbody'); return `${document.activeElement === b} ${b.matches(':focus-visible')} ${getComputedStyle(b).outlineStyle}`; });
+      check(/^true .* none$/.test(ring), `${at} Connect: the box has the focus and draws no focus ring (${ring})`);
       await page.keyboard.press('Tab'); f = await focusNow(page);
       check(f === '#lbsubmit', `${at} Connect: Tab goes on to Send what I play (${f})`);
       await page.screenshot({ path: path.join(SHOTS, `connected-${width}.png`) });
@@ -173,6 +182,64 @@ const boxNow = (page) => page.evaluate(() => {
       check(!!b && b.form && !b.connected, `${at} Disconnect during an import: the box ends disconnected (${JSON.stringify(b)})`);
       check(f === 'box', `${at} Disconnect during an import: the focus is on the box once it is drawn (${f})`);
     } catch (e) { check(false, `${at} Disconnect during an import: ${String(e.message).split('\n')[0]}`); }
+
+    // Connect or Disconnect held while Settings is drawn again in place (the first Pubky sync's 2 s
+    // follow), the new drawing's read answering the old state first; then the press answers
+    const acrossRedraw = async (connected, press) => {
+      lb.syncing = true; await open(connected); lb.syncing = false; // (one follow: the next drawing hears the sync is done)
+      let release = () => {}; lb.gate = new Promise((r) => { release = r; });
+      try {
+        await page.evaluate(() => { document.getElementById('lbbody').dataset.old = ''; });
+        const g0 = lb.gets;
+        await press();
+        const redrawn = await until(async () => lb.gets > g0 && page.evaluate(() => { const x = document.getElementById('lbbody'); return !!x && !('old' in x.dataset) && !x.querySelector('.skeleton'); }), 6000);
+        const between = await boxNow(page);
+        return { redrawn: !!redrawn, between };
+      } finally { lb.gate = null; release(); }
+    };
+    try {
+      const { redrawn, between } = await acrossRedraw(false, async () => { await page.fill('#lbform input[name=token]', 'a-token'); await page.focus('#lbconnect'); await page.keyboard.press('Enter'); });
+      check(redrawn && !!between && between.form, `${at} Connect across a redraw: (the case) Settings was drawn again while Connect waited, and its box read "not connected" (${redrawn} ${JSON.stringify(between)})`);
+      await settled((b) => b && b.connected);
+      const b = await boxNow(page);
+      check(!!b && b.connected && b.out && !b.form, `${at} Connect across a redraw: the box ends connected (${JSON.stringify(b)})`);
+      const f = await focusNow(page);
+      check(f === 'box', `${at} Connect across a redraw: the focus is on the new box (${f})`);
+      await page.screenshot({ path: path.join(SHOTS, `connect-redraw-${width}.png`) });
+    } catch (e) { check(false, `${at} Connect across a redraw: ${String(e.message).split('\n')[0]}`); }
+    try {
+      const { redrawn, between } = await acrossRedraw(true, async () => { await page.focus('#lbout'); await page.keyboard.press('Enter'); });
+      check(redrawn && !!between && between.out, `${at} Disconnect across a redraw: (the case) Settings was drawn again while Disconnect waited, and its box read "connected" (${redrawn} ${JSON.stringify(between)})`);
+      await settled((b) => b && b.form);
+      const b = await boxNow(page);
+      check(!!b && b.form && !b.connected && !b.out, `${at} Disconnect across a redraw: the box ends disconnected (${JSON.stringify(b)})`);
+      const f = await focusNow(page);
+      check(f === 'box', `${at} Disconnect across a redraw: the focus is on the new box (${f})`);
+    } catch (e) { check(false, `${at} Disconnect across a redraw: ${String(e.message).split('\n')[0]}`); }
+
+    // Settings left while Connect waits: the queue shows, nothing is drawn into the box that was left,
+    // and there is no error toast
+    let release = () => {};
+    try {
+      await open(false);
+      await page.evaluate(() => {
+        window.__redToasts = [];
+        const t = document.getElementById('toast');
+        new MutationObserver(() => { if (t.getAttribute('role') === 'alert' && t.textContent) window.__redToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true });
+      });
+      lb.gate = new Promise((r) => { release = r; });
+      const g0 = lb.gets;
+      await page.fill('#lbform input[name=token]', 'a-token');
+      await page.focus('#lbconnect'); await page.keyboard.press('Enter');
+      await page.evaluate(() => { window.__oldBox = document.getElementById('lbbody'); history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
+      await until(async () => page.evaluate(() => !document.getElementById('lbbody')));
+      lb.gate = null; release();
+      await sleep(800);
+      const after = await page.evaluate(() => ({ path: location.pathname, box: !!document.getElementById('lbbody'), red: window.__redToasts, drawn: !!window.__oldBox.querySelector('#lbsubmit, #lbimport') }));
+      check(after.path === '/queue' && !after.box, `${at} Settings left during Connect: the queue shows (${after.path}, box ${after.box})`);
+      check(after.red.length === 0, `${at} Settings left during Connect: no error toast (${JSON.stringify(after.red)})`);
+      check(!after.drawn && lb.gets === g0, `${at} Settings left during Connect: nothing is read or drawn for the box that was left (drawn ${after.drawn}, reads ${lb.gets - g0})`);
+    } catch (e) { check(false, `${at} Settings left during Connect: ${String(e.message).split('\n')[0]}`); lb.gate = null; release(); }
 
     await context.close();
   }

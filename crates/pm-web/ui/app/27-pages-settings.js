@@ -306,19 +306,20 @@
           $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }); bindLayoutPick();
           const loadLf = () => signinChooser(lastfmSigninCfg($('#lfbody')));
           loadLf();
-          // (this drawing's box: a click handler of an earlier Settings drawing reads for its own box,
-          // which is gone, not for this one)
-          const lbBox = $('#lbbody'); let lbReads = 0; let lbNewest = null;
-          const loadLb = () => { lbNewest = drawLb(++lbReads); return lbNewest; };
+          // The read count and the newest read are kept across Settings drawings, and a read draws into
+          // the box on the page when it starts: Settings is drawn again in place (the first Pubky sync,
+          // a scan ending, Save, an output change) while Connect or Disconnect still waits, and that
+          // press's own read must draw into the new box, after the new drawing's older answer
+          const loadLb = () => { state.lbReads = (state.lbReads || 0) + 1; state.lbNewest = drawLb(state.lbReads); return state.lbNewest; };
           const drawLb = async (n) => {
-            const box = lbBox; if (!box) return;
+            const box = $('#lbbody'); if (!box) return;
             // A failed read is the notice with Try again that Last.fm's box under it shows (it was the
             // bare reason, with nothing to press but a reload of Settings)
             // An answer that comes after Settings was left (or redrawn) draws nothing: the box is gone.
             // Nor does one a newer read overtook (Bring my listens here, then Disconnect before its
             // read answered: the older "Connected" drew last). Its caller then waits for the newest
             // drawing, to put the focus in that one
-            const stale = () => !box.isConnected || n !== lbReads; const newest = () => (box.isConnected ? lbNewest : undefined);
+            const stale = () => !box.isConnected || n !== state.lbReads; const newest = () => (box.isConnected ? state.lbNewest : undefined);
             let lb, failed; try { lb = await api('GET', '/listenbrainz'); } catch (e) { failed = e; }
             if (stale()) return newest();
             if (failed) {
