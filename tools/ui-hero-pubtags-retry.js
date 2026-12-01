@@ -16,7 +16,10 @@
 //     song group's Try again waits, draws the tags again; the new Try again spins too, keeps the
 //     focus, and Enter on it asks nothing more;
 //   * a listener (no +): after Pubky answers, the focus is on the group's first tag, or on the group
-//     itself when Pubky has no tags for it;
+//     itself when Pubky has no tags for it; the other group's answer coming after draws the tags
+//     again and the focus stays on that group;
+//   * Pubky answering while a tag you typed is being sent (that redraw waits for the send): Try again
+//     spins until the answer is drawn, not only until it came;
 //   * on a phone the Try again is a 44 px target; no horizontal overflow, no page errors.
 // Real candidate assets on the fixture origin (tools/ui-fixture.js).
 //   node tools/ui-hero-pubtags-retry.js [repo] [shots]
@@ -108,7 +111,9 @@ async function run(browser, width, kind, id) {
   const spun = await page.waitForFunction((sel) => { const b = document.querySelector(sel); return b && b.getAttribute('aria-busy') === 'true'; }, PUB, { timeout: 2000 }).then(() => true, () => false);
   check(spun, `${where}: Try again spins while Pubky is asked again`);
   await page.waitForTimeout(400);
-  await page.keyboard.press('Enter'); await page.click(PUB).catch(() => {});
+  await page.keyboard.press('Enter');
+  const clicked = await page.click(PUB, { force: true, timeout: 2000 }).then(() => true, () => false);
+  check(clicked, `${where}: the busy Try again takes a click`);
   await page.waitForTimeout(400);
   check(ctx.pubAsks - was.pub === 1, `${where}: Enter twice and a click ask Pubky once (${ctx.pubAsks - was.pub})`);
   ctx.pubHold = null; g.go();
@@ -185,6 +190,68 @@ async function runTwo(browser, width) {
   await ctx.context.close();
 }
 
+// A listener's empty group with the focus: the link group's answer, coming after, draws the tags
+// again, and the focus stays on the song group (it fell to the page)
+async function runListenerTwo(browser, width) {
+  const where = `song ${width}px, listener, two groups`;
+  const lg = gate();
+  const ctx = await setup(browser, width, 'song', 'lib-1', { listener: true, pubTags: [], link: true, linkHold: lg.p });
+  const { page, state } = ctx;
+  const s = await groupState(page);
+  const linkShown = !!(await page.$('#htags .tgroup[data-tag-scope="link"]'));
+  check(linkShown && !!s && !!s.pub, `${where}: the song group has its Pubky Try again while the link group waits (${JSON.stringify(s && s.pub)})`);
+  if (!linkShown || !s || !s.pub) { await ctx.context.close(); return; }
+  ctx.pub = 200;
+  await page.focus(PUB); await page.keyboard.press('Enter');
+  check(await focusOn(page, `${GROUP}[data-navfocus]`), `${where}: the focus is on the song group (${(await groupState(page))?.focus})`);
+  await page.evaluate((sel) => { window.__oldGroup = document.querySelector(sel); }, GROUP);
+  lg.go();
+  check(await page.waitForSelector('#htags .tgroup[data-tag-scope="link"] .tagitem[data-label="dub"]', { timeout: 4000 }).then(() => true, () => false), `${where}: the link group's answer draws the tags again`);
+  const f = await page.evaluate((sel) => { const g = document.querySelector(sel); const a = document.activeElement; return { fresh: !!g && g !== window.__oldGroup, on: !!g && a === g, ring: !!g && g.hasAttribute('data-navfocus'), at: a === document.body ? 'body' : `${a.tagName.toLowerCase()}.${a.className}` }; }, GROUP);
+  check(f.fresh && f.on && f.ring, `${where}: the focus stays on the song group drawn again (${JSON.stringify(f)})`);
+  check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+  await ctx.context.close();
+}
+
+// Pubky's answer coming while a typed tag is sent: the redraw waits for the send, and the Try again
+// spins until the answer is drawn (it stopped when the answer came, the row still saying it didn't load)
+// (status: the send's answer; 200 draws the page again, which asks Pubky again)
+async function runSending(browser, width, status = 500) {
+  const where = `song ${width}px, a tag being sent${status === 200 ? ', landing' : ''}`;
+  const ctx = await setup(browser, width, 'song', 'lib-1');
+  const { page, state } = ctx;
+  const sent = gate(); let puts = 0;
+  await ctx.context.route(/\/v1\/tags$/, async (r) => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    puts++; await sent.p;
+    return status === 200 ? r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+      : r.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver is busy' }) });
+  });
+  const s = await groupState(page);
+  if (!s || !s.pub || !s.plus) { check(false, `${where}: Try again and + to start from (${JSON.stringify(s)})`); await ctx.context.close(); return; }
+  await page.click(`${GROUP} [data-htag-plus]`);
+  await page.fill(`${GROUP} input[data-htag-add]`, 'swing'); await page.press(`${GROUP} input[data-htag-add]`, 'Enter');
+  check(await page.waitForFunction((sel) => document.querySelector(`${sel} input[data-htag-add]`)?.disabled, GROUP, { timeout: 2000 }).then(() => puts === 1, () => false), `${where}: the tag is being sent`);
+  ctx.pub = 200; const was = ctx.pubAsks;
+  const answered = page.waitForResponse((r) => /\/v1\/discover\/uri\?/.test(r.url()), { timeout: 4000 });
+  await page.focus(PUB); await page.keyboard.press('Enter');
+  await answered.catch(() => {}); await page.waitForTimeout(300);
+  let g = await groupState(page);
+  check(ctx.pubAsks - was === 1 && !!g && /Pubky tags didn.t load/.test(g.text) && !g.jazz, `${where}: Pubky answered, its redraw waits for the send (${JSON.stringify(g && { asks: ctx.pubAsks - was, text: g.text })})`);
+  check(!!g && !!g.pub && g.pub.busy, `${where}: Try again still spins while its answer waits to be drawn (${JSON.stringify(g && g.pub)})`);
+  if (status !== 200) await page.screenshot({ path: path.join(SHOTS, `sending-${width}.png`) });
+  // (the old Try again stops spinning only once it is off the page or the answer is drawn)
+  await page.evaluate((sel) => { const b = document.querySelector(sel); window.__early = false; new MutationObserver(() => { if (b.isConnected && b.getAttribute('aria-busy') !== 'true') window.__early = true; }).observe(b, { attributes: true }); }, PUB);
+  sent.go();
+  check(await page.waitForSelector(`${GROUP} .tagitem[data-label="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: ${status === 200 ? 'the page drawn again' : 'the send failed'}: Pubky's tag is drawn`);
+  g = await groupState(page);
+  check(!!g && !/Pubky tags didn.t load/.test(g.text) && !g.pub, `${where}: the words and Try again are gone (${g && g.text})`);
+  check(!(await page.evaluate(() => window.__early)), `${where}: Try again didn't stop spinning while the row still said it didn't load`);
+  if (status !== 200) check(await page.evaluate((sel) => document.querySelector(`${sel} input[data-htag-add]`)?.value === 'swing', GROUP), `${where}: what you typed is still there to send again`);
+  check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+  await ctx.context.close();
+}
+
 // A listener's group has no +: after Pubky answers, the focus is on its first tag
 async function runListener(browser, width) {
   const where = `song ${width}px, listener`;
@@ -217,6 +284,10 @@ async function runListener(browser, width) {
     await runBoth(browser, 1280);
     await runTwo(browser, 1280);
     await runListener(browser, 1280);
+    await runListenerTwo(browser, 1280);
+    await runSending(browser, 1280);
+    await runSending(browser, 768);
+    await runSending(browser, 1280, 200);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);
