@@ -472,11 +472,12 @@
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
       if (e.key !== 'Enter' || e.isComposing || inp.disabled || !inp.value.trim()) return;
       const label = inp.value.trim(); inp.disabled = true; heroDrafts.set(dk, inp.value); heroSending.add(dk);
-      try { await api('PUT', '/tags', { ...g.ref, label }); heroSending.delete(dk); heroDrafts.delete(dk); toast(`Tagged ${label.toLowerCase()}`); render(); } catch (er) {
+      try { await api('PUT', '/tags', { ...g.ref, label }); heroSending.delete(dk); heroDrafts.delete(dk); toast(`Tagged ${label.toLowerCase()}`); render().then(() => heldDrawn(ht), () => heldDrawn(ht)); } catch (er) {
         heroSending.delete(dk); toast(er.message, 'error');
         if (inp.isConnected) { inp.disabled = false; inp.focus(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
         // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
-        else if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow);
+        // (a redraw this page held won't come now)
+        else { if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); heldDrawn(ht); }
       }
     };
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && document.activeElement !== inp) close(); }, 150);
@@ -561,19 +562,24 @@
     $$('[data-htag-faces]', box).forEach((b) => { const g = ht.groups.find((x) => x.scope === b.dataset.htagFaces); const fids = facesOf(g.pub, b.dataset.label); b.innerHTML = tagFaces(fids.map(cardOf), new Map(g.pub.tags || []).get(b.dataset.label) || fids.length); });
   };
   let heroTagsRo = null;
+  // A redraw held while a typed tag is sent (ht.held): it settles once the tags are drawn again (the
+  // send failed: this page; it landed: the page drawn again) or the page is gone, so a Pubky Try again
+  // whose answer was held spins until that answer is on screen
+  const heldDrawn = (ht) => { const done = ht.release; ht.held = ht.release = null; if (done) done(); };
   const drawHeroTags = (ht) => {
-    const box = $('#htags'); if (!box || box.dataset.for !== ht.key) return;
+    const box = $('#htags'); if (!box || box.dataset.for !== ht.key) { heldDrawn(ht); return; }
     // Half-typed tags stay when the public tags come in meanwhile (each group's own); while one is being sent, the
     // redraw waits for its answer
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
-    if (typing.some((t) => t.disabled)) { ht.later = true; return; }
+    if (typing.some((t) => t.disabled)) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
     const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t }]));
     // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
     // a Try again gone meanwhile (your tags read, Pubky's answer in) hands it to the group's +, or, with
     // no + (a listener), to its first tag
-    const fb = document.activeElement; const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry]') ? fb.dataset.htagPlus || fb.dataset.htagRetry || fb.dataset.htagPubretry : null;
-    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry]');
+    // (a listener's group given the focus with nothing in it to press, below, keeps it too)
+    const fb = document.activeElement; const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], .tgroup[data-navfocus]') ? fb.dataset.htagPlus || fb.dataset.htagRetry || fb.dataset.htagPubretry || fb.dataset.tagScope : null;
+    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], .tgroup[data-navfocus]');
     // What was typed on this page before it was drawn again, except one being sent
     ht.groups.forEach((g) => { const dk = `${ht.page}|${g.scope}`; if (!open.has(g.scope) && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: false }); });
     // An empty input nobody is in isn't kept (it would never close)
@@ -599,6 +605,7 @@
     // One observer, on the current box (a redrawn page has a new one)
     if (!box.dataset.fold && window.ResizeObserver) { box.dataset.fold = '1'; if (heroTagsRo) heroTagsRo.disconnect(); let w = box.clientWidth; heroTagsRo = new ResizeObserver(() => { if (!box.isConnected) { heroTagsRo.disconnect(); return; } if (box.clientWidth !== w) { w = box.clientWidth; foldHeroTags(box); } }); heroTagsRo.observe(box); }
     fillHeroFaces(box, ht);
+    heldDrawn(ht);
   };
   let heroTagsGen = 0;
   // Ratings are 1–10: five stars in halves (7 shows three and a half).
