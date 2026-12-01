@@ -264,7 +264,8 @@
   // Listening together on this node (presence.rs): who you listen along with, with Leave, and who
   // sees what you play. The node keeps it; the page asks every 20 s and when zones come or go.
   const personName = (l) => l.name || (l.key === 'owner' ? 'the owner' : shortKey(l.key));
-  const VISIBLE = [['hidden', 'Only you', 'nobody else sees what you play'], ['followed', 'People you follow', 'on Pubky'], ['everyone', 'Everyone on this node', '']];
+  // [value, label, note, icon]: the choices have their own icons (nobody else, people, everyone)
+  const VISIBLE = [['hidden', 'Only you', 'nobody else sees what you play', 'eye-off'], ['followed', 'People you follow', 'on Pubky', 'people'], ['everyone', 'Everyone on this node', '', 'eye']];
   const renderAlong = () => {
     const a = state.along; $('#along').hidden = !a;
     if (a) $('#alongname').textContent = personName(a);
@@ -380,14 +381,14 @@
       // is each device's Move here above, one way only (UX sweep A14); the Queue page has Move to…
       + `<div class="pop-title">This zone</div>`
       + `<button class="pop-item" id="zpsleep">${icon('moon')}<span><span class="name">${esc(sleepLabel() === 'Sleep' ? 'Sleep timer' : sleepLabel())}</span><span class="sub">pause after a while</span></span></button>`
-      + (isOffline() || !offers('along') ? '' : `<div class="pop-title">Listening together</div><button class="pop-item" id="zpvisible">${icon('artist')}<span><span class="name">Who sees what you play</span><span class="sub">${esc((VISIBLE.find((x) => x[0] === (state.presenceVisible || 'hidden')) || VISIBLE[0])[1])}</span></span></button>`);
+      + (isOffline() || !offers('along') ? '' : `<div class="pop-title">Listening together</div><button class="pop-item" id="zpvisible">${icon('people')}<span><span class="name">Who sees what you play</span><span class="sub">${esc((VISIBLE.find((x) => x[0] === (state.presenceVisible || 'hidden')) || VISIBLE[0])[1])}</span></span></button>`);
   };
   const renderZonePop = (err) => {
     zonePopErr = err || null;
     zonePop.innerHTML = zonePopDrawn = zonePopHtml(zonePopErr);
     // (their menu opens at the button the picker was opened with, which has the focus back)
     const zs = $('#zpsleep', zonePop); if (zs) zs.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Sleep timer' }, ...[15, 30, 45, 60, 90].map((m) => ({ label: `${m} minutes`, icon: 'moon', run: () => setSleep(m * 60) })), { label: 'Off', icon: 'close', run: () => setSleep(null) }]); };
-    const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note]) => ({ label, note, icon: 'artist', on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
+    const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note, ic]) => ({ label, note, icon: ic, on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
     $$('[data-move]', zonePop).forEach((b) => b.onclick = () => { b.disabled = true; b.innerHTML = '<span class="spin"></span> Moving…'; moveTo(b.dataset.move); });
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
       state.zone = b.dataset.zone; localStorage.setItem('pm.zone', state.zone); state.zonePicked = true;

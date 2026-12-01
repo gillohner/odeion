@@ -300,13 +300,17 @@ async function runLeave(browser, width) {
   check(mine.length === 2, `${where}: Try again listens for a click or key meanwhile (${mine.join(', ')})`);
   // (looked at in the same task as the click that opens the artist: the page's own clean-up of them
   // after its answer comes later, on a 100 ms timer)
+  const songH1 = await page.evaluate(() => document.querySelector('#main .item-hero h1')?.textContent.trim() || null);
+  check(!!songH1, `${where}: the song's heading is there before the artist is opened (${songH1})`);
   const left = await page.evaluate((mine) => { document.querySelector('#iartist').click(); return window.__caps().filter((k) => mine.includes(k)); }, mine);
   check(!left.length, `${where}: another page opened: those listeners are gone at once (${left.join(', ') || 'none'})`);
-  await page.waitForFunction(() => /\/artist\//.test(location.pathname) && !!document.querySelector('#main h1'), null, { timeout: 4000 }).catch(() => {});
+  // (the address changes at once, while the song's h1 is still in #main: wait for the artist's own
+  // hero, drawn, with no loading placeholder left)
+  await page.waitForFunction((song) => { const h = document.querySelector('#main .item-hero h1'); return /\/artist\//.test(location.pathname) && !!h && h.textContent.trim() !== song && !document.querySelector('#main .navskel'); }, songH1, { timeout: 4000 }).catch(() => {});
   await page.waitForTimeout(300);
   const there = () => page.evaluate(() => { const a = document.activeElement; return { path: location.pathname, h1: document.querySelector('#main h1')?.textContent.trim() || null, focus: a ? `${a.tagName.toLowerCase()}#${a.id}` : null }; });
   const was = await there();
-  check(/\/artist\//.test(was.path) && !!was.h1, `${where}: the artist page is open (${JSON.stringify(was)})`);
+  check(/\/artist\//.test(was.path) && !!was.h1 && !!songH1 && was.h1 !== songH1, `${where}: the artist page is open, its own heading drawn (${JSON.stringify(was)}, the song's was ${songH1})`);
   hold.go();
   await page.waitForTimeout(500);
   const now = await there();
