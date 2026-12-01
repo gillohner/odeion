@@ -122,6 +122,9 @@
     };
     draw();
   };
+  // A song's name on its row: a song with no title says "Untitled", not an empty line above its
+  // artists (also the heading of a ⋯ menu for something with no title)
+  const songTitle = (t) => t.title || 'Untitled';
   // The album has its own column; where the window is too narrow for it (the desktop layout under
   // 900 px) it joins the artist line instead (.by-album), so the title keeps the width. Its dot
   // (.by-dot) goes when the song has no artists (app.css). Both are links to the album page, as the
@@ -139,7 +142,7 @@
       const fav = isFav(t); const can = trackHasId(t);
       return `<div class="track ${showAlbum ? '' : 'compact'} ${cur ? 'cur' : ''}${numbers === 'track' ? '' : ' seq'}" data-i="${i}" data-tid="${t.id}"${cur ? ' aria-current="true"' : ''}>
         <div class="no"><span class="num">${numbers === 'track' ? (t.track_no ?? '') : i + 1}</span><button class="rowplay" data-act="play" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button></div>
-        <div class="main-col"><div class="title"><a class="lnk" data-act="song" href="${esc(pathFor('item', { kind: 'song', id: trackPageId(t) }))}"${rowLinkTab()}>${esc(t.title)}</a>${dlHas(t.id) ? dlMark() : ''}${can || ownOnly ? '' : `<button class="idmark" data-act="identify" title="Not matched to a known song yet. Matching lets other apps and people on Pubky recognise it; it plays fine either way">Match</button>`}</div><div class="by">${ownOnly ? esc((t.artists || []).map((a) => a.name).join(', ')) : artistLinksHtml({ ...t, track_id: t.id }, rowLinkTab())}${showAlbum && t.album ? `<span class="by-album"><span class="by-dot"> · </span><a class="lnk" data-act="album" data-album="${t.album.id}" href="${esc(pathFor('item', { kind: 'album', id: 'lib-' + t.album.id }))}"${rowLinkTab()}>${esc(t.album.title)}</a></span>` : ''}</div></div>
+        <div class="main-col"><div class="title"><a class="lnk" data-act="song" href="${esc(pathFor('item', { kind: 'song', id: trackPageId(t) }))}"${rowLinkTab()}>${esc(songTitle(t))}</a>${dlHas(t.id) ? dlMark() : ''}${can || ownOnly ? '' : `<button class="idmark" data-act="identify" title="Not matched to a known song yet. Matching lets other apps and people on Pubky recognise it; it plays fine either way">Match</button>`}</div><div class="by">${ownOnly ? esc((t.artists || []).map((a) => a.name).join(', ')) : artistLinksHtml({ ...t, track_id: t.id }, rowLinkTab())}${showAlbum && t.album ? `<span class="by-album"><span class="by-dot"> · </span><a class="lnk" data-act="album" data-album="${t.album.id}" href="${esc(pathFor('item', { kind: 'album', id: 'lib-' + t.album.id }))}"${rowLinkTab()}>${esc(t.album.title)}</a></span>` : ''}</div></div>
         ${showAlbum ? `<div class="album-col">${t.album ? `<a class="lnk" data-act="album" data-album="${t.album.id}" href="${esc(pathFor('item', { kind: 'album', id: 'lib-' + t.album.id }))}"${rowLinkTab()}>${esc(t.album.title)}</a>` : ''}</div>` : ''}
         <div class="fmt-col"><span class="fmt ${LOSSY[t.file && t.file.container] ? 'lossy' : ''}">${esc(fileFormat(t.file))}</span></div>
         <div class="dur">${fmt(t.duration_ms)}</div>
