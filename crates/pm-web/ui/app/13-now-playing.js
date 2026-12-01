@@ -155,6 +155,39 @@
     const done = () => { state.npSheetClosing = null; if (state.npSheet !== was) return; state.npSheet = null; renderNowPlaying(); const b = $(`.np-dock [data-npsheet="${was}"]`, overlay); if (b && fromBack !== 'quiet') b.focus({ preventScroll: true }); };
     if (sh && !calmMotion()) { sh.classList.add('closing'); state.npSheetClosing = was; setTimeout(done, 190); } else done();
   };
+  // Under 900 px a desktop window's player bar goes while Now playing shows a song (its transport is
+  // the one there; app.css), as a phone's mini player does. A focus left on the bar (Now playing opened
+  // from it by keyboard, the window made narrower) moves to the same control here, else to Close; on a
+  // phone the same goes for the hidden mini player. The bar's control last focused is kept (until a
+  // focus leaves it while the bar shows), since the browser may drop a focus on a control it hides
+  // before the width change is told
+  const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', volbtn: '#npvol', vol: '#npvol' };
+  const barAway = () => { const bar = $('.player'); return !bar || !bar.getClientRects().length; };
+  let barFocus = null;
+  { const bar = $('.player'); if (bar) { bar.addEventListener('focusin', (e) => { barFocus = e.target; }); bar.addEventListener('focusout', (e) => { if (e.relatedTarget || bar.getClientRects().length) barFocus = null; }); } }
+  const barFocusOut = () => {
+    const bar = $('.player'); if (overlay.hidden || !bar || !barAway()) return;
+    const a = document.activeElement;
+    const from = a && bar.contains(a) ? a : (!a || a === document.body) && barFocus && bar.contains(barFocus) ? barFocus : null;
+    barFocus = null; // (used once: a later draw never pulls the focus on its own)
+    if (!from || from.getClientRects().length) return;
+    const t = (NP_BAR_TWIN[from.id] && $(NP_BAR_TWIN[from.id], overlay)) || $('#npclose', overlay);
+    if (t && t.getClientRects().length) t.focus({ preventScroll: true });
+  };
+  // The window made narrower with Now playing open: the popovers the bar opened go with it (its volume
+  // would be a second one beside Now playing's slider); a focus in one moves to its twin here
+  const barGone = () => {
+    if (overlay.hidden || !barAway()) return;
+    const a = document.activeElement; let to = null;
+    for (const [sel, mine, close, twin] of [['#volpop', true, closeVolPop, '#npvol'], ['#jobpop', true, closeJobPop, '#npclose'], ['#qpanel', qOpener === '#quality', closeQPanel, '#npmore'], ['#zonepop', zOpener === '#zonebtn', closePop, '#npzone']]) {
+      const p = $(sel); if (!mine || !p || p.hidden) continue;
+      if (a && p.contains(a)) to = twin;
+      close();
+    }
+    const t = to && $(to, overlay);
+    if (t && t.getClientRects().length) t.focus({ preventScroll: true }); else barFocusOut();
+  };
+  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', barGone); }
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
     if (npTabSized) npTabSized.disconnect(); // (the tab row it watched is drawn again, or gone)
@@ -311,8 +344,8 @@
       }
     }
     $('#npmore').onclick = (e) => { const b = e.currentTarget; showMenu(b, [
-      // (a phone's bar has no sound pill: its panel opens from here)
-      ...(shellMode() === 'phone' ? [{ label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
+      // (a phone's bar has no sound pill, and a narrow window's bar is gone under Now playing: its panel opens from here)
+      ...(shellMode() === 'phone' || barAway() ? [{ label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
       { label: 'Dashboard', note: 'Full screen, for a TV or tablet', icon: 'external', run: () => window.open(`/now-playing?zone=${encodeURIComponent(state.zone)}`, '_blank', 'noopener') },
       { label: sleepLabel() === 'Sleep' ? 'Sleep timer' : sleepLabel(), icon: 'moon', run: () => setTimeout(() => showMenu(b, [{ title: 'Sleep timer' }, ...[15, 30, 45, 60, 90].map((m) => ({ label: `${m} minutes`, icon: 'moon', run: () => setSleep(m * 60) })), { label: 'Off', icon: 'close', run: () => setSleep(null) }]), 0) },
       ...(isBrowser() ? [] : [{ label: 'DSP', note: 'Equaliser, crossfeed, room correction', icon: 'settings', run: () => { state.dspOpen = state.zone; setView('settings', 'playback'); } }]),
@@ -334,6 +367,7 @@
     loadLyrics(it);
     setArtTint();
     npRestore();
+    barFocusOut();
     refreshSleep();
   };
   // Now playing's swipes on a phone, bound once on the overlay (a render replaces everything in it, and

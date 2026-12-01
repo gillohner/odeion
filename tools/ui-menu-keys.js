@@ -318,14 +318,21 @@ async function npPanels(browser, width) {
   };
   const openNp = async () => { if (!await npShown(page)) { await page.keyboard.press('n'); await page.locator('#nowplaying').waitFor({ timeout: 3000 }).catch(() => {}); await page.waitForTimeout(300); } return npShown(page); };
   // (opened by a click, the key pressed on the button that opened it; on the volume's slider, see ui-control-shortcuts.js)
-  const openPanel = async (btn, pop) => { await page.locator(btn).click(); await page.locator(pop).waitFor({ timeout: 3000 }).catch(() => {}); await page.locator(btn).focus(); return vis(pop); };
+  // (Now playing's ⋯ › Sound: under 900 px the bar steps aside while Now playing shows a song, so its
+  // zone list and Sound panel open from Now playing; its volume is a slider there)
+  const openPanel = async (btn, pop) => {
+    await page.locator(btn).click();
+    if (btn === '#npmore') { const it = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Sound' }).first(); await it.waitFor({ timeout: 3000 }).catch(() => {}); await it.click().catch(() => {}); }
+    await page.locator(pop).waitFor({ timeout: 3000 }).catch(() => {}); if (btn !== '#npmore') await page.locator(btn).focus(); return vis(pop);
+  };
+  const narrow = width < 900;
   try {
     await fx.go(page, '/queue');
     await page.locator('.list.queue .list-row').nth(2).waitFor();
     await page.locator('#jobchip').waitFor({ timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(300);
     check(await vis('#jobchip'), `${label}: the copy's chip shows the running copy`);
-    const PANELS = [['zone picker', '#zonebtn', '#zonepop'], ['Sound panel', '#quality', '#qpanel'], ['volume', '#volbtn', '#volpop'], ["copy's popup", '#jobchip', '#jobpop']];
+    const PANELS = narrow ? [['zone picker', '#npzone', '#zonepop'], ['Sound panel', '#npmore', '#qpanel']] : [['zone picker', '#zonebtn', '#zonepop'], ['Sound panel', '#quality', '#qpanel'], ['volume', '#volbtn', '#volpop'], ["copy's popup", '#jobchip', '#jobpop']];
     for (const [name, btn, pop] of PANELS) {
       await reset();
       const np = await openNp();
@@ -340,8 +347,9 @@ async function npPanels(browser, width) {
       check(!await npShown(page) && await onQueue(), `${label} ${name} over Now playing: Back again closes Now playing, on the Queue, no entry left (${await at()})`);
     }
     // Esc with the copy's popup over Now playing closes only the popup, the focus back on its chip
+    // (from 900 px: under it the chip goes with the bar while Now playing is open)
     await reset();
-    { const was = await openNp() && await openPanel('#jobchip', '#jobpop');
+    if (!narrow) { const was = await openNp() && await openPanel('#jobchip', '#jobpop');
       await page.locator('#jobpop button').first().focus();
       await page.keyboard.press('Escape'); await page.waitForTimeout(500);
       const f = await page.evaluate(() => document.activeElement && document.activeElement.id);
