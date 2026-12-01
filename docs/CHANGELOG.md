@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-01
 
+- **A song with no title is "Untitled" in every menu.** Its ⋯ in Songs was headed "Untitled", but the same song's ⋯ on an album page, in Search or in a collection was headed "Item". Both now say "Untitled".
 - **Try again for your tags shows that it is working, and asks only once.** On a song, album or artist page whose own tags didn't load, Try again gave no sign while the node read the page again, and the public tags coming in meanwhile drew a fresh Try again, so a second press asked a second time. Now it spins until the page is drawn again, the Try again drawn meanwhile spins too and doesn't ask again, and when the page is drawn twice in that time it waits for the newest one before it puts the focus back. Leaving for another page drops what it was waiting for. On a phone this Try again is now as tall as every other Try again (44 px).
 
 ### 2026-11-30
