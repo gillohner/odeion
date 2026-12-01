@@ -1,8 +1,9 @@
 // On a phone a playlist song's source chip (its badge alone: Your library, pinned, Unavailable) is a
-// 48 px wide chip beside ⋯, at least a 44 px wide tap of its own (⋯'s reach would otherwise take part
-// of it); a touch near either edge opens "Play this song from". ⋯ and the title keep their taps, the
-// "finding" placeholder is as wide as the chip (the title doesn't move when the answer comes),
-// nothing runs past the screen, and the desktop layout keeps its chip with the service's name.
+// 48 px wide chip beside ⋯, at least a 44 px wide tap of its own (⋯'s reach takes its last few px);
+// a touch near either end of that opens "Play this song from", just past it ⋯'s menu. ⋯ and the
+// title keep their taps, the "finding" placeholder is as wide as the chip (the title doesn't move
+// when the answer comes), nothing runs past the screen, and the desktop layout keeps its chip with
+// the service's name.
 // Real candidate assets, isolated responses: node tools/ui-phone-source-chip.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -68,16 +69,34 @@ async function phone(browser, width, android) {
       check(Math.abs(c.w - waiting[k].w) < 0.5 && Math.abs(c.left - waiting[k].left) < 0.5, `${at} ${KINDS[k]}: the placeholder was as wide, in the same place (${waiting[k].w.toFixed(1)} → ${c.w.toFixed(1)})`);
     });
     check(chips[0].titleOwn, `${at}: the long title keeps its taps up to the chip (title ends ${chips[0].titleRight.toFixed(0)}, chip starts ${chips[0].left.toFixed(0)})`);
-    // A touch 3 px inside either edge of the chip opens its menu, not ⋯'s or the song.
-    for (const [edge, dx] of [['left', 3], ['right', -3]]) {
-      const c = chips[0];
-      const box = await page.locator('#plsongs [data-psrc="0"]').boundingBox();
-      await page.touchscreen.tap(edge === 'left' ? c.left + dx : c.right + dx, box.y + box.height / 2);
-      const menu = await page.waitForFunction(() => [...document.querySelectorAll('.pop-item')].some((b) => /Auto \(follow your Settings\)/.test(b.textContent)), null, { timeout: 2000 }).then(() => true, () => false);
-      check(menu, `${at}: a touch near the chip's ${edge} edge opens "Play this song from"`);
+    // A touch 3 px inside either end of the chip's own reach (⋯'s takes the chip's last few px, by
+    // design) opens its menu, not ⋯'s or the song; one just past that end opens ⋯'s. Each touch
+    // waits for the menu before it to close (its history entry gone too) and is aimed where the
+    // chip is then. The menu must show what it shows: its items stay in the page, hidden, after it
+    // closes (before, the right-hand touch landed in ⋯'s reach, and the check passed only when it
+    // read the chip menu's hidden items before ⋯'s menu replaced them). A miss says what was hit
+    const menuGone = () => page.waitForFunction(() => [...document.querySelectorAll('.popover.menu')].every((m) => m.hidden) && !(history.state && history.state.transient), null, { timeout: 3000 }).then(() => true, () => false);
+    const shown = (re) => page.waitForFunction((src) => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].some((b) => new RegExp(src).test(b.textContent)), re.source, { timeout: 5000 }).then(() => true, () => false);
+    const CHIP = /Auto \(follow your Settings\)/;
+    for (const [edge, dx, want, what] of [
+      ['left', 3, CHIP, 'a touch 3 px inside its own reach\'s left end opens "Play this song from"'],
+      ['right', -3, CHIP, 'a touch 3 px inside its own reach\'s right end opens "Play this song from"'],
+      ['right', 3, /Play next/, 'a touch 3 px past its own reach\'s right end is ⋯\'s, and opens the song\'s menu'],
+    ]) {
+      const closed = await menuGone();
+      const t = await page.evaluate(([side, d]) => {
+        const chip = document.querySelector('#plsongs [data-psrc="0"]'); const b = chip.getBoundingClientRect(); const y = b.top + b.height / 2;
+        const own = []; for (let x = Math.floor(b.left) - 30; x <= Math.ceil(b.right) + 30; x++) { const h = document.elementFromPoint(x, y); if (h && (h === chip || chip.contains(h))) own.push(x); }
+        if (!own.length) own.push(Math.round(b.left + b.width / 2)); // (no reach of its own: the 44 px check above says so)
+        const x = side === 'left' ? own[0] + d : own[own.length - 1] + d; const h = document.elementFromPoint(x, y);
+        return { x, y, from: own[0], to: own[own.length - 1], under: h ? `${h.tagName.toLowerCase()}${typeof h.className === 'string' && h.className.trim() ? '.' + h.className.trim().split(/\s+/).join('.') : ''}` : 'nothing' };
+      }, [edge, dx]);
+      await page.touchscreen.tap(t.x, t.y);
+      const menu = await shown(want);
+      check(menu, `${at}: ${what}${menu ? '' : ` (x ${t.x}, its own reach ${t.from}–${t.to}, under the touch: ${t.under}${closed ? '' : '; the menu before had not closed'})`}`);
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(150);
     }
+    await menuGone();
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(over <= 0, `${at}: nothing runs past the screen (${over})`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);

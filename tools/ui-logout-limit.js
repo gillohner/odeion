@@ -64,6 +64,17 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       await page.locator('.popover.menu .pop-item', { hasText: 'Log out' }).click();
     };
     const asked = (ms = 1500) => dlg.waitFor({ timeout: ms }).then(() => true).catch(() => false);
+    // Once the clock is past the limit: before the question, the menu's history entry goes first,
+    // and when its back event is late on a busy machine the page waits for its 600 ms fallback
+    // (a timer on the test's clock). So the question is waited for, and the clock moved on by at
+    // most 1 s more, in two steps, before it counts as not asked; the check says how much more it
+    // took (a CI run once read the dialog 3 s after the jump and found none)
+    const askedLate = async () => {
+      if (await asked(3000)) return 0;
+      for (let more = 500; more <= 1000; more += 500) { await page.clock.fastForward(500); if (await asked(1500)) return more; }
+      return -1;
+    };
+    const later = (more) => (more > 0 ? `, ${more} ms more on the clock` : more < 0 ? ', none 1 s later either' : '');
     const stillIn = async () => !(await page.isVisible('#loginpage')) && await page.evaluate(() => !!localStorage.getItem('pm.token') && window.__sameLoad === true);
 
     const until = async (fn) => { for (let i = 0; i < 30 && !fn(); i++) await page.waitForTimeout(100); return fn(); };
@@ -77,8 +88,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       await page.clock.fastForward(8500);
       check(!(await asked(300)), `${at}: ${what}: 14 s on it still waits for the node`);
       await page.clock.fastForward(1500);
-      const late = await asked(3000);
-      check(late, `${at}: ${what}: after 15 s with no answer it asks in the page's dialog`);
+      const more = await askedLate(); const late = more >= 0;
+      check(late, `${at}: ${what}: after 15 s with no answer it asks in the page's dialog${later(more)}`);
       if (!late) return false;
       const d = await dlg.evaluate((e) => ({ title: e.querySelector('h2').textContent, text: (e.querySelector('p') || {}).textContent || '', go: [...e.querySelectorAll('.choice')].map((b) => b.textContent.trim()) }));
       check(d.title === 'Couldn’t log out' && d.text === 'The node didn’t answer. You are still logged in.' && d.go.join() === 'Try again', `${at}: ${what}: "Couldn’t log out", that the node didn't answer, still logged in, Try again (${d.title} | ${d.text} | ${d.go})`);
@@ -117,8 +128,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       await page.waitForTimeout(300);
       check(renewals.length === r0 + 1 && deletes.length === d0 + 1, `${at}: ${what}: the node is asked once (${renewals.length - r0} renewal asks, ${deletes.length - d0} session ends)`);
       await page.clock.fastForward(10000);
-      const late = await asked(3000);
-      check(late && await dlg.count() === 1, `${at}: ${what}: it asks in the page's dialog (${await dlg.count()})`);
+      const more = await askedLate(); const late = more >= 0;
+      check(late && await dlg.count() === 1, `${at}: ${what}: it asks in the page's dialog (${await dlg.count()}${later(more)})`);
       if (late) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
       // (a second Log out's question would come after the first: each is closed, so the next part starts clean)
       for (let i = 0; i < 4; i++) { await page.clock.fastForward(16000); await page.waitForTimeout(300); if (!(await dlg.count())) break; await page.keyboard.press('Escape'); await page.waitForTimeout(200); }

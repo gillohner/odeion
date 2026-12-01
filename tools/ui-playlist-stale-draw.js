@@ -266,7 +266,8 @@ const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/jso
         await sleep(300); // (where they play has answered, for the old order)
         lists.c7 = ['Q', 'P', 'A'];
         releaseRead9();
-        await until(async () => (await order()).length === 3, 3000);
+        // (the rows come first, the streamed songs' names a moment later: "Loading…" until then)
+        await until(async () => { const o = await order(); return o.length === 3 && !o.some((n) => /^Loading/.test(n)); }, 3000);
         const o9 = await order();
         check(JSON.stringify(o9) === '["Quebec","Papa","Alpha"]', `${width}: an answer for the old places: each row shows the song now in its place (${o9})`);
         const papaRm9 = await page.evaluate(() => { const b = [...document.querySelectorAll('#plsongs [data-rm]')].find((x) => /Papa/.test(x.getAttribute('aria-label') || '')); return b ? b.dataset.rm : null; });
