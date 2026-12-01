@@ -259,7 +259,8 @@
           if (offers('tags')) drawHeroTags(ht);
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
           // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try
-          // again drawn meanwhile (the other group's answer) spins with it and asks nothing more
+          // again drawn meanwhile (the other group's answer) spins with it and asks nothing more. An answer
+          // held while a typed tag is sent settles when it is drawn (drawHeroTags)
           const askPub = (g) => {
             const was = g.pub; const at = heroPub.by; const ask = ++heroPubAsk;
             const asking = api('GET', `/discover/uri?${refQs(g.ref)}`).then((r) => ({ state: 'ok', tags: r.tags || [], faces: r.faces || {} }))
@@ -281,7 +282,7 @@
                 if (was.kept && JSON.stringify([was.state, was.tags, was.faces, !!was.unknown]) === JSON.stringify([p.state, p.tags, p.faces, !!p.unknown])) return;
                 // A library item with no identity, seen without own tags (a listener, or GET /tags failed)
                 if (p.unknown && g.scope === 'song' && localRef && !g.own) { ht.groups = ht.groups.filter((x) => x !== g); unmatched(); }
-                drawHeroTags(ht);
+                return drawHeroTags(ht);
               });
             g.pubAsking = asking;
             return asking;
