@@ -233,7 +233,7 @@
       totals.innerHTML = '<span class="muted"><span class="spin" aria-hidden="true"></span> Counting…</span>';
       const r = await call('POST', '/pubky/files/upload', { ...body, dry_run: true });
       if (gen !== tot.gen) return;
-      if (r.status === 0) { totals.innerHTML = `<span class="warn-text">${esc(r.json.error)}</span> <button class="btn sm" type="button" id="copyretot">Try again</button>`; $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); }; go.disabled = true; return; }
+      if (r.status === 0) { totals.innerHTML = `<span class="warn-text">${esc(r.json.error)}</span> <button class="btn sm again" type="button" id="copyretot">Try again</button>`; $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); }; go.disabled = true; return; }
       const j = r.json;
       if (!r.ok && r.status !== 507) { totals.innerHTML = `<span class="warn-text">${esc(j.error || `HTTP ${r.status}`)}</span>`; go.disabled = true; return; }
       const files = j.total ?? 0; const bytes = j.bytes_total ?? 0; const skip = j.skipped ?? 0;

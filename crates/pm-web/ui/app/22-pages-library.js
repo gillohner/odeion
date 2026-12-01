@@ -106,7 +106,7 @@
             for (const k of LOCAL) {
               const el = $(`#h-${k} .hbody`);
               if (el && el.querySelector('[aria-hidden="true"], .skeleton')) {
-                el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm" type="button" data-hretry>Try again</button></p>'; el.parentElement.hidden = false;
+                el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; el.parentElement.hidden = false;
                 retryOn(el, (kept) => {
                   for (const j of LOCAL) { const b = $(`#h-${j} .hbody`); if (b && b.querySelector('[data-hretry]')) holdRow(b); }
                   loadLocal(kept ? k : null);
