@@ -2741,8 +2741,12 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   /* (Search's title keeps its 12 px over the chips: 4 px of margin over the 8 px of padding) */
   @media (max-width: 720px) { html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { margin-top: var(--sp-1); } }
   /* Wider, the filters' 8 px under the source chips was all reach: a tap just under Library pressed the
-     Kind filter. 16 px keeps both rows' 8 px, as the padded row gives up to 720 px (a mouse keeps 8 px) */
-  @media (min-width: 721px) { html:not([data-shell="phone"]) .sbar:has(+ #sresults > #scontent:first-child > .facets:first-child) > .scopechips { margin-bottom: var(--sp-4); } }
+     Kind filter. 16 px keeps both rows' 8 px, as the padded row gives up to 720 px (a mouse keeps 8 px).
+     ("not all and (max-width: 720px)", not min-width: 721px: a fractional width such as 720.5 px gets
+     one of the two.) The source chips wrap there, and their 6 px between lines was all reach too:
+     16 px keeps both lines' 8 px */
+  @media not all and (max-width: 720px) { html:not([data-shell="phone"]) .sbar:has(+ #sresults > #scontent:first-child > .facets:first-child) > .scopechips { margin-bottom: var(--sp-4); } }
+  @media not all and (max-width: 720px) { html:not([data-shell="phone"]) .scopechips { row-gap: var(--sp-4); } }
   html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
   /* The A–Z letters reach 44 px tall, all of it downwards into the 28 px before the list: the 8 px
