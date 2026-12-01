@@ -2142,6 +2142,8 @@ html[data-shell="desktop"] body:not(.offline):not(.listener) .player-right:has(>
   html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .player { display: none; }
   html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .overlay { bottom: 0; }
   html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .toast { bottom: 18px; }
+  /* (its sheets, up to 720 px wide, then end at the window's foot too, not above where the bar was) */
+  html[data-shell="desktop"] body.np-open:has(#nowplaying .np-transport) .np-bsheet { bottom: var(--kb, 0px); }
 }
 @media (max-width: 759px) {
   html[data-shell="desktop"] .player { grid-template-columns: minmax(150px, 1.1fr) minmax(150px, 1fr) auto; gap: var(--sp-2h); padding: 0 var(--sp-3); }

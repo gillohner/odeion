@@ -8,6 +8,10 @@
 // so the bar stays. A keyboard focus on the bar when it goes (Now playing opened from the bar by
 // keyboard, the window made narrower) moves to the same control in Now playing, or to Close. What
 // the bar opened is in Now playing: the zone list (its zone button), the Sound panel (⋯ › Sound).
+// Up to 720 px its sheets (Up next, Lyrics, More) reach the window's foot, as Now playing does. Made
+// wider again (900 px and up) with the focus on Now playing's transport or volume, which go
+// there, the focus moves to the same control in the bar. A popover the bar opened goes with the bar
+// when a song starts under 900 px (Now playing opened with nothing playing), its focus to the twin.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-one-transport.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -187,6 +191,65 @@ const say = (s) => JSON.stringify(s);
       check(!!q && q.top >= 0 && q.bottom <= 900 && q.focusIn, `${w}: ⋯ › Sound opens the Sound panel on screen, the focus in it ${say(q)}`);
       if (w === 768) await page.screenshot({ path: path.join(shots, `np-sound-${w}.png`) });
     } else check(items.length > 0 && !items.includes('Sound'), `${w}: the bar stays, so ⋯ has no Sound (its pill opens it) ${say(items)}`);
+    await context.close();
+  }
+
+  // 6. Up to 720 px Now playing's sheets (the buttons at its foot) reach the window's foot, as Now
+  //    playing does with the bar gone: no strip of the page under them where the bar was
+  for (const w of [700, 640]) {
+    const { context, page } = await start(w);
+    await openNp(page);
+    for (const k of ['queue', 'more']) {
+      const b = page.locator(`#nowplaying .np-dock [data-npsheet="${k}"]`);
+      if (!(await b.count())) { check(false, `${w}: Now playing has its ${k} sheet button`); continue; }
+      await b.first().click();
+      const r = await until(() => page.evaluate(() => { const e = document.querySelector('#nowplaying .np-bsheet:not([hidden])'); if (!e || !e.getClientRects().length) return null; const q = e.getBoundingClientRect(); return { top: Math.round(q.top), bottom: Math.round(q.bottom), h: innerHeight }; }), 2000);
+      check(!!r && r.bottom === r.h, `${w}: the ${k} sheet reaches the foot of the window ${say(r)}`);
+      if (k === 'queue') await page.screenshot({ path: path.join(shots, `np-sheet-${w}.png`) });
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !document.querySelector('#nowplaying .np-bsheet:not([hidden])')), 2000);
+      await sleep(250);
+    }
+    await context.close();
+  }
+
+  // 7. The window made wider (900 px and up) with the focus on Now playing's own transport (Play, Next,
+  //    Previous, Shuffle, Repeat) or volume, which go there: the focus moves to the same control in the bar (three times each), not
+  //    to the page's start
+  for (const [sel, twins] of [['#nowplaying .np-transport [data-npt="toggle"]', ['toggle']], ['#nowplaying .np-transport [data-npt="next"]', ['next']], ['#nowplaying .np-transport [data-npt="prev"]', ['prev']], ['#nowplaying .np-transport [data-npt="shuffle"]', ['shufflebtn']], ['#nowplaying .np-transport [data-npt="repeat"]', ['repeatbtn']], ['#npvol', ['vol', 'volbtn']]]) {
+    for (const from of [800, 700]) {
+      const { context, page } = await start(from);
+      await openNp(page);
+      for (let k = 0; k < 3; k++) {
+        await page.focus(sel);
+        const before = await look(page);
+        await page.setViewportSize({ width: 1024, height: 900 });
+        const s = await until(async () => { const v = await look(page); return v.bar && twins.includes(v.focus) ? v : null; }, 2000) || await look(page);
+        check(before.focusIn && s.bar && twins.includes(s.focus) && s.focusSeen, `${from} → 1024 (${k + 1}): the focus on Now playing's ${before.focus} moves to the bar's ${twins.join(' or ')} (${s.focus}, seen ${s.focusSeen})`);
+        await page.setViewportSize({ width: from, height: 900 });
+        await until(async () => { const v = await look(page); return !v.bar ? v : null; }, 2000);
+        await sleep(100);
+      }
+      await context.close();
+    }
+  }
+
+  // 8. Now playing opened under 900 px with nothing playing (the bar stays), the bar's volume popover
+  //    open with the focus in it; then a song starts: the bar goes, its popover with it (one volume
+  //    control on screen), and the focus moves to Now playing's slider
+  {
+    const { context, page } = await fx.create(browser, 800);
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+    await openNp(page);
+    const idle = await look(page);
+    await page.click('#volbtn');
+    const pop = await until(() => page.evaluate(() => { const p = document.querySelector('#volpop'); return p && !p.hidden; }), 2000);
+    await page.evaluate(() => { const i = document.querySelector('#volpop input'); if (i) i.focus(); });
+    await page.evaluate(() => document.querySelector('#main .hero .btn.primary').click()); // (a song starts)
+    const s = await until(async () => { const v = await look(page); const gone = await page.evaluate(() => { const p = document.querySelector('#volpop'); return !p || p.hidden; }); return !v.bar && gone && v.focus === 'npvol' ? v : null; }, 3000) || await look(page);
+    const left = await page.evaluate(() => { const p = document.querySelector('#volpop'); return !!p && !p.hidden; });
+    check(idle.bar && pop && !s.bar && !left && s.vols.length === 1 && s.vols[0] === 'npvol', `800: a song starts: the bar's volume popover goes with the bar, one volume on screen ${say({ idle: idle.bar, pop, bar: s.bar, left, vols: s.vols })}`);
+    check(s.focus === 'npvol' && s.focusSeen, `800: the focus in the popover moves to Now playing's slider (${s.focus})`);
     await context.close();
   }
 

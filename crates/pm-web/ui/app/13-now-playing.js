@@ -161,7 +161,7 @@
   // phone the same goes for the hidden mini player. The bar's control last focused is kept (until a
   // focus leaves it while the bar shows), since the browser may drop a focus on a control it hides
   // before the width change is told
-  const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', volbtn: '#npvol', vol: '#npvol' };
+  const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', vol: '#npvol', volbtn: '#npvol' };
   const barAway = () => { const bar = $('.player'); return !bar || !bar.getClientRects().length; };
   let barFocus = null;
   { const bar = $('.player'); if (bar) { bar.addEventListener('focusin', (e) => { barFocus = e.target; }); bar.addEventListener('focusout', (e) => { if (e.relatedTarget || bar.getClientRects().length) barFocus = null; }); } }
@@ -187,9 +187,25 @@
     const t = to && $(to, overlay);
     if (t && t.getClientRects().length) t.focus({ preventScroll: true }); else barFocusOut();
   };
-  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', barGone); }
+  // The window made wider again (900 px and up): the bar is back and Now playing's transport and volume
+  // go; a focus on one of them moves to the same control in the bar. Now playing's control last focused
+  // is kept, as the bar's is above (a redraw or the browser may drop the focus before the width change is told)
+  let npFocus = null;
+  overlay.addEventListener('focusin', (e) => { npFocus = e.target; });
+  overlay.addEventListener('focusout', (e) => { if (e.relatedTarget || e.target.getClientRects().length) npFocus = null; });
+  document.addEventListener('pointerdown', () => { npFocus = null; }, true); // (a press: the keyboard focus is not the one to follow)
+  const barBack = () => {
+    const a = document.activeElement;
+    const from = a && overlay.contains(a) ? a : (!a || a === document.body) ? npFocus : null;
+    npFocus = null;
+    if (overlay.hidden || barAway() || !from || from.getClientRects().length) return;
+    const t = Object.keys(NP_BAR_TWIN).filter((id) => from.matches(NP_BAR_TWIN[id])).map((id) => $('#' + id)).find((e) => e && e.getClientRects().length);
+    if (t) t.focus({ preventScroll: true });
+  };
+  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); }); }
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
+    const barWas = !barAway(); // (a song starting under 900 px takes the bar away: what it opened goes too)
     if (npTabSized) npTabSized.disconnect(); // (the tab row it watched is drawn again, or gone)
     const prevUri = overlay.dataset.npuri || ''; const prevTransport = overlay.dataset.transport || '';
     const prevImg = $('#nowplaying .np-big img'); const prevSrc = prevImg && prevImg.complete && prevImg.naturalWidth ? (prevImg.currentSrc || prevImg.src) : null;
@@ -204,6 +220,7 @@
       { const sb = $('#npsound'); if (sb) sb.onclick = () => openQPanel('#npsound'); }
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
+      npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
       overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = '';
       // (drawn again, it keeps the focus it had, as with a song: Playing on after a zone picked by keyboard)
       if (keep.focus && (!document.activeElement || document.activeElement === document.body)) { const f = $(keep.focus, overlay); if (f) f.focus({ preventScroll: true }); }
@@ -367,7 +384,7 @@
     loadLyrics(it);
     setArtTint();
     npRestore();
-    barFocusOut();
+    if (barWas) barGone(); else barFocusOut();
     refreshSleep();
   };
   // Now playing's swipes on a phone, bound once on the overlay (a render replaces everything in it, and
@@ -566,6 +583,8 @@
   setInterval(() => {
     if (overlay.hidden) return;
     const z = currentZone(); const np = z && z.now_playing; const s = $('#npseek');
+    // (opened with nothing playing, it is drawn again when a song starts: this browser's zone sends no event for it)
+    if (np && !s) { renderNowPlaying(); return; }
     if (np && s && !s.dataset.dragging) { const words = `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}`; if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if (!np || !s || s.dataset.dragging) return;
     if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying.lastTitle = np.stream_title; renderNowPlaying(); }
