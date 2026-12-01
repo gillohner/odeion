@@ -360,6 +360,29 @@ async function albumColumn(browser, width) {
   } finally { await run.context.close(); }
 }
 
+// Songs drawn in the phone shell, then the window widens past 900 px without a redraw: the album
+// column's link is in the Tab order again, as the song's name is
+async function albumColumnWidened(browser) {
+  const run = await fx.create(browser, 390, { fixtures });
+  const { page, state } = run;
+  const where = 'Songs album 390 → 1280'; const sel = '#main .track .album-col [data-act="album"]';
+  try {
+    await fx.go(page, '/tracks');
+    await page.locator(sel).first().waitFor({ state: 'attached' });
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.shell), 'phone', `${where}: drawn in the phone shell`);
+    assert.equal(await page.locator(sel).first().getAttribute('tabindex'), '-1', `${where}: drawn in the phone shell, the album link is out of the Tab order`);
+    await page.locator(sel).first().evaluate((a) => { a.closest('.track').dataset.drawnAtPhone = '1'; });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop');
+    await page.locator(sel).first().waitFor();
+    assert.equal(await page.locator(sel).first().evaluate((a) => a.closest('.track').dataset.drawnAtPhone), '1', `${where}: the list was not redrawn (the check needs the phone-drawn row)`);
+    assert.equal(await page.locator(sel).first().getAttribute('tabindex'), null, `${where}: the album link has no tabindex left from the phone shell`);
+    await tabOnto(page, `${sel} >> nth=0`, where);
+    await page.screenshot({ path: path.join(shots, 'songs-album-widened-1280.png') });
+    assert.deepEqual(state.errors, [], `${where}: no page errors`);
+  } finally { await run.context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0; let passed = 0;
@@ -377,6 +400,7 @@ async function albumColumn(browser, width) {
       await run(`${width}: breadcrumb links`, () => crumbLinks(browser, width));
       await run(`${width}: Songs album link`, () => albumColumn(browser, width));
     }
+    await run('390 → 1280: Songs album link after widening', () => albumColumnWidened(browser));
     for (const width of [360, 412]) await run(`${width} phone: unknown service address`, () => unknownSource(browser, width, true));
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
