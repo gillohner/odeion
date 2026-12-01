@@ -5,7 +5,9 @@
 //   * the menu's first line is the song's title, one heading only, and it names the menu;
 //   * on a phone the heading is on the screen, above the first item of the sheet;
 //   * the album page's ⋯ for the same song has the same heading;
-//   * a song with no title is headed "Untitled";
+//   * a song with no title is headed "Untitled", on Songs and on the album page alike (the album
+//     page's ⋯, itemMenu, said "Item");
+//   * a title with <, & and quotes is the heading's text as it is, not markup;
 //   * a Queue row's ⋯ keeps its own one heading (not two).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-song-menu-title.js [repo] [shots]
@@ -21,12 +23,14 @@ const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } e
 
 const named = { ...fx.track, title: 'Journey Through Time' };
 const untitled = { ...fx.track, id: 2, title: '', mbid: null, canonical_uri: null };
-const tracks = [named, untitled];
-const albumPage = { ...fx.itemPage('album', 'lib-7', [named]) };
+const marked = { ...fx.track, id: 3, title: `A <b>&"x'`, mbid: null, canonical_uri: null };
+const tracks = [named, untitled, marked];
+const albumPage = { ...fx.itemPage('album', 'lib-7', tracks) };
 const fixtures = {
   '/library/tracks': { body: { tracks, next: null } },
   '/library/tracks/1': { body: named },
   '/library/tracks/2': { body: untitled },
+  '/library/tracks/3': { body: marked },
   '/item/album/lib-7': { body: albumPage },
 };
 const saved = [{ id: 1, uri: 'track:1', track_id: 1, title: named.title, artist: 'Sefa', album: 'Journey', duration_ms: 60000 }];
@@ -38,7 +42,7 @@ const open = (page) => page.evaluate(() => {
   const first = m.querySelector('.pop-item');
   const r = (e) => e && e.getBoundingClientRect();
   const t = r(titles[0]); const f = r(first);
-  return { titles: titles.map((e) => e.textContent.trim()), name: m.getAttribute('aria-label'), first: first && first.textContent.trim(), h: innerHeight,
+  return { titles: titles.map((e) => e.textContent.trim()), raw: titles[0] && titles[0].textContent, markup: titles.some((e) => e.children.length > 0), name: m.getAttribute('aria-label'), first: first && first.textContent.trim(), h: innerHeight,
     hasAdd: [...m.querySelectorAll('.pop-item')].some((e) => e.textContent.trim() === 'Add to queue'),
     titleTop: t && t.top, titleBottom: t && t.bottom, firstTop: f && f.top, firstIsAfter: !!(titles[0] && first && (titles[0].compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING)) };
 });
@@ -73,6 +77,13 @@ async function run(browser, width) {
     check(un.titles.length === 1 && un.titles[0] === 'Untitled', `${width}: a song with no title is headed "Untitled" (${JSON.stringify(un.titles)})`);
     await close(page);
 
+    // 2b. A title with <, & and quotes: the heading's text is the title as it is, no markup in it
+    await press(page, '#tracklist .track:nth-child(3) [data-act="more"]', phone);
+    await waitMenu(page);
+    const mk = await open(page);
+    check(mk.titles.length === 1 && mk.raw === marked.title && !mk.markup, `${width}: a title with <, & and quotes is the heading's text as it is (${JSON.stringify(mk.raw)}, markup ${mk.markup})`);
+    await close(page);
+
     // 3. The album page's ⋯ for the same song (itemMenu): the same heading
     await fx.go(page, '/album/lib-7');
     await page.waitForSelector('#isongs [data-smore="0"]');
@@ -80,6 +91,18 @@ async function run(browser, width) {
     await waitMenu(page);
     const album = await open(page);
     check(album.titles[0] === songs.titles[0], `${width}: the album row's ⋯ has the same heading (${JSON.stringify(album.titles)})`);
+    await close(page);
+    // the album page's untitled song: "Untitled" as on Songs (it said "Item")
+    await press(page, '#isongs [data-smore="1"]', phone);
+    await waitMenu(page);
+    const albumUn = await open(page);
+    check(albumUn.titles.length === 1 && albumUn.titles[0] === 'Untitled', `${width}: the album row's ⋯ for a song with no title is headed "Untitled", as on Songs (${JSON.stringify(albumUn.titles)})`);
+    if (width === 360) await page.screenshot({ path: path.join(shots, `album-untitled-menu-${width}.png`) });
+    await close(page);
+    await press(page, '#isongs [data-smore="2"]', phone);
+    await waitMenu(page);
+    const albumMk = await open(page);
+    check(albumMk.titles.length === 1 && albumMk.raw === marked.title && !albumMk.markup, `${width}: the album row's ⋯ heading is a title with <, & and quotes as it is (${JSON.stringify(albumMk.raw)}, markup ${albumMk.markup})`);
     await close(page);
 
     // 4. Queue: its row's ⋯ keeps its own heading, once
