@@ -12,6 +12,8 @@
 // and the page is not drawn again (it was: the focus fell to the page's top). Turned on, the
 // genres the node just made tags show under "Your Pubky tags" at once (only those chips drawn
 // again), and two quick changes whose first save fails late leave the switch on the node's value.
+// Until a save is in, the switch says aria-busy, and the page drawn again meanwhile (or from a setting
+// read before the save was in) shows the change made, not the older value the read had.
 // Those tags read again: only the newest answer draws (an older one coming in last is dropped), a
 // chip that has the focus keeps it, and a read that fails says so under the chips with Try again.
 // The page's own notice that the tags couldn't be read: its Try again reads them again in place too.
@@ -121,6 +123,11 @@ const CASES = [
           const reads = state.hits.filter((h) => h.v === '/library/genres').length;
           const f = await page.evaluate(() => document.activeElement && document.activeElement.id);
           check(before === 0 && shown && reads === 1 && f === 'genretags', `${width}: turning it on shows the genres just made tags under Your Pubky tags, the rest of the page not drawn again (chips before ${before}, jazz shown ${shown}, genres read ${reads}, focus ${f})`);
+          // (the switch not drawn again: once its save is in, it is no longer busy)
+          const idle = await page.waitForFunction(() => !document.querySelector('#genretags').hasAttribute('aria-busy'), null, { timeout: 3000 }).then(() => true, () => false);
+          await page.waitForTimeout(300);
+          const busyAfter = await page.evaluate(() => [document.querySelector('#genretags').getAttribute('aria-busy'), document.querySelector('#genretags').classList.contains('is-spinning')]);
+          check(idle && busyAfter[0] === null && !busyAfter[1], `${width}: once its save is in, the switch is no longer busy (aria-busy ${busyAfter[0]}, spinning ${busyAfter[1]})`);
           if (shown) { await page.locator('[data-mytag="jazz"]').click(); const v = await page.waitForFunction(() => location.pathname === '/tag/jazz', null, { timeout: 3000 }).then(() => true, () => false); const at = await page.evaluate(() => location.pathname); check(v, `${width}: the new chip opens its tag, as the others do (${at})`); }
           check(!state.errors.length, `${width} chips after a save: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
@@ -150,15 +157,61 @@ const CASES = [
       }
       {
         // (c) Genres drawn again while a slow save turning it on is on its way (Home, then Back):
-        // the page reads the setting before the save is in and draws the switch off; once the save
-        // is in, the switch on screen shows on, as the node has it
+        // the page reads the setting before the save is in (off), but draws the switch with the
+        // change on its way (on), busy (aria-busy) as the pressed switch was; once the save is in,
+        // the switch on screen shows on, as the node has it, and is no longer busy
         const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
         try {
           let doneAt = Infinity;
           await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
             if (r.request().method() !== 'PUT') return r.fallback();
-            await new Promise((res) => setTimeout(res, 1500)); doneAt = Date.now();
+            await new Promise((res) => setTimeout(res, 3000)); doneAt = Date.now();
             return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#genretags', { timeout: 8000 });
+          const busyBefore = await page.evaluate(() => document.querySelector('#genretags').getAttribute('aria-busy'));
+          await page.locator('#genretags').click();
+          const busyPressed = await page.evaluate(() => document.querySelector('#genretags').getAttribute('aria-busy'));
+          check(busyBefore === null && busyPressed === 'true', `${width}: the pressed switch says it is busy while its save is on its way (before ${busyBefore}, pressed ${busyPressed})`);
+          const home = await page.evaluate(() => { const b = [...document.querySelectorAll('a, button')].find((e) => e.textContent.trim() === 'Home' && e.offsetParent); if (b) b.click(); return !!b; });
+          await page.waitForFunction(() => location.pathname !== '/genres', null, { timeout: 3000 }).catch(() => {});
+          await page.goBack();
+          const back = await page.waitForSelector('#genretags', { timeout: 3000 }).then(() => true, () => false);
+          const early = back && await page.evaluate(() => { const b = document.querySelector('#genretags'); return { on: b.checked, busy: b.getAttribute('aria-busy') }; });
+          const drawnEarly = Date.now() < doneAt;
+          // Its spinner (after 150 ms) is the knob turning where it stands: on the "on" side all the
+          // while (the turn took the place of the knob's 14 px slide, so it swung to off and back).
+          // (motion on for this: the fixture asks for reduced motion, which stops every turn)
+          await page.emulateMedia({ reducedMotion: 'no-preference' });
+          const spun = await page.waitForFunction(() => document.querySelector('#genretags')?.classList.contains('is-spinning'), null, { timeout: 1000 }).then(() => true, () => false);
+          const knob = [];
+          for (let i = 0; i < 4 && spun; i++) { knob.push(await page.evaluate(() => { const t = getComputedStyle(document.querySelector('#genretags'), '::after').transform; const m = t.match(/matrix\(([^)]+)\)/); return m ? Math.round(Number(m[1].split(',')[4]) * 10) / 10 : t; })); await page.waitForTimeout(110); }
+          check(spun && knob.length === 4 && knob.every((x) => Math.abs(x - 14) < 0.6), `${width}: the busy switch's knob turns on the "on" side, where it stands (spinning ${spun}, knob x ${knob.join(',')})`);
+          for (let i = 0; i < 60 && Date.now() < doneAt + 500; i++) await page.waitForTimeout(100);
+          const end = await page.evaluate(() => { const b = document.querySelector('#genretags'); return b && { on: b.checked, busy: b.getAttribute('aria-busy') }; });
+          check(home && back && drawnEarly && early && early.on === true && early.busy === 'true', `${width}: Genres drawn again during a slow save turning it on: the switch shows the change on its way, busy (Home ${home}, back ${back}, before the save was in ${drawnEarly}, drawn ${JSON.stringify(early)})`);
+          check(!!end && end.on === true && end.busy === null, `${width}: once the save is in, the switch on screen is on and no longer busy (${JSON.stringify(end)})`);
+          check(!state.errors.length, `${width} drawn again during a save: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
+      {
+        // (g) Genres drawn again during a slow save turning it on, its setting read answered before
+        // the save is in (off) but the page drawn only after it (its genres answer late): the switch
+        // shows on, as the save left it (it showed the read's off, with nothing to set it again)
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          let doneAt = Infinity; let genreReads = 0; let drawAt = Infinity;
+          await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            await new Promise((res) => setTimeout(res, 3000)); doneAt = Date.now();
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await page.route((u) => u.pathname === '/v1/library/genres', async (r) => {
+            // (the second draw's genres: answered once the save has been in for 300 ms; its settings
+            // read, sent with it, is answered at once)
+            if (++genreReads === 2) { drawAt = Date.now(); for (let i = 0; i < 80 && Date.now() < doneAt + 300; i++) await new Promise((res) => setTimeout(res, 100)); }
+            return r.fallback();
           });
           await fx.go(page, '/genres');
           await page.waitForSelector('#genretags', { timeout: 8000 });
@@ -166,12 +219,12 @@ const CASES = [
           const home = await page.evaluate(() => { const b = [...document.querySelectorAll('a, button')].find((e) => e.textContent.trim() === 'Home' && e.offsetParent); if (b) b.click(); return !!b; });
           await page.waitForFunction(() => location.pathname !== '/genres', null, { timeout: 3000 }).catch(() => {});
           await page.goBack();
-          const back = await page.waitForSelector('#genretags', { timeout: 3000 }).then(() => true, () => false);
-          const early = back && await page.evaluate(() => document.querySelector('#genretags').checked);
-          for (let i = 0; i < 40 && Date.now() < doneAt + 500; i++) await page.waitForTimeout(100);
-          const on = await page.evaluate(() => document.querySelector('#genretags')?.checked);
-          check(home && back && early === false && on === true, `${width}: Genres drawn again during a slow save turning it on: the switch on screen ends on (Home ${home}, back ${back}, drawn off ${early === false}, on ${on})`);
-          check(!state.errors.length, `${width} drawn again during a save: no page errors (${state.errors.join(' | ')})`);
+          const back = await page.waitForSelector('.main h3 >> text="From your files"', { timeout: 10000 }).then(() => true, () => false);
+          await page.waitForTimeout(400);
+          const sw = await page.evaluate(() => { const b = document.querySelector('#genretags'); return b && { on: b.checked, busy: b.getAttribute('aria-busy') }; });
+          const order = drawAt < doneAt && genreReads === 2;
+          check(home && back && order && !!sw && sw.on === true && sw.busy === null, `${width}: Genres drawn after a save its setting read was answered before: the switch is on, as the save left it, not busy (Home ${home}, drawn ${back}, read before the save was in ${order}, switch ${JSON.stringify(sw)})`);
+          check(!state.errors.length, `${width} read before the save, drawn after: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
       {

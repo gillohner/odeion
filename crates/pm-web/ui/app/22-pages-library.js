@@ -520,6 +520,9 @@
           // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
           // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
           let tagsUnread = null; genreSaves.tagsRead++; // (a tags re-read from before this draw doesn't draw over it)
+          // (the publish switch's saves when the setting is read: one sent or on its way since, and this
+          // answer may be from before it was applied)
+          const saveSeq = genreSaves.seq; const saveOpen = genreSaves.open;
           const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }), api('GET', '/node/settings').catch(() => ({}))]);
           if (state.view !== 'genres') return;
           // No genres: as on Albums, with songs it says their tags have none and opens Songs; with no
@@ -529,8 +532,13 @@
           // Publishing the files' genres is the owner's setting (the node refuses a listener's), and with
           // no songs there is nothing to publish: then it waits until there is, unless it is already on
           // (so it can still be turned off) or the node didn't say how many songs it has
-          // An on/off that saves at once: a switch row as in Settings, not a bare checkbox
-          const pubBox = isOwner() && (genres.length || songs !== 0 || ns.genre_tags) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${ns.genre_tags ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
+          // An on/off that saves at once: a switch row as in Settings, not a bare checkbox. Drawn while a
+          // save is on its way: the newest change, busy until the switch is set; drawn from a read older
+          // than the last save: the value that save left (the read may be from before it was applied)
+          const gs = genreSaves; const fresh = !saveOpen && !gs.open && gs.seq === saveSeq;
+          if (fresh && typeof ns.genre_tags === 'boolean') gs.accepted = gs.shown = ns.genre_tags; // (not from a read that failed)
+          const pubOn = fresh ? !!ns.genre_tags : gs.open ? gs.wanted : gs.shown;
+          const pubBox = isOwner() && (genres.length || songs !== 0 || pubOn) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${pubOn ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
           // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
           const myTags = (list, unread) => {
             const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
@@ -569,12 +577,14 @@
           // each; once the last is in, the switch shows the newest change when all were saved, and
           // what the node has when one failed (read again; that read failing too, the value of the
           // last save the node accepted), never simply flipped back. The page drawn again meanwhile:
-          // the switch on screen now is the one set (the saves are counted across draws, genreSaves)
+          // the switch on screen now is the one set (the saves are counted across draws, genreSaves).
+          // The pressed switch is busy until then (busy(), as every change is); one drawn meanwhile too
           const gt = $('#genretags');
           if (gt) {
-            const gs = genreSaves; if (!gs.saving) gs.accepted = !!ns.genre_tags;
+            if (gs.open) busy(gt, () => gs.idle);
             gt.onchange = async () => {
               const on = gt.checked; gs.wanted = on; gs.seq++; gs.saving++;
+              if (!gs.open) { gs.open = true; gs.idle = new Promise((res) => { gs.settle = res; }); }
               try {
                 await api('PUT', '/node/settings', { genre_tags: on }); gs.accepted = on;
                 toast(on ? 'Your files\u2019 genres are now tags on matched songs; they go to Pubky with the next sync' : 'New genres won\u2019t be published; the tags already made stay (remove them on each song)');
@@ -589,6 +599,7 @@
                 if (read && typeof read.genre_tags === 'boolean') now = gs.accepted = read.genre_tags;
               }
               const sw = state.view === 'genres' && $('#genretags', main); if (sw) sw.checked = now;
+              gs.open = false; gs.shown = now; gs.settle();
             };
           }
           break;
