@@ -1,3 +1,16 @@
+  // Save the email or website Discover needs (Home's Get started card and Settings › Discover, one
+  // way for both). An empty field says what to enter instead of doing nothing; the toast says what
+  // the node answered (an older node's answer without `discovery`: on, as before).
+  let settingsDraw = 0; // (Settings' newest read: an older, slower one doesn't draw over it)
+  const saveContact = async (input) => {
+    const c = input.value.trim();
+    if (!c) { toast('Enter an email or website', 'error'); input.focus(); return; }
+    try {
+      const r = await api('PUT', '/node/settings', { contact: c });
+      const on = !(r && r.discovery === false);
+      homeCache.clear(); toast(on ? 'Contact saved; Discover is on' : 'Contact saved, but Discover didn’t start: Save tries again', on ? '' : 'error'); render();
+    } catch (e) { toast(e.message, 'error'); }
+  };
   // ---- first run (steward next-3, item 2) ------------------------------------
   // Home's "Get started" card: only the steps that matter on this node and to this person
   // (GET /v1/me/first-steps): add music, play something, the contact Discover needs, speakers and
@@ -68,7 +81,7 @@
       try { await shuffleMyMusic(); again(); } catch (e) { toast(e.message, 'error'); }
     };
     const ci = $('#setupcontact'); if (ci) {
-      const save = async () => { const c = ci.value.trim(); if (!c) return; try { await api('PUT', '/node/settings', { contact: c }); state.discoveryOff = false; homeCache.clear(); toast('Saved: Discover is on'); render(); } catch (e) { toast(e.message, 'error'); } };
+      const save = () => saveContact(ci);
       $('#setupcontactsave').onclick = save; ci.onkeydown = (e) => { if (e.key === 'Enter') $('#setupcontactsave').click(); };
     }
     const sp = $('#setupspeakers'); if (sp) sp.onclick = () => setView('settings', 'playback');
