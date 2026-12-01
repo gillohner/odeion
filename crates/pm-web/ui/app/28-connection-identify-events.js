@@ -7,7 +7,8 @@
       $$('[data-empty-action]', main).forEach((b) => b.onclick = () => setView(b.dataset.emptyAction));
       bindResign(main);
 
-      $$('[data-crumb-kind]', main).forEach((b) => b.onclick = () => (b.dataset.asBack ? $('.pagebar > [data-back]', main).click() : setView('item', { kind: b.dataset.crumbKind, id: b.dataset.crumbId })));
+      // (links: Ctrl/⌘-click or a middle click opens the page in a new tab)
+      $$('[data-crumb-kind]', main).forEach((b) => b.onclick = inAppClick(() => (b.dataset.asBack ? $('.pagebar > [data-back]', main).click() : setView('item', { kind: b.dataset.crumbKind, id: b.dataset.crumbId }))));
       bindTrackRows(main, lists);
       // A read that failed (failedHtml): Try again draws the page from the start, with its loader (and
       // puts the focus on the new Try again or the heading, retryPage)

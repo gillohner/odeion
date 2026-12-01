@@ -134,7 +134,7 @@
           // Deep link with no history: back goes to the parent (song → album → artist → section).
           const parent = kind === 'song' && pg.album && pg.album.id ? { kind: 'album', ...pg.album } : kind !== 'artist' && pg.artist && pg.artist.id ? { kind: 'artist', ...pg.artist } : null;
           const crumbs = kind === 'artist' ? [] : [pg.artist && pg.artist.id ? ['artist', pg.artist] : null, kind === 'song' && pg.album && pg.album.id && pg.album.name !== state.itemTitle ? ['album', pg.album] : null].filter(Boolean);
-          const crumbBar = crumbs.length ? `<nav class="crumbs" aria-label="Breadcrumb"><ol>${crumbs.map(([k, l]) => `<li><button class="lnk" data-crumb-kind="${k}" data-crumb-id="${esc(l.id)}">${esc(l.name)}</button></li>`).join('')}<li aria-current="page">${esc(state.itemTitle || '')}</li></ol></nav>` : '';
+          const crumbBar = crumbs.length ? `<nav class="crumbs" aria-label="Breadcrumb"><ol>${crumbs.map(([k, l]) => `<li><a class="lnk" data-crumb-kind="${k}" data-crumb-id="${esc(l.id)}"${hrefAttr(pathFor('item', { kind: k, id: l.id }))}>${esc(l.name)}</a></li>`).join('')}<li aria-current="page">${esc(state.itemTitle || '')}</li></ol></nav>` : '';
           if (isListener()) pg.about = pg.about.filter((f) => f.label !== 'File');
           // About (F6): the article's opening (Wikipedia in the reader's language, or TheAudioDB) with
           // its link and licence, the picture's Commons credit, then the facts. With an article it
