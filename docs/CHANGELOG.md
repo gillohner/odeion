@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-01
 
+- **ListenBrainz in Settings shows what is true after Disconnect, and keeps your place.** If you pressed Disconnect while Bring my listens here was still finishing, the box could end up showing "Connected" again, though the node had disconnected. It now always shows the newest answer. After you press Connect, Bring my listens here or Disconnect, the focus also stays in the ListenBrainz box (on Bring my listens here again after an import) instead of being dropped, so a screen reader reads where you are. When the node refuses a token, the focus is back on Connect.
 - **Try again for your tags shows that it is working, and asks only once.** On a song, album or artist page whose own tags didn't load, Try again gave no sign while the node read the page again, and the public tags coming in meanwhile drew a fresh Try again, so a second press asked a second time. Now it spins until the page is drawn again, the Try again drawn meanwhile spins too and doesn't ask again, and when the page is drawn twice in that time it waits for the newest one before it puts the focus back. Leaving for another page drops what it was waiting for. On a phone this Try again is now as tall as every other Try again (44 px).
 
 ### 2026-11-30

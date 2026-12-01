@@ -306,13 +306,21 @@
           $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }); bindLayoutPick();
           const loadLf = () => signinChooser(lastfmSigninCfg($('#lfbody')));
           loadLf();
-          const loadLb = async () => {
-            const box = $('#lbbody'); if (!box) return;
+          // (this drawing's box: a click handler of an earlier Settings drawing reads for its own box,
+          // which is gone, not for this one)
+          const lbBox = $('#lbbody'); let lbReads = 0; let lbNewest = null;
+          const loadLb = () => { lbNewest = drawLb(++lbReads); return lbNewest; };
+          const drawLb = async (n) => {
+            const box = lbBox; if (!box) return;
             // A failed read is the notice with Try again that Last.fm's box under it shows (it was the
             // bare reason, with nothing to press but a reload of Settings)
-            // An answer that comes after Settings was left (or redrawn) draws nothing: the box is gone
+            // An answer that comes after Settings was left (or redrawn) draws nothing: the box is gone.
+            // Nor does one a newer read overtook (Bring my listens here, then Disconnect before its
+            // read answered: the older "Connected" drew last). Its caller then waits for the newest
+            // drawing, to put the focus in that one
+            const stale = () => !box.isConnected || n !== lbReads; const newest = () => (box.isConnected ? lbNewest : undefined);
             let lb, failed; try { lb = await api('GET', '/listenbrainz'); } catch (e) { failed = e; }
-            if (!box.isConnected) return;
+            if (stale()) return newest();
             if (failed) {
               box.innerHTML = `<div class="notice warn retry" role="alert">${esc(failed.message)} <button class="btn sm" type="button" data-lb="retry">Try again</button></div>`;
               const r = box.querySelector('[data-lb="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, loadLb, '[data-lb="retry"]'), ev);
@@ -320,18 +328,20 @@
             }
             if (!lb.connected) {
               box.innerHTML = `<p class="muted small">Send what you play to ListenBrainz, bring your listens here, and get its recommendations. Your user token is on <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">listenbrainz.org/settings</a>; it stays on this node.</p><form class="row" id="lbform"><input class="input" name="token" type="password" placeholder="User token" autocomplete="off" style="flex:1;min-width:200px" required><button class="btn primary" id="lbconnect" type="submit">Connect</button></form>`;
-              const f = box.querySelector('#lbform'); f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('#lbconnect'); b.disabled = true; try { await api('PUT', '/listenbrainz', { token: new FormData(f).get('token') }); toast('ListenBrainz connected'); loadLb(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
+              // (Connect, Bring my listens here and Disconnect draw the box again: the focus goes on in
+              // the box, not to the page with the button that went; see holdFocus)
+              const f = box.querySelector('#lbform'); f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('#lbconnect'); const place = holdFocus(box); b.disabled = true; try { await api('PUT', '/listenbrainz', { token: new FormData(f).get('token') }); toast('ListenBrainz connected'); } catch (er) { toast(er.message, 'error'); b.disabled = false; place('#lbconnect'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
               return;
             }
             let pls = []; try { pls = await api('GET', '/listenbrainz/playlists'); } catch { /* none */ }
-            if (!box.isConnected) return;
+            if (stale()) return newest();
             box.innerHTML = `<div class="toolbar"><span class="pill ok account">Connected · ${esc(lb.user || '')}</span>${lb.pending ? `<span class="pill warn" title="ListenBrainz did not take them yet; they go with the next listen">${lb.pending} waiting</span>` : ''}</div>`
               + `<div class="set-row"><div class="set-label"><div class="set-name">Send what I play</div></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="lbsubmit" ${lb.submit ? 'checked' : ''} aria-label="Send what I play to ListenBrainz"></div></div>`
               + `<div class="toolbar" style="margin-top:8px"><button class="btn sm" id="lbimport">${icon('download')} Bring my listens here</button><button class="btn sm ghost" id="lbout">Disconnect</button></div>`
               + (pls.length ? `<p class="muted small" style="margin-top:12px">Made for you</p><div class="list">${pls.slice(0, 6).map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs ? p.songs + ' songs' : 'ListenBrainz playlist'}</div></div><button class="btn sm" data-lbpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '');
             box.querySelector('#lbsubmit').onchange = async (e) => { try { await api('PUT', '/listenbrainz', { submit: e.target.checked }); toast(e.target.checked ? 'Plays go to ListenBrainz' : 'Plays stay on this node'); } catch (er) { toast(er.message, 'error'); e.target.checked = !e.target.checked; } };
-            box.querySelector('#lbimport').onclick = async (e) => { e.currentTarget.disabled = true; try { const r = await api('POST', '/listenbrainz/import'); toast(`${r.imported} listen${r.imported === 1 ? '' : 's'} added to your history${r.skipped ? `, ${r.skipped} without a MusicBrainz id skipped` : ''}`); } catch (er) { toast(er.message, 'error'); } loadLb(); };
-            box.querySelector('#lbout').onclick = async () => { try { await api('DELETE', '/listenbrainz'); toast('ListenBrainz disconnected'); loadLb(); } catch (er) { toast(er.message, 'error'); } };
+            box.querySelector('#lbimport').onclick = async (e) => { const place = holdFocus(box); e.currentTarget.disabled = true; try { const r = await api('POST', '/listenbrainz/import'); toast(`${r.imported} listen${r.imported === 1 ? '' : 's'} added to your history${r.skipped ? `, ${r.skipped} without a MusicBrainz id skipped` : ''}`); } catch (er) { toast(er.message, 'error'); } try { await loadLb(); } finally { place('[data-lb="retry"], #lbimport'); } };
+            box.querySelector('#lbout').onclick = async () => { const place = holdFocus(box); try { await api('DELETE', '/listenbrainz'); toast('ListenBrainz disconnected'); } catch (er) { toast(er.message, 'error'); place('#lbout'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
             $$('[data-lbpl]', box).forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/listenbrainz/playlists/${b.dataset.lbpl}/import`); state.playlists = await api('GET', '/playlists'); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}`); } catch (er) { toast(er.message, 'error'); } b.disabled = false; });
           };
           loadLb();
