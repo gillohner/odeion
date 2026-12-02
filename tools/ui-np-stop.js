@@ -247,7 +247,7 @@ const rowTap = async (browser, width) => {
     const p1 = plays(from); const t1 = await toastNow(page);
     check(held && had === 1, `${tag}: Up next with the old queue is still open while the new song opens ${say({ held, had })}`);
     check(p1.length === 0, `${tag}: a row of the old queue tapped then plays nothing (not another song at its old place) ${say(p1)}`);
-    check(/no longer in the queue/.test(t1), `${tag}: it says the song is no longer in the queue ${say(t1)}`);
+    check(/queue has changed/.test(t1), `${tag}: it says the queue has changed ${say(t1)}`);
     const kept = await shown(page); const sheetKept = await page.evaluate(() => !!document.querySelector('#nowplaying .np-bsheet:not([hidden])'));
     check(!kept.idle && sheetKept, `${tag}: …and keeps Up next while the new song opens, no "Nothing playing" ${say({ kept, sheetKept })}`);
     await page.screenshot({ path: path.join(SHOTS, `np-row-gone-${width}.png`) });
@@ -290,6 +290,108 @@ const sameError = async (browser, width) => {
   } finally { await context.close(); }
 };
 
+// The seek bar and synced lyric lines of the song held while a queue replace's new song opens send
+// no seek: the node would apply it to the new song once it opens, starting it at the old one's place.
+// With the song playing, both seek as before.
+const lyrics = { synced: true, source: 'file', lines: Array.from({ length: 12 }, (_, i) => ({ ms: i * 10000, text: `Line ${i + 1} of the song` })) };
+const seekHold = async (browser, width) => {
+  const zones = [kitchen()];
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue }, '/zones/kitchen/transport': { body: kitchen() }, '/library/tracks/1/lyrics': { body: lyrics } } });
+  const sock = {};
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  const zone = (over) => sock.ws.send(JSON.stringify({ type: 'zone', state: kitchen(over) }));
+  const seeks = (from) => state.hits.slice(from).filter((h) => h.v === '/zones/kitchen/transport' && h.m === 'POST').map((h) => JSON.parse(h.body || '{}')).filter((b) => b.action === 'seek');
+  const drag = () => page.evaluate(() => { const sk = document.querySelector('#npseek'); sk.value = '500'; sk.dispatchEvent(new Event('input', { bubbles: true })); sk.dispatchEvent(new Event('change', { bubbles: true })); });
+  const tapLine = () => page.locator('#nplyrics .lyric-line[data-ms]').nth(6).click();
+  const tag = `${width} seek while held`;
+  try {
+    await fx.go(page, '/albums');
+    await page.waitForSelector('#np .np-art', { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.locator('#nowplaying [data-npsheet="lyrics"]:visible').first().click();
+    await page.waitForSelector('#nplyrics .lyric-line[data-ms]', { timeout: 3000 });
+    await page.waitForTimeout(400);
+    // the song playing: the seek bar and a lyric line seek it
+    let from = state.hits.length;
+    await drag(); await tapLine();
+    const s0 = await until(async () => seeks(from).length >= 2 ? seeks(from) : null, 1500) || seeks(from);
+    check(s0.length === 2 && s0[0].position_ms === 120000 && s0[1].position_ms === 60000, `${tag}: with the song playing, the seek bar and a lyric line seek it ${say(s0)}`);
+    await sleep(700);
+    // another app replaces the queue; its new song is still opening, the old one stays drawn
+    state.fixtures['/zones/kitchen/queue'] = { body: [song2] };
+    zone({ transport: 'stopped', now_playing: null, queue: [song2], queue_index: 0, queue_version: 2 });
+    await sleep(500);
+    const held = await shown(page);
+    const lines = await page.locator('#nplyrics .lyric-line[data-ms]').count();
+    from = state.hits.length;
+    await drag(); await tapLine();
+    await sleep(600);
+    const s1 = seeks(from);
+    const thumb = await page.evaluate(() => { const sk = document.querySelector('#npseek'); return { value: sk.value, pos: document.querySelector('#nppos').textContent.trim() }; });
+    check(held.title === fx.track.title && held.seek && lines > 6, `${tag}: the old song, its seek bar and lyrics are still drawn while the new song opens ${say({ held, lines })}`);
+    check(s1.length === 0, `${tag}: the seek bar dragged and a lyric line tapped then send no seek (it would land on the new song) ${say(s1)}`);
+    check(thumb.value !== '500' && thumb.pos !== '2:00', `${tag}: …and the seek bar's thumb and time go back, not left where it was dropped ${say(thumb)}`);
+    await page.screenshot({ path: path.join(SHOTS, `np-seek-held-${width}.png`) });
+    const kept = await shown(page);
+    check(kept.title === fx.track.title && !kept.idle, `${tag}: …and Now playing keeps the old song until the new one comes ${say(kept)}`);
+    zone({ transport: 'playing', now_playing: np(song2), queue: [song2], queue_index: 0, queue_version: 2 });
+    const k2 = await until(async () => { const v = await shown(page); return v.title === 'Second Song' ? v : null; }, 1500) || await shown(page);
+    from = state.hits.length;
+    await drag();
+    const s2 = await until(async () => seeks(from).length ? seeks(from) : null, 1500) || seeks(from);
+    check(k2.title === 'Second Song' && s2.length === 1, `${tag}: the new song come in, its seek bar seeks it ${say({ title: k2.title, s2 })}`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+};
+
+// Now playing open on Kitchen's Up next, another zone picked from its zone chip: a row tapped before
+// Now playing is drawn for the new zone plays nothing there (queue item ids are each zone's own, so the
+// row's id can be another song in the new zone's queue); Now playing is drawn for the new zone
+const zoneSwitchRow = async (browser, width) => {
+  const kq = [song, songB, songC, songD];
+  const dq = [item(1, 'Den One'), item(11, 'Den Two'), item(12, 'Den Three'), item(13, 'Den Four')];
+  const den = { ...kitchen({ queue: dq, now_playing: np(dq[0]) }), id: 'den', name: 'Den', output: 'upnp:den' };
+  const zones = [kitchen({ queue: kq }), den];
+  const outs = [...outputs, { id: 'upnp:den', name: 'Den', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }];
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], delay: (v) => (v === '/zones/den/queue' ? 2500 : 0), fixtures: { '/zones': { body: zones }, '/outputs': { body: outs }, '/zones/kitchen/queue': { body: kq }, '/zones/den/queue': { body: dq }, '/zones/den/transport': { body: den }, '/zones/kitchen/transport': { body: zones[0] } } });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  const plays = (from) => state.hits.slice(from).filter((h) => /^\/zones\/[^/]+\/transport$/.test(h.v) && h.m === 'POST').map((h) => ({ zone: h.v.split('/')[2], ...JSON.parse(h.body || '{}') }));
+  const tag = `${width} zone switch`;
+  try {
+    await fx.go(page, '/albums');
+    await page.waitForSelector('#np .np-art', { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.locator('#nowplaying [data-npsheet="queue"]:visible').first().click();
+    await page.waitForSelector('#nowplaying .np-qitem', { timeout: 3000 });
+    await page.waitForTimeout(400);
+    await page.click('#npzone');
+    await page.waitForSelector('#zonepop [data-zone="den"]', { timeout: 3000 });
+    const from = state.hits.length;
+    // (the pick and the tap in one task: before any redraw for Den)
+    const tapped = await page.evaluate(() => { document.querySelector('#zonepop [data-zone="den"]').click(); const r = [...document.querySelectorAll('#nowplaying .np-qitem')].find((b) => /Song B/.test(b.textContent)); if (r) r.click(); return !!r; });
+    await sleep(600);
+    const p = plays(from); const s = await shown(page);
+    check(tapped, `${tag}: Kitchen's Up next row is still there right after Den is picked ${say(tapped)}`);
+    check(p.length === 0, `${tag}: that row plays nothing on Den (its id is another song there) ${say(p)}`);
+    check(s.title === 'Den One', `${tag}: Now playing is drawn for Den ${say(s)}`);
+    await page.screenshot({ path: path.join(SHOTS, `np-zone-switch-${width}.png`) });
+    // drawn for Den before Den's queue has come: its Up next is Den's songs, not Kitchen's, and a row plays its song there
+    const rows = await page.evaluate(() => [...document.querySelectorAll('#nowplaying .np-qitem .name')].map((n) => n.textContent.trim()));
+    const early = state.hits.filter((h) => h.v === '/zones/den/queue').every((h) => Date.now() - h.at < 2400); // (read before Den's queue answers)
+    const from2 = state.hits.length;
+    const denRow = page.locator('#nowplaying .np-qitem', { hasText: 'Den Three' });
+    if (await denRow.count()) await denRow.click();
+    const p2 = await until(async () => plays(from2).length ? plays(from2) : null, 1500) || plays(from2);
+    check(early && say(rows) === say(['Den Two', 'Den Three', 'Den Four']), `${tag}: before Den's queue has come, Up next lists Den's songs, not Kitchen's ${say({ rows, early })}`);
+    check(p2.length === 1 && p2[0].zone === 'den' && p2[0].index === 2, `${tag}: …and a row there plays its song on Den ${say(p2)}`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -297,6 +399,9 @@ const sameError = async (browser, width) => {
     for (const w of [1280, 412]) for (const early of [false, true]) await replace(browser, w, early);
     await rowTap(browser, 412);
     await sameError(browser, 1280);
+    await seekHold(browser, 1280);
+    await seekHold(browser, 412);
+    await zoneSwitchRow(browser, 1280);
   } finally {
     await browser.close();
   }
