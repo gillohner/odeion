@@ -1536,8 +1536,13 @@ html[data-shell="phone"] .along-pre { position: absolute; width: 1px; height: 1p
 .copypick { margin: var(--sp-3) 0 var(--sp-2); }
 .copypanel { min-height: 120px; }
 .copytotals { min-height: 2.6em; margin: var(--sp-2h) 0 0; }
-/* (on a phone as tall as its Try again, so Copy doesn't move down when counting fails) */
-html[data-shell="phone"] .copytotals { min-height: max(2.6em, 44px); }
+/* (on a phone as tall as its Try again and two lines of words, so Copy doesn't move down when
+   counting fails; lh follows Android's larger font sizes, em and px don't) */
+html[data-shell="phone"] .copytotals { min-height: max(2.6em, 44px); min-height: max(2lh, 44px); }
+/* (and a count that failed: its words wrap in their own column with Try again beside them, instead
+   of the button opening a gap between two lines of words) */
+html[data-shell="phone"] .copytotals:has(> #copyretot) { display: flex; align-items: center; gap: var(--sp-2); }
+html[data-shell="phone"] .copytotals > #copyretot { flex: none; }
 .ctree { max-height: min(52vh, 460px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--sp-1) 0; overscroll-behavior: contain; }
 .ctrow { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding: var(--sp-0h) var(--sp-2h) var(--sp-0h) calc(10px + var(--lvl, 0) * 20px); cursor: pointer; border-radius: var(--r-sm); }
 .ctrow:hover { background: var(--surface-2); }
