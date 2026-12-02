@@ -27,8 +27,10 @@
           // The node leaves empty lists out of its answer.
           for (const k of ['songs', 'albums', 'versions', 'also_on', 'about', 'open_on', 'connect']) pg[k] = pg[k] || [];
 
-          state.itemTitle = pg.title || `Untitled on ${pg.source}`; state.itemSection = pg.section;
-          $$('.nav-item').forEach((b) => b.classList.toggle('on', b.dataset.view === pg.section));
+          // (a library song with no title is "Untitled", as on its row)
+          state.itemTitle = pg.title || (pg.source_id === 'library' ? 'Untitled' : `Untitled on ${pg.source}`); state.itemSection = pg.section;
+          // (and a screen reader's current page with it: routing marked Albums before the section was known)
+          $$('.nav-item').forEach((b) => { const on = b.dataset.view === pg.section; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
           const fallback = { artist: pg.artist && pg.artist.name, album: kind === 'album' ? pg.title : '', image: pg.image };
           const songs = pg.songs || [];
           const target = pg.target;

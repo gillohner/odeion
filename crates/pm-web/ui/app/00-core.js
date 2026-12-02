@@ -184,5 +184,5 @@
   // where it plays from (`svc`; null for none), quiet when the art sits in a button.
   const itemArt = (it, cls = '', svc = null, quiet = false) => {
     if (it && it.image) { const h = hue(it.title || ''); return `<div class="art ${cls}" style="background:hsl(${h} 30% 22%)"><img loading="lazy" alt="" src="${esc(imgSrc(it.image))}" data-err="remove">${coverBadge(svc, quiet)}</div>`; }
-    return art(albumIdOf(it), (it && (it.title || it.uri)) || '', cls, svc, quiet);
+    return art(albumIdOf(it), it ? itemName(it) : '', cls, svc, quiet); // (its letters from the name it is shown with: "Untitled", not its address)
   };
