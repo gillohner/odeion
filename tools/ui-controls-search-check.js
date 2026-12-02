@@ -32,7 +32,8 @@ fs.mkdirSync(shots, { recursive: true });
         const first = await inventory();
         assert.ok(first.includes('A Day At The Races'), 'the album missed by the failed CI run stays covered');
         assert.equal(await page.locator('[data-skind="album"] .tile').count(), 12, 'all twelve album controls stay covered');
-        assert.ok(await page.locator('[data-skind="artist"] .tile').count() > 0);
+        // (its one artist, Queen, is the Top result: the card's Play, no Artists row repeating it)
+        assert.ok(await page.locator('#stop [data-splaytop]').count() > 0 && await page.locator('[data-skind="artist"] .tile').count() === 0, 'the artist stays covered as the Top result');
         assert.ok(await page.locator('[data-sallsongs]').count() > 0, 'expanded song controls stay covered');
         await page.reload();
         await search.settle(page);

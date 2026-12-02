@@ -133,7 +133,7 @@ const openFilters = async (page) => { if (await page.$('[data-sfilters][aria-exp
     {
       const { page, context, asked } = await open(browser, w, 'lol');
       const r = await read(page);
-      check(r.kinds.includes('song') && r.kinds.includes('artist') && r.wide <= 0 && asked.length === 1, `${w} lol: a short query lists its songs and artists (${r.kinds.join()}, ${asked.length} request)`);
+      check(r.kinds.includes('song') && (r.kinds.includes('artist') || r.top === 'Lolo Zouaï') && r.wide <= 0 && asked.length === 1, `${w} lol: a short query lists its songs and artists (the one artist as the Top result) (${r.kinds.join()}, top ${r.top}, ${asked.length} request)`);
       await page.screenshot({ path: path.join(SHOTS, `lol-${w}.png`) });
       await context.close();
     }

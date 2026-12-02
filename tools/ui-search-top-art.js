@@ -20,8 +20,9 @@ let failed = 0;
 let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
-// The query matches each Top result exactly; the hit is also the first tile of its kind (songs
-// are rows, so a song's Top result is compared with a tile of an album with the same title)
+// The query matches each Top result exactly; the hit is also the first tile of its kind, with a
+// second one so the row is drawn (songs are rows, so a song's Top result is compared with a tile
+// of an album with the same title)
 const PICTURES = { none: undefined, broken: '/v1/library/albums/999/cover', loads: '/icon-192.png' };
 const CASES = [
   { kind: 'artist', q: 'journey artists', title: 'Journey Artists', initials: 'JA', round: true },
@@ -32,7 +33,9 @@ const hitsFor = (c, image) => {
   const top = { kind: c.kind, id: c.kind === 'artist' ? 'lib-11' : c.kind === 'album' ? 'lib-7' : 'lib-1', title: c.title, subtitle: c.kind === 'artist' ? '' : 'Sefa', keys: [`${c.kind === 'song' ? 'track' : c.kind}:1`], exact: true, ...(image ? { image } : {}), ...(c.kind === 'song' ? { track_id: 1 } : {}) };
   // A tile of the same title (and no picture), so the two covers can be compared
   const twin = c.kind === 'song' ? { kind: 'album', id: 'mb-album-twin', title: c.title, subtitle: 'Sefa', keys: ['album:twin'] } : null;
-  return [top, ...(twin ? [twin] : [])];
+  // (and one more of an artist's or album's kind: a row whose one cover is the Top result is left out)
+  const other = c.kind === 'song' ? null : { kind: c.kind, id: `mb-${c.kind}-other`, title: c.kind === 'artist' ? 'Sefa Ensemble' : 'Day Record', subtitle: c.kind === 'artist' ? '' : 'Sefa', keys: [`${c.kind}:other`] };
+  return [top, ...(twin ? [twin] : []), ...(other ? [other] : [])];
 };
 
 const read = (page, title) => page.evaluate((title) => {
@@ -75,13 +78,13 @@ const read = (page, title) => page.evaluate((title) => {
           const r = await read(page, c.title);
           if (!r) { check(false, `${at}: the Top result is drawn`); continue; }
           check(/linear-gradient/.test(r.bg), `${at}: the cover has colours, not a plain grey ${pic === 'loads' ? 'under the picture' : 'square'} (${r.bg.slice(0, 40)})`);
-          if (r.tileBg) check(r.bg === r.tileBg, `${at}: the same colours as the tile of the same name below`);
+          check(!!r.tileBg && r.bg === r.tileBg, `${at}: the same colours as the tile of the same name below${r.tileBg ? '' : ' (no such tile drawn)'}`);
           if (pic === 'loads') {
             check(!!r.img && r.img.loaded && r.img.covers, `${at}: the picture loads over the whole cover`);
           } else {
             check(!r.img, `${at}: no picture left on the cover (${JSON.stringify(r.img)})`);
             check(r.text === c.initials && r.textShown, `${at}: the cover says ${c.initials} (says "${r.text}")`);
-            if (r.tileText != null) check(r.text === r.tileText, `${at}: the same initials as the tile below ("${r.tileText}")`);
+            check(r.tileText != null && r.text === r.tileText, `${at}: the same initials as the tile below ("${r.tileText}")`);
             check(r.centred, `${at}: the initials sit in the middle of the cover`);
           }
           check(c.round ? r.radius === '50%' : r.radius !== '50%', `${at}: ${c.round ? 'an artist is round' : 'square corners'} (${r.radius})`);
