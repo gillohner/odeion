@@ -1674,6 +1674,9 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 .set-rows { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; container-type: inline-size; }
 .set-row { display: flex; align-items: center; gap: 20px; padding: var(--sp-3h) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
 .set-rows > :first-child { border-top: 0; }
+/* Dense lists changes only the tablet/desktop layout (the dense rules skip the phone shell), so a
+   phone's Display settings leave its switch out; it shows again once the layout is not the phone's */
+html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 .set-label { flex: 1 1 auto; min-width: 0; }
 .set-name { font-weight: 550; overflow-wrap: anywhere; }
 .set-help { margin: 3px 0 0; color: var(--muted); font-size: var(--fs-sm); max-width: 64ch; overflow-wrap: anywhere; }

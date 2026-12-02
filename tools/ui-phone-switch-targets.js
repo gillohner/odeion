@@ -123,14 +123,15 @@ async function page1(page, at, route, wantMin, scrollTo) {
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
 
-        // Display: Dense lists and the two colour switches.
-        await page1(page, at, '/settings/appearance', 3, '#densepick');
+        // Display: the two colour switches (Dense lists is left out on a phone: ui-phone-dense-hidden.js).
+        const SRC = '[data-colour-pick="pm.srcColour"]';
+        await page1(page, at, '/settings/appearance', 2, SRC);
         for (const how of ['touch', 'mouse']) {
-          const was = await page.locator('#densepick').isChecked();
-          await pressBelow(page, '#densepick', how);
-          check(await until(page, (w) => document.querySelector('#densepick').checked !== w, was), `${at}: a ${how} press just below Dense lists turns it ${was ? 'off' : 'on'}`);
+          const was = await page.locator(SRC).isChecked();
+          await pressBelow(page, SRC, how);
+          check(await until(page, (w) => document.querySelector('[data-colour-pick="pm.srcColour"]').checked !== w, was), `${at}: a ${how} press just below Colour from where it plays turns it ${was ? 'off' : 'on'}`);
         }
-        await page.locator('#densepick').evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await page.locator(SRC).evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.screenshot({ path: path.join(SHOTS, `display-${at}.png`) });
 
         // Home: the Get started card's Hide these steps, with a link just below its head.

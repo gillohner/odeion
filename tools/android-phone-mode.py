@@ -177,6 +177,10 @@ def adb(*args, check=True):
     return r.stdout
 
 
+class AppNotResponding(Exception):
+    """The app's own "isn't responding" dialog is on the screen: a failure at once, never waited out."""
+
+
 def until(what, fn, timeout=60, every=1.0):
     end = time.time() + timeout
     last = None
@@ -186,6 +190,8 @@ def until(what, fn, timeout=60, every=1.0):
             if v:
                 return v
             last = None
+        except AppNotResponding:
+            raise
         except Exception as e:  # noqa: BLE001 (retried until the deadline)
             last = e
         if time.time() > end:
@@ -201,10 +207,38 @@ def logcat():
 PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 
-def ui_nodes():
-    for _ in range(3):
+def not_responding(nodes):
+    """An "isn't responding" dialog in a dump: None when there is none; ("app", title, None) when it
+    is the app's own; ("system", title, its Wait button or None) for another app's. A loaded CI
+    emulator can show "Pixel Launcher isn't responding" over the app, and the dump then holds only
+    that dialog, so every wait behind it times out (run 46903278279, twice)."""
+    anr = next((n for n in nodes if re.search(r'text="[^"]*isn\S{0,6}t responding', n)), None)
+    if not anr:
+        return None
+    title = html.unescape(re.search(r'text="([^"]*)"', anr).group(1))
+    if re.search(r"odeion|pubky", title, re.I):
+        return ("app", title, None)
+    wait = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_wait"|text="Wait"', n)), None)
+    return ("system", title, wait)
+
+
+def ui_nodes(evidence=False):
+    """The screen's nodes; Android 13+'s notification prompt is refused, and another app's
+    "isn't responding" dialog is answered with Wait. The app's own such dialog raises
+    AppNotResponding, except with `evidence` (the screen as it is, for a failure's artifact)."""
+    for _ in range(4):
         adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         nodes = re.findall(r"<node [^>]*>", adb("exec-out", "cat", "/sdcard/ui.xml"))
+        stuck = not_responding(nodes)
+        if stuck and stuck[0] == "app":
+            if evidence:
+                return nodes
+            raise AppNotResponding(f"the app itself is not responding ({stuck[1]!r})")
+        if stuck and stuck[2]:
+            adb("shell", "input", "tap", *map(str, center(stuck[2])))
+            log(f"a system app was not responding ({stuck[1]!r}): tapped Wait")
+            time.sleep(2)
+            continue
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
         if not prompt:
             return nodes
@@ -354,7 +388,7 @@ def run():
         # What the screen showed when it failed, for the artifact
         try:
             shot("failure")
-            (out / "failure-ui.xml").write_text("\n".join(ui_nodes()))
+            (out / "failure-ui.xml").write_text("\n".join(ui_nodes(evidence=True)))
         except Exception as e:  # noqa: BLE001
             log(f"no failure screen: {e}")
         raise
@@ -389,6 +423,48 @@ def self_test():
     m = json.loads(base64.b64decode(body["manifest"]))
     assert status == 200 and m["encryptionType"] == "NONE" and m["urls"][0].endswith("/media/tone.flac")
     assert answers("/v1/nothing", {}, f"Bearer {TOKEN}") is None
+    # ui_nodes() with adb stubbed: another app's "isn't responding" dialog over the notification
+    # prompt is answered with Wait, then the prompt is refused; the app's own dialog fails at once
+    def node(text, rid, bounds):
+        return f'<node index="0" text="{text}" resource-id="{rid}" package="android" bounds="{bounds}" />'
+
+    def anr(title):
+        return [node(title, "android:id/alertTitle", "[40,246][280,292]"),
+                node("Close app", "android:id/aerr_close", "[16,307][304,355]"),
+                node("Wait", "android:id/aerr_wait", "[16,355][304,403]")]
+    prompt = [node("Don't allow", "", "[48,395][272,427]")]
+    page = ['<node index="0" text="" class="android.widget.EditText" bounds="[20,80][300,124]" />']
+
+    def on_screens(screens, fn):
+        """fn() with adb showing `screens` in turn (each tap moves to the next); returns (result, taps)."""
+        taps = []
+
+        def fake_adb(*args, check=True):
+            if args[:2] == ("shell", "input"):
+                taps.append(args[3:])
+                screens.pop(0)
+            return "".join(screens[0]) if args[:2] == ("exec-out", "cat") else ""
+        g = globals()
+        real = (g["adb"], g["log"], time.sleep)
+        g["adb"], g["log"], time.sleep = fake_adb, (lambda m: None), (lambda s: None)
+        try:
+            return fn(), taps
+        finally:
+            g["adb"], g["log"], time.sleep = real
+
+    nodes, taps = on_screens([anr("Pixel Launcher isn't responding"), prompt, page], ui_nodes)
+    assert taps == [("160", "379"), ("160", "411")], taps
+    assert nodes == page, nodes
+
+    def own_dialog():
+        try:
+            until("the search box", lambda: find(lambda n: "EditText" in n), timeout=1)
+        except AppNotResponding as e:
+            return str(e)
+    said, taps = on_screens([anr("Odeion isn't responding"), page], own_dialog)
+    assert said == "the app itself is not responding (\"Odeion isn't responding\")" and taps == [], (said, taps)
+    nodes, taps = on_screens([anr("Odeion isn't responding"), page], lambda: ui_nodes(evidence=True))
+    assert any("Odeion" in n for n in nodes) and taps == [], "the failure's evidence keeps the app's own dialog"
     print("android-phone-mode self-test: ok")
 
 
