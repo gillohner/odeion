@@ -46,7 +46,7 @@
       return null;
     }
     const mins = (ms) => (ms ? fmt(ms) : '');
-    const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${x.title || songTitle(t)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
+    const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${recTitle(x)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
     if (pick == null) return null;
     const picked = c.suggestions.find((x) => x.id === pick);
     try { const done = await api('POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`); rememberTracks([done]); return done; } catch (e) { toast(e.message, 'error'); return null; }
@@ -66,7 +66,7 @@
     const recOf = (o) => o.recording_mbid || o.recording;
     // Each song's options: the kept ones, then what a search found (by recording, once each)
     const extra = new Map(); const chosen = new Map();
-    const optRow = (t, o, k) => `<div class="idopt idpick"><input type="radio" id="fx-${t.id}-${k}" name="fx-${t.id}" value="${esc(recOf(o))}" data-rel="${esc(o.source === 'album' ? (o.release_mbid || '') : '')}" ${chosen.get(t.id) === recOf(o) ? 'checked' : ''}><label class="grow" for="fx-${t.id}-${k}"><span class="name">${esc(o.title || 'Recording')} <span class="muted small">${esc(o.artist || '')}</span></span><span class="sub">${o.release_title ? esc(o.release_title) + ' · ' : ''}${how(o)} · ${Math.round((o.score || 0) * 100)}%</span></label><a class="idmb small" href="https://musicbrainz.org/recording/${esc(recOf(o))}" target="_blank" rel="noopener" aria-label="${esc(`${o.title || 'Recording'} on MusicBrainz`)}">MusicBrainz ${icon('external')}</a></div>`;
+    const optRow = (t, o, k) => `<div class="idopt idpick"><input type="radio" id="fx-${t.id}-${k}" name="fx-${t.id}" value="${esc(recOf(o))}" data-rel="${esc(o.source === 'album' ? (o.release_mbid || '') : '')}" ${chosen.get(t.id) === recOf(o) ? 'checked' : ''}><label class="grow" for="fx-${t.id}-${k}"><span class="name">${esc(recTitle(o))} <span class="muted small">${esc(o.artist || '')}</span></span><span class="sub">${o.release_title ? esc(o.release_title) + ' · ' : ''}${how(o)} · ${Math.round((o.score || 0) * 100)}%</span></label><a class="idmb small" href="https://musicbrainz.org/recording/${esc(recOf(o))}" target="_blank" rel="noopener" aria-label="${esc(`${recTitle(o)} on MusicBrainz`)}">MusicBrainz ${icon('external')}</a></div>`;
     const songHtml = (g) => {
       const t = g.track; const cur = g.current;
       const seen = new Set(cur ? [cur.recording_mbid] : []);
@@ -126,6 +126,9 @@
   // artists (also the heading of a ⋯ menu for something with no title, and the song on the match
   // pages and in Which song is this?)
   const songTitle = (t) => t.title || 'Untitled';
+  // A MusicBrainz suggestion with no title of its own: the same name in Which song is this? and on
+  // the match pages (not the song's name, which would claim it is that song)
+  const recTitle = (o) => o.title || 'Untitled recording';
   // The album has its own column; where the window is too narrow for it (the desktop layout under
   // 900 px) it joins the artist line instead (.by-album), so the title keeps the width. Its dot
   // (.by-dot) goes when the song has no artists (app.css). Both are links to the album page, as the
