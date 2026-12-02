@@ -42,7 +42,8 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
-      const { context, page, state } = await fx.create(browser, width, { mobile: phone });
+      // (the album page has two songs: a list of one has no Select)
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/item/album/lib-7': { body: fx.itemPage('album', 'lib-7', [fx.track, { ...fx.track, id: 2, title: 'Journey Home', mbid: null, canonical_uri: null }]) } } });
       if (phone) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       const tap = (sel) => (phone ? page.locator(sel).tap() : page.locator(sel).click());
       try {

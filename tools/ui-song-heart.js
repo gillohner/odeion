@@ -180,7 +180,8 @@ async function touchPlain(browser) {
 // 4. While you are picking songs on a narrow window, the heart stands aside with the row's other
 // controls, so a tap on a row ticks it.
 async function selecting(browser) {
-  const { page, context, state } = await fx.create(browser, 700, { fixtures, favs: ['track:1'] });
+  // (two rows: a list of one has no Select)
+  const { page, context, state } = await fx.create(browser, 700, { fixtures: { ...fixtures, ...twice }, favs: ['track:1'] });
   try {
     await fx.go(page, '/album/lib-7');
     await page.waitForSelector(HEART);

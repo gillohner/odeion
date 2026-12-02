@@ -361,7 +361,11 @@
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
-    head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
+    // (a list of one row has no Select: its bar would only offer what the row's ⋯ has, and a long
+    // press there opens the ⋯. The button keeps its place unseen (selone, app.css), so the rows
+    // don't move when a second song comes or goes, and shows for a selection a redraw carries
+    // over, as when a song is taken out while selecting; it stays shown once it has been)
+    head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${songs.length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
     // (the songs on screen: not the rows the playlist's source filter hides)
     const shown = () => { const hid = new Set($$('.list-row.filtered[data-srow]', section).map((r) => Number(r.dataset.srow))); return songs.map((_, k) => k).filter((k) => !hid.has(k)); };
@@ -403,7 +407,7 @@
     const keys = songs.map((t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title);
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
     const start = (btn, ticks) => {
-      endSelect(); sel.clear(); section.classList.add('selecting'); btn.setAttribute('aria-pressed', 'true');
+      endSelect(); sel.clear(); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the playlist's filter hides is dropped: Remove would take it unseen)
       $$('.srow[data-srow]', section).forEach((row) => { const k = Number(row.dataset.srow); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });

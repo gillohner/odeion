@@ -2996,6 +2996,8 @@ html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; te
    lowered by half the difference between its size and the word's x-height. */
 .section-head > .btn.selstart { align-items: baseline; gap: var(--sp-1h); min-height: 0; padding-top: 0; padding-bottom: 0; line-height: 32px; }
 .section-head > .btn.selstart > .ic { width: 16px; height: 16px; align-self: baseline; position: relative; top: 0.22em; }
+/* A list of one row: no Select, its place kept (no jump when a second song comes or goes) */
+.section-head > .btn.selstart.selone { visibility: hidden; }
 /* (its word ends at the row's edge, inside it: no negative side margin) */
 html[data-shell="phone"] .section-head > .btn.selstart { line-height: 48px; padding: 0 0 0 var(--sp-2); margin: -12px 0; }
 /* (Select stays on top of the tap area of a Try again just under it, with a larger font size too) */
