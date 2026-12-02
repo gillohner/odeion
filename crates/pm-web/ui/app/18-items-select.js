@@ -70,6 +70,13 @@
     return how === 'replace' ? playSourceItems(items, true, 'end', o) : playSourceItems(items, false, how, o);
   };
   const copyLink = async (path) => { const u = location.origin + path; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { toast(u); } };
+  // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
+  // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
+  // from having none
+  const readPlaylists = async (again) => {
+    if (state.playlists.length && !again) return;
+    try { state.playlists = await api('GET', '/playlists'); state.playlistsFailed = false; } catch { state.playlistsFailed = true; }
+  };
   // The ⋯ menu, the same on a page's hero and on every song row.
   // "Add to playlist…" (UX review #3): one dialog instead of every playlist in the menu: a search
   // field, "New playlist" first, then your playlists, most recently changed first.
@@ -77,11 +84,14 @@
   // that is usually one tap.
   // With no collection yet there is nothing to find: the field names the new one, and New
   // collection says the name it gets when nothing is typed (the title of what is being added).
+  // When your collections could not be read, an empty list is not "none yet": the picker says they
+  // didn't load, with a Try again that reads them again in place.
   const playlistPicker = (add, newName, makeNew) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    const first = !state.playlists.length;
-    const field = first ? 'Name the new collection' : 'Find a collection';
-    d.innerHTML = `<h2>Add to collection</h2><input class="input" id="ppq" placeholder="${field}" aria-label="${field}" autocomplete="off"><div class="list compact picker" id="pplist"></div><div class="dialog-actions"><button class="btn ghost" data-ppclose>Cancel</button></div>`;
+    const unread = () => !state.playlists.length && state.playlistsFailed;
+    const first = () => !state.playlists.length && !state.playlistsFailed;
+    const field = () => (first() ? 'Name the new collection' : 'Find a collection');
+    d.innerHTML = `<h2>Add to collection</h2><input class="input" id="ppq" placeholder="${field()}" aria-label="${field()}" autocomplete="off"><p class="muted small hfail" id="ppfail" role="alert"${unread() ? '' : ' hidden'}>Your collections didn’t load. <button class="btn sm again" type="button" data-ppretry>Try again</button></p><div class="list compact picker" id="pplist"></div><div class="dialog-actions"><button class="btn ghost" data-ppclose>Cancel</button></div>`;
     document.body.appendChild(d);
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
     // (`then`: the pick's work, started once the dialog is closed; the picker settles when that work
@@ -91,18 +101,30 @@
     const draw = () => {
       const q = $('#ppq', d).value.trim().toLowerCase();
       const list = [...state.playlists].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).filter((p) => !q || p.name.toLowerCase().includes(q));
-      $('#pplist', d).innerHTML = `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : first && newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>` + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${icon('playlist')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
+      $('#pplist', d).innerHTML = `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : first() && newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>` + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${icon('playlist')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
       $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };
     $('#ppq', d).oninput = draw; draw();
+    // (the line goes once they are read; the focus then goes to the list's first row. Still unread:
+    // the focus goes back to Try again, which a disabled button had lost)
+    $('[data-ppretry]', d).onclick = async (e) => {
+      const b = e.currentTarget; const had = document.activeElement === b; b.disabled = true;
+      await readPlaylists(true);
+      if (!d.isConnected) return;
+      b.disabled = false;
+      if (unread()) { if (had && (document.activeElement === document.body || !document.activeElement)) b.focus(); return; }
+      $('#ppq', d).placeholder = field(); $('#ppq', d).setAttribute('aria-label', field());
+      $('#ppfail', d).hidden = true; draw();
+      ($('[data-ppi]', d) || $('[data-ppnew]', d)).focus();
+    };
     $('[data-ppclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
     showFieldDialog(d, $('#ppq', d));
   });
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();
-    if (offers('collections') && !state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
+    if (offers('collections')) await readPlaylists();
     const uris = (o.songs || []).map((t) => t.page || (t.id && (uriOf('song', t.id) || null))).filter(Boolean);
     // A library song's page id is lib-<n> until it is matched (trackPageId)
     const libSongs = (o.songs || []).filter((t) => t.track_id != null).map((t) => ({ id: t.track_id, local: !t.id || /^lib-\d+$/.test(String(t.id)) }));
@@ -346,7 +368,7 @@
         if (what === 'play') { await playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback); return endSelect(); }
         if (what === 'queue') { await playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback); return endSelect(); }
         if (what === 'playlist') {
-          if (!state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
+          await readPlaylists();
           const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
           const add = async (pl) => { try { if (ids.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { track_ids: ids }); if (uris.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); endSelect(); } catch (e) { toast(e.message, 'error'); } };
           return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); endSelect(); } catch (e) { toast(e.message, 'error'); } });

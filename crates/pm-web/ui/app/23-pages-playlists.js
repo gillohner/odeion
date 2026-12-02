@@ -7,7 +7,7 @@
           let got; try { got = await Promise.all([api('GET', '/playlists'), mine ? [] : api('GET', '/smart').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
           const [lists, smarts, hs] = got;
           if (state.view !== 'playlists' || stale()) return;
-          state.playlists = lists; state.plShown = plDraw;
+          state.playlists = lists; state.playlistsFailed = false; state.plShown = plDraw;
           // Drawn again where it stands (the library changed, an import or a new playlist came in):
           // what is typed in the name and link boxes and its caret, the scroll and the focus stay.
           // Opening the page draws it from the start.
