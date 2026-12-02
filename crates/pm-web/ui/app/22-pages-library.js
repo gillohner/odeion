@@ -1,7 +1,9 @@
         case 'home': {
           if (!state.sources) { try { state.sources = await api('GET', '/sources'); } catch { state.sources = []; } }
           const win = state.homeWindow || '7d';
-          const sec = (name, title, opts = {}) => `<section class="section" id="h-${name}"><div class="section-head"><h3>${title}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:' + name, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${name}" ${homeCount('s:' + name, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, opts.h || 160)}px"></div></div></section>`;
+          // (a Pubky row that waited hidden behind another's "did not answer" last time is drawn hidden
+          // again, so Home doesn't move when it fails again; it shows as soon as it answers)
+          const sec = (name, title, opts = {}) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:' + name, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${name}" ${homeCount('s:' + name, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, opts.h || 160)}px"></div></div></section>`;
           await pubkyUser();
           // Rows you can hide and reorder (UX review #10): your own layout (Settings › You › Home), over the node's
           const HOME_ROWS = [['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['following', 'From people you follow', { h: 120 }], ['tags', 'Tags people use for music', { h: 60 }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
@@ -133,6 +135,7 @@
           // them) says it once, with one Try again that asks every failed row again; the others wait,
           // hidden and emptied, as the library's rows do. Failures that come while that Try again still
           // asks are drawn once all its rows answered (the line doesn't hop between rows meanwhile)
+          const PUBKY_ROWS = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
           const pubkyFail = new Map(); // (row → the node's reason)
           let pubkyAsking = 0;
           const failLine = () => {
@@ -142,13 +145,21 @@
             // window chips stay, the way back, also when Edit Home put another Pubky row above it)
             const tr = win === '7d' ? -1 : names.findIndex((k) => k.startsWith('trending'));
             if (tr > 0) names.unshift(names.splice(tr, 1)[0]);
+            // (a row above that shows its placeholder and hasn't answered yet would take the line when
+            // it fails too: until it answers the failed rows stay as they are, so the line doesn't
+            // show in one row and then hop up, moving Home twice; its answer draws it)
+            const first = names.length ? ordered.indexOf(names[0]) : -1;
+            const waits = ordered.slice(0, first).some((k) => PUBKY_ROWS.includes(k) && !pubkyFail.has(k)
+              && (win === '7d' || k.startsWith('trending') || !names[0].startsWith('trending'))
+              && $(`#h-${k}:not([hidden]) .hbody > .skeleton`));
+            if (waits) return null;
             const at = document.activeElement;
             let moved = false; let lead = null;
             names.forEach((name, i) => {
               const el = $(`#h-${name} .hbody`); const sect = el.parentElement;
               const wins = $(`#h-${name} .section-head .chips.win`);
               if (wins && wins.contains(at) && (i || win === '7d')) moved = true; // (only chips that go)
-              homeCount('w:' + name, 0);
+              homeCount('w:' + name, 0); homeCount('f:' + name, i ? 1 : 0);
               const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = true;
               if (i) {
                 if (el.contains(at)) moved = true;
@@ -179,9 +190,10 @@
           };
           const loadPubky = (name) => loadHomeSection(name, name.startsWith('trending') ? win : null).then((sc) => {
               const el = $(`#h-${name} .hbody`); if (!el || !here()) return;
-              if (sc.needs === 'contact') { noContact(el.parentElement); return; }
+              // (an answer, of any kind, can let the failed rows below draw their line: failLine)
+              if (sc.needs === 'contact') { noContact(el.parentElement); if (pubkyFail.size && !pubkyAsking) failLine(); return; }
               if (sc.error) { pubkyFail.set(name, sc.error); if (!pubkyAsking) failLine(); return; }
-              pubkyFail.delete(name);
+              pubkyFail.delete(name); homeCount('f:' + name, 0);
               el.innerHTML = homeBody(sc, name, false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
               // A Trending row that didn't answer on This week shows its error and Try again only
               // (failLine): its window chips (they ask the whole Home again) come back once it
@@ -193,8 +205,9 @@
               // Its height and its See all for the next visit's placeholder (these rows mix songs,
               // covers and events; See all can take the header a second line)
               homeCount('h:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:' + name, see.hidden ? 0 : 1);
+              if (pubkyFail.size && !pubkyAsking) failLine();
             });
-          for (const name of ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'].filter(showRow)) loadPubky(name);
+          for (const name of PUBKY_ROWS.filter(showRow)) loadPubky(name);
           break;
         }
         case 'home-section': {

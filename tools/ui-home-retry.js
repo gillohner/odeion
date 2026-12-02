@@ -12,6 +12,8 @@
 // that answers shows again; the line goes to the first row still failing, and the keyboard with it.
 // The reasons (the node's own words: a request URL, an HTTP body) are the line's tooltip, not on
 // screen (a rate limit on any: "Pubky is busy. Wait a minute.").
+// Pubky still down on the next visit: the rows that waited hidden are drawn hidden while Home loads,
+// so Home doesn't move when they fail again; they show again once Pubky answers.
 // Phone (360, 412) and desktop (1280).
 // Real candidate assets, isolated responses: node tools/ui-home-retry.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -214,6 +216,43 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         const after = await page.evaluate(() => ['added', 'forgotten', 'played'].map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden ? 'hidden' : s.querySelectorAll('.tile, .srow').length}`; }).join(' '));
         check(after === 'added:1 forgotten:1 played:1' && !(await page.locator('#h-added [data-hretry], #h-forgotten [data-hretry], #h-played [data-hretry]').count()), `${at}: its Try again fills and shows all three (${after})`);
         await fx.cleanCopy(page);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
+    // Pubky still down on the next visit: the rows that waited hidden are drawn hidden while Home
+    // loads (not as tall placeholders that go when they fail again), so nothing on Home moves; once
+    // Pubky answers they show again
+    for (const [width, mobile] of [[360, true], [1280, false]]) {
+      const at = `${width} next visit`;
+      const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: { '/library/home': HOME, ...Object.fromEntries([...PUB, ...OTHERS].map((k) => [`/home/${k}`, BUSY])) } });
+      const shown = () => page.evaluate((ks) => ks.map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden || !s.getClientRects().length ? 'hidden' : 'shown'}`; }).join(' '), [...PUB, ...OTHERS]);
+      const heads = () => page.evaluate(() => [...document.querySelectorAll('#main .section')].filter((s) => !s.hidden && s.getClientRects().length).map((s) => `${s.id}@${Math.round(s.getBoundingClientRect().top + document.querySelector('#main').scrollTop)}`).join(' '));
+      const want = ['trending-songs:shown', ...[...PUB, ...OTHERS].slice(1).map((k) => `${k}:hidden`)].join(' ');
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-trending-songs').getByText('Pubky did not answer.').waitFor();
+        await page.waitForTimeout(300);
+        check(await shown() === want, `${at}: the first visit, Pubky down: Trending songs says so, the other Pubky rows wait hidden (${await shown()})`);
+        // (Trending songs, the line's row, answers last: the others' failures don't draw it first)
+        state.delay = (v) => (v === '/home/trending-songs' ? 1500 : v.startsWith('/home/') ? 300 : 0);
+        await fx.go(page, '/albums'); await page.waitForSelector('#main');
+        await fx.go(page, '/'); await page.waitForSelector('#h-trending-songs .skeleton');
+        await page.waitForTimeout(200);
+        const loading = await shown(); const y0 = await heads();
+        check(loading === want, `${at}: opened again, while Pubky is asked, only Trending songs' placeholder shows; the rows that waited are hidden from the start (${loading})`);
+        await page.waitForTimeout(700); // (the other rows have failed; Trending songs still asks)
+        const mid = await shown(); const ym = await heads(); const early = await page.locator('#main .hfail').count();
+        check(mid === want && ym === y0 && early === 0 && await page.locator('#h-trending-songs .skeleton').count() === 1, `${at}: …the other rows failing first, nothing moves and no line shows before Trending songs answers (${mid}; ${early} line${ym === y0 ? '' : `; ${y0} → ${ym}`})`);
+        await page.locator('#h-trending-songs').getByText('Pubky did not answer.').waitFor();
+        await page.waitForTimeout(300);
+        const y1 = await heads();
+        check(y0 === y1 && await shown() === want, `${at}: …failing again, Home doesn't move (${y0 === y1 ? 'same rows, same places' : `${y0} → ${y1}`})`);
+        for (const k of [...PUB, ...OTHERS]) state.fixtures[`/home/${k}`] = NOTE(k, `No ${k} yet.`);
+        await fx.go(page, '/albums'); await page.waitForSelector('#main');
+        await fx.go(page, '/'); await page.locator('#h-new').getByText('No new yet.').waitFor().catch(() => {});
+        await page.waitForTimeout(300);
+        const back = await shown();
+        check(back === [...PUB, ...OTHERS].map((k) => `${k}:shown`).join(' ') && !(await page.locator('#main [data-hretry]').count()), `${at}: Pubky answering on the next visit, every row shows again (${back})`);
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
