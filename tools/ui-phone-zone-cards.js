@@ -62,8 +62,11 @@ const transportTouch = (page) => page.evaluate(() => [...document.querySelectorA
   return { card: e.closest('.zone-card').dataset.zcard, zt: e.dataset.zt, w: Math.round(b.width), h: Math.round(b.height), across: run(-1, 0) + run(1, 0) + 1, left: Math.round(run(-1, 0) - b.width / 2), right: Math.round(run(1, 0) - b.width / 2), down: run(0, -1) + run(0, 1) + 1 };
 }));
 
+// Home with the library's albums: tall enough to scroll down before Zones (the fixture's Pubky
+// rows don't answer, and Home says that once, so on its own it fits on the screen)
+const albums = Array.from({ length: 12 }, (_, i) => ({ id: 70 + i, title: `Album ${i}`, album_artist: 'Sefa', year: 2017 }));
 const setup = async (browser, width, android, zone = 'linn-upnp') => {
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/linn-upnp/volume': { body: {} }, '/zones/tv/volume': { body: {} } } });
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/linn-upnp/volume': { body: {} }, '/zones/tv/volume': { body: {} }, '/library/home': { body: { recently_played: albums, recently_added: albums, forgotten: [] } } } });
   await context.addInitScript((z) => localStorage.setItem('pm.zone', z), zone);
   const sock = {};
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
