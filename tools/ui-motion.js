@@ -158,13 +158,32 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     }
     // A track change: the last cover fades out over the new one, the title slides in
     const next = { ...zone, transport: 'playing', queue_index: 1, now_playing: { ...np, item: { ...np.item, id: 2, uri: 'track:2', title: 'Flowing River' }, position_ms: 1000 } };
-    state.send(next); await sleep(150);
-    const mini = await page.evaluate(() => { const el = document.querySelector('#np'); return { swap: el.classList.contains('swap'), anim: getComputedStyle(el).animationName }; });
+    // (each marker lasts only its animation's length, 400-500 ms: read after a fixed sleep, a slow
+    // runner's later redraw had already cleared it. So the first state each one is drawn in is
+    // recorded as the render draws it, and the checks read that record)
+    await page.evaluate(() => {
+      const seen = window.__swapSeen = {};
+      const look = () => {
+        const el = document.querySelector('#np');
+        if (!seen.mini && el && el.classList.contains('swap')) seen.mini = { swap: true, anim: getComputedStyle(el).animationName };
+        const ov = document.querySelector('#nowplaying'); const h1 = ov && ov.querySelector('.np-titles h1');
+        if (!seen.np && ov && ov.classList.contains('np-swap') && h1 && h1.textContent.trim() === 'Flowing River') {
+          const prev = ov.querySelector('.np-big .np-prev');
+          seen.np = { cls: true, prev: !!prev, fading: !!prev && getComputedStyle(prev).animationName === 'fadeout', title: h1.textContent.trim(), anim: getComputedStyle(ov.querySelector('.np-titles')).animationName };
+        }
+        if (seen.mini && seen.np) seen.obs.disconnect();
+      };
+      seen.obs = new MutationObserver(look); seen.obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+    });
+    state.send(next);
+    await page.waitForFunction(() => window.__swapSeen.mini && window.__swapSeen.np, null, { timeout: 3000 }).catch(() => {});
+    const seen = await page.evaluate(() => { const s = window.__swapSeen; s.obs.disconnect(); return { mini: s.mini || { swap: false, anim: 'none seen' }, np: s.np || { cls: false, prev: false, fading: false, title: document.querySelector('#nowplaying .np-titles h1')?.textContent.trim(), anim: 'none seen' } }; });
+    const mini = seen.mini;
     check(mini.swap && mini.anim === 'fadein', `${at}: the mini player cross-fades on the track change (${mini.anim})`);
-    const swap = await page.evaluate(() => { const ov = document.querySelector('#nowplaying'); const prev = ov.querySelector('.np-big .np-prev'); return { cls: ov.classList.contains('np-swap'), prev: !!prev, fading: !!prev && getComputedStyle(prev).animationName === 'fadeout', title: ov.querySelector('.np-titles h1').textContent.trim(), anim: getComputedStyle(ov.querySelector('.np-titles')).animationName }; });
+    const swap = seen.np;
     await sleep(900);
     const after = await page.evaluate(() => ({ prev: !!document.querySelector('#nowplaying .np-big .np-prev'), scale: new DOMMatrix(getComputedStyle(document.querySelector('#nowplaying .np-big')).transform).a }));
-    check(swap.cls && swap.title === 'Flowing River' && swap.anim === 'npslide' && swap.fading && !after.prev && after.scale > 0.99, `${at}: a track change slides the title in (${swap.anim}), fades the last cover out over the new (${swap.fading}) and the cover is back at rest (×${after.scale.toFixed(2)}; old cover gone ${!after.prev})`);
+    check(swap.cls && swap.title === 'Flowing River' && swap.anim === 'npslide' && swap.fading && !after.prev && after.scale > 0.99, `${at}: a track change slides the title in (${swap.anim}; np-swap ${swap.cls}, title “${swap.title}”), fades the last cover out over the new (${swap.fading}) and the cover is back at rest (×${after.scale.toFixed(2)}; old cover gone ${!after.prev})`);
     check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();
   }
