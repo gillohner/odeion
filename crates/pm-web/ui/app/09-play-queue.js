@@ -465,7 +465,8 @@
       if (queueDropped) { queueDropped = false; if (!ownDraw) rerender = true; }
     }
     if (rerender) queueShown();
-    if (!$('#nowplaying').hidden) renderNowPlaying();
+    // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
+    if (!$('#nowplaying').hidden && !npHeld()) renderNowPlaying();
     return true;
   };
 
