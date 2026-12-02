@@ -20,7 +20,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 const road = { ...fx.summary, id: 'p-road', name: 'Road trip', items: 4, updated_at: 20 };
 const SLOW = 1500; // the node's answer to an add or a new collection
-const fixtures = { '/playlists/p-road/items': { body: { ok: true } } };
+// (the album page has two songs: a list of one has no Select)
+const fixtures = { '/playlists/p-road/items': { body: { ok: true } }, '/item/album/lib-7': { body: fx.itemPage('album', 'lib-7', [fx.track, { ...fx.track, id: 2, title: 'Journey Home', mbid: null, canonical_uri: null }]) } };
 const delay = (v, m) => ((m === 'POST' && (v === '/playlists/p-road/items' || v === '/playlists')) || (m === 'PUT' && /^\/(bookmarks|favourites)/.test(v)) ? SLOW : 0);
 
 // The ⋯'s state: busy, spinning, and whether its dots are drawn
@@ -63,7 +64,7 @@ async function run(browser, width) {
       const adding = await look(page, sel);
       check(adding && !adding.dialog && adding.busy && adding.spin && !adding.dots, `${at} ${where}: the ⋯ spins while the add is on its way (${JSON.stringify(adding)})`);
       if (where === 'Songs row ⋯') await page.screenshot({ path: path.join(SHOTS, `adding-${width}.png`) });
-      await page.waitForFunction(() => /Added to “Road trip”/.test(document.querySelector('#toast').textContent), null, { timeout: SLOW + 3000 });
+      await page.waitForFunction(() => /(Added|\d+ songs added) to “Road trip”/.test(document.querySelector('#toast').textContent), null, { timeout: SLOW + 3000 }); // (the album's two songs: 2 songs added to …)
       await page.waitForTimeout(100);
       const after = await look(page, sel);
       check(after && !after.busy && !after.spin && after.dots, `${at} ${where}: the ⋯ is itself again once the add is answered (${JSON.stringify(after)})`);

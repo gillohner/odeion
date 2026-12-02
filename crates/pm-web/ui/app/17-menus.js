@@ -14,7 +14,7 @@
   // 2026-11-08); elsewhere (and right-click) the row's ⋯ menu
   const longPressSelect = (row) => {
     if (shellMode() !== 'phone' || !matchMedia('(pointer: coarse)').matches || !row.matches('.srow[data-srow]')) return false;
-    const sec = row.closest('.section'); const b = sec && $('.section-head [data-selstart]', sec); if (!b) return false;
+    const sec = row.closest('.section'); const b = sec && $('.section-head [data-selstart]', sec); if (!b || b.classList.contains('selone')) return false;
     if (!sec.classList.contains('selecting')) b.click();
     // (the box is ticked directly: a click now would be taken for the long press's own release)
     const c = $('.selbox input', row); if (c && !c.checked) { c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); }
