@@ -162,9 +162,9 @@
   // `plain` is text only, for a bar that opens Now playing as a whole
   // (the " · " between artists and album is a box of its own: a narrow bar cuts each name in its own box)
   const npLinksHtml = (it, live, plain) => {
-    if (plain) return { title: esc(live || it.title || it.uri), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')) };
+    if (plain) return { title: esc(live || itemName(it)), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')) };
     const songPage = npPageId(it.uri);
-    const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(it.title || it.uri)}</a>` : esc(live || it.title || it.uri);
+    const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(itemName(it))}</a>` : esc(live || itemName(it));
     const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<a class="lnk" data-np-album="${albumIdOf(it)}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albumIdOf(it) }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
     return { title, artistsHtml };
   };
@@ -197,7 +197,7 @@
     const key = it ? `${z.id}|${it.uri}|${it.title}` : `${z ? z.id : ''}|none`;
     if (key !== state.dashKey) {
       state.dashKey = key;
-      box.innerHTML = it ? `${it.image || albumIdOf(it) ? `<div class="dash-bg" aria-hidden="true">${itemArt(it)}</div>` : ''}<div class="dash-inner">${itemArt(it, 'dash-art')}<div class="dash-text"><div class="eyebrow">Now playing on ${esc(z.name)}</div><h1>${esc(np.stream_title || it.title || '')}</h1><p class="dash-artist">${esc(it.artist || '')}</p>${it.album ? `<p class="muted">${esc(it.album)}</p>` : ''}<div class="dash-progress"><span id="dashbar"></span></div><div class="dash-times muted"><span id="dashpos"></span><span id="dashdur"></span></div></div></div><div class="dash-brand muted small">Odeion</div>`
+      box.innerHTML = it ? `${it.image || albumIdOf(it) ? `<div class="dash-bg" aria-hidden="true">${itemArt(it)}</div>` : ''}<div class="dash-inner">${itemArt(it, 'dash-art')}<div class="dash-text"><div class="eyebrow">Now playing on ${esc(z.name)}</div><h1>${esc(np.stream_title || itemName(it))}</h1><p class="dash-artist">${esc(it.artist || '')}</p>${it.album ? `<p class="muted">${esc(it.album)}</p>` : ''}<div class="dash-progress"><span id="dashbar"></span></div><div class="dash-times muted"><span id="dashpos"></span><span id="dashdur"></span></div></div></div><div class="dash-brand muted small">Odeion</div>`
         : `<div class="dash-inner empty"><div class="dash-text"><div class="eyebrow">${esc(z ? z.name : '')}</div><h1>Nothing playing</h1><p class="muted">Start something on this zone and it shows here.</p></div></div><div class="dash-brand muted small">Odeion</div>`;
     }
     if (it) {
