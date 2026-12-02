@@ -12,7 +12,8 @@ sets it up (that script's helpers are reused), both ways the app can make sound:
   B. the in-app player (the WebView's <audio>, the zone named "This browser" / "This phone"): the
      zone is picked and a song tapped in the app; `dumpsys audio` must still list the app's player
      as started 20 s and 60 s after HOME, and the mini player's time must have moved on when the
-     app is opened again.
+     app is opened again, or the player's own position log must show it played through the time
+     away (the time uiautomator reads from the WebView can be stale on API 30);
   C. (diagnostic) B with the player service stopped while away: from Android 12 the frozen app stops;
   D. back on screen the app starts the service again, and B keeps playing (C must have stopped it);
   E. the service as the app starts it when it plays the music itself (through the tunnel, offline):
@@ -50,6 +51,8 @@ results_info = {}
 lc_proc = None
 # Whether part C stopped the service: part D's restart means something only then
 c_stopped = None
+# The device's Android API level (set on connecting)
+sdk = 0
 
 
 def shot(name):
@@ -108,7 +111,8 @@ def node_toml():
         w.setsampwidth(2)
         w.setframerate(44100)
         frame = [struct.pack("<hh", v, v) for v in (int(2000 * math.sin(2 * math.pi * 440 * n / 44100)) for n in range(100))]
-        w.writeframes(b"".join(frame) * (441 * 600))
+        # (15 min: the probe's windows run past 9 min of it, and the song must not end inside one)
+        w.writeframes(b"".join(frame) * (441 * 900))
     (out / "node.toml").write_text(f"""data_dir = "{out}/data"
 [library]
 folders = ["{out}/music"]
@@ -130,6 +134,7 @@ enabled = false
 def connect_app():
     """Install, start, connect by address, wait for the page, the service and the registration
     (as android-endpoint.py does)."""
+    global sdk
     sdk = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0)
     log(f"Android API {sdk}")
     log(adb("install", "-r", *([] if sdk >= 33 else ["-g"]), apk).strip())
@@ -245,16 +250,67 @@ def flinger(name):
     return text
 
 
-def track_frames(text):
-    """Server frame counts of the active tracks in a flinger dump (best effort across versions)."""
-    return [int(x) for x in re.findall(r"(?:Server|server)\s*[:=]?\s*(?:0x)?([0-9]{4,})", text)]
+def stamp(t):
+    """A logcat `-v time` stamp ("12-02 02:07:05.599") as seconds on the device's clock."""
+    day, _, frac = t.partition(".")
+    return time.mktime(time.strptime("2000-" + day, "%Y-%m-%d %H:%M:%S")) + float("0." + (frac or "0"))
+
+
+def device_now():
+    """The device's clock now, as `stamp` reads logcat's (None if it can't be read)."""
+    try:
+        return stamp(adb("shell", "date", "+%m-%d_%H:%M:%S", check=False).strip().replace("_", " "))
+    except ValueError:
+        return None
+
+
+def player_played(t_start, t_end):
+    """How many seconds of the song the app's own player played between two device times, from its
+    own log: while it plays, it logs where it is every 5 s of the song ("the app's own player at
+    position_ms=", crates/pm-desktop/src/native.rs; android-endpoint.py's native_pace reads the same
+    lines). That comes from the Rust player, not from the WebView, so it doesn't go stale while the
+    app is out of sight. None when it logged nothing then (another player plays, or none does). A
+    player that stops, pauses, stalls or is frozen logs no more lines, so its lines end early: then
+    only the seconds up to its last line count, and the window falls short."""
+    if t_start is None or t_end is None:
+        return None
+    # (the log is appended to after `adb root` from the start of the device's buffer: lines repeat)
+    pts = sorted({(stamp(m.group(1)), int(m.group(2))) for m in ep.NATIVE_AT.finditer(ep.logcat())})
+    pts = [p for p in pts if t_start - 6 <= p[0] <= t_end + 1]
+    if not pts:
+        return None
+    played = 0.0
+    for (_, a), (_, b) in zip(pts, pts[1:]):
+        # (a new song starts again from 0)
+        played += (b - a if b >= a else b) / 1000
+    # Lines that stop more than 9 s before the window's end (one every 5 s of the song, ~5.4 s on the
+    # emulator, and `date` has whole seconds): it stopped playing there
+    if pts[-1][0] < t_end - 9:
+        played = min(played, max(0.0, pts[-1][0] - t_start))
+    return played
+
+
+def kept(moved, wall, played, pwall, slack=8, log_slack=10):
+    """Whether a window away shows the music kept going: Now playing's time moved with the wall
+    clock, or the player's own log shows it played that long. The screen's time alone can't tell: on
+    API 30 the WebView's accessibility tree (what uiautomator reads) can keep an old time for a
+    minute while the screen and the music move on (run 46779501398). A real stop leaves both short,
+    so the window fails. (The log's lines are 5 s of the song apart, and the emulator plays it at
+    ~0.98x: a little more slack there.)"""
+    return (moved is not None and moved >= wall - slack) or (played is not None and played >= pwall - log_slack)
+
+
+def says(moved, wall, played, pwall):
+    """A window's two readings, for the verdict lines."""
+    return f"time moved {moved} of {wall:.0f} s, player log {'none' if played is None else f'{played:.0f}'} of {pwall:.0f} s"
 
 
 def away(seconds, screen_off=False, during=None):
     """Leave the app (HOME, and the screen off if asked) for `seconds`, come back, and return how far
-    Now playing's time moved (None when it can't be read)."""
+    Now playing's time moved (None when it can't be read) over how much wall time, and how much the
+    player's own log says it played (None when it logged nothing) over the time away (device clock)."""
     tag = f"{seconds}{'-off' if screen_off else ''}"
-    f0 = track_frames(flinger(f"before-{tag}"))
+    flinger(f"before-{tag}")
     # (the time can be missing for a moment while the page redraws: read it again before leaving)
     t0 = None
     for _ in range(6):
@@ -263,6 +319,7 @@ def away(seconds, screen_off=False, during=None):
             break
         time.sleep(1)
     w0 = time.time()
+    d0 = device_now()
     adb("shell", "input", "keyevent", "3")
     if screen_off:
         screen(False)
@@ -271,8 +328,8 @@ def away(seconds, screen_off=False, during=None):
     time.sleep(seconds / 2)
     log(f"B away {seconds} s{' (screen off)' if screen_off else ''}: halfway players {players()}, frozen {frozen()}")
     time.sleep(seconds / 2)
-    f1 = track_frames(flinger(f"after-{tag}"))
-    log(f"B away {tag}: track server frames before {f0[:6]} after {f1[:6]}")
+    d1 = device_now()
+    flinger(f"after-{tag}")
     if screen_off:
         screen(True)
         adb("shell", "wm", "dismiss-keyguard", check=False)
@@ -280,8 +337,11 @@ def away(seconds, screen_off=False, during=None):
     time.sleep(1)
     t1 = secs(mini_time()); w1 = time.time()
     moved = None if t0 is None or t1 is None else t1 - t0
-    log(f"B away {seconds} s{' (screen off)' if screen_off else ''}: Now playing {t0} -> {t1} s over {w1 - w0:.0f} s of wall time (moved {moved})")
-    return moved, w1 - w0
+    played = player_played(d0, d1)
+    pwall = (d1 - d0) if d0 is not None and d1 is not None else 0.0
+    log(f"B away {seconds} s{' (screen off)' if screen_off else ''}: Now playing {t0} -> {t1} s over {w1 - w0:.0f} s of wall time (moved {moved}); "
+        f"the player's log: {'nothing' if played is None else f'{played:.0f} s played'} over {pwall:.0f} s away")
+    return moved, w1 - w0, played, pwall
 
 
 def ui_dump(name):
@@ -333,13 +393,13 @@ def part_b():
     time.sleep(3)
     shot("b-1-playing")
     log(f"B foreground: Now playing {mini_time()}, players {players()}")
-    moved1, wall1 = away(60)
+    r1 = away(60)
     shot("b-2-back")
-    moved2, wall2 = away(30, screen_off=True)
+    r2 = away(30, screen_off=True)
     shot("b-3-back-screen")
-    ok1 = moved1 is not None and moved1 >= wall1 - 8
-    ok2 = moved2 is not None and moved2 >= wall2 - 8
-    log(f"B verdict: kept playing in the background {ok1} ({moved1} of {wall1:.0f} s); with the screen off {ok2} ({moved2} of {wall2:.0f} s)")
+    ok1 = kept(*r1)
+    ok2 = kept(*r2)
+    log(f"B verdict: kept playing in the background {ok1} ({says(*r1)}); with the screen off {ok2} ({says(*r2)})")
     results["B in-app player, background 60 s"] = ok1
     results["B in-app player, screen off 30 s"] = ok2
     return ok1 and ok2
@@ -388,11 +448,13 @@ def part_c():
         c_stopped = not service_foreground()
         log(f"C: stopservice while away: {out_.strip()[:100]}; service stopped {c_stopped}")
 
-    moved, wall = away(60, during=stop_service)
+    r = away(60, during=stop_service)
     shot("c-back")
-    stops = moved is not None and moved < wall - 20
-    log(f"C (diagnostic): without the service the in-app player {'STOPPED' if stops else 'kept playing'} in the background ({moved} of {wall:.0f} s)")
-    results_info["C without the service (diagnostic)"] = "stopped" if stops else "kept playing" if moved is not None else "unknown"
+    # (stopped: the readings there are all fell more than 20 s short)
+    signals = [(m, w) for m, w in (r[:2], r[2:]) if m is not None]
+    stops = bool(signals) and all(m < w - 20 for m, w in signals)
+    log(f"C (diagnostic): without the service the in-app player {'STOPPED' if stops else 'kept playing'} in the background ({says(*r)})")
+    results_info["C without the service (diagnostic)"] = "stopped" if stops else "kept playing" if signals else "unknown"
     return stops
 
 
@@ -438,13 +500,15 @@ def part_d():
         except RuntimeError:
             log("D: no Play to tap")
         results_info["D: the player stood still after C and was played again by hand"] = True
-    moved, wall = away(60)
-    ok = fg and moved is not None and moved >= wall - 8
-    log(f"D verdict: service back {fg}; kept playing {moved} of {wall:.0f} s")
+    r = away(60)
+    moved = r[0]
+    ok = fg and kept(*r)
+    log(f"D verdict: service back {fg}; kept playing {kept(*r)} ({says(*r)})")
     # API 37: once its service was stopped from outside (C), the in-app player stays silent even
     # after Pause and Play by hand (a known issue, in the PR). D is about the service coming back,
     # which it did: the playing part is inconclusive there, not a failure of the service
-    if not ok and fg and results_info.get("D: the player stood still after C and was played again by hand") and moved == 0:
+    # (API 37 only: elsewhere a stale screen can repeat its time too, and the player's log decides)
+    if not ok and fg and sdk >= 37 and results_info.get("D: the player stood still after C and was played again by hand") and moved == 0:
         log("D: the service is back but the player stays silent after C (API 37's known issue): the playing part is inconclusive")
         results["D service back on resume, in-app player keeps playing"] = None
         results_info["D/E1 inconclusive: the player stayed silent after C"] = True
@@ -491,9 +555,10 @@ def part_e():
     if not (stopped and started):
         log(f"E1: setup failed: stopped first {stopped}, app mode started {started}")
         lock1 = False
-    moved, wall = away(60)
-    ok1 = lock1 and moved is not None and moved >= wall - 8
-    log(f"E1 verdict: fresh app mode holds the wake lock {lock1}; kept playing {moved} of {wall:.0f} s")
+    r = away(60)
+    moved = r[0]
+    ok1 = lock1 and kept(*r)
+    log(f"E1 verdict: fresh app mode holds the wake lock {lock1}; kept playing {kept(*r)} ({says(*r)})")
     if not ok1 and lock1 and moved == 0 and results_info.get("D/E1 inconclusive: the player stayed silent after C"):
         log("E1: the lock is held but the player stays silent after C (API 37's known issue): the playing part is inconclusive")
         ok1 = None
