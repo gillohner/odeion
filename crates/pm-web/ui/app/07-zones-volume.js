@@ -435,12 +435,28 @@
     }
     const swap = () => {
       const a = document.activeElement;
+      // The volume popover open as its button goes: it and its scrim close. Wider, the bar's own slider
+      // and Mute show, and a focus in the popover or on its button moves to them; under 760 px beside a
+      // files job's chip (the volume is then in Now playing), it moves to the chip. (The whole bar gone,
+      // under 900 px with Now playing open: barGone closes it, to Now playing's twin. A phone keeps it,
+      // as its sheet)
+      const seen = (e) => !!e && e.getClientRects().length > 0;
+      const vp = volPop(); const chip = $('#jobchip');
+      if (shellMode() === 'desktop' && vp && !vp.hidden && !seen(vb) && seen(vb.closest('.player')) && (seen(slot) || seen(chip))) {
+        const was = a && vp.contains(a) ? a : (a === vb || ((!a || a === document.body) && last === vb)) ? vb : null;
+        const to = !was ? null : !seen(slot) ? chip : was.closest('[data-volmute]') ? $('#barmute') : $('#vol');
+        closeVolPop(); last = null;
+        if (seen(to)) to.focus({ preventScroll: true });
+        return;
+      }
       const from = a && a !== document.body ? a : last; last = null;
-      if (!ours(from) || from.getClientRects().length) return;
-      const to = from === vb ? $('#vol') : vb;
-      if (to && to.getClientRects().length) to.focus({ preventScroll: true });
+      if (!ours(from) || seen(from)) return;
+      // (none of them left, under 760 px beside the chip: the focus goes to the chip; not on a phone,
+      // where the open popover is a sheet over it)
+      const to = [from === vb ? $('#vol') : vb, shellMode() === 'desktop' && chip].find(seen);
+      if (to) to.focus({ preventScroll: true });
     };
-    if (slot && vb && window.matchMedia) for (const q of ['(max-width: 1279px)', '(max-width: 1599px)']) { const mq = matchMedia(q); if (mq.addEventListener) mq.addEventListener('change', swap); }
+    if (slot && vb && window.matchMedia) for (const q of ['(max-width: 759px)', '(max-width: 1279px)', '(max-width: 1599px)']) { const mq = matchMedia(q); if (mq.addEventListener) mq.addEventListener('change', swap); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
