@@ -84,7 +84,7 @@ const closePicker = async (page) => { await page.keyboard.press('Escape'); await
         const listed = r.rows.slice(1);
         check(JSON.stringify(listed.map((x) => x.text)) === JSON.stringify(NAMES), `${at} long names: the three collections are listed (${JSON.stringify(listed.map((x) => x.text))})`);
         listed.forEach((x, k) => check(x.whole && x.subBelow === true && tall(x), `${at} long names: “${NAMES[k].slice(0, 24)}…” is whole with its count below it (whole ${x.whole}, ${x.lines} lines, count below ${x.subBelow}, ${x.h} px)`));
-        check(r.rows[0].text === 'New collection' && tall(r.rows[0]), `${at} long names: New collection is as before ("${r.rows[0].text}", ${r.rows[0].h} px)`);
+        check(r.rows[0].text === `New collection: “${fx.track.title}”` && r.rows[0].whole && tall(r.rows[0]), `${at} long names: New collection says the name it makes, whole ("${r.rows[0].text}", whole ${r.rows[0].whole}, ${r.rows[0].h} px)`);
         check(flat(r), `${at} long names: nothing scrolls sideways (dialog ${r.dialogSide}, list ${r.listSide}, page ${r.pageSide})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-long-${width}.png`) });
 

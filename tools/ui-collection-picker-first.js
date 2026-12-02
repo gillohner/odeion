@@ -1,11 +1,13 @@
 // A song's ⋯ › Add to collection… with no collection yet: the picker's field said "Find a
 // collection" over an empty list, and New collection didn't say what it would be called (the
 // song's title, when nothing is typed). Now, with none yet, the field is "Name the new collection"
-// and the row says the name it makes; with a collection to pick, the picker is as before.
+// and the row says the name it makes; with a collection to pick, the field is as before and the
+// row still says that name (before: a plain New collection).
 //   * no collection: the field's placeholder and name are "Name the new collection", the row says
 //     New collection: “<song title>”, and a tap on it makes one with that name;
 //   * typing a name: the row says that name, and New collection makes it with that name;
-//   * one collection: "Find a collection" and a plain New collection, the collection listed;
+//   * one collection: "Find a collection", New collection: “<song title>”, the collection listed,
+//     and a tap on New collection makes one with that name;
 // at 360 and 412 px (phone shell, in the Android app) and 1280 px. Real candidate assets on the
 // fixture origin (ui-fixture.js).
 //   node tools/ui-collection-picker-first.js [repo] [shots]
@@ -68,13 +70,17 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForTimeout(400);
         check(JSON.stringify(posts(state, n0)) === '["Road trip"]', `${at} a name typed: New collection makes "Road trip" (${JSON.stringify(posts(state, n0))})`);
 
-        // 3. a collection to pick: as before
+        // 3. a collection to pick: the field finds one, the row still says the name it makes
         state.collections = [fx.summary];
         p = await openPicker(page, phone);
         check(p.placeholder === 'Find a collection' && p.label === 'Find a collection', `${at} one collection: the field is "Find a collection" ("${p.placeholder}", "${p.label}")`);
-        check(p.row === 'New collection' && p.listed === 1, `${at} one collection: a plain New collection, the collection listed ("${p.row}", ${p.listed} listed)`);
+        check(p.row === `New collection: “${fx.track.title}”` && p.listed === 1, `${at} one collection: the row says the name it makes, the collection listed ("${p.row}", ${p.listed} listed)`);
         await page.screenshot({ path: path.join(SHOTS, `picker-one-${width}.png`) });
-        await page.keyboard.press('Escape');
+        n0 = state.hits.length;
+        await tap('dialog[open] [data-ppnew]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForTimeout(400);
+        check(JSON.stringify(posts(state, n0)) === JSON.stringify([fx.track.title]), `${at} one collection: New collection makes one named after the song (${JSON.stringify(posts(state, n0))})`);
         await fx.cleanCopy(page);
         check(!state.errors.length, `${at} no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
