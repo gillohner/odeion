@@ -234,7 +234,7 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         await page.waitForTimeout(300);
         check(await shown() === want, `${at}: the first visit, Pubky down: Trending songs says so, the other Pubky rows wait hidden (${await shown()})`);
         // (Trending songs, the line's row, answers last: the others' failures don't draw it first)
-        state.delay = (v) => (v === '/home/trending-songs' ? 1500 : v.startsWith('/home/') ? 300 : 0);
+        state.delay = (v) => (v === '/home/trending-songs' ? 3000 : v.startsWith('/home/') ? 300 : 0);
         await fx.go(page, '/albums'); await page.waitForSelector('#main');
         await fx.go(page, '/'); await page.waitForSelector('#h-trending-songs .skeleton');
         await page.waitForTimeout(200);

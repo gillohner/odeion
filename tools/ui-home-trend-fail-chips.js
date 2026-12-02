@@ -6,7 +6,9 @@
 // chips back. A row's See all page keeps its chips (there they are the page's own control).
 // Trending rows that fail together say so once, in the first of them (the others wait hidden): on
 // another window that row keeps its chips, still the way back.
-// Phone (360 with the Android app, 412) and desktop (1280).
+// On This month, the one Try again that every row answers leaves the keyboard on the line's row, with
+// no page error; with From people you follow above Trending, its line waits while Trending still asks.
+// Phone (360 with the Android app, 412) and desktop (1280, 768).
 // Real candidate assets, isolated responses: node tools/ui-home-trend-fail-chips.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -24,6 +26,8 @@ const ALBUMS = { body: { section: 'trending-albums', items: items('album'), tags
 const SONGS = { body: { section: 'trending-songs', items: items('track'), tags: [] } };
 const OTHERS = ['following', 'tags', 'concerts', 'podcasts', 'yours', 'new']; // (answered: only the Trending rows fail here)
 const ANDROID = () => { window.pmDesktop = { platform: 'android' }; };
+const PUBKY_TRIES = ['trending-songs', 'trending-albums', 'trending-artists', ...OTHERS].map((k) => `#h-${k}:not([hidden]) [data-hretry]`).join(', '); // (the library's own line aside)
+const shown = (page, name) => page.evaluate((n) => { const s = document.getElementById('h-' + n); return !!s && !s.hidden && s.getClientRects().length > 0; }, name);
 
 (async () => {
   const browser = await chromium.launch();
@@ -40,7 +44,7 @@ const ANDROID = () => { window.pmDesktop = { platform: 'android' }; };
         await fx.go(page, '/');
         await page.locator('#h-trending-songs [data-hretry]').waitFor();
         await page.locator('#h-trending-albums .tile').first().waitFor();
-        await page.waitForTimeout(200);
+        await page.waitForSelector('#h-trending-artists[hidden]', { state: 'attached' }).catch(() => {});
         check(!(await shown('trending-artists')) && await page.locator('[id^="h-trending-"] [data-hretry]').count() === 1, `${at}: Trending songs and artists failed: one line, in Trending songs; Trending artists waits hidden`);
         await page.locator('#h-trending-songs').scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `home-failed-${width}.png`) });
@@ -151,6 +155,70 @@ const ANDROID = () => { window.pmDesktop = { platform: 'android' }; };
         await page.locator('#h-trending-albums .tile').first().waitFor().catch(() => {});
         check(await page.locator('#h-trending-albums .chip.on[data-win="7d"]').isVisible(), `${at}: …and This week brings Trending albums back`);
         await page.screenshot({ path: path.join(SHOTS, `home-following-first-${width}.png`) });
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
+    // This month, every Pubky row failing: Try again by keyboard, and this time every row answers.
+    // The line goes and the keyboard is left on the row it was in (as on This week), with no page
+    // error (the rows' answers drew no line; before, the empty list of failed rows threw)
+    for (const width of [1280, 768]) {
+      const at = `${width} This month, Try again answers`;
+      const { context, page, state } = await fx.create(browser, width, { fixtures: { '/home/trending-albums': ALBUMS, '/home/trending-songs': BUSY, '/home/trending-artists': BUSY, ...Object.fromEntries(OTHERS.map((k) => [`/home/${k}`, BUSY])) } });
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-trending-albums .tile').first().waitFor();
+        state.fixtures['/home/trending-albums'] = BUSY;
+        await page.locator('#h-trending-albums [data-win="30d"]').click();
+        await page.locator('#h-trending-songs .chip.on[data-win="30d"]').waitFor();
+        await page.locator('#h-trending-songs [data-hretry]').waitFor();
+        await page.waitForSelector('#h-trending-albums[hidden]', { state: 'attached' });
+        await page.waitForSelector('#h-trending-artists[hidden]', { state: 'attached' });
+        const tries = await page.locator(PUBKY_TRIES).count();
+        check(tries === 1, `${at}: every Pubky row failing this month: one Try again (${tries})`);
+        state.fixtures['/home/trending-songs'] = SONGS; state.fixtures['/home/trending-albums'] = ALBUMS; state.fixtures['/home/trending-artists'] = ALBUMS;
+        for (const k of OTHERS) state.fixtures[`/home/${k}`] = { body: { section: k, items: [], tags: [], note: 'Nothing yet.' } };
+        await page.locator('#h-trending-songs [data-hretry]').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#h-trending-songs .srow').first().waitFor();
+        await page.locator('#h-trending-artists .tile').first().waitFor();
+        await page.locator('#h-new').getByText('Nothing yet.').waitFor();
+        await page.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 2000 }).catch(() => {});
+        const focus = await page.evaluate(() => { const a = document.activeElement; return a ? `${a.tagName}${a.id ? '#' + a.id : ''}` : 'none'; });
+        check(focus === 'SECTION#h-trending-songs', `${at}: …the keyboard is left on Trending songs, the row the line was in (${focus})`);
+        check(await page.locator(PUBKY_TRIES).count() === 0 && await shown(page, 'trending-albums') && await shown(page, 'trending-artists') && await shown(page, 'following'), `${at}: …no line left, every row shows again`);
+        check(await page.locator('#h-trending-songs .chip.on[data-win="30d"]').isVisible(), `${at}: …still on This month, its chips back`);
+        await page.screenshot({ path: path.join(SHOTS, `home-month-retried-${width}.png`) });
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
+    // This month, Edit Home put From people you follow above the Trending rows, and it fails while the
+    // Trending rows still ask: its line waits for them, so it doesn't show in From people you follow
+    // and then hop down to Trending songs when they fail too (Home moving twice)
+    for (const [width, mobile] of [[1280, false], [360, true]]) {
+      const at = `${width} following first, Trending asks`;
+      const layout = { body: { home_layout: { value: { order: ['following', 'trending-songs', 'trending-albums', 'trending-artists'], hidden: [] } } } };
+      const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: { '/me/prefs': layout, '/home/trending-albums': ALBUMS, '/home/trending-songs': SONGS, '/home/trending-artists': ALBUMS, ...Object.fromEntries(OTHERS.map((k) => [`/home/${k}`, BUSY])) } });
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-trending-albums .tile').first().waitFor();
+        await page.locator('#h-following [data-hretry]').waitFor();
+        for (const k of ['songs', 'albums', 'artists']) state.fixtures[`/home/trending-${k}`] = BUSY;
+        // (the Trending rows answer 4 s late; From people you follow, asked again with Home, at once)
+        let hold = true; state.delay = (v) => (hold && v.startsWith('/home/trending-') ? 4000 : 0);
+        const followed = page.waitForResponse((r) => r.url().includes('/home/following'));
+        await (mobile ? page.locator('#h-trending-albums [data-win="30d"]').tap() : page.locator('#h-trending-albums [data-win="30d"]').click());
+        await followed;
+        await page.locator('#h-trending-songs .chip.on[data-win="30d"]').waitFor();
+        await page.waitForTimeout(150); // (its failure drawn, if it were to draw a line)
+        const early = await page.locator('#h-following [data-hretry]').count();
+        const asking = await page.locator('#h-trending-songs .skeleton').count();
+        check(asking === 1 && early === 0, `${at}: From people you follow failed first: no line in it while Trending still asks (${early} Try again there, Trending songs ${asking ? 'asking' : 'answered'})`);
+        hold = false;
+        await page.locator('#h-trending-songs [data-hretry]').waitFor();
+        await page.waitForTimeout(200);
+        const tries = await page.locator(PUBKY_TRIES).count();
+        check(tries === 1 && !(await shown(page, 'following')), `${at}: …then all failing: one line, in Trending songs; From people you follow waits hidden (${tries} Try again)`);
+        await page.screenshot({ path: path.join(SHOTS, `home-following-asks-${width}.png`) });
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
