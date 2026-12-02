@@ -213,6 +213,7 @@
   if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); }); }
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
+    const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
     const barWas = !barAway(); // (a song starting under 900 px takes the bar away: what it opened goes too)
     if (npTabSized) npTabSized.disconnect(); // (the tab row it watched is drawn again, or gone)
     const prevUri = overlay.dataset.npuri || ''; const prevTransport = overlay.dataset.transport || '';
@@ -229,7 +230,7 @@
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
       npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
-      overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = '';
+      overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = ''; overlay.dataset.npidle = '1';
       // (drawn again, it keeps the focus it had, as with a song: Playing on after a zone picked by keyboard)
       if (keep.focus && (!document.activeElement || document.activeElement === document.body)) { const f = $(keep.focus, overlay); if (f) f.focus({ preventScroll: true }); }
       return;
@@ -383,8 +384,10 @@
     // (the row is busy until the zone answers, so a second press sends nothing; drawn again after it)
     $$('[data-npqi]', overlay).forEach((b) => b.onclick = () => transport({ action: 'play', index: Number(b.dataset.npqi) }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); }));
     const qf = $('#npqfull'); if (qf) qf.onclick = () => setView('queue');
-    overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; overlay.dataset.layout = `${shellMode()}-${npCompact()}`;
-    state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus: keep.focus };
+    overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
+    // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
+    const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : keep.focus;
+    state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus };
     npRestore();
     if ((sheet === 'sources' || (one && sheet === 'more')) && songPage) fillNpSources(songPage, gen);
     // Back closes an open sheet first: its layer is registered whenever one shows (a resize into the
