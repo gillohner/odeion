@@ -167,15 +167,19 @@
         return [{ label: 'Open in…', icon: 'external', run: () => { setTimeout(async () => { if (popPending) await popPending; showMenu(anchorEl.isConnected ? anchorEl : ($('#imore') || anchorEl), [{ title: 'Open in' }, ...outs.map((v) => ({ label: name(v), svc: srcSvc(v.source), run: () => openWeb(v.url) }))]); }, 0); } }];
       })(),
       ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; showMenu(anchorEl.isConnected ? anchorEl : ($('#imore') || anchorEl), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
-      ...(o.extra || []),
-      // The owner's library: edit tags on the node, take a song out (Your library › Node library)
-      ...(isOwner() && offers('library-admin') && single && single.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(single.track_id) }, { label: 'Remove from library', icon: 'trash', run: () => removeFromLibrary(single.track_id, single.title, anchorEl) }] : []),
+      ...(o.extra || []).filter((it) => !it.out),
+      // The owner's library: edit tags on the node (Your library › Node library); taking a song out is last
+      ...(isOwner() && offers('library-admin') && single && single.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(single.track_id) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => editAlbumTags(Number(o.path.split('-').pop()), o.title) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs
       ...(isOwner() && offers('library-admin') && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
       ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => startUpload({ track_ids: trackIds }) }] : []),
+      // What takes it out ends the menu (Remove from library, a caller's out item: Delete collection…),
+      // as Clear queue ends Queue's own ⋯
+      ...(isOwner() && offers('library-admin') && single && single.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => removeFromLibrary(single.track_id, single.title, anchorEl) }] : []),
+      ...(o.extra || []).filter((it) => it.out),
     ]);
   };
   // One song row: title → song page, artist → artist page, album → album page, ⋯ = the item menu.
