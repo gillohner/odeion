@@ -169,10 +169,10 @@
   // phone the same goes for the hidden mini player. The bar's control last focused is kept (until a
   // focus leaves it while the bar shows), since the browser may drop a focus on a control it hides
   // before the width change is told
-  const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', vol: '#npvol', volbtn: '#npvol' };
-  // Now playing's controls with no same twin in the bar: its Mute (the bar's is in its volume popover)
-  // goes to the bar's volume: its button, or its slider where the bar shows that instead (from 1280 px)
-  const NP_TO_BAR = new Map([['npmute', ['volbtn', 'vol']]]);
+  const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', vol: '#npvol', volbtn: '#npvol', barmute: '#npmute' };
+  // Now playing's Mute goes to the bar's Mute where the bar shows it (beside its slider, from 1280 px;
+  // offline down to 760 px), else to the bar's volume button (whose popover has Mute)
+  const NP_TO_BAR = new Map([['npmute', ['barmute', 'volbtn']]]);
   const barAway = () => { const bar = $('.player'); return !bar || !bar.getClientRects().length; };
   let barFocus = null;
   { const bar = $('.player'); if (bar) { bar.addEventListener('focusin', (e) => { barFocus = e.target; }); bar.addEventListener('focusout', (e) => { if (e.relatedTarget || bar.getClientRects().length) barFocus = null; }); } }

@@ -7,7 +7,7 @@
 // pressed again it unmutes. The row keeps its height (Mute's 36 px reach past it). Enter works and keeps the focus, also over a redraw (the next song). A
 // refused mute puts it back; one muted elsewhere (the node's zone event) follows. A phone keeps the
 // plain speaker (its Zones cards have no Mute either); from 900 px Now playing has no volume of its own.
-// Across 900 px the keyboard follows Mute: Now playing's Mute ↔ the bar's volume (its popover's Mute).
+// Across 900 px the keyboard follows Mute: Now playing's Mute ↔ the bar's Mute (from 1280 px) or volume (its popover's Mute).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-mute.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -149,11 +149,12 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
     }
 
     // 4. The window made wider with the keyboard on Now playing's Mute: the bar is back and Mute goes,
-    //    so the focus moves to the bar's volume (its button, whose popover has Mute; from 1280 px, where
-    //    the bar has no button, its slider), not to the page. Narrower again with the focus on the
-    //    popover's Mute: the popover goes with the bar and the focus moves to Now playing's Mute
+    //    so the focus moves to the bar's volume button (whose popover has Mute; from 1280 px, where the
+    //    bar has no button, to the bar's own Mute beside its slider), not to the page. Narrower again
+    //    with the focus on the popover's Mute, or on the bar's Mute: the popover goes with the bar and
+    //    the focus moves to Now playing's Mute (not to Close)
     const focusNow = (page) => page.evaluate(() => { const a = document.activeElement; return { id: a && a.id, mute: !!(a && a.matches('#volpop [data-volmute]')), seen: !!(a && a.getClientRects().length) }; });
-    for (const [to, twin] of [[1024, 'volbtn'], [1280, 'vol']]) {
+    for (const [to, twin] of [[1024, 'volbtn'], [1280, 'barmute']]) {
       const { context, page, state } = await openKitchen(browser, 800);
       for (let k = 0; k < 2; k++) {
         await page.focus('#npmute');
@@ -180,6 +181,16 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       check(f.id === 'npmute' && f.seen, `1024 → 800: the focus on the popover's Mute moves to Now playing's Mute, not its slider ${say(f)}`);
       await page.screenshot({ path: path.join(SHOTS, 'np-mute-narrower-800.png') });
       check(!state.errors.length, `1024 → 800: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    {
+      const { context, page, state } = await openKitchen(browser, 1280);
+      await page.focus('#barmute');
+      const before = await focusNow(page);
+      await page.setViewportSize({ width: 800, height: 900 });
+      const f = await until(async () => { const v = await focusNow(page); return v.id === 'npmute' ? v : null; }, 2000) || await focusNow(page);
+      check(before.id === 'barmute' && f.id === 'npmute' && f.seen, `1280 → 800: the focus on the bar's Mute moves to Now playing's Mute, not to Close ${say({ before, f })}`);
+      check(!state.errors.length, `1280 → 800: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
   } finally {
