@@ -6,7 +6,9 @@
 // pressed again it unmutes. It follows the zone: muted elsewhere (the node's zone event) it shows it,
 // a refused mute puts it back, another zone picked makes it that zone's Mute. The bar keeps its
 // height and the slider keeps its length. Under 1280 px the bar's volume button (and its popover's
-// Mute) stays as it was; a phone has neither.
+// Mute) stays as it was; a phone has neither. Across 1280 px the keyboard follows: the bar's Mute or
+// slider ↔ its volume button (also at 1600 px while a files job shows its chip). Offline the slider
+// and Mute stay down to 760 px (no Sound panel there), and Now playing's Mute hands the focus to it.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-bar-mute.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -30,7 +32,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
 // A node zone (Kitchen) playing, on the Albums page
 const openKitchen = async (browser, width, opts = {}) => {
   const zones = [kitchen()];
-  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], ...opts, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue }, '/zones/kitchen/volume': { body: {} } } });
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], ...opts, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue }, '/zones/kitchen/volume': { body: {} }, ...(opts.fixtures || {}) } });
   const sock = {};
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
   await fx.go(page, '/albums');
@@ -92,8 +94,11 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const u = await until(async () => { const v = await speaker(page); return posts(state).length === 2 && v.pressed === 'false' ? v : null; }) || await speaker(page);
       check(say(posts(state)) === '[{"mute":true},{"mute":false}]' && u.pressed === 'false' && u.title === 'Mute' && !u.sliderMuted, `${tag}: pressed again it unmutes (${say(posts(state))}, ${u.pressed})`);
       if (!opts && w === 1280) {
-        // The keyboard: Tab reaches it, Enter mutes and the focus stays
-        await page.focus(sel); await page.keyboard.press('Enter');
+        // The keyboard: Tab from the Sound button reaches it, Enter mutes and the focus stays
+        await page.focus('#quality'); await page.keyboard.press('Tab');
+        const tabbed = await page.evaluate(() => document.activeElement && document.activeElement.id);
+        check(tabbed === 'barmute', `${tag}: Tab from Sound reaches the bar's Mute (${tabbed})`);
+        await page.keyboard.press('Enter');
         const k = await until(async () => { const v = await speaker(page); return posts(state).length === 3 && v.pressed === 'true' ? v : null; }) || await speaker(page);
         check(posts(state).length === 3 && k.pressed === 'true' && await page.evaluate(() => !!document.activeElement.closest('.player .volume')), `${tag}: Enter mutes, the focus stays on Mute ${say({ posts: posts(state), pressed: k.pressed })}`);
         // Unmuted elsewhere (the zone's own remote): the button follows
@@ -158,6 +163,75 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       if (w >= 900) check(!!s && s.volbtn, `${w}: the bar's volume button stays`);
       check(!s || s.overflow <= 0, `${w}: no sideways overflow (${s && s.overflow})`);
       check(!state.errors.length, `${w}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+
+    // 4. The window made narrower than 1280 px with the keyboard on the bar's Mute or slider: they go,
+    //    and the focus moves to the bar's volume button (whose popover has Mute), not to the page.
+    //    Wider again from the button: the focus moves to the slider
+    const focused = (page) => page.evaluate(() => { const a = document.activeElement; return { id: a && a.id, seen: !!(a && a.getClientRects().length) }; });
+    for (const from of ['barmute', 'vol']) {
+      const { context, page, state } = await openKitchen(browser, 1280);
+      for (let k = 0; k < 2; k++) {
+        await page.focus(`#${from}`);
+        await page.setViewportSize({ width: 1024, height: 900 });
+        const f = await until(async () => { const v = await focused(page); return v.id === 'volbtn' ? v : null; }, 2000) || await focused(page);
+        check(f.id === 'volbtn' && f.seen, `1280 → 1024 (${k + 1}): the focus on the bar's ${from} moves to its volume button ${say(f)}`);
+        if (from === 'barmute' && k === 0) await page.screenshot({ path: path.join(SHOTS, 'bar-mute-narrower-1024.png') });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        const g = await until(async () => { const v = await focused(page); return v.id === 'vol' ? v : null; }, 2000) || await focused(page);
+        check(g.id === 'vol' && g.seen, `1024 → 1280 (${k + 1}): the focus on the volume button moves to the bar's slider ${say(g)}`);
+      }
+      check(!state.errors.length, `1280 ↔ 1024 from ${from}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (while a files job shows its chip the bar has the button up to 1599 px: the same there)
+    {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const { context, page, state } = await openKitchen(browser, 1700, { fixtures: { '/pubky/files/jobs': { body: { current: job, queued: [], last: null } } } });
+      const chip = await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); return !!c && !c.hidden && c.getClientRects().length > 0; }), 8000);
+      await page.focus('#barmute');
+      await page.setViewportSize({ width: 1500, height: 900 });
+      const f = await until(async () => { const v = await focused(page); return v.id === 'volbtn' ? v : null; }, 2000) || await focused(page);
+      check(chip && f.id === 'volbtn' && f.seen, `1700 → 1500 with a files job: the focus on the bar's Mute moves to its volume button ${say({ chip, f })}`);
+      await page.setViewportSize({ width: 1700, height: 900 });
+      const g = await until(async () => { const v = await focused(page); return v.id === 'vol' ? v : null; }, 2000) || await focused(page);
+      check(g.id === 'vol' && g.seen, `1500 → 1700 with a files job: the focus on the volume button moves to the bar's slider ${say(g)}`);
+      check(!state.errors.length, `1700 ↔ 1500 with a files job: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+
+    // 5. Offline (no node, no Sound panel) the bar keeps its slider down to 760 px, and its Mute with it:
+    //    at 800 px it is on screen and mutes this browser's player
+    {
+      const tracks = [1, 2].map((id) => ({ ...fx.track, id, title: `Song ${id}` }));
+      const offline = { offline: true, device_id: 'fixture-device', synced_at: null, bytes: 1, queued: 0, tracks, albums: [{ id: 7, title: 'Journey', track_ids: [1, 2], cover: false }], playlists: [], favourites: { track_ids: [] } };
+      const { context, page, state } = await fx.create(browser, 800, { offline: true, tracks, fixtures: { '/offline': { body: offline } } });
+      await fx.go(page, '/downloads');
+      await page.waitForSelector('#main [aria-label="Play Song 1"]', { timeout: 8000 });
+      await page.click('#main [aria-label="Play Song 1"]');
+      await until(() => page.evaluate(() => !/Nothing playing/.test(document.querySelector('#np').textContent)), 5000);
+      const s = await speaker(page);
+      check(!!s && s.shown && s.button && s.onTop && s.zone === 'browser' && !s.volbtn, `800 offline: the bar's slider and This browser's Mute are on screen, no volume button ${say(s)}`);
+      check(!!s && s.overflow <= 0, `800 offline: no sideways overflow (${s && s.overflow})`);
+      await page.screenshot({ path: path.join(SHOTS, 'bar-mute-offline-800.png') });
+      if (s && s.button) {
+        await page.click('.player .volume button');
+        const m = await until(() => page.evaluate(() => (document.querySelector('audio#browser').muted ? true : null)));
+        const p = await speaker(page);
+        check(m === true && p.pressed === 'true' && p.title === 'Unmute', `800 offline: Mute mutes this browser's player ${say({ muted: m, pressed: p.pressed })}`);
+        await page.click('.player .volume button');
+        check(await until(() => page.evaluate(() => document.querySelector('audio#browser').muted === false)) === true, '800 offline: pressed again it unmutes');
+        // Now playing open, the keyboard on its Mute, the window made wider (900 px and up: the bar is
+        // back, Now playing's volume goes): the focus moves to the bar's Mute (offline there is no button)
+        await page.locator('#np .np-art').click();
+        await page.waitForSelector('#nowplaying:not([hidden]) #npmute', { timeout: 4000 });
+        await page.focus('#npmute');
+        await page.setViewportSize({ width: 1024, height: 900 });
+        const f = await until(() => page.evaluate(() => { const a = document.activeElement; return a && a.id === 'barmute' && a.getClientRects().length > 0 ? a.id : null; }), 2000);
+        check(f === 'barmute', `800 → 1024 offline: the focus on Now playing's Mute moves to the bar's Mute (${await page.evaluate(() => document.activeElement && document.activeElement.id)})`);
+      }
+      check(!state.errors.length, `800 offline: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
   } finally {
