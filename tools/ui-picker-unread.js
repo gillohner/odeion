@@ -94,7 +94,7 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         state.fixtures = {};
         asked = await retry(); p = await read(page);
         check(asked && p.line === null, `${at} answered: the line goes (asked ${asked}, "${p.line}")`);
-        check(p.listed === 1 && p.placeholder === 'Find a collection' && p.row === 'New collection', `${at} answered: the collection listed, "Find a collection" ("${p.placeholder}", "${p.row}", ${p.listed} listed)`);
+        check(p.listed === 1 && p.placeholder === 'Find a collection' && p.row === `New collection: “${fx.track.title}”`, `${at} answered: the collection listed, "Find a collection", New collection says its name ("${p.placeholder}", "${p.row}", ${p.listed} listed)`);
         check(p.focus === 'collection', `${at} answered: the focus is on the collection (${p.focus})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-retried-${width}.png`) });
         await page.keyboard.press('Escape');
