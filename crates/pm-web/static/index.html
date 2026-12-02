@@ -102,7 +102,7 @@
       <button class="quality" id="quality" title="Sound: where it plays from, how it gets to you, and DSP" aria-label="Sound" aria-haspopup="dialog" aria-expanded="false"><span class="qsrc" aria-hidden="true"></span><span class="qdot"></span><span class="qtext">—</span><span class="qdsp" hidden>DSP</span><span class="qshort" aria-hidden="true"></span></button>
       <button class="icon-btn volbtn" id="volbtn" aria-label="Volume" title="Volume" aria-haspopup="dialog" aria-controls="volpop" aria-expanded="false"><svg class="ic"><use href="#i-volume"/></svg></button>
       <div class="volume">
-        <svg class="ic"><use href="#i-volume"/></svg>
+        <button class="icon-btn" id="barmute" data-volmute="" aria-pressed="false" title="Mute" aria-label="Mute"><svg class="ic"><use href="#i-volume"/></svg></button>
         <input type="range" id="vol" min="-60" max="0" value="0" aria-label="Volume">
       </div>
       <span class="along-chip" id="along" hidden><span class="along-text" id="alongtext"><span class="along-pre">Along with </span><span id="alongname"></span></span><button class="chip along-leave" id="alongleave" aria-label="Leave, stop listening along">Leave</button></span>

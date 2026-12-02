@@ -343,6 +343,8 @@
   const syncVolumeSliders = (z, except) => {
     if (!z) return;
     if (z.id === state.zone) tellAppZone(z.id);
+    // The bar's Mute (beside its slider, from 1280 px) is the playing zone's
+    if (z.id === state.zone) { const bm = $('#barmute'); if (bm && bm.getAttribute('data-volmute') !== z.id) bm.setAttribute('data-volmute', z.id); }
     // The owner's output list says the scale (and whether there is a volume at all); asked once
     if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     const r = zoneVolume(z);
@@ -417,6 +419,7 @@
     const el = $('#volpopvol'); if (el) el.focus();
   };
   bindVolSlider($('#vol'), currentZone);
+  { const bm = $('#barmute'); if (bm) bm.onclick = () => setZoneMute(currentZone(), bm.getAttribute('aria-pressed') !== 'true'); }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.

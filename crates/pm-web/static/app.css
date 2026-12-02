@@ -298,7 +298,9 @@ html:not([data-shell="phone"]) .player-right > .zone-btn span { min-width: 4em; 
 .quality.q-enhanced .qdot { background: var(--q-enh); }
 .quality.q-lossless .qdot { background: var(--q-lossless); }
 .quality.q-lossy .qdot { background: var(--q-lossy); }
-.volume { display: flex; align-items: center; gap: var(--sp-1h); width: 130px; color: var(--muted); }
+.volume { display: flex; align-items: center; gap: var(--sp-1h); width: 146px; color: var(--muted); }
+/* (its speaker is Mute, as in Now playing: a 36 px icon button in the bar's row; the slider keeps its length) */
+.volume #barmute { flex: none; margin-block: -8px; }
 .volbtn { display: none; }
 .zone-btn { display: inline-flex; align-items: center; gap: var(--sp-2); border: 1px solid var(--line); background: var(--surface-2); color: var(--fg); border-radius: var(--r-pill); padding: var(--sp-1h) var(--sp-2h) var(--sp-1h) var(--sp-3); cursor: pointer; max-width: 220px; }
 .zone-btn:hover { border-color: var(--line-strong); }
@@ -1953,7 +1955,7 @@ html[data-shell="phone"] .taginput { min-height: 40px; }
   .chip, .btn.sm, .taginput { min-height: 40px; }
   .track .row-actions .icon-btn { width: 40px; height: 40px; flex: none; }
   .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]):not(.heart.on) { display: none; }
-  .q-actions .icon-btn, .srow > .icon-btn, .menu-btn, .volbtn { width: 40px; height: 40px; }
+  .q-actions .icon-btn, .srow > .icon-btn, .menu-btn, .volbtn, #barmute { width: 40px; height: 40px; }
   .nav-item, .jobchip { min-height: 40px; }
   .porder-grip { padding: var(--sp-3); margin: -8px 0; }
 }
