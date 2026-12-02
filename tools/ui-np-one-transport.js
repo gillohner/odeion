@@ -245,11 +245,33 @@ const say = (s) => JSON.stringify(s);
     await page.click('#volbtn');
     const pop = await until(() => page.evaluate(() => { const p = document.querySelector('#volpop'); return p && !p.hidden; }), 2000);
     await page.evaluate(() => { const i = document.querySelector('#volpop input'); if (i) i.focus(); });
+    const before = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    check(before === 'volpopvol', `800: before the song starts the focus is in the bar's volume popover (${before})`);
     await page.evaluate(() => document.querySelector('#main .hero .btn.primary').click()); // (a song starts)
     const s = await until(async () => { const v = await look(page); const gone = await page.evaluate(() => { const p = document.querySelector('#volpop'); return !p || p.hidden; }); return !v.bar && gone && v.focus === 'npvol' ? v : null; }, 3000) || await look(page);
     const left = await page.evaluate(() => { const p = document.querySelector('#volpop'); return !!p && !p.hidden; });
     check(idle.bar && pop && !s.bar && !left && s.vols.length === 1 && s.vols[0] === 'npvol', `800: a song starts: the bar's volume popover goes with the bar, one volume on screen ${say({ idle: idle.bar, pop, bar: s.bar, left, vols: s.vols })}`);
     check(s.focus === 'npvol' && s.focusSeen, `800: the focus in the popover moves to Now playing's slider (${s.focus})`);
+    await context.close();
+  }
+
+  // 9. Now playing opened with nothing playing, the focus on a control only that view has (Queue; on
+  //    a phone Sound too); then a song starts: the view is drawn again without that control, and the
+  //    focus goes to Close in Now playing, not to the page
+  for (const [w, id, opts] of [[800, 'npq'], [1024, 'npq'], [412, 'npq', { mobile: true }], [412, 'npsound', { mobile: true }]]) {
+    const tag = `${w}${opts ? ' phone' : ''} ${id}`;
+    const { context, page, state } = await fx.create(browser, w, opts);
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+    await page.evaluate(() => document.querySelector('#np').click());
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-top'); await sleep(250);
+    const has = await page.evaluate((i) => { const e = document.getElementById(i); if (!e) return false; e.focus(); return document.activeElement === e; }, id);
+    check(has, `${tag}: with nothing playing Now playing has ${id}, focused`);
+    await page.evaluate(() => document.querySelector('#main .hero .btn.primary').click()); // (a song starts)
+    const s = await until(async () => { const v = await look(page); return v.open && v.focus === 'npclose' ? v : null; }, 3000) || await look(page);
+    const drawn = await page.evaluate(() => !!document.querySelector('#nowplaying #npseek'));
+    check(drawn && s.focus === 'npclose' && s.focusIn && s.focusSeen, `${tag}: a song starts: the focus goes to Close in Now playing ${say({ drawn, focus: s.focus, in: s.focusIn, seen: s.focusSeen })}`);
+    if (w === 800 || id === 'npsound') await page.screenshot({ path: path.join(shots, `idle-to-song-focus-${w}${opts ? '-phone' : ''}.png`) });
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
     await context.close();
   }
 
