@@ -170,6 +170,9 @@
   // focus leaves it while the bar shows), since the browser may drop a focus on a control it hides
   // before the width change is told
   const NP_BAR_TWIN = { toggle: '.np-transport [data-npt="toggle"]', prev: '.np-transport [data-npt="prev"]', next: '.np-transport [data-npt="next"]', shufflebtn: '.np-transport [data-npt="shuffle"]', repeatbtn: '.np-transport [data-npt="repeat"]', seek: '#npseek', zonebtn: '#npzone', quality: '#npmore', vol: '#npvol', volbtn: '#npvol' };
+  // Now playing's controls with no same twin in the bar: its Mute (the bar's is in its volume popover)
+  // goes to the bar's volume: its button, or its slider where the bar shows that instead (from 1280 px)
+  const NP_TO_BAR = new Map([['npmute', ['volbtn', 'vol']]]);
   const barAway = () => { const bar = $('.player'); return !bar || !bar.getClientRects().length; };
   let barFocus = null;
   { const bar = $('.player'); if (bar) { bar.addEventListener('focusin', (e) => { barFocus = e.target; }); bar.addEventListener('focusout', (e) => { if (e.relatedTarget || bar.getClientRects().length) barFocus = null; }); } }
@@ -187,9 +190,9 @@
   const barGone = () => {
     if (overlay.hidden || !barAway()) return;
     const a = document.activeElement; let to = null;
-    for (const [sel, mine, close, twin] of [['#volpop', true, closeVolPop, '#npvol'], ['#jobpop', true, closeJobPop, '#npclose'], ['#qpanel', qOpener === '#quality', closeQPanel, '#npmore'], ['#zonepop', zOpener === '#zonebtn', closePop, '#npzone']]) {
+    for (const [sel, mine, close, twin] of [['#volpop', true, closeVolPop, (f) => (f.closest('[data-volmute]') ? '#npmute' : '#npvol')], ['#jobpop', true, closeJobPop, '#npclose'], ['#qpanel', qOpener === '#quality', closeQPanel, '#npmore'], ['#zonepop', zOpener === '#zonebtn', closePop, '#npzone']]) {
       const p = $(sel); if (!mine || !p || p.hidden) continue;
-      if (a && p.contains(a)) to = twin;
+      if (a && p.contains(a)) to = typeof twin === 'function' ? twin(a) : twin;
       close();
     }
     const t = to && $(to, overlay);
@@ -207,7 +210,7 @@
     const from = a && overlay.contains(a) ? a : (!a || a === document.body) ? npFocus : null;
     npFocus = null;
     if (overlay.hidden || barAway() || !from || from.getClientRects().length) return;
-    const t = Object.keys(NP_BAR_TWIN).filter((id) => from.matches(NP_BAR_TWIN[id])).map((id) => $('#' + id)).find((e) => e && e.getClientRects().length);
+    const t = (NP_TO_BAR.get(from.id) || Object.keys(NP_BAR_TWIN).filter((id) => from.matches(NP_BAR_TWIN[id]))).map((id) => $('#' + id)).find((e) => e && e.getClientRects().length);
     if (t) t.focus({ preventScroll: true });
   };
   if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); }); }
