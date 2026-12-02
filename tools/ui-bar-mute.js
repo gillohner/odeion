@@ -7,7 +7,8 @@
 // a refused mute puts it back, another zone picked makes it that zone's Mute. The bar keeps its
 // height and the slider keeps its length. Under 1280 px the bar's volume button (and its popover's
 // Mute) stays as it was; a phone has neither. Across 1280 px the keyboard follows: the bar's Mute or
-// slider ↔ its volume button (also at 1600 px while a files job shows its chip). Offline the slider
+// slider ↔ its volume button (also at 1600 px while a files job shows its chip); the volume popover
+// open as the window gets 1280 px wide closes, its focus to the bar's Mute or slider. Offline the slider
 // and Mute stay down to 760 px (no Sound panel there), and Now playing's Mute hands the focus to it.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-bar-mute.js [repo] [shots]
@@ -198,6 +199,51 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const g = await until(async () => { const v = await focused(page); return v.id === 'vol' ? v : null; }, 2000) || await focused(page);
       check(g.id === 'vol' && g.seen, `1500 → 1700 with a files job: the focus on the volume button moves to the bar's slider ${say(g)}`);
       check(!state.errors.length, `1700 ↔ 1500 with a files job: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (the volume popover open when the window is made 1280 px or wider: its button is gone and the
+    //  bar's own slider shows, so the popover and its scrim close; a focus in it moves to the bar's
+    //  Mute (from the popover's Mute) or slider, and the page stays where it was)
+    const popState = (page) => page.evaluate(() => {
+      const vp = document.getElementById('volpop'); const a = document.activeElement;
+      return { open: !!vp && !vp.hidden, inPop: !!vp && !!a && vp.contains(a), scrim: !document.getElementById('scrim').hidden, expanded: document.getElementById('volbtn').getAttribute('aria-expanded'), focus: a && a.id, seen: !!(a && a.getClientRects().length), path: location.pathname, transient: !!(history.state && history.state.transient) };
+    });
+    for (const [from, to, sel] of [['slider', 'vol', '#volpopvol'], ['Mute', 'barmute', '#volpop [data-volmute]']]) {
+      const { context, page, state } = await openKitchen(browser, 1024);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 });
+      await page.focus(sel);
+      const before = await popState(page);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === to ? v : null; }, 2000) || await popState(page);
+      if (from === 'slider') await page.screenshot({ path: path.join(SHOTS, 'bar-volpop-wider-1280.png') });
+      check(before.open && before.inPop && !p.open && !p.scrim && p.expanded === 'false', `1024 → 1280 with the volume popover open (focus on its ${from}): the popover and its scrim close ${say({ before, p })}`);
+      check(p.focus === to && p.seen, `1024 → 1280: the focus on the popover's ${from} moves to the bar's ${to} ${say(p)}`);
+      await sleep(700);
+      const q = await popState(page);
+      check(q.path === '/albums' && !q.transient && q.focus === to, `1024 → 1280: the page stays on Albums, its popover's history entry gone, the focus kept ${say(q)}`);
+      await page.setViewportSize({ width: 1024, height: 900 });
+      const r = await until(async () => { const v = await popState(page); return v.focus === 'volbtn' ? v : null; }, 2000) || await popState(page);
+      check(!r.open && !r.scrim && r.focus === 'volbtn', `1280 → 1024 again: the popover stays closed, the focus on the volume button ${say(r)}`);
+      check(!state.errors.length, `volume popover 1024 ↔ 1280 from its ${from}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (one change from 1280 px with a files job's chip, so the volume button shows, to under 900 px
+    //  with Now playing open: the whole bar goes, and the popover's focus moves to Now playing's slider)
+    {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const { context, page, state } = await openKitchen(browser, 1280, { fixtures: { '/pubky/files/jobs': { body: { current: job, queued: [], last: null } } } });
+      const chip = await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); const b = document.getElementById('volbtn'); return !!c && !c.hidden && c.getClientRects().length > 0 && b.getClientRects().length > 0; }), 8000);
+      await page.locator('#np .np-art').click();
+      await page.waitForSelector('#nowplaying:not([hidden]) #npvol', { timeout: 4000 }).catch(() => null);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 }).catch(() => null);
+      await page.focus('#volpopvol').catch(() => null);
+      const before = await popState(page);
+      await page.setViewportSize({ width: 800, height: 900 });
+      const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === 'npvol' ? v : null; }, 2000) || await popState(page);
+      check(chip && before.open && before.inPop && !p.open && !p.scrim && p.focus === 'npvol' && p.seen, `1280 → 800 with a files job and Now playing open: the popover closes, its focus to Now playing's slider ${say({ chip, before, p })}`);
+      check(!state.errors.length, `1280 → 800 with Now playing open: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
 

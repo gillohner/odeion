@@ -435,6 +435,16 @@
     }
     const swap = () => {
       const a = document.activeElement;
+      // The volume popover open as its button goes (wider): it and its scrim close, as the bar's own
+      // slider and Mute show; a focus in it moves to them. (The whole bar gone, under 900 px with Now
+      // playing open: barGone closes it, to Now playing's twin)
+      const vp = volPop();
+      if (vp && !vp.hidden && !vb.getClientRects().length && slot.getClientRects().length) {
+        const to = a && vp.contains(a) ? (a.closest('[data-volmute]') ? $('#barmute') : $('#vol')) : null;
+        closeVolPop(); last = null;
+        if (to && to.getClientRects().length) to.focus({ preventScroll: true });
+        return;
+      }
       const from = a && a !== document.body ? a : last; last = null;
       if (!ours(from) || from.getClientRects().length) return;
       const to = from === vb ? $('#vol') : vb;
