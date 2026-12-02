@@ -39,6 +39,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       if (had === '') localStorage.removeItem('pm.token'); else if (had) localStorage.setItem('pm.token', had);
       addEventListener('pagehide', () => sessionStorage.setItem('fx.token', localStorage.getItem('pm.token') || ''));
     });
+    // The session end's wait stopped by the page's limit (its fetch aborted), counted apart from the
+    // dialog that says so: the limit is checked on the test's clock, the dialog may draw late
+    await context.addInitScript(() => {
+      const f = window.fetch; window.__tokenCut = 0;
+      window.fetch = function (url, opts) { if (/\/v1\/me\/token$/.test(String(url)) && opts && opts.signal) opts.signal.addEventListener('abort', () => { window.__tokenCut++; }); return f.apply(this, arguments); };
+    });
+    const cuts = () => page.evaluate(() => window.__tokenCut);
     const native = []; page.on('dialog', (d) => { native.push(d.message()); d.dismiss().catch(() => {}); });
     await page.route(/\/v1\/me\/token$/, (r) => {
       if (r.request().method() !== 'DELETE') return r.fallback();
@@ -68,28 +75,42 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     // and when its back event is late on a busy machine the page waits for its 600 ms fallback
     // (a timer on the test's clock). So the question is waited for, and the clock moved on by at
     // most 1 s more, in two steps, before it counts as not asked; the check says how much more it
-    // took (a CI run once read the dialog 3 s after the jump and found none)
+    // took (a CI run once read the dialog 3 s after the jump and found none). A loaded CI runner was
+    // later seen drawing it only after that too (the next case then read it as its own). The limit
+    // itself is checked apart (cuts), so the dialog is then waited for up to 10 s more of real time
+    // (the page's timers run with it too), and the check says how long that took in all; when it never
+    // comes, whether Log out was still waiting (its loader)
     const askedLate = async () => {
-      if (await asked(3000)) return 0;
-      for (let more = 500; more <= 1000; more += 500) { await page.clock.fastForward(500); if (await asked(1500)) return more; }
-      return -1;
+      const t0 = Date.now(); const real = () => Date.now() - t0;
+      if (await asked(3000)) return { more: 0, real: 0 };
+      for (let more = 500; more <= 1000; more += 500) { await page.clock.fastForward(500); if (await asked(1500)) return { more, real: 0 }; }
+      if (await asked(10000)) return { more: 1000, real: real() };
+      return { more: -1, real: real(), busy: await page.evaluate(() => [...document.querySelectorAll('[aria-busy="true"]')].map((b) => b.id || b.textContent.trim()).filter(Boolean).join(', ')) };
     };
-    const later = (more) => (more > 0 ? `, ${more} ms more on the clock` : more < 0 ? ', none 1 s later either' : '');
+    const later = ({ more, real, busy }) => (more < 0 ? `, none 1 s later on the clock nor after ${(real / 1000).toFixed(1)} s in all${busy ? `; still waiting: ${busy}` : '; nothing waiting'}` : `${more > 0 ? `, ${more} ms more on the clock` : ''}${real > 0 ? `, ${(real / 1000).toFixed(1)} s in all` : ''}`);
+    // A case starts with no dialog left from the one before (a late one would be read as its own)
+    const noneLeft = async (what) => {
+      const left = await dlg.count() ? (await dlg.first().locator('p').textContent({ timeout: 500 }).catch(() => '')) || '(a dialog)' : '';
+      check(!left, `${at}: ${what}: no dialog left from before (${left})`);
+      if (left) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
+    };
     const stillIn = async () => !(await page.isVisible('#loginpage')) && await page.evaluate(() => !!localStorage.getItem('pm.token') && window.__sameLoad === true);
 
     const until = async (fn) => { for (let i = 0; i < 30 && !fn(); i++) await page.waitForTimeout(100); return fn(); };
     // 1. The node answers nothing: 15 s in all (the renewal question's 5, then the session end's)
     const noAnswer = async (what) => {
-      const asks = deletes.length;
+      const asks = deletes.length; const cut0 = await cuts(); // (before this Log out's session end is asked)
       await page.clock.fastForward(4000); await page.waitForTimeout(200);
       check(deletes.length === asks, `${at}: ${what}: 4 s on it still waits for the renewal code (${deletes.length - asks} session ends asked)`);
       await page.clock.fastForward(1500);
       check(await until(() => deletes.length === asks + 1), `${at}: ${what}: after 5 s it goes on without the code and asks the node to end the session (${deletes.length - asks})`);
       await page.clock.fastForward(8500);
-      check(!(await asked(300)), `${at}: ${what}: 14 s on it still waits for the node`);
+      check(!(await asked(300)) && await cuts() === cut0, `${at}: ${what}: 14 s on it still waits for the node (${await cuts() - cut0} stopped)`);
       await page.clock.fastForward(1500);
-      const more = await askedLate(); const late = more >= 0;
-      check(late, `${at}: ${what}: after 15 s with no answer it asks in the page's dialog${later(more)}`);
+      let cut = 0; for (let i = 0; i < 30 && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
+      check(cut === 1, `${at}: ${what}: at 15 s it stops waiting for the node (${cut} stopped)`);
+      const waited = await askedLate(); const late = waited.more >= 0;
+      check(late, `${at}: ${what}: after 15 s with no answer it asks in the page's dialog${later(waited)}`);
       if (!late) return false;
       const d = await dlg.evaluate((e) => ({ title: e.querySelector('h2').textContent, text: (e.querySelector('p') || {}).textContent || '', go: [...e.querySelectorAll('.choice')].map((b) => b.textContent.trim()) }));
       check(d.title === 'Couldn’t log out' && d.text === 'The node didn’t answer. You are still logged in.' && d.go.join() === 'Try again', `${at}: ${what}: "Couldn’t log out", that the node didn't answer, still logged in, Try again (${d.title} | ${d.text} | ${d.go})`);
@@ -112,6 +133,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     // 2. A reason ending in its own mark gets no full stop after it
     for (const [why, want] of [['is the disk full?', 'Is the disk full? You are still logged in.'], ['Not allowed!', 'Not allowed! You are still logged in.'], ['still saving…', 'Still saving… You are still logged in.'], ['database is locked...', 'Database is locked. You are still logged in.']]) {
       mode = why;
+      await noneLeft(`"${why}"`);
       await logOut();
       if (await asked(3000)) {
         const text = await dlg.locator('p').textContent();
@@ -123,13 +145,16 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
     // 4. Pressed again while it waits: one Log out, not two
     const waitBoth = async (what, r0, d0) => {
+      const cut0 = await cuts(); // (before the jump that passes its limit)
       await page.clock.fastForward(5500);
       check(await until(() => deletes.length === d0 + 1), `${at}: ${what}: one session end asked (${deletes.length - d0})`);
       await page.waitForTimeout(300);
       check(renewals.length === r0 + 1 && deletes.length === d0 + 1, `${at}: ${what}: the node is asked once (${renewals.length - r0} renewal asks, ${deletes.length - d0} session ends)`);
       await page.clock.fastForward(10000);
-      const more = await askedLate(); const late = more >= 0;
-      check(late && await dlg.count() === 1, `${at}: ${what}: it asks in the page's dialog (${await dlg.count()}${later(more)})`);
+      let cut = 0; for (let i = 0; i < 30 && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
+      check(cut === 1, `${at}: ${what}: it stops waiting for the node, once (${cut} stopped)`);
+      const waited = await askedLate(); const late = waited.more >= 0;
+      check(late && await dlg.count() === 1, `${at}: ${what}: it asks in the page's dialog (${await dlg.count()}${later(waited)})`);
       if (late) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
       // (a second Log out's question would come after the first: each is closed, so the next part starts clean)
       for (let i = 0; i < 4; i++) { await page.clock.fastForward(16000); await page.waitForTimeout(300); if (!(await dlg.count())) break; await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
