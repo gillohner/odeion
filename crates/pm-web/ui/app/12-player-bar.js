@@ -160,11 +160,12 @@
   // Title, artists and album of what plays, each a link to its page (player bar and Now Playing):
   // Ctrl/⌘-click or a middle click opens the page in a new tab, as a song row's links do;
   // `plain` is text only, for a bar that opens Now playing as a whole
+  // (the " · " between artists and album is a box of its own: a narrow bar cuts each name in its own box)
   const npLinksHtml = (it, live, plain) => {
     if (plain) return { title: esc(live || it.title || it.uri), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')) };
     const songPage = npPageId(it.uri);
     const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(it.title || it.uri)}</a>` : esc(live || it.title || it.uri);
-    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<a class="lnk" data-np-album="${albumIdOf(it)}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albumIdOf(it) }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join(' · ');
+    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<a class="lnk" data-np-album="${albumIdOf(it)}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albumIdOf(it) }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
     return { title, artistsHtml };
   };
   const bindNpLinks = (root, it, after) => {

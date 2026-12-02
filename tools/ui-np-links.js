@@ -2,7 +2,8 @@
 // names beside them and a song row's title and album: a plain click opens the page inside the app,
 // a Ctrl/⌘-click or a middle click opens it in a new tab and leaves this page, the bar and Now
 // playing as they were. A Ctrl/⌘-click on the bar's artist opens a tab and does not open Now
-// playing. The links keep the boxes the buttons had (the line does not move). On a phone the bar
+// playing. The links keep the boxes the buttons had (the line does not move); a narrow bar cuts
+// the artists and the album each in its own box, so the album stays on screen and clickable. On a phone the bar
 // stays one tap target and Now playing's song name, tapped, opens the song in the app.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-links.js [repo] [shots]
@@ -77,18 +78,33 @@ async function newTab(context, page, sel, how, at) {
       });
       check(bar.song && bar.song.tag === 'A' && bar.song.href === SONG_PATH, `${at}: the bar's song name is a link to its page (${JSON.stringify(bar.song)})`);
       check(bar.album && bar.album.tag === 'A' && bar.album.href === ALBUM_PATH, `${at}: the bar's album name is a link to its page (${JSON.stringify(bar.album)})`);
-      check(bar.song && bar.song.display === 'inline-block' && bar.album && bar.album.display === 'inline-block', `${at}: the bar's links keep the buttons' box, a long name cut inside it (${bar.song && bar.song.display}, ${bar.album && bar.album.display})`);
+      // (the album is a box of its own on the flex line: 'block' there)
+      check(bar.song && bar.song.display === 'inline-block' && bar.album && ['inline-block', 'block'].includes(bar.album.display), `${at}: the bar's links keep the buttons' box, a long name cut inside it (${bar.song && bar.song.display}, ${bar.album && bar.album.display})`);
       // (the box sits on its line as the button did: same top and height as the line it is in)
       const fits = (root, line) => page.evaluate(([root, line]) => ['[data-np-song]', '[data-np-album]'].map((k) => { const e = document.querySelector(`${root} ${k}`); const l = e && (k === '[data-np-song]' ? e.parentElement : e.closest(line)); if (!e || !l) return `${k}: missing`; const a = e.getBoundingClientRect(); const b = l.getBoundingClientRect(); return Math.abs(a.top - b.top) < 0.6 && Math.abs(a.height - b.height) < 0.6 ? 'ok' : `${k}: ${a.top.toFixed(1)}+${a.height.toFixed(1)} in ${b.top.toFixed(1)}+${b.height.toFixed(1)}`; }), [root, line]);
       const barFit = await fits('#np', '.np-sub');
       check(barFit.every((x) => x === 'ok'), `${at}: the bar's song and album boxes fill their lines, the text where the buttons had it (${barFit.join(', ')})`);
       await page.locator('.player').screenshot({ path: path.join(SHOTS, `bar-${w}.png`) });
 
-      // (a narrow bar can cut the artist line before the album: a box that does not fit whole is drawn
-      // as the line's "…", so it is not clicked there)
-      const albumShown = await page.evaluate(() => { const a = document.querySelector('#np [data-np-album]'); if (!a) return false; return a.getBoundingClientRect().right <= a.closest('.np-sub').getBoundingClientRect().right + 0.5; });
-      if (!albumShown) console.log(`note ${at}: the bar's album is cut off behind the artist line's "…" here; its clicks are checked in Now playing`);
-      const barLinks = [['#np [data-np-song]', SONG_PATH, 'song name'], ...(albumShown ? [['#np [data-np-album]', ALBUM_PATH, 'album name']] : [])];
+      // A narrow bar cuts each name inside its own box, by its length: the album stays on screen
+      // and takes the click (it was drawn as the line's "…" at 768 px). A bar wide enough cuts none,
+      // and the " · " between them keeps its spaces
+      const line = await page.evaluate(() => {
+        const l = document.querySelector('#np .np-sub'); const a = l && l.querySelector('[data-np-album]'); const sep = l && l.querySelector('.np-sep');
+        if (!a) return null;
+        const lb = l.getBoundingClientRect(); const ab = a.getBoundingClientRect();
+        const hit = document.elementFromPoint(ab.left + Math.min(6, ab.width / 2), ab.top + ab.height / 2);
+        // (a focused artist's ring reaches 4 px past the link: the artists' box leaves room for it on the right)
+        const box = l.firstElementChild; const last = box && [...box.querySelectorAll('[data-artist-credit]')].pop();
+        const ring = last && box.scrollWidth <= box.clientWidth ? Math.round((box.getBoundingClientRect().right - last.getBoundingClientRect().right) * 10) / 10 : null;
+        return { shown: ab.width >= 24 && ab.right <= lb.right + 0.5, hit: !!(hit && hit.closest('[data-np-album]')), albumCut: a.scrollWidth > a.clientWidth, sep: sep ? Math.round(sep.getBoundingClientRect().width) : 0, height: Math.round(lb.height * 10) / 10, width: Math.round(ab.width), ring };
+      });
+      if (line && line.ring != null) check(line.ring >= 3.5, `${at}: the last artist's focus ring has room on its right (${line.ring} px)`);
+      check(line && line.shown && line.hit, `${at}: the bar's album name is on screen and takes a click (${JSON.stringify(line)})`);
+      if (w >= 1024) check(line && !line.albumCut, `${at}: a bar wide enough shows the album whole (${JSON.stringify(line)})`);
+      check(line && line.sep >= 8 && line.height >= 16 && line.height <= 19, `${at}: the " · " keeps its spaces and the line its one-line height (${JSON.stringify(line)})`);
+      // (an album not on screen has failed above: its clicks would only time out)
+      const barLinks = [['#np [data-np-song]', SONG_PATH, 'song name'], ...(line && line.shown && line.hit ? [['#np [data-np-album]', ALBUM_PATH, 'album name']] : [])];
       for (const [sel, want, how, name] of barLinks.flatMap(([sel, want, name]) => [[sel, want, 'ctrl', name], [sel, want, 'middle', name]])) {
         const r = await newTab(context, page, sel, how, at);
         check(r.got === want && r.same && !r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on the bar's ${name} opens ${want} in a new tab, this page stays on ${r.before} with Now playing closed (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
@@ -118,7 +134,7 @@ async function newTab(context, page, sel, how, at) {
       const npFit = await fits('#nowplaying', '.artist');
       check(npFit.every((x) => x === 'ok'), `${at}: Now playing's song and album boxes fill their lines (${npFit.join(', ')})`);
       await page.screenshot({ path: path.join(SHOTS, `np-${w}.png`) });
-      for (const [sel, want, how, name] of [['#nowplaying [data-np-song]', SONG_PATH, 'ctrl', 'song name'], ['#nowplaying [data-np-album]', ALBUM_PATH, 'middle', 'album name']]) {
+      for (const [sel, want, how, name] of [['#nowplaying [data-np-song]', SONG_PATH, 'song name'], ['#nowplaying [data-np-album]', ALBUM_PATH, 'album name']].flatMap(([sel, want, name]) => [[sel, want, 'ctrl', name], [sel, want, 'middle', name]])) {
         const r = await newTab(context, page, sel, how, at);
         check(r.got === want && r.same && r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on Now playing's ${name} opens ${want} in a new tab, Now playing stays open (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
       }
