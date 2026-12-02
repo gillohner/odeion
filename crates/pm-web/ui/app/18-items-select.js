@@ -101,22 +101,27 @@
     const draw = () => {
       const q = $('#ppq', d).value.trim().toLowerCase();
       const list = [...state.playlists].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).filter((p) => !q || p.name.toLowerCase().includes(q));
-      $('#pplist', d).innerHTML = `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : first() && newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>` + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${icon('playlist')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
-      $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
+      // (unread: New collection only once a name is typed; with nothing typed it would make one
+      // named after the song, maybe beside one you already have)
+      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : first() && newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${icon('playlist')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
+      if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };
     $('#ppq', d).oninput = draw; draw();
-    // (the line goes once they are read; the focus then goes to the list's first row. Still unread:
-    // the focus goes back to Try again, which a disabled button had lost)
+    // (the line goes once they are read; the focus then goes to the list's first row, unless it was
+    // moved while the read was out: typing in the field, a Space or Enter would press that row (on
+    // New collection, the redrawn one keeps it).
+    // Still unread: the line says so again, so a screen reader hears that the retry failed. The
+    // press runs through busy(): a second press while it reads is dropped, the focus stays on it.)
     $('[data-ppretry]', d).onclick = async (e) => {
-      const b = e.currentTarget; const had = document.activeElement === b; b.disabled = true;
+      const b = e.currentTarget;
       await readPlaylists(true);
       if (!d.isConnected) return;
-      b.disabled = false;
-      if (unread()) { if (had && (document.activeElement === document.body || !document.activeElement)) b.focus(); return; }
+      const lost = [b, document.body, null].includes(document.activeElement); const onNew = !!document.activeElement && document.activeElement.matches('[data-ppnew]');
+      if (unread()) { const t = $('#ppfail', d).firstChild; t.data = ''; setTimeout(() => { t.data = 'Your collections still didn’t load. '; }, 50); return; }
       $('#ppq', d).placeholder = field(); $('#ppq', d).setAttribute('aria-label', field());
       $('#ppfail', d).hidden = true; draw();
-      ($('[data-ppi]', d) || $('[data-ppnew]', d)).focus();
+      if (lost) ($('[data-ppi]', d) || $('[data-ppnew]', d)).focus(); else if (onNew) $('[data-ppnew]', d).focus(); // (redrawn: its new self)
     };
     $('[data-ppclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
