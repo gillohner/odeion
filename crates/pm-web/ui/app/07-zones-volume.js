@@ -420,6 +420,28 @@
   };
   bindVolSlider($('#vol'), currentZone);
   { const bm = $('#barmute'); if (bm) bm.onclick = () => setZoneMute(currentZone(), bm.getAttribute('aria-pressed') !== 'true'); }
+  // The window made narrower than 1280 px (1600 px while the files job chip shows, app.css): the bar's
+  // slider and its Mute give way to the volume button, and come back wider. A focus on one moves to the
+  // other (the button, or the slider), not to the page. The control last focused is kept, since the
+  // browser may drop a focus on a control it hides before the width change is told (as Now playing does
+  // for its controls and the bar's); a focus or a press anywhere else forgets it
+  {
+    const slot = $('.player .volume'); const vb = $('#volbtn'); let last = null;
+    const ours = (el) => !!el && (el === vb || slot.contains(el));
+    if (slot && vb) {
+      document.addEventListener('focusin', (e) => { last = ours(e.target) ? e.target : null; });
+      document.addEventListener('pointerdown', () => { last = null; }, true);
+      for (const el of [slot, vb]) el.addEventListener('focusout', (e) => { if (e.relatedTarget || e.target.getClientRects().length) last = null; });
+    }
+    const swap = () => {
+      const a = document.activeElement;
+      const from = a && a !== document.body ? a : last; last = null;
+      if (!ours(from) || from.getClientRects().length) return;
+      const to = from === vb ? $('#vol') : vb;
+      if (to && to.getClientRects().length) to.focus({ preventScroll: true });
+    };
+    if (slot && vb && window.matchMedia) for (const q of ['(max-width: 1279px)', '(max-width: 1599px)']) { const mq = matchMedia(q); if (mq.addEventListener) mq.addEventListener('change', swap); }
+  }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
