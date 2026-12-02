@@ -187,6 +187,34 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       check(!state.errors.length, `1280 ↔ 1024 from ${from}: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
+    // (between 1280 and 1599 px a files job's chip coming or going swaps the bar's slider and Mute with
+    //  its volume button, with no width change: the focus on the one that goes moves to the other, not
+    //  to the page. Wider than 1599 px or narrower than 1280 px nothing swaps, and the focus stays)
+    {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const none = { current: null, queued: [], last: null }; const running = { current: job, queued: [], last: null };
+      const chipShown = (page) => page.evaluate(() => { const c = document.getElementById('jobchip'); return !!c && !c.hidden && c.getClientRects().length > 0; });
+      for (const [w, from, start, to] of [[1500, 'vol', none, 'volbtn'], [1500, 'barmute', none, 'volbtn'], [1500, 'volbtn', running, 'vol'], [1700, 'vol', none, 'vol'], [1024, 'volbtn', none, 'volbtn']]) {
+        const comes = start === none;
+        const what = `${w} with the keyboard on the bar's ${from}, a files job's chip ${comes ? 'comes' : 'goes'}`;
+        const { context, page, state, sock } = await openKitchen(browser, w, { fixtures: { '/pubky/files/jobs': { body: start }, '/pubky/files/jobs/j1': { status: 404, body: { error: 'no such job' } } } });
+        // (the page's own first look at the jobs answered first, so it can't undo the event below)
+        const looked = await until(async () => (state.hits.some((h) => h.v === '/pubky/files/jobs') ? true : null), 8000);
+        await sleep(300);
+        const before = looked && await until(async () => ((await chipShown(page)) === !comes ? true : null), 8000);
+        await page.focus(`#${from}`);
+        const next = comes ? running : none;
+        state.fixtures['/pubky/files/jobs'] = { body: next };
+        sock.ws.send(JSON.stringify({ type: 'jobs', seq: 1, jobs: next }));
+        const after = await until(async () => ((await chipShown(page)) === comes ? true : null), 4000);
+        await sleep(300);
+        const f = await until(async () => { const v = await focused(page); return v.id === to ? v : null; }, 2000) || await focused(page);
+        if (w === 1500 && from === 'vol') await page.screenshot({ path: path.join(SHOTS, 'bar-chip-comes-1500.png'), clip: { x: 0, y: 800, width: w, height: 100 } });
+        check(before && after && f.id === to && f.seen, `${what}: the focus ${from === to ? 'stays on it' : `moves to its ${to}`} ${say({ before, after, f })}`);
+        check(!state.errors.length, `${what}: no page errors ${state.errors.join(' | ')}`);
+        await context.close();
+      }
+    }
     // (while a files job shows its chip the bar has the button up to 1599 px: the same there)
     {
       const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };

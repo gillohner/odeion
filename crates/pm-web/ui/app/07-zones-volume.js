@@ -457,6 +457,10 @@
       if (to) to.focus({ preventScroll: true });
     };
     if (slot && vb && window.matchMedia) for (const q of ['(max-width: 759px)', '(max-width: 1279px)', '(max-width: 1599px)']) { const mq = matchMedia(q); if (mq.addEventListener) mq.addEventListener('change', swap); }
+    // (between 1280 and 1599 px a files job's chip coming or going swaps them too, with no width change;
+    // each job update sets the chip's hidden again, so only a real change counts, or last would go)
+    const chip = $('#jobchip');
+    if (slot && vb && chip && window.MutationObserver) { let was = chip.hidden; new MutationObserver(() => { if (chip.hidden !== was) { was = chip.hidden; swap(); } }).observe(chip, { attributes: true, attributeFilter: ['hidden'] }); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
