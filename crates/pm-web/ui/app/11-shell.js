@@ -53,6 +53,8 @@
     if (changed) { const pb = $('#peoplebox'); if (pb && pb.reshell) pb.reshell(); }
     // (a list's filter box says just "Filter" on a phone and its list's name elsewhere, as filterBox draws it)
     if (changed) { const f = $('#filter.filter'); if (f && f.getAttribute('aria-label')) f.placeholder = now === 'phone' ? 'Filter' : f.getAttribute('aria-label'); }
+    // (Dense lists hides in the phone shell: a keyboard focus on its switch goes to the chosen layout)
+    if (changed && now === 'phone' && document.activeElement && document.activeElement.id === 'densepick') { const on = $('[data-layout-pick][aria-checked="true"]'); if (on) on.focus(); }
     if (changed && state.view === 'zones') render(); // (its cards are laid out for the shell)
     if (changed && state.view === 'search') { const run = displayedSearch(); if (run) renderSearchBody(run); } // (Filters folds only on a phone)
     if (densePref()) document.documentElement.dataset.dense = '1'; else delete document.documentElement.dataset.dense;
