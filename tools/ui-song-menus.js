@@ -1,10 +1,10 @@
 // A song's ⋯ menu reads the same wherever it opens: a row on Songs (trackMenu) and a song row on an
 // album page (itemMenu) list the shared actions in the same order (Play next, Add to queue, Add to
 // playlist…, Download, Add to favourites, Start radio, Go to song page, Go to artist, Go to album,
-// the owner's Edit tags… / Remove from library, Copy link), the song page is "Go to song page" in
+// the owner's Edit tags…, Copy link, then Remove from library last), the song page is "Go to song page" in
 // both (before, "Song page" on Songs), and Copy link carries the copy icon (before, the compass, the
 // same as the song page). A song not matched yet: "Which song is this?…" among the owner's fixes,
-// above Copy link; a matched one: Wrong match?… there.
+// above Copy link; a matched one: Wrong match?… there. Remove from library ends both menus.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-song-menus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -32,7 +32,7 @@ const fixtures = {
 const menu = (page) => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((b) => ({ label: b.textContent.trim(), icon: (b.querySelector('use')?.getAttribute('href') || '').replace('#i-', '') })));
 const close = async (page) => { await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu:not([hidden])', { state: 'detached', timeout: 2000 }).catch(() => {}); await page.waitForTimeout(150); };
 // The shared actions, in the order every song menu lists them
-const ORDER = ['Play next', 'Add to queue', 'Add to collection…', 'Download', 'Add to Bookmarks', 'Start radio', 'Go to song page', 'Go to artist', 'Go to album', 'Edit tags…', 'Remove from library', 'Which song is this?…', 'Wrong match?…', 'Copy link'];
+const ORDER = ['Play next', 'Add to queue', 'Add to collection…', 'Download', 'Add to Bookmarks', 'Start radio', 'Go to song page', 'Go to artist', 'Go to album', 'Edit tags…', 'Which song is this?…', 'Wrong match?…', 'Copy link', 'Remove from library'];
 const inOrder = (labels) => { const known = labels.filter((l) => ORDER.includes(l)); return known.every((l, i) => i === 0 || ORDER.indexOf(known[i - 1]) < ORDER.indexOf(l)); };
 
 async function run(browser, width) {
@@ -51,7 +51,7 @@ async function run(browser, width) {
     assert.equal(songs.find((m) => m.label === 'Copy link')?.icon, 'copy', `${width}: Songs' Copy link has the copy icon`);
     assert.ok(inOrder(sl), `${width}: Songs' menu in the shared order (${sl.join(' · ')})`);
     assert.ok(sl.indexOf('Add to collection…') === 2, `${width}: Add to collection… third, after Add to queue (${sl.join(' · ')})`);
-    assert.ok(sl.includes('Wrong match?…') && !sl.includes('Which song is this?…') && sl.indexOf('Wrong match?…') > sl.indexOf('Remove from library') && sl.indexOf('Wrong match?…') < sl.indexOf('Copy link'), `${width}: a matched song: Wrong match?… after Remove, before Copy link (${sl.join(' · ')})`);
+    assert.ok(sl.includes('Wrong match?…') && !sl.includes('Which song is this?…') && sl.indexOf('Wrong match?…') > sl.indexOf('Edit tags…') && sl.indexOf('Wrong match?…') < sl.indexOf('Copy link') && sl[sl.length - 1] === 'Remove from library', `${width}: a matched song: Wrong match?… after Edit tags…, before Copy link; Remove from library last (${sl.join(' · ')})`);
     // Go to song page opens it
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Go to song page' }).click();
     await page.waitForFunction(() => location.pathname.startsWith('/song/'));
@@ -63,7 +63,7 @@ async function run(browser, width) {
     await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const um = (await menu(page)).map((m) => m.label);
     assert.ok(um.includes('Which song is this?…') && !um.includes('Wrong match?…') && inOrder(um), `${width}: unmatched song's menu in the shared order (${um.join(' · ')})`);
-    assert.ok(um.indexOf('Which song is this?…') > um.indexOf('Remove from library') && um.indexOf('Which song is this?…') < um.indexOf('Copy link'), `${width}: Which song is this?… after Remove, before Copy link`);
+    assert.ok(um.indexOf('Which song is this?…') > um.indexOf('Edit tags…') && um.indexOf('Which song is this?…') < um.indexOf('Copy link') && um[um.length - 1] === 'Remove from library', `${width}: Which song is this?… after Edit tags…, before Copy link; Remove from library last (${um.join(' · ')})`);
     await close(page);
 
     // 3. An album page: a song row's ⋯ (itemMenu) in the same order and words
