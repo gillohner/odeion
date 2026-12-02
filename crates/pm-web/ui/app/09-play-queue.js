@@ -49,12 +49,12 @@
       try { const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' } }); const ct = r.headers.get('content-type') || ''; if (!r.ok) why = `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`; else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`; } catch { why = 'the node did not answer'; }
       // (only while this song is still the one on: another queue started meanwhile keeps its song)
       const still = () => state.browserIndex === i && state.browserQueue[i] === it;
-      if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${it.title || 'This song'}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, startAt); } }, 2000); return; }
+      if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, startAt); } }, 2000); return; }
       // (the place a later Play tries it from again: browserResume; a Play while the reason is
       // still being asked does nothing, as while the retry is due)
       if (still()) state.browserRetry.gaveUp = { at: startAt };
       if (still()) barSays(`Can’t play here: ${why}`);
-      toast(`“${it.title || 'This song'}” can't play here: ${why}.${it.track_id != null ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
+      toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
     });
     // A song moved in from a zone was counted there already
     if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});
@@ -148,12 +148,12 @@
   // for <audio>, then said
   const nativeRetry = (i, why, at = 0) => {
     const it = state.browserQueue[i]; if (!it) return;
-    if (state.natOn && nat.held) { toast(`“${it.title || 'This song'}” did not start: ${why}.`); return; } // paused meanwhile: the next play opens it
+    if (state.natOn && nat.held) { toast(`“${itemName(it)}” did not start: ${why}.`); return; } // paused meanwhile: the next play opens it
     // (counted per song: another song at the same place in a new queue gets its own retry)
     state.nativeRetry = state.nativeRetry && state.nativeRetry.it === it ? state.nativeRetry : { it, n: 0 };
     // (the retry is the same play: not counted again; nor run when another song is on by then)
-    if (state.nativeRetry.n < 1 && state.browserIndex === i) { state.nativeRetry.n++; toast(`“${it.title || 'This song'}” did not start: ${why}. Trying again…`); setTimeout(() => { if (state.browserIndex !== i || state.browserQueue[i] !== it || (state.natOn && nat.held)) return; it.moved = true; browserPlay(i, at); }, 2000); return; }
-    toast(`“${it.title || 'This song'}” can't play here: ${why}.`, 'error');
+    if (state.nativeRetry.n < 1 && state.browserIndex === i) { state.nativeRetry.n++; toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (state.browserIndex !== i || state.browserQueue[i] !== it || (state.natOn && nat.held)) return; it.moved = true; browserPlay(i, at); }, 2000); return; }
+    toast(`“${itemName(it)}” can't play here: ${why}.`, 'error');
   };
   nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
   // Opened, then found unplayable by the app (the song handed ahead): the page plays it itself
