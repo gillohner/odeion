@@ -2,10 +2,15 @@
 // the picker took the empty list for "no collection yet", so it said "Name the new collection" and
 // offered New collection: “<song title>”, as if you had none; the only way to see them was to close
 // it and open the menu again. Now it says they didn't load, with a Try again in the dialog:
-//   * read failed: the field is "Find a collection", a plain New collection, the line "Your
-//     collections didn’t load." with Try again (>= 44 px on a phone), nothing listed;
-//   * Try again while it still fails: the line stays, the button is usable again and has the focus;
+//   * read failed: the field is "Find a collection", the line "Your collections didn’t load." with
+//     Try again (>= 44 px on a phone), nothing listed, and no New collection until a name is typed
+//     (it would make one named after the song, maybe a duplicate);
+//   * Try again while it still fails: the line says it again ("still didn’t load", so a screen
+//     reader hears it), the focus stays on Try again (busy while it reads, not disabled);
 //   * Try again once it answers: the line goes, the collection is listed and has the focus;
+//   * Try again answering while you type in the field: the focus and the text stay in the field
+//     (before, the focus jumped to the first row and a Space added the song there); on New
+//     collection, it stays on New collection;
 //   * Try again answering with none: the field becomes "Name the new collection", the row says the
 //     name it makes, focus on it;
 //   * opened again after a read that worked: no line;
@@ -31,7 +36,7 @@ async function openPicker(page, phone) {
   const item = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).first();
   await item.waitFor();
   if (phone) await item.tap(); else await item.click();
-  await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
+  await page.waitForSelector('dialog[open] #pplist');
   return read(page);
 }
 const read = (page) => page.evaluate(() => {
@@ -40,9 +45,9 @@ const read = (page) => page.evaluate(() => {
   const shown = !!line && line.getClientRects().length > 0;
   const a = document.activeElement;
   return {
-    placeholder: q.placeholder, label: q.getAttribute('aria-label'), row: d.querySelector('[data-ppnew]').textContent.trim(), listed: d.querySelectorAll('[data-ppi]').length,
+    placeholder: q.placeholder, label: q.getAttribute('aria-label'), row: d.querySelector('[data-ppnew]') ? d.querySelector('[data-ppnew]').textContent.trim() : null, value: q.value, busy: !!btn && btn.getAttribute('aria-busy') === 'true', listed: d.querySelectorAll('[data-ppi]').length,
     line: shown ? line.textContent.replace(/\s+/g, ' ').trim() : null, btnH: shown && btn ? btn.getBoundingClientRect().height : 0, btnOn: !!btn && !btn.disabled,
-    focus: a === d.querySelector('[data-ppi]') ? 'collection' : a === d.querySelector('[data-ppnew]') ? 'new' : a === btn ? 'retry' : (a && (a.id || a.tagName)),
+    focus: a === d.querySelector('[data-ppi]') ? 'collection' : a === d.querySelector('[data-ppnew]') ? 'new' : a === btn ? 'retry' : a === q ? 'field' : (a && (a.id || a.tagName)),
     wide: d.scrollWidth - d.clientWidth,
   };
 });
@@ -56,22 +61,34 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
       const { context, page, state } = await fx.create(browser, width, { mobile: phone });
       if (phone) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       const tap = (sel) => (phone ? page.locator(sel).tap() : page.locator(sel).click());
-      const retry = async () => { const n = gets(state); await tap('dialog[open] [data-ppretry]'); const asked = await until(() => gets(state) > n); await until(async () => { const p = await read(page); return p && p.btnOn; }, 3000); return asked; };
+      // (done once the press is no longer busy and, when it failed again, the line has said so)
+      const retry = async (still) => { const n = gets(state); await tap('dialog[open] [data-ppretry]'); const asked = await until(() => gets(state) > n); await until(async () => { const p = await read(page); return p && !p.busy && (!still || (p.line || '').includes('still')); }, 3000); return asked; };
       try {
         // 1. the read fails: not taken for "none yet"
         state.collections = [fx.summary]; state.fixtures = { '/playlists': FAIL };
         let p = await openPicker(page, phone);
         check(p.placeholder === 'Find a collection' && p.label === 'Find a collection', `${at} read failed: the field is "Find a collection" (placeholder "${p.placeholder}", name "${p.label}")`);
-        check(p.row === 'New collection' && p.listed === 0, `${at} read failed: a plain New collection, nothing listed ("${p.row}", ${p.listed} listed)`);
+        check(p.row === null && p.listed === 0, `${at} read failed: no New collection with nothing typed, nothing listed ("${p.row}", ${p.listed} listed)`);
         check(p.line === 'Your collections didn’t load. Try again', `${at} read failed: the picker says so ("${p.line}")`);
         if (phone) check(p.btnH >= 44, `${at} read failed: Try again is a 44 px target (${p.btnH} px)`);
         check(p.wide <= 0, `${at} read failed: nothing wider than the dialog (${p.wide} px)`);
         await page.screenshot({ path: path.join(SHOTS, `picker-unread-${width}.png`) });
+        await page.fill('dialog[open] #ppq', 'Road');
+        p = await read(page);
+        check(p.row === 'New collection: “Road”', `${at} read failed: a typed name offers New collection with it ("${p.row}")`);
+        await page.fill('dialog[open] #ppq', '');
+        p = await read(page);
+        check(p.row === null, `${at} read failed: cleared, no New collection again ("${p.row}")`);
 
-        // 2. Try again while it still fails: the line stays
-        let asked = await retry(); p = await read(page);
-        check(asked && p.line === 'Your collections didn’t load. Try again' && p.btnOn && p.listed === 0, `${at} still failing: asked again, the line stays, Try again usable (asked ${asked}, "${p.line}", on ${p.btnOn})`);
-        check(p.focus === 'retry', `${at} still failing: the focus is back on Try again (${p.focus})`);
+        // 2. Try again while it still fails: the line says so again
+        let asked = await retry(true); p = await read(page);
+        check(asked && p.line === 'Your collections still didn’t load. Try again' && p.btnOn && p.listed === 0 && p.row === null, `${at} still failing: asked again, the line says it again, Try again usable (asked ${asked}, "${p.line}", on ${p.btnOn}, row "${p.row}")`);
+        check(p.focus === 'retry', `${at} still failing: the focus is on Try again (${p.focus})`);
+        // the line is emptied and said again on each failure: a live region that keeps its text is not read out
+        await page.evaluate(() => { const l = document.querySelector('dialog[open] #ppfail'); window.__said = []; new MutationObserver(() => window.__said.push(l.firstChild.data)).observe(l, { characterData: true, subtree: true }); });
+        asked = await retry(true);
+        const said = await page.evaluate(() => window.__said);
+        check(asked && said.length >= 2 && said[0] === '' && said[said.length - 1].startsWith('Your collections still'), `${at} failing a third time: the line is emptied and said again (${JSON.stringify(said)})`);
 
         // 3. Try again once it answers: the collection is listed and takes the focus
         state.fixtures = {};
@@ -80,6 +97,45 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         check(p.listed === 1 && p.placeholder === 'Find a collection' && p.row === 'New collection', `${at} answered: the collection listed, "Find a collection" ("${p.placeholder}", "${p.row}", ${p.listed} listed)`);
         check(p.focus === 'collection', `${at} answered: the focus is on the collection (${p.focus})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-retried-${width}.png`) });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 3b. Try again answering while you type in the field: the focus and the text stay there
+        state.fixtures = { '/playlists': FAIL };
+        p = await openPicker(page, phone);
+        state.fixtures = {}; state.delay = (v, m) => (v === '/playlists' && m === 'GET' ? 1500 : 0);
+        {
+          const n = gets(state);
+          await tap('dialog[open] [data-ppretry]');
+          await until(() => gets(state) > n);
+          await tap('dialog[open] #ppq');
+          await page.keyboard.type('Mus');
+          p = await read(page);
+          check(p.busy && p.focus === 'field', `${at} typing while it reads: still reading, the focus in the field (busy ${p.busy}, ${p.focus})`);
+          await until(async () => { const r = await read(page); return r && r.line === null; }, 4000);
+        }
+        state.delay = 0;
+        p = await read(page);
+        check(p.line === null && p.listed === 1, `${at} typing while it reads: answered, the matching collection listed ("${p.line}", ${p.listed})`);
+        check(p.focus === 'field' && p.value === 'Mus', `${at} typing while it reads: the focus and the text stay in the field (${p.focus}, "${p.value}")`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 3c. on New collection (a typed name) when it answers: the focus stays on the redrawn one
+        state.fixtures = { '/playlists': FAIL };
+        p = await openPicker(page, phone);
+        await page.fill('dialog[open] #ppq', 'Road');
+        state.fixtures = {}; state.delay = (v, m) => (v === '/playlists' && m === 'GET' ? 1500 : 0);
+        {
+          const n = gets(state);
+          await tap('dialog[open] [data-ppretry]');
+          await until(() => gets(state) > n);
+          await page.focus('dialog[open] [data-ppnew]');
+          await until(async () => { const r = await read(page); return r && r.line === null; }, 4000);
+        }
+        state.delay = 0;
+        p = await read(page);
+        check(p.focus === 'new' && p.row === 'New collection: “Road”', `${at} on New collection while it reads: answered, the focus stays on New collection (${p.focus}, "${p.row}")`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
