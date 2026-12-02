@@ -8,7 +8,8 @@
 // height and the slider keeps its length. Under 1280 px the bar's volume button (and its popover's
 // Mute) stays as it was; a phone has neither. Across 1280 px the keyboard follows: the bar's Mute or
 // slider ↔ its volume button (also at 1600 px while a files job shows its chip); the volume popover
-// open as the window gets 1280 px wide closes, its focus to the bar's Mute or slider. Offline the slider
+// open as the window gets 1280 px wide closes, its focus (or one on its button) to the bar's Mute or
+// slider, and under 760 px beside a files job's chip, to the chip (a phone keeps it). Offline the slider
 // and Mute stay down to 760 px (no Sound panel there), and Now playing's Mute hands the focus to it.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-bar-mute.js [repo] [shots]
@@ -244,6 +245,58 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === 'npvol' ? v : null; }, 2000) || await popState(page);
       check(chip && before.open && before.inPop && !p.open && !p.scrim && p.focus === 'npvol' && p.seen, `1280 → 800 with a files job and Now playing open: the popover closes, its focus to Now playing's slider ${say({ chip, before, p })}`);
       check(!state.errors.length, `1280 → 800 with Now playing open: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (the popover open but the keyboard back on its button, which the popover does not hold: made
+    //  1280 px wide, the popover closes and the focus moves from the button to the bar's slider)
+    {
+      const { context, page, state } = await openKitchen(browser, 1024);
+      await page.focus('#volbtn'); await page.keyboard.press('Enter');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 }).catch(() => null);
+      for (let k = 0; k < 6 && (await popState(page)).focus !== 'volbtn'; k++) await page.keyboard.press('Shift+Tab');
+      const before = await popState(page);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === 'vol' ? v : null; }, 2000) || await popState(page);
+      check(before.open && before.focus === 'volbtn' && !p.open && !p.scrim && p.expanded === 'false' && p.focus === 'vol' && p.seen, `1024 → 1280 with the popover open, the focus on its button: the popover closes, the focus to the bar's slider ${say({ before, p })}`);
+      check(!state.errors.length, `1024 → 1280 from the volume button: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (under 760 px a files job's chip leaves no room for the volume button: from 800 px, so only the
+    //  760 px line is crossed, the popover open from it closes with its scrim, and a focus in it or on
+    //  the button moves to the chip, not to the page; with the popover closed, too)
+    for (const [from, sel, popOpen] of [["popover's slider", '#volpopvol', true], ['volume button', '#volbtn', true], ['volume button (popover closed)', '#volbtn', false]]) {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const { context, page, state } = await openKitchen(browser, 800, { fixtures: { '/pubky/files/jobs': { body: { current: job, queued: [], last: null } } } });
+      const chip = await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); const b = document.getElementById('volbtn'); return !!c && !c.hidden && c.getClientRects().length > 0 && b.getClientRects().length > 0; }), 8000);
+      if (popOpen) {
+        await page.click('#volbtn');
+        await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 }).catch(() => null);
+      }
+      await page.focus(sel).catch(() => null);
+      const before = await popState(page);
+      await page.setViewportSize({ width: 700, height: 900 });
+      const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === 'jobchip' ? v : null; }, 2000) || await popState(page);
+      if (sel === '#volpopvol') await page.screenshot({ path: path.join(SHOTS, 'bar-volpop-chip-700.png') });
+      check(chip && before.open === popOpen && before.focus === sel.slice(1) && !p.open && !p.scrim && p.expanded === 'false' && p.focus === 'jobchip' && p.seen, `800 → 700 with a files job, the focus on the ${from}: ${popOpen ? 'the popover and its scrim close, ' : ''}the focus to the job's chip ${say({ chip, before, p })}`);
+      check(!state.errors.length, `800 → 700 with a files job from the ${from}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (made a phone's width with the popover open, a files job's chip showing: the popover stays, as
+    //  the phone's sheet, and the focus stays in it, not on the page or the chip)
+    {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const { context, page, state } = await openKitchen(browser, 1024, { fixtures: { '/pubky/files/jobs': { body: { current: job, queued: [], last: null } } } });
+      await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); return !!c && !c.hidden && c.getClientRects().length > 0; }), 8000);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 }).catch(() => null);
+      await page.focus('#volpopvol').catch(() => null);
+      const before = await popState(page);
+      await page.setViewportSize({ width: 500, height: 900 });
+      await sleep(500);
+      const p = await popState(page);
+      const shell = await page.evaluate(() => document.documentElement.dataset.shell);
+      check(before.inPop && shell === 'phone' && p.open && p.inPop && p.seen, `1024 → 500 with the volume popover open and a files job: it stays open, the focus in it ${say({ before, shell, p })}`);
+      check(!state.errors.length, `1024 → 500 with the volume popover: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
 
