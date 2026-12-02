@@ -419,6 +419,33 @@
       scheduleRetry(); showDown();
     }
   };
+  // A zone's song going to none is held a moment before Now playing says "Nothing playing" in its
+  // place (on a phone the open sheet, Up next, goes with it): a queue replace (Play from here, another
+  // app playing an album) stops and clears the zone, fills it with new songs, and the first one opens
+  // after, seconds for a streamed source. A Stop, or a queue played to its end, is drawn after 300 ms;
+  // new songs in the queue, or a start asked here, wait for their song up to 10 s (as the node's load
+  // does); an error is drawn at once. The queue fetch draws nothing meanwhile
+  let npHold = null;
+  // (the zone's last error event: a failed start may repeat the error text the zone already had, so
+  // its state's error is no new one; the event says it is, before or after that state)
+  let npErr = null;
+  const freshErr = (zid) => !!npErr && npErr.zone === zid && Date.now() - npErr.at < 2000;
+  const dropNpHold = () => { if (npHold) { clearTimeout(npHold.timer); npHold = null; } };
+  const holdNpIdle = (zid, long) => {
+    dropNpHold();
+    const hold = { zone: zid, uri: overlay.dataset.npuri || '' };
+    hold.timer = setTimeout(() => {
+      if (npHold !== hold) return;
+      npHold = null;
+      const z = state.zones[zid];
+      if (zid === state.zone && z && !z.now_playing && !overlay.hidden) renderNowPlaying();
+    }, long ? 10000 : 300);
+    npHold = hold;
+  };
+  // (held: this zone, still without a song, and Now playing still showing the song that went)
+  const npHeld = () => !!npHold && npHold.zone === state.zone && !(currentZone() || {}).now_playing && overlay.dataset.npidle !== '1' && (overlay.dataset.npuri || '') === npHold.uri;
+  // (the queue holds songs it did not before: a replace's items all come with new ids)
+  const newSongs = (o, n) => !!(n.queue && n.queue.length) && !(o.queue || []).some((x) => x.id === n.queue[0].id);
   const openEvents = () => {
     clearTimeout(link.retry); link.retry = null; clearRetryAt();
     dropSocket();
@@ -457,12 +484,26 @@
         if (ev.state.transport === 'playing' && (!old || old.transport !== 'playing') && state.startError && state.startError.zone === ev.state.id && !(ev.state.now_playing && ev.state.now_playing.item.id === state.startError.still)) state.startError = null;
         if (!old) { renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
-        if (ev.state.id === state.zone && old && old.now_playing && ev.state.now_playing && old.now_playing.item.id !== ev.state.now_playing.item.id && !overlay.hidden) renderNowPlaying();
+        // (also a song that stops or starts with the queue as it was: a plain Stop changes no
+        // queue_version, so no queue fetch draws it, and Now playing would keep the stopped song.
+        // No song is held first, for a queue replace's new song: see holdNpIdle)
+        if (ev.state.id === state.zone && old && !overlay.hidden) {
+          const was = old.now_playing ? old.now_playing.item.id : null; const now = ev.state.now_playing ? ev.state.now_playing.item.id : null;
+          const replaced = newSongs(old, ev.state) || !!(state.starting && state.starting.zone === ev.state.id);
+          if (now != null) { if (now !== was || npHold) { dropNpHold(); renderNowPlaying(); } }
+          else if (was != null || npHeld()) {
+            if (ev.state.error && (ev.state.error !== old.error || freshErr(ev.state.id))) { dropNpHold(); renderNowPlaying(); }
+            else if (was != null || replaced) holdNpIdle(ev.state.id, replaced);
+          }
+        }
         if (state.view === 'zones' && (!old || old.transport !== ev.state.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
       }
       // A zone that could not play (or seek) says why, once, for the zone this page plays to
       else if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && ev.zone === state.zone) {
         const zn = state.zones[ev.zone]; toast(`${zn ? zn.name : 'This zone'}: ${ev.event.message || 'something went wrong'}`, 'error');
+        // (a song held after it went, for a new one that may follow: that one failed, so "Nothing playing" now)
+        npErr = { zone: ev.zone, at: Date.now() };
+        if (npHold && npHold.zone === ev.zone) { dropNpHold(); if (!overlay.hidden && !(zn && zn.now_playing)) renderNowPlaying(); }
       }
       else if (ev.type === 'zone_removed') {
         // A group of yours went: rebuilt (follow it) or ended (back to your own zone). Ask first,

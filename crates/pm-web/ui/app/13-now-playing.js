@@ -214,6 +214,13 @@
     if (t) t.focus({ preventScroll: true });
   };
   if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); }); }
+  // The song Now playing shows, and the zone it plays on: its seek bar and lyric lines act on that song
+  // only while the zone still plays it. While a queue replace's new song opens, the old one stays drawn
+  // (see holdNpIdle), and a seek sent then would start the new song at the old one's place
+  let npDrawn = null;
+  const npOnSong = () => { const c = currentZone(); const p = c && c.now_playing; return !!npDrawn && !!p && c.id === npDrawn.zone && p.item.id === npDrawn.id && (p.item.uri || '') === npDrawn.uri; };
+  // (Now playing drawn for a song or zone that is not the one playing now: drawn again, unless its song is held)
+  const npStale = () => { if (!npHeld()) renderNowPlaying(); };
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
@@ -233,14 +240,16 @@
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
       npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
-      overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = ''; overlay.dataset.npidle = '1';
+      overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = ''; overlay.dataset.npidle = '1'; npDrawn = null;
       // (drawn again, it keeps the focus it had, as with a song: Playing on after a zone picked by keyboard;
       // playback ending with the focus on a control only the song had (Play, the seek bar, More, its title link) goes to Close, not to the page)
       if (keep.inside && (!document.activeElement || document.activeElement === document.body)) { const f = (keep.focus && $(keep.focus, overlay)) || $('#npclose', overlay); if (f) f.focus({ preventScroll: true }); }
       return;
     }
     const it = np.item;
-    const q = (isBrowser() ? state.browserQueue : state.queue) || [];
+    // (the fetched queue while it is this zone's; right after another zone is picked it is still the
+    // last zone's, and its songs are not this one's: the zone's own, from its last event, until it comes)
+    const q = (isBrowser() ? state.browserQueue : (state.queueZone === z.id ? state.queue : (z.queue || []))) || [];
     const idx = z.queue_index != null && q[z.queue_index] && q[z.queue_index].id === it.id ? z.queue_index : q.findIndex((x) => x.id === it.id);
     const rest = idx >= 0 ? q.slice(idx + 1) : [];
     const h = np.signal_path ? headline(zoneNp(z, np).signal_path) : null;
@@ -254,7 +263,7 @@
     const sheetBody = (k) => {
       if (k === 'queue') {
         return `<p class="muted small np-sheet-meta">${rest.length ? `Playing next · ${countOf(rest.length, 'songs')}` : 'Nothing after this song'}</p>`
-          + (rest.length ? `<div class="list np-queue">${rest.slice(0, 100).map((n, k2) => `<button class="list-row np-qitem" data-npqi="${idx + 1 + k2}" title="Play this now"><span class="grow"><span class="name">${esc(n.title || n.uri)}</span><span class="sub">${esc(n.artist || '')}</span></span><span class="muted small">${n.duration_ms ? fmt(n.duration_ms) : ''}</span></button>`).join('')}</div>` : '')
+          + (rest.length ? `<div class="list np-queue">${rest.slice(0, 100).map((n, k2) => `<button class="list-row np-qitem" data-npqi="${idx + 1 + k2}" ${n.id != null ? `data-npqid="${esc(String(n.id))}" ` : ''}title="Play this now"><span class="grow"><span class="name">${esc(n.title || n.uri)}</span><span class="sub">${esc(n.artist || '')}</span></span><span class="muted small">${n.duration_ms ? fmt(n.duration_ms) : ''}</span></button>`).join('')}</div>` : '')
           + `<div class="np-sheet-foot"><button class="btn sm ghost" id="npqfull">${icon('queue')} Reorder or clear the queue</button></div>`;
       }
       if (k === 'lyrics') return '<p class="muted" id="nplyricsload">Looking for lyrics…</p><div class="lyrics" id="nplyrics" hidden></div><p class="muted" id="nplyricsnone" hidden>No lyrics found for this song.</p>';
@@ -343,7 +352,9 @@
     $$('[data-npt]', overlay).forEach((b) => b.onclick = () => npAct[b.dataset.npt]());
     renderModes();
     sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}`); });
-    sk.addEventListener('change', () => { delete sk.dataset.dragging; transport({ action: 'seek', position_ms: Math.round((sk.value / 1000) * (np.duration_ms || 0)) }); });
+    // (a seek refused puts the thumb and the time back where the song is)
+    const skBack = () => { sk.value = String(np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0); setFill(sk); $('#nppos').textContent = fmt(np.position_ms); sk.setAttribute('aria-valuetext', `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}`); };
+    sk.addEventListener('change', () => { delete sk.dataset.dragging; if (!npOnSong()) { skBack(); npStale(); return; } transport({ action: 'seek', position_ms: Math.round((sk.value / 1000) * (np.duration_ms || 0)) }); });
     // (a drag that ends without a change, or is cancelled, lets go too)
     for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) sk.addEventListener(ev, () => { setTimeout(() => { delete sk.dataset.dragging; }, 0); }, { passive: true });
     $('#npclose').onclick = () => toggleNowPlaying();
@@ -386,9 +397,21 @@
     // (the page opened replaces the one the focus came from: it goes to the mini player, as in setView)
     bindNpLinks(overlay, it, () => { npReturn = null; toggleNowPlaying(); });
     // (the row is busy until the zone answers, so a second press sends nothing; drawn again after it)
-    $$('[data-npqi]', overlay).forEach((b) => b.onclick = () => transport({ action: 'play', index: Number(b.dataset.npqi) }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); }));
+    // (a row plays its song where it is in the queue now: at the place it was drawn while that place
+    // still holds it (one song queued twice on this device has one id), else where it went; the queue
+    // may have changed since, as when another app replaced it and the new song is still opening.
+    // A song gone is said; Now playing is drawn again, but not while its song is held for a new one)
+    // (a row drawn for another zone than the one picked since plays nothing: Now playing is drawn again)
+    $$('[data-npqi]', overlay).forEach((b) => b.onclick = () => {
+      if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; }
+      const zq = (isBrowser() ? state.browserQueue : ((state.zones[state.zone] || {}).queue || state.queue)) || [];
+      const d = Number(b.dataset.npqi); const id = b.dataset.npqid;
+      const at = id == null || (zq[d] && String(zq[d].id) === id) ? d : zq.findIndex((x) => x.id != null && String(x.id) === id);
+      if (at < 0) { toast('The queue has changed', 'error'); if (!npHeld()) renderNowPlaying(); return; }
+      return transport({ action: 'play', index: at }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); });
+    });
     const qf = $('#npqfull'); if (qf) qf.onclick = () => setView('queue');
-    overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
+    overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; npDrawn = { zone: z.id, id: it.id, uri: it.uri || '' }; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
     // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
     const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : keep.focus;
     state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus };
@@ -545,7 +568,7 @@
       // (the hold their tap set is over once the seek has landed: not before, or the panel would
       // first go back to the old line)
       // (only the hold of that tap: a scroll by hand while the seek is on its way is newer, and stays)
-      const seekTo = (ln) => { const stamp = state.lyricsUser; return Promise.resolve(transport({ action: 'seek', position_ms: Math.max(0, Number(ln.dataset.ms) + (state.lyricsOffset || 0)) })).finally(() => { if (state.lyricsUser === stamp) { state.lyricsHold = 0; state.lyricsUser = 0; } }); };
+      const seekTo = (ln) => { if (!npOnSong()) { npStale(); return Promise.resolve(); } const stamp = state.lyricsUser; return Promise.resolve(transport({ action: 'seek', position_ms: Math.max(0, Number(ln.dataset.ms) + (state.lyricsOffset || 0)) })).finally(() => { if (state.lyricsUser === stamp) { state.lyricsHold = 0; state.lyricsUser = 0; } }); };
       lines.addEventListener('click', (e) => { const ln = e.target.closest('.lyric-line[data-ms]'); if (ln) seekTo(ln); });
       // (Space and Enter on a line are the line's: the page's Space is play/pause)
       lines.addEventListener('keydown', (e) => { if (e.key !== 'Enter' && e.key !== ' ') return; const ln = e.target.closest('.lyric-line[data-ms]'); if (ln) { e.preventDefault(); e.stopPropagation(); seekTo(ln); } });
