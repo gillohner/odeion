@@ -12,6 +12,7 @@
 // wider again (900 px and up) with the focus on Now playing's transport or volume, which go
 // there, the focus moves to the same control in the bar. A popover the bar opened goes with the bar
 // when a song starts under 900 px (Now playing opened with nothing playing), its focus to the twin.
+// The queue ending with the focus on a song control (Play, the seek bar, More, a link) moves it to Close.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-one-transport.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -273,6 +274,37 @@ const say = (s) => JSON.stringify(s);
     if (w === 800 || id === 'npsound') await page.screenshot({ path: path.join(shots, `idle-to-song-focus-${w}${opts ? '-phone' : ''}.png`) });
     check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
     await context.close();
+  }
+
+  // 10. Now playing showing a song on a node zone, the focus on one of its song controls (Play, the
+  //     seek bar, ⋯ More, the title link); then the queue ends (the node's zone event: nothing playing,
+  //     a new queue version): the view is drawn again as "Nothing playing" without that control, and
+  //     the focus goes to Close in Now playing, not to the page
+  {
+    const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+    const queue = [{ id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa' }];
+    const np = { item: { id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt };
+    const zone = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'playing', queue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np };
+    const fixtures = { '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue } };
+    for (const [w, sel, opts] of [[800, '#nowplaying .np-transport [data-npt="toggle"]'], [1024, '#npseek'], [1280, '#npmore'], [1024, '#nowplaying a[data-np-song]'], [412, '#nowplaying .np-transport [data-npt="toggle"]', { mobile: true }]]) {
+      const tag = `${w}${opts ? ' phone' : ''} ${sel.replace('#nowplaying ', '')}`;
+      const { context, page, state } = await fx.create(browser, w, { fixtures, ...opts });
+      let seq = 0; let ws = null;
+      await context.routeWebSocket(/\/v1\/events/, (s) => { ws = s; s.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); }); s.send(JSON.stringify({ type: 'snapshot', seq: seq++, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
+      await fx.go(page, '/albums'); await page.waitForSelector('#np');
+      await until(() => page.evaluate(() => /Come On/.test(document.querySelector('#np').textContent)));
+      await page.click(w < 600 ? '#np' : '#npart'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek'); await sleep(250);
+      const has = await page.evaluate((q) => { const e = document.querySelector(q); if (!e || !e.getClientRects().length) return false; e.focus(); return document.activeElement === e; }, sel);
+      check(has, `${tag}: Now playing shows the song, its control focused`);
+      ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 2, now_playing: null } })); // (the queue ends)
+      const s = await until(async () => { const v = await look(page); const idle = await page.evaluate(() => /Nothing playing/.test(document.querySelector('#nowplaying').textContent)); return v.open && idle && v.focus === 'npclose' ? v : null; }, 3000) || await look(page);
+      const idle = await page.evaluate(() => /Nothing playing/.test(document.querySelector('#nowplaying').textContent));
+      check(idle && s.open && s.focus === 'npclose' && s.focusIn && s.focusSeen, `${tag}: playback ends: the focus goes to Close in Now playing ${say({ idle, open: s.open, focus: s.focus, in: s.focusIn, seen: s.focusSeen })}`);
+      if ((w === 800 || opts) && !sel.includes('np-song')) await page.screenshot({ path: path.join(shots, `song-to-idle-focus-${w}${opts ? '-phone' : ''}.png`) });
+      check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
   }
 
   await browser.close();
