@@ -457,7 +457,9 @@
         if (ev.state.transport === 'playing' && (!old || old.transport !== 'playing') && state.startError && state.startError.zone === ev.state.id && !(ev.state.now_playing && ev.state.now_playing.item.id === state.startError.still)) state.startError = null;
         if (!old) { renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
-        if (ev.state.id === state.zone && old && old.now_playing && ev.state.now_playing && old.now_playing.item.id !== ev.state.now_playing.item.id && !overlay.hidden) renderNowPlaying();
+        // (also a song that stops or starts with the queue as it was: a plain Stop changes no
+        // queue_version, so no queue fetch draws it, and Now playing would keep the stopped song)
+        if (ev.state.id === state.zone && old && (old.now_playing ? old.now_playing.item.id : null) !== (ev.state.now_playing ? ev.state.now_playing.item.id : null) && !overlay.hidden) renderNowPlaying();
         if (state.view === 'zones' && (!old || old.transport !== ev.state.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
       }
       // A zone that could not play (or seek) says why, once, for the zone this page plays to
