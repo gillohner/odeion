@@ -426,6 +426,10 @@
   // new songs in the queue, or a start asked here, wait for their song up to 10 s (as the node's load
   // does); an error is drawn at once. The queue fetch draws nothing meanwhile
   let npHold = null;
+  // (the zone's last error event: a failed start may repeat the error text the zone already had, so
+  // its state's error is no new one; the event says it is, before or after that state)
+  let npErr = null;
+  const freshErr = (zid) => !!npErr && npErr.zone === zid && Date.now() - npErr.at < 2000;
   const dropNpHold = () => { if (npHold) { clearTimeout(npHold.timer); npHold = null; } };
   const holdNpIdle = (zid, long) => {
     dropNpHold();
@@ -488,7 +492,7 @@
           const replaced = newSongs(old, ev.state) || !!(state.starting && state.starting.zone === ev.state.id);
           if (now != null) { if (now !== was || npHold) { dropNpHold(); renderNowPlaying(); } }
           else if (was != null || npHeld()) {
-            if (ev.state.error && ev.state.error !== old.error) { dropNpHold(); renderNowPlaying(); }
+            if (ev.state.error && (ev.state.error !== old.error || freshErr(ev.state.id))) { dropNpHold(); renderNowPlaying(); }
             else if (was != null || replaced) holdNpIdle(ev.state.id, replaced);
           }
         }
@@ -497,6 +501,9 @@
       // A zone that could not play (or seek) says why, once, for the zone this page plays to
       else if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && ev.zone === state.zone) {
         const zn = state.zones[ev.zone]; toast(`${zn ? zn.name : 'This zone'}: ${ev.event.message || 'something went wrong'}`, 'error');
+        // (a song held after it went, for a new one that may follow: that one failed, so "Nothing playing" now)
+        npErr = { zone: ev.zone, at: Date.now() };
+        if (npHold && npHold.zone === ev.zone) { dropNpHold(); if (!overlay.hidden && !(zn && zn.now_playing)) renderNowPlaying(); }
       }
       else if (ev.type === 'zone_removed') {
         // A group of yours went: rebuilt (follow it) or ended (back to your own zone). Ask first,

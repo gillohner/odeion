@@ -39,18 +39,28 @@ const shown = (page) => page.evaluate(() => {
   return { open: !!ov && !ov.hidden, title: h ? h.textContent.trim() : null, idle: idle ? idle.textContent.trim() : null, seek: !!(ov && ov.querySelector('input[type="range"]:not(#npvol)')), focus: a ? a.id || a.tagName : null, overflow: document.documentElement.scrollWidth - innerWidth };
 });
 
-// Each draw of Now playing (it sets the overlay's contents whole) counted, and whether one said "Nothing playing"
+// Each draw of Now playing (it sets the overlay's contents whole) counted, and whether one said "Nothing playing";
+// `songInEvent`: the last draw with a song came in the task of a zone event (not on a later tick)
 const watchDraws = (page) => page.evaluate(() => {
   if (window.__npObs) window.__npObs.disconnect();
-  const ov = document.querySelector('#nowplaying'); window.__npDraws = { n: 0, idle: 0 };
-  window.__npObs = new MutationObserver((recs) => { if (recs.some((r) => r.target === ov && r.type === 'childList')) { window.__npDraws.n++; if (ov.querySelector('.empty h3')) window.__npDraws.idle++; } });
+  const ov = document.querySelector('#nowplaying'); window.__npDraws = { n: 0, idle: 0, songInEvent: null };
+  window.__npObs = new MutationObserver((recs) => { if (recs.some((r) => r.target === ov && r.type === 'childList')) { window.__npDraws.n++; if (ov.querySelector('.empty h3')) window.__npDraws.idle++; if (ov.querySelector('.np-titles h1')) window.__npDraws.songInEvent = !!window.__inZoneEvent; } });
   window.__npObs.observe(ov, { childList: true });
 });
 const draws = (page) => page.evaluate(() => window.__npDraws);
+// (marks the task in which the page handles a zone event: set before the app's onmessage, cleared after it)
+const tagZoneEvents = (context) => context.addInitScript(() => {
+  const WS = window.WebSocket;
+  window.WebSocket = class extends WS {
+    constructor(...a) { super(...a); this.addEventListener('message', (m) => { if (/"type":"zone"/.test(String(m.data))) { window.__inZoneEvent = true; setTimeout(() => { window.__inZoneEvent = false; }, 0); } }); }
+  };
+});
+const toastNow = (page) => page.evaluate(() => { const t = document.querySelector('#toast'); return t && t.classList.contains('show') ? t.textContent.trim() : ''; });
 
 const run = async (browser, width) => {
   const zones = [kitchen()];
   const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  await tagZoneEvents(context);
   const sock = {};
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
   const zone = (over) => sock.ws.send(JSON.stringify({ type: 'zone', state: kitchen(over) }));
@@ -87,10 +97,12 @@ const run = async (browser, width) => {
     check(s2.overflow <= 0, `${width}: no horizontal overflow (${s2.overflow})`);
     await page.screenshot({ path: path.join(SHOTS, `np-stopped-${width}.png`) });
 
-    // Play again: the same song from the same queue comes back
+    // Play again: the same song from the same queue comes back, drawn on the event itself
+    await watchDraws(page);
     zone({ transport: 'playing' });
-    const s3 = await until(async () => { const v = await shown(page); return v.title ? v : null; }, 400) || await shown(page);
-    check(s3.open && s3.title === fx.track.title && !s3.idle, `${width}: played again, Now playing shows the song again at once, not on a later tick ${say(s3)}`);
+    const s3 = await until(async () => { const v = await shown(page); return v.title ? v : null; }, 1500) || await shown(page);
+    const d3 = await draws(page);
+    check(s3.open && s3.title === fx.track.title && !s3.idle && d3.songInEvent === true, `${width}: played again, Now playing shows the song again at once, not on a later tick ${say({ s3, d3 })}`);
     await page.screenshot({ path: path.join(SHOTS, `np-played-again-${width}.png`) });
 
     // Now playing opened while the zone is stopped ("Nothing playing"), then Play: the song comes in
@@ -101,9 +113,11 @@ const run = async (browser, width) => {
     await page.locator('#np').click();
     const s4 = await until(async () => { const v = await shown(page); return v.open && v.idle ? v : null; }, 2000) || await shown(page);
     check(s4.open && s4.idle === 'Nothing playing on Kitchen', `${width}: opened while stopped, Now playing says nothing is playing ${say(s4)}`);
+    await watchDraws(page);
     zone({ transport: 'playing' });
-    const s5 = await until(async () => { const v = await shown(page); return v.title ? v : null; }, 400) || await shown(page);
-    check(s5.open && s5.title === fx.track.title && !s5.idle && s5.seek, `${width}: Play from there, Now playing shows the song, not "Nothing playing" ${say(s5)}`);
+    const s5 = await until(async () => { const v = await shown(page); return v.title ? v : null; }, 1500) || await shown(page);
+    const d5 = await draws(page);
+    check(s5.open && s5.title === fx.track.title && !s5.idle && s5.seek && d5.songInEvent === true, `${width}: Play from there, Now playing shows the song at the event, not "Nothing playing" or on a later tick ${say({ s5, d5 })}`);
     check(!state.errors.length, `${width}: no page errors ${state.errors.join(' | ')}`);
   } finally { await context.close(); }
 };
@@ -187,11 +201,102 @@ const replace = async (browser, width, early) => {
   } finally { await context.close(); }
 };
 
+// Up next open on a phone, another app replaces the queue: a row of the old queue tapped while the new
+// song opens plays nothing (its song is gone; the old index would be another song of the new queue)
+// and says so, keeping that Up next until the new song comes. A row tapped with the queue as drawn plays
+// its song at its place, also the second of a song queued twice under one id (as on this device).
+const songB = item(11, 'Song B'); const songC = item(12, 'Song C'); const songD = item(13, 'Song D');
+const rowTap = async (browser, width) => {
+  const q0 = [song, songB, songC, songB, songD];
+  const zones = [kitchen({ queue: q0 })];
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: q0 }, '/zones/kitchen/transport': { body: kitchen({ queue: q0 }) } } });
+  const sock = {};
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  const zone = (over) => sock.ws.send(JSON.stringify({ type: 'zone', state: kitchen(over) }));
+  const plays = (from) => state.hits.slice(from).filter((h) => h.v === '/zones/kitchen/transport' && h.m === 'POST').map((h) => JSON.parse(h.body || '{}'));
+  const tag = `${width} Up next row`;
+  try {
+    await fx.go(page, '/albums');
+    await page.waitForSelector('#np .np-art', { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.click('.np-dock [data-npsheet="queue"]');
+    await page.waitForSelector('#nowplaying .np-bsheet:not([hidden]) .np-qitem', { timeout: 3000 });
+    await page.waitForTimeout(400);
+    // the queue as drawn: the second Song B plays at its place (index 3), not at the first one's
+    let from = state.hits.length;
+    await page.locator('.np-qitem', { hasText: 'Song B' }).nth(1).click();
+    const p0 = await until(async () => plays(from).length ? plays(from) : null, 1500) || [];
+    check(p0.length === 1 && p0[0].action === 'play' && p0[0].index === 3, `${tag}: a row plays its song where it is in the queue, the second copy of a song queued twice too ${say(p0)}`);
+    zone({ now_playing: np(songB), queue: q0, queue_index: 3 });
+    await until(async () => (await shown(page)).title === 'Song B', 1500);
+    await page.waitForSelector('#nowplaying .np-bsheet:not([hidden]) .np-qitem', { timeout: 3000 });
+    await sleep(700);
+    // another app replaces the queue (all new songs, new ids); its first song is still opening
+    const nq = [21, 22, 23, 24, 25].map((k) => item(k, `New ${k}`));
+    state.fixtures['/zones/kitchen/queue'] = { body: nq };
+    zone({ transport: 'stopped', now_playing: null, queue: nq, queue_index: 0, queue_version: 2 });
+    await sleep(500);
+    const held = await page.evaluate(() => !!document.querySelector('#nowplaying .np-bsheet:not([hidden]) .np-qitem'));
+    from = state.hits.length;
+    const row = page.locator('.np-qitem', { hasText: 'Song D' });
+    const had = await row.count();
+    if (had) await row.click();
+    await sleep(600);
+    const p1 = plays(from); const t1 = await toastNow(page);
+    check(held && had === 1, `${tag}: Up next with the old queue is still open while the new song opens ${say({ held, had })}`);
+    check(p1.length === 0, `${tag}: a row of the old queue tapped then plays nothing (not another song at its old place) ${say(p1)}`);
+    check(/no longer in the queue/.test(t1), `${tag}: it says the song is no longer in the queue ${say(t1)}`);
+    const kept = await shown(page); const sheetKept = await page.evaluate(() => !!document.querySelector('#nowplaying .np-bsheet:not([hidden])'));
+    check(!kept.idle && sheetKept, `${tag}: …and keeps Up next while the new song opens, no "Nothing playing" ${say({ kept, sheetKept })}`);
+    await page.screenshot({ path: path.join(SHOTS, `np-row-gone-${width}.png`) });
+    zone({ transport: 'playing', now_playing: np(nq[0]), queue: nq, queue_index: 0, queue_version: 2 });
+    const k2 = await until(async () => { const v = await shown(page); return v.title === 'New 21' ? v : null; }, 1500) || await shown(page);
+    check(k2.title === 'New 21', `${tag}: then the new song comes in ${say(k2)}`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+};
+
+// A failed replace whose error text is the one the zone already had: the error event says it is new,
+// so "Nothing playing" comes with it, not after the 10 s wait
+const sameError = async (browser, width) => {
+  const zones = [kitchen({ error: 'Could not open Third Song' })];
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  const sock = {};
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  const zone = (over) => sock.ws.send(JSON.stringify({ type: 'zone', state: kitchen({ error: 'Could not open Third Song', ...over }) }));
+  const tag = `${width} same error`;
+  try {
+    await fx.go(page, '/albums');
+    await page.waitForSelector('#np .np-art', { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.waitForTimeout(300);
+    const song3 = item(3, 'Third Song');
+    for (const errFirst of [false, true]) {
+      if (errFirst) { zone({ transport: 'playing', now_playing: np(song), queue: [song], queue_index: 0, queue_version: 4 }); await until(async () => (await shown(page)).title === fx.track.title, 1500); await sleep(2500); }
+      const qv = errFirst ? 5 : 3;
+      state.fixtures['/zones/kitchen/queue'] = { body: [song3] };
+      const err = () => sock.ws.send(JSON.stringify({ type: 'zone_event', zone: 'kitchen', event: { type: 'error', message: 'Could not open Third Song' } }));
+      if (errFirst) err();
+      zone({ transport: 'stopped', now_playing: null, queue: [song3], queue_index: 0, queue_version: qv });
+      if (!errFirst) { await sleep(500); err(); }
+      const f1 = await until(async () => { const v = await shown(page); return v.idle ? v : null; }, 1500) || await shown(page);
+      check(f1.idle === 'Nothing playing on Kitchen', `${tag}${errFirst ? ' (error event first)' : ''}: a replace failing with the zone's earlier error says "Nothing playing" at the error ${say(f1)}`);
+    }
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const w of [1280, 768, 412]) await run(browser, w);
     for (const w of [1280, 412]) for (const early of [false, true]) await replace(browser, w, early);
+    await rowTap(browser, 412);
+    await sameError(browser, 1280);
   } finally {
     await browser.close();
   }

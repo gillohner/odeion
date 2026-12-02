@@ -254,7 +254,7 @@
     const sheetBody = (k) => {
       if (k === 'queue') {
         return `<p class="muted small np-sheet-meta">${rest.length ? `Playing next · ${countOf(rest.length, 'songs')}` : 'Nothing after this song'}</p>`
-          + (rest.length ? `<div class="list np-queue">${rest.slice(0, 100).map((n, k2) => `<button class="list-row np-qitem" data-npqi="${idx + 1 + k2}" title="Play this now"><span class="grow"><span class="name">${esc(n.title || n.uri)}</span><span class="sub">${esc(n.artist || '')}</span></span><span class="muted small">${n.duration_ms ? fmt(n.duration_ms) : ''}</span></button>`).join('')}</div>` : '')
+          + (rest.length ? `<div class="list np-queue">${rest.slice(0, 100).map((n, k2) => `<button class="list-row np-qitem" data-npqi="${idx + 1 + k2}" ${n.id != null ? `data-npqid="${esc(String(n.id))}" ` : ''}title="Play this now"><span class="grow"><span class="name">${esc(n.title || n.uri)}</span><span class="sub">${esc(n.artist || '')}</span></span><span class="muted small">${n.duration_ms ? fmt(n.duration_ms) : ''}</span></button>`).join('')}</div>` : '')
           + `<div class="np-sheet-foot"><button class="btn sm ghost" id="npqfull">${icon('queue')} Reorder or clear the queue</button></div>`;
       }
       if (k === 'lyrics') return '<p class="muted" id="nplyricsload">Looking for lyrics…</p><div class="lyrics" id="nplyrics" hidden></div><p class="muted" id="nplyricsnone" hidden>No lyrics found for this song.</p>';
@@ -386,7 +386,17 @@
     // (the page opened replaces the one the focus came from: it goes to the mini player, as in setView)
     bindNpLinks(overlay, it, () => { npReturn = null; toggleNowPlaying(); });
     // (the row is busy until the zone answers, so a second press sends nothing; drawn again after it)
-    $$('[data-npqi]', overlay).forEach((b) => b.onclick = () => transport({ action: 'play', index: Number(b.dataset.npqi) }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); }));
+    // (a row plays its song where it is in the queue now: at the place it was drawn while that place
+    // still holds it (one song queued twice on this device has one id), else where it went; the queue
+    // may have changed since, as when another app replaced it and the new song is still opening.
+    // A song gone is said; Now playing is drawn again, but not while its song is held for a new one)
+    $$('[data-npqi]', overlay).forEach((b) => b.onclick = () => {
+      const zq = (isBrowser() ? state.browserQueue : ((state.zones[state.zone] || {}).queue || state.queue)) || [];
+      const d = Number(b.dataset.npqi); const id = b.dataset.npqid;
+      const at = id == null || (zq[d] && String(zq[d].id) === id) ? d : zq.findIndex((x) => x.id != null && String(x.id) === id);
+      if (at < 0) { toast('That song is no longer in the queue', 'error'); if (!npHeld()) renderNowPlaying(); return; }
+      return transport({ action: 'play', index: at }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); });
+    });
     const qf = $('#npqfull'); if (qf) qf.onclick = () => setView('queue');
     overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
     // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
