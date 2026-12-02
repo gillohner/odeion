@@ -152,7 +152,7 @@
       else for (const k of ['npsheet', 'npqi', 'npt']) if (a.dataset && a.dataset[k] != null) { focus = `${where}[data-${k}="${a.dataset[k]}"]`; break; }
     }
     const lines = $('.lyric-lines', overlay);
-    return { sheet: overlay.dataset.sheet || '', scroll: body ? body.scrollTop : 0, lyric: lines ? lines.scrollTop : 0, focus };
+    return { sheet: overlay.dataset.sheet || '', scroll: body ? body.scrollTop : 0, lyric: lines ? lines.scrollTop : 0, focus, inside: !!a && overlay.contains(a) };
   };
   // The sheet over a phone's player is a layer of its own for back: back closes it first, then Now playing
   const npSheetTr = { layer: true, open: () => !overlay.hidden && npCompact() && !!state.npSheet && !!$('.np-bsheet:not([hidden])', overlay), close: () => closeNpSheet(true) };
@@ -234,8 +234,9 @@
       if (npCompact()) state.npSheet = null;
       npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
       overlay.dataset.layout = `${shellMode()}-${npCompact()}`; overlay.dataset.sheet = ''; overlay.dataset.npuri = ''; overlay.dataset.npidle = '1';
-      // (drawn again, it keeps the focus it had, as with a song: Playing on after a zone picked by keyboard)
-      if (keep.focus && (!document.activeElement || document.activeElement === document.body)) { const f = $(keep.focus, overlay); if (f) f.focus({ preventScroll: true }); }
+      // (drawn again, it keeps the focus it had, as with a song: Playing on after a zone picked by keyboard;
+      // playback ending with the focus on a control only the song had (Play, the seek bar, More, its title link) goes to Close, not to the page)
+      if (keep.inside && (!document.activeElement || document.activeElement === document.body)) { const f = (keep.focus && $(keep.focus, overlay)) || $('#npclose', overlay); if (f) f.focus({ preventScroll: true }); }
       return;
     }
     const it = np.item;
