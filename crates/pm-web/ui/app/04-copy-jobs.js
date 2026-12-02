@@ -10,7 +10,7 @@
   const call = async (method, path, body) => {
     // A change made while the connection is down waits for it, as with api(); when the wait gives
     // up, the answer is a failed one (the callers show it), never a throw
-    if (method !== 'GET') { try { await whenConnected(); } catch (e) { return { status: 0, ok: false, json: { error: (e && e.message) || 'The node isn’t connected. Try again in a moment.' } }; } }
+    if (method !== 'GET') { try { await whenConnected(); } catch (e) { return { status: 0, ok: false, down: true, json: { error: (e && e.message) || 'The node isn’t connected. Try again in a moment.' } }; } }
     const sent = state.token;
     let r; try { r = await fetch('/v1' + path, { method, headers: { 'content-type': 'application/json', ...(sent ? { authorization: 'Bearer ' + sent } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }); } catch { return { status: 0, ok: false, json: { error: 'Can’t reach the node.' } }; }
     let json = null; try { json = await r.json(); } catch { json = null; }
@@ -233,7 +233,9 @@
       totals.innerHTML = '<span class="muted"><span class="spin" aria-hidden="true"></span> Counting…</span>';
       const r = await call('POST', '/pubky/files/upload', { ...body, dry_run: true });
       if (gen !== tot.gen) return;
-      if (r.status === 0) { totals.innerHTML = `<span class="warn-text">${esc(r.json.error)}</span> <button class="btn sm again" type="button" id="copyretot">Try again</button>`; $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); }; go.disabled = true; return; }
+      // (a count that waited for the connection in vain says only that: nothing was going to change,
+      // and its Try again is beside it)
+      if (r.status === 0) { totals.innerHTML = `<span class="warn-text">${esc(r.down ? 'Not connected to the node.' : r.json.error)}</span> <button class="btn sm again" type="button" id="copyretot">Try again</button>`; $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); }; go.disabled = true; return; }
       const j = r.json;
       if (!r.ok && r.status !== 507) { totals.innerHTML = `<span class="warn-text">${esc(j.error || `HTTP ${r.status}`)}</span>`; go.disabled = true; return; }
       const files = j.total ?? 0; const bytes = j.bytes_total ?? 0; const skip = j.skipped ?? 0;
