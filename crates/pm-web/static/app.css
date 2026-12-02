@@ -198,9 +198,12 @@ html { -webkit-tap-highlight-color: transparent; }
 .node-status.wait .dot { background: var(--warn); animation: conn-pulse 1.2s ease-in-out infinite; }
 .node-status.wait, .node-status.bad { cursor: pointer; }
 @keyframes conn-pulse { 50% { opacity: 0.35; } }
-/* Shown while the node is not connected; appears after 2 s so a short blip does not flash it. */
+/* Shown while the node is not connected; appears after 2 s so a short blip does not flash it (and
+   until then it is hidden, not only see-through: it took the taps meant for the search field under
+   it). Its top is 10 px under the status bar's inset, as the top bar's is: an app that draws under
+   the status bar (viewport-fit=cover) had it behind the clock and the notch. */
 .connbar {
-  position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: var(--z-sheet); width: max-content; max-width: calc(100vw - 32px);
+  position: fixed; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: var(--z-sheet); width: max-content; max-width: calc(100vw - 32px);
   display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3h); border-radius: var(--r-lg);
   background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); font-size: var(--fs-sm);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); animation: connbar-in var(--dur-base) ease 2s both;
@@ -212,7 +215,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .connbar-text { min-width: 0; }
 .connbar-retry { flex: none; font: inherit; font-size: var(--fs-xs); color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: var(--r-pill); padding: var(--sp-1) var(--sp-2h); cursor: pointer; }
 .connbar-retry:hover { border-color: var(--fg-2); }
-@keyframes connbar-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes connbar-in { from { opacity: 0; transform: translate(-50%, -6px); visibility: hidden; } to { opacity: 1; transform: translate(-50%, 0); visibility: visible; } }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { grid-area: content; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -2782,6 +2785,11 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   .zone-card .zc-controls > [data-zt="previous"]::before { inset: -6px -3px -6px -6px; }
   .zone-card .zc-controls > [data-zt="toggle"]::before { inset: -6px -3px; }
   .zone-card .zc-controls > [data-zt="next"]::before { inset: -6px -6px -6px -3px; }
+  /* The connection bar's Retry now (27 px tall) reaches the bar's top and bottom edges and 6 px to
+     each side (inside the bar's 10 px gap before it and its 8 px padding after): 45 px tall. (The
+     inset counts from inside its 1 px border.) */
+  .connbar-retry { position: relative; isolation: isolate; }
+  .connbar-retry::before { content: ''; position: absolute; inset: -10px -7px; z-index: var(--z-below); }
   /* Mute is drawn after the transport, so where their reaches meet it took the whole gap. It reaches
      only 3 px towards them: beside Next, Next keeps the other 3 px; where the volume goes under the
      transport (a touch tablet's narrower cards, Mute 8-10 px under Previous) a tap just under Previous
