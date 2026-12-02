@@ -50,6 +50,7 @@
     albums: null,
     artists: null,
     playlists: [],
+    playlistsFailed: false, // the last read of them failed (readPlaylists)
     queue: [],
     info: null,
     ws: null,

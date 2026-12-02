@@ -182,7 +182,7 @@
   };
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.
   const uriMenu = async (anchor, uris, name) => {
-    if (!state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
+    await readPlaylists();
     return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await api('POST', '/playlists', { name: n, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
@@ -192,7 +192,7 @@
   // With no head of its own, one song's menu is headed by its title, as the same song's ⋯ is in
   // Search, on an album or a collection (itemMenu): a phone's sheet covers the row it was opened from.
   const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f } = {}) => {
-    if (offers('collections') && !state.playlists.length) { try { state.playlists = await api('GET', '/playlists'); } catch { /* keep */ } }
+    if (offers('collections')) await readPlaylists();
     await pubkyUser();
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];

@@ -188,7 +188,7 @@
         libWrote(); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
-      api('GET', '/playlists').then((l) => { state.playlists = l; }, () => {});
+      api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => {});
       { const o = out(); if (o) o.textContent = ''; }
       // Still here, doing nothing else? Asked again after a menu's history entry is popped, just before it opens.
       const here = () => {
