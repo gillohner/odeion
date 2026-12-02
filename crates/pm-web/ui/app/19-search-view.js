@@ -196,10 +196,15 @@
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
     if (top) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
     const songCap = run.allSongs ? 50 : 6;
+    // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
+    // phone a row half the screen tall above the songs): it is left out as a row with nothing found
+    // is (its place kept while sources still answer). Not when Pubky has more of them to say ("1 of
+    // 5"), and not Songs: a song's row has its ⋯ and Select, which the Top result hasn't.
+    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) ? [] : byKind[k]]));
     for (const [kind, label] of SEARCH_KINDS) {
-      const items = byKind[kind];
+      const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;
-      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${counts[kind] && counts[kind] > items.length ? ` of ${counts[kind]} on Pubky` : ''}</span></div>`;
+      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${counts[kind] && counts[kind] > byKind[kind].length ? ` of ${counts[kind]} on Pubky` : ''}</span></div>`;
       let body;
       if (!items.length) body = skel(kind === 'song' ? 4 : 1, kind === 'album' || kind === 'artist');
       else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged ? `<span class="muted small tagged-by">tagged ${esc(t.tagged)}</span>` : ''}<span class="src-badges">${t.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span>` });
@@ -248,7 +253,7 @@
     content.insertAdjacentHTML('afterbegin', facetBar); content.insertAdjacentHTML('beforeend', rest);
     for (const k of ['artist', 'album']) {
       const g = $(`[data-skind="${k}"] > .grid`, content); if (!g) continue;
-      const ids = g.pmIds = byKind[k].slice(0, 12).map((h) => h.id ?? h.title); const was = rowLeft[k];
+      const ids = g.pmIds = shown[k].slice(0, 12).map((h) => h.id ?? h.title); const was = rowLeft[k];
       if (was && was.left && g.scrollWidth > g.clientWidth) {
         // (the covers are one width: the first one in view then, and how far it was slid)
         const t = $$(':scope > .tile', g); const step = t.length > 1 ? t[1].getBoundingClientRect().left - t[0].getBoundingClientRect().left : 0;
@@ -273,7 +278,7 @@
     const songsSec = $('[data-skind="song"]', box);
     if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, run.allSongs ? 50 : 6).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
     dropStaleSelect(); // (no songs left to select from)
-    for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && byKind[kind].length) bindItemTiles(sec, byKind[kind].slice(0, 12), kind); }
+    for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else if (h.page) openWeb(h.page); });
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(() => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }));
     const tp = $('[data-splaytop]', box); if (tp) tp.onclick = async (e) => { if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, e.currentTarget); try { const pg = await api('GET', `/item/${top.kind}/${top.id}`); playSongs(pg.songs || [], 0, 'replace', pg.plays_from, e.currentTarget, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }); } catch (er) { toast(er.message, 'error'); } };

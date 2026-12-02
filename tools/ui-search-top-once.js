@@ -1,0 +1,156 @@
+// Search draws the Top result once. When the Top result was an artist (or album) and it was the
+// only one found, the Artists (Albums) row under it drew the same artist again as its one cover:
+// on a phone a whole screen of the same artist before the songs. Now that row is left out, as a
+// row with nothing found is. At 360 and 412 px (also in the Android app) and 1280 px:
+//   * the Top result an artist, the only artist: no Artists row; the Albums row (one album, not the
+//     Top result) and the Songs stay (the log says where the first song is);
+//   * the Top result an album, the only album: no Albums row; the Artists row stays;
+//   * two artists: the Artists row stays with both;
+//   * Pubky has more artists than came ("1 of 5 on Pubky"): the row stays and says so;
+//   * the Top result a song, the only song: the Songs row stays (its ⋯ and Select are there);
+//   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
+//     Top result's cover); when the source answers with no other artist the row goes, and when it
+//     brings one the row shows both covers where the placeholder was;
+//   * no sideways scroll, no page errors.
+// Real candidate assets, isolated responses: node tools/ui-search-top-once.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'search-top-once-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+let passed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+
+const tracks = [1, 2].map((i) => ({ ...fx.track, id: i, title: ['Journey Through Time', 'Second Light'][i - 1] }));
+const sefa = { kind: 'artist', id: 'lib-11', title: 'Sefa', subtitle: '', keys: ['artist:11'], exact: true };
+const ensemble = { kind: 'artist', id: 'mb-artist-2', title: 'Sefa Ensemble', subtitle: '', keys: ['artist:mb2'] };
+const album = { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['album:7'] };
+const songs = tracks.map((t) => ({ kind: 'song', id: `lib-${t.id}`, title: t.title, subtitle: 'Sefa', keys: [`track:${t.id}`], track_id: t.id }));
+const line = (source, hits, counts = []) => JSON.stringify({ source, status: 'ok', hits, counts });
+
+// The search answer as a stream: the lines given at once, and more pushed (or the end) later
+const streamed = (context, sources, lines) => context.addInitScript(([sources, lines]) => {
+  const real = window.fetch; const enc = new TextEncoder();
+  window.fetch = (u, o) => {
+    if (!String(u).includes('/v1/search?')) return real(u, o);
+    const body = new ReadableStream({ start(c) { for (const l of lines) c.enqueue(enc.encode(l + '\n')); window.pmPush = (l) => c.enqueue(enc.encode(l + '\n')); window.pmEnd = () => c.close(); if (!sources.includes(',')) c.close(); } });
+    return Promise.resolve(new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'x-pm-sources': sources } }));
+  };
+}, [sources, lines]);
+
+const read = (page) => page.evaluate(() => {
+  const sec = (k) => {
+    const s = document.querySelector(`#sresults [data-skind="${k}"]`); if (!s) return null;
+    return {
+      tiles: [...s.querySelectorAll('.tile:not(.sk-tile) .t')].map((t) => t.textContent.trim()), waiting: s.querySelectorAll('.sk-tile').length,
+      rows: s.querySelectorAll('.srow').length, count: (s.querySelector('.section-head .muted') || {}).textContent || '',
+      head: Math.round(s.getBoundingClientRect().top + document.querySelector('#main').scrollTop), h: Math.round(s.getBoundingClientRect().height),
+    };
+  };
+  const top = document.querySelector('#stop .toprow .name');
+  const firstSong = document.querySelector('#sresults [data-skind="song"] .srow');
+  return {
+    top: top ? top.textContent.trim() : null, artist: sec('artist'), album: sec('album'), song: sec('song'),
+    songY: firstSong ? Math.round(firstSong.getBoundingClientRect().top + document.querySelector('#main').scrollTop) : null,
+    over: document.documentElement.scrollWidth - innerWidth,
+  };
+});
+const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(() => page.waitForTimeout(400), () => {});
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [w, android] of [[360, false], [412, false], [360, true], [1280, false]]) {
+      const at = `${w}${android ? ' android' : ''}`; const tag = `${w}${android ? '-android' : ''}`;
+      const phone = w < 600;
+      const open = async (q, sources, lines) => {
+        const run = await fx.create(browser, w, { mobile: phone, tracks });
+        if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        await streamed(run.context, sources, lines);
+        await fx.go(run.page, `/search?q=${encodeURIComponent(q)}`);
+        return run;
+      };
+      const done = async (run, what) => { check(!run.state.errors.length, `${at} ${what}: no page errors (${run.state.errors.join('; ')})`); await run.context.close(); };
+
+      // The Top result an artist, the only one found
+      {
+        const run = await open('sefa', 'library', [line('library', [sefa, album, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const r = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `artist-top-${tag}.png`) });
+        check(r.top === 'Sefa', `${at} artist: the Top result is the artist (${r.top})`);
+        check(!r.artist, `${at} artist: no Artists row drawing the Top result again (${r.artist ? r.artist.tiles.join(', ') : 'none'})`);
+        check(!!r.album && r.album.tiles.join() === 'Journey', `${at} artist: the Albums row, one album that isn't the Top result, stays (${r.album ? r.album.tiles.join(', ') : 'none'})`);
+        check(!!r.song && r.song.rows === 2, `${at} artist: both songs are listed (${r.song ? r.song.rows : 0}; the first at y ${r.songY} px)`);
+        check(r.over <= 0, `${at} artist: no sideways scroll (${r.over})`);
+        await done(run, 'artist');
+      }
+      // The Top result an album, the only one found
+      {
+        const run = await open('journey', 'library', [line('library', [{ ...album, exact: true }, ensemble, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const r = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `album-top-${tag}.png`) });
+        check(r.top === 'Journey', `${at} album: the Top result is the album (${r.top})`);
+        check(!r.album, `${at} album: no Albums row drawing the Top result again (${r.album ? r.album.tiles.join(', ') : 'none'})`);
+        check(!!r.artist && r.artist.tiles.join() === 'Sefa Ensemble', `${at} album: the Artists row stays (${r.artist ? r.artist.tiles.join(', ') : 'none'})`);
+        await done(run, 'album');
+      }
+      // Two artists: the row stays with both
+      {
+        const run = await open('sefa', 'library', [line('library', [sefa, ensemble, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const r = await read(run.page);
+        check(r.top === 'Sefa' && !!r.artist && r.artist.tiles.join() === 'Sefa,Sefa Ensemble', `${at} two artists: the Artists row shows both (${r.artist ? r.artist.tiles.join(', ') : 'none'})`);
+        await done(run, 'two artists');
+      }
+      // Pubky knows more artists than came: the row stays and says so
+      {
+        const run = await open('sefa', 'library', [line('library', [sefa, ...songs], [['artist', 5]])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const r = await read(run.page);
+        check(!!r.artist && r.artist.tiles.join() === 'Sefa' && /1 of 5 on Pubky/.test(r.artist.count), `${at} more on Pubky: the Artists row stays with its "1 of 5 on Pubky" (${r.artist ? `${r.artist.tiles} "${r.artist.count}"` : 'none'})`);
+        await done(run, 'more on Pubky');
+      }
+      // The Top result a song, the only song: its row stays
+      {
+        const run = await open('journey through time', 'library', [line('library', [{ ...songs[0], exact: true }])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const r = await read(run.page);
+        check(r.top === 'Journey Through Time' && !!r.song && r.song.rows === 1, `${at} song: the Songs row stays under a song's Top result (${r.top}; ${r.song ? r.song.rows : 0} rows)`);
+        await done(run, 'song');
+      }
+      // A source still answering: the row keeps its place, then goes or fills
+      for (const late of [[], [ensemble]]) {
+        const what = late.length ? 'a late artist' : 'nothing late';
+        // (Pubky's count of artists is the one that came: nothing more to say over the placeholder)
+        const run = await open('sefa', 'library,deezer', [line('library', [sefa, ...songs], [['artist', 1]])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const a = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `waiting-${late.length ? 'more' : 'none'}-${tag}.png`) });
+        check(!!a.artist && a.artist.waiting >= 1 && a.artist.tiles.length === 0, `${at} ${what}: while a source answers, Artists waits as a placeholder, not the Top result's cover (${a.artist ? `${a.artist.waiting} placeholders, tiles ${a.artist.tiles.join(', ') || 'none'}` : 'no row'})`);
+        check(!!a.artist && !a.artist.count.trim(), `${at} ${what}: the placeholder's heading counts nothing ("${a.artist ? a.artist.count : ''}")`);
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', late.map((h) => ({ ...h, keys: ['artist:dz2'] }))));
+        await run.page.waitForFunction((n) => { const s = document.querySelector('#sresults [data-skind="artist"]'); return n ? !!s && !s.querySelector('.sk-tile') : !s; }, late.length, { timeout: 6000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const b = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `answered-${late.length ? 'more' : 'none'}-${tag}.png`) });
+        if (late.length) {
+          check(!!b.artist && b.artist.tiles.join() === 'Sefa,Sefa Ensemble', `${at} ${what}: the row shows both covers (${b.artist ? b.artist.tiles.join(', ') : 'none'})`);
+          if (phone) check(!!b.artist && Math.abs(b.artist.head - a.artist.head) <= 1 && Math.abs(b.artist.h - a.artist.h) <= 1, `${at} ${what}: in the placeholder's place, as tall (${a.artist && a.artist.head}/${a.artist && a.artist.h} -> ${b.artist && b.artist.head}/${b.artist && b.artist.h} px)`);
+        } else {
+          check(!b.artist, `${at} ${what}: the row goes once every source has answered (${b.artist ? `${b.artist.waiting} placeholders, ${b.artist.tiles.join(', ')}` : 'gone'})`);
+          check(b.top === 'Sefa' && !!b.song && b.song.rows === 2, `${at} ${what}: the Top result and songs stay (${b.top}; ${b.song ? b.song.rows : 0} rows)`);
+        }
+        check(b.over <= 0, `${at} ${what}: no sideways scroll (${b.over})`);
+        await done(run, what);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

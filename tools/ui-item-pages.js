@@ -57,7 +57,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ---- click path: search → artist → album → song → Back ×3 ----
   await p.goto(BASE + '/'); await sleep(1500);
   await p.fill('#search', 'radiohead'); await p.press('#search', 'Enter');
-  await p.waitForSelector('#main [data-skind="artist"] [data-tile]', { timeout: 40000 }).catch(() => {}); await sleep(1500);
+  // (the artist is a tile under Artists, or the Top result when it is the only artist found)
+  await p.waitForSelector('#main [data-skind="artist"] [data-tile], #main #stop [data-sopen="top"]', { timeout: 40000 }).catch(() => {}); await sleep(1500);
   // Wait until every source has answered (the page is full height), then scroll.
   await waitFor(p, () => document.querySelector('#sprog') && document.querySelector('#sprog').hidden, null, 40000).catch(() => {});
   await sleep(500);
@@ -65,7 +66,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(300);
   const scroll0 = await p.evaluate(() => document.querySelector('#main').scrollTop);
   const path0 = new URL(p.url()); const steps = [path0.pathname + path0.search];
-  const tiles = await p.$$('#main [data-skind="artist"] [data-tile]');
+  // (a tile first, so its click path is the one checked when there is one)
+  const tiles = [...await p.$$('#main [data-skind="artist"] [data-tile]'), ...await p.$$('#main #stop [data-sopen="top"]')];
   let artistHit = null; for (const tl of tiles) { if (/radiohead/i.test(await tl.textContent())) { artistHit = tl; break; } }
   if (!artistHit) errors.push('no Radiohead artist tile in the search results');
   else {
