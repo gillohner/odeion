@@ -141,6 +141,7 @@
           const failLine = () => {
             if (!here()) return null;
             const names = ordered.filter((k) => pubkyFail.has(k) && $(`#h-${k} .hbody`));
+            if (!names.length) return null; // (a Try again whose rows all answered: no line to draw)
             // (on another window than This week the line goes in the first failed Trending row: its
             // window chips stay, the way back, also when Edit Home put another Pubky row above it)
             const tr = win === '7d' ? -1 : names.findIndex((k) => k.startsWith('trending'));
@@ -148,10 +149,13 @@
             // (a row above that shows its placeholder and hasn't answered yet would take the line when
             // it fails too: until it answers the failed rows stay as they are, so the line doesn't
             // show in one row and then hop up, moving Home twice; its answer draws it)
-            const first = names.length ? ordered.indexOf(names[0]) : -1;
-            const waits = ordered.slice(0, first).some((k) => PUBKY_ROWS.includes(k) && !pubkyFail.has(k)
-              && (win === '7d' || k.startsWith('trending') || !names[0].startsWith('trending'))
-              && $(`#h-${k}:not([hidden]) .hbody > .skeleton`));
+            // On another window than This week a shown Trending row still asking waits for too, wherever
+            // it is: when it fails the line goes to it, so the line doesn't show first in a row above
+            // it that Edit Home put there (From people you follow) and then hop down to it
+            const asking = (k) => PUBKY_ROWS.includes(k) && !pubkyFail.has(k) && $(`#h-${k}:not([hidden]) .hbody > .skeleton`);
+            const inTrend = names[0].startsWith('trending');
+            const waits = ordered.slice(0, ordered.indexOf(names[0])).some((k) => (win === '7d' || !inTrend || k.startsWith('trending')) && asking(k))
+              || (win !== '7d' && !inTrend && ordered.some((k) => k.startsWith('trending') && asking(k)));
             if (waits) return null;
             const at = document.activeElement;
             let moved = false; let lead = null;
