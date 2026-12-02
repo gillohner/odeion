@@ -2209,6 +2209,9 @@ html[data-shell="phone"] #jobpop, html[data-shell="phone"] #volpop { width: auto
 .picker .list-row { width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; color: var(--fg); cursor: pointer; }
 .picker .list-row:first-child { border-top: 0; }
 .picker .list-row:hover { background: var(--surface-2); }
+/* A picker row's name wraps onto more lines (a long collection name, New collection: “<name>”) instead of
+   ending in "…", so two names alike up to their ends can be told apart; an unbroken name breaks anywhere */
+.picker .list-row .name { white-space: normal; overflow-wrap: anywhere; }
 /* A picker's line of text (reading, none inside, an error with Try again) sits in the rows' inset, not on the list's edge */
 .picker > p { margin: 0; padding: var(--sp-2) var(--sp-2h); }
 .picker .list-row + p { border-top: 1px solid var(--line); }
