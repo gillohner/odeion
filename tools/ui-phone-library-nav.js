@@ -1,6 +1,7 @@
 // Phone Library navigation: the current section (or focused tab on resize) stays in view, with 44 px targets,
 // and a chip reached by Tab or Shift+Tab (Library chips, Albums' Quality chips) is whole and clear of the fades,
-// also right after the chip was pressed with the mouse, or in the frame its row scrolled.
+// also right after the chip was pressed with the mouse, or in the frame its row scrolled; a tap stays a tap
+// when a lock or modifier key (Caps Lock, Fn, ...) arrives while the finger is down.
 // Real app assets, isolated API fixtures; no live accounts or devices touched.
 // NODE_PATH=/path/to/node_modules node tools/ui-phone-library-nav.js [repo root] [shots dir]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -169,20 +170,52 @@ const keyWalk = async (page, rowSel, label) => {
         // A chip pressed with the mouse and let go off it (no click, so no new page): Tab away and
         // Shift+Tab back within the second, and the pressed chip comes back whole and clear of the
         // fades (it was taken for a click and left where the walk had moved it)
-        await fx.go(page, '/favourites');
-        await page.waitForSelector('.libnav [aria-current="page"]');
-        await settle(page);
-        const pressAt = await page.$eval('.main > .libnav [aria-current="page"]', (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
-        await page.mouse.move(pressAt.x, pressAt.y); await page.mouse.down();
-        const pressedTime = Date.now();
-        await page.mouse.move(pressAt.x, pressAt.y + 160); await page.mouse.up();
-        const pressed = await page.evaluate(() => document.activeElement?.dataset.libnav);
-        for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
-        for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
-        const backIn = Date.now() - pressedTime;
-        await settle(page);
-        const back = await focusedChip(page, '.main > .libnav');
+        // (the walk must end within the second the press counts for; on a slow runner it is tried again,
+        // up to three times, rather than failing with nothing wrong or passing without testing anything)
+        let pressed, backIn, back;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await fx.go(page, '/favourites');
+          await page.waitForSelector('.libnav [aria-current="page"]');
+          await settle(page);
+          const pressAt = await page.$eval('.main > .libnav [aria-current="page"]', (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+          await page.mouse.move(pressAt.x, pressAt.y); await page.mouse.down();
+          const pressedTime = Date.now();
+          await page.mouse.move(pressAt.x, pressAt.y + 160); await page.mouse.up();
+          pressed = await page.evaluate(() => document.activeElement?.dataset.libnav);
+          for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+          for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
+          backIn = Date.now() - pressedTime;
+          await settle(page);
+          back = await focusedChip(page, '.main > .libnav');
+          if (backIn < 900) break;
+        }
         check(pressed === 'favourites' && backIn < 900 && back?.name === 'favourites' && back.clear, `${label}: a chip pressed and let go off it, Tab x4 then Shift+Tab x4 in ${backIn} ms, comes back clear of the fades (${pressed} -> ${back?.name} ${back?.at})`);
+
+        // A finger on a chip partly under the right fade while a lock or modifier key arrives (Caps Lock
+        // from a keyboard, or a key the browser can't name), then the chip takes the focus as the
+        // finger lifts: it is still a tap, so the row stays where it is. Any other key in between is
+        // the keyboard, and the chip is brought clear of the fade.
+        const held = await page.evaluate(async () => {
+          const row = document.querySelector('.main > .libnav'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          document.activeElement?.blur();
+          row.scrollLeft = 0; await wait(300);
+          const b = row.getBoundingClientRect();
+          const chip = [...row.children].find((c) => { const r = c.getBoundingClientRect(); return r.left < b.right - 28 && r.right > b.right - 28; });
+          if (!chip || row.scrollWidth <= row.clientWidth) return null;
+          const out = {};
+          for (const key of ['a', 'Tab', 'Shift', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock', 'OS', 'Super', 'Hyper', 'Symbol', 'SymbolLock', 'Unidentified']) {
+            document.activeElement?.blur(); row.scrollLeft = 0; await wait(300);
+            chip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, pointerType: 'touch', isPrimary: true }));
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+            document.body.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+            chip.focus({ preventScroll: true }); await wait(300);
+            out[key] = row.scrollLeft > 1 ? 'moved' : 'stayed';
+          }
+          document.activeElement?.blur(); row.scrollLeft = 0;
+          return { chip: chip.dataset.libnav, out };
+        });
+        const heldWrong = held ? Object.entries(held.out).filter(([k, v]) => v !== (k === 'a' || k === 'Tab' ? 'moved' : 'stayed')) : null;
+        check(!!held && !heldWrong.length, `${label}: a chip under a finger stays put when a lock or modifier key arrives, and is brought clear after any other key (${held?.chip} ${JSON.stringify(held?.out)})`);
 
         // A key focus in the same frame as a scroll of the row (a held Tab, or a swipe): the chip is
         // judged by where the row is now, not by its fades of the frame before (a chip just inside the
