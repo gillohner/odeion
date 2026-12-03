@@ -200,12 +200,17 @@
     if (t && t.getClientRects().length) t.focus({ preventScroll: true }); else barFocusOut();
   };
   // The Sound panel opened from Now playing (its Sound button with nothing playing, ⋯ with a song) stays
-  // when Now playing is drawn again: its opener is then this view's control that holds Sound (Close where
-  // none does: "Nothing playing" off a phone), which says it is open and gets the focus back on close
+  // when Now playing is drawn again: its opener is then this view's control that holds Sound, which says it
+  // is open and gets the focus back on close. Where none does: the bar's Sound pill when it shows ("Nothing
+  // playing" under 900 px on a computer brings the bar back), else Close. The pill holds it for Now playing:
+  // a song starting gives it back to ⋯ (under 900 px the bar goes again), and the panel stays
   const npSoundOpener = () => {
-    if (qPanel.hidden || !['#npsound', '#npmore', '#npclose'].includes(qOpener)) return;
-    qOpener = ['#npsound', '#npmore'].find((s) => $(s, overlay)) || '#npclose';
-    if (qOpener !== '#npclose') $(qOpener, overlay).setAttribute('aria-expanded', 'true');
+    if (qPanel.hidden || !(['#npsound', '#npmore', '#npclose'].includes(qOpener) || (qOpener === '#quality' && qFromNp))) return;
+    const pill = $('#quality'); const pillSeen = !barAway() && !!pill && pill.getClientRects().length > 0;
+    qOpener = ['#npsound', '#npmore'].find((s) => $(s, overlay)) || (pillSeen ? '#quality' : '#npclose');
+    qFromNp = qOpener === '#quality';
+    if (pill) pill.setAttribute('aria-expanded', String(qFromNp));
+    if (qOpener !== '#npclose' && !qFromNp) $(qOpener, overlay).setAttribute('aria-expanded', 'true');
   };
   // The window made wider again (900 px and up): the bar is back and Now playing's transport and volume
   // go; a focus on one of them moves to the same control in the bar. Now playing's control last focused
