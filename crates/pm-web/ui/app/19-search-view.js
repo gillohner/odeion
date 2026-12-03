@@ -199,8 +199,9 @@
     // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
     // phone a row half the screen tall above the songs): it is left out as a row with nothing found
     // is (its place kept while sources still answer). Not when Pubky has more of them to say ("1 of
-    // 5"), and not Songs: a song's row has its ⋯ and Select, which the Top result hasn't.
-    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) ? [] : byKind[k]]));
+    // 5"), and not Songs: a song's row has its ⋯ and Select, which the Top result hasn't. Nor when
+    // the Kind filter is on that kind: "Artists 1" pressed lists that artist, as "Songs 1" its song.
+    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) && run.facets.kind !== k ? [] : byKind[k]]));
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;

@@ -8,6 +8,8 @@
 //   * two artists: the Artists row stays with both;
 //   * Pubky has more artists than came ("1 of 5 on Pubky"): the row stays and says so;
 //   * the Top result a song, the only song: the Songs row stays (its ⋯ and Select are there);
+//   * the Kind filter on Artists (Albums) with that one artist (album) found: its row stays under
+//     the pressed chip, as Songs does; with the filter off again the row goes;
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
@@ -121,6 +123,35 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         const r = await read(run.page);
         check(r.top === 'Journey Through Time' && !!r.song && r.song.rows === 1, `${at} song: the Songs row stays under a song's Top result (${r.top}; ${r.song ? r.song.rows : 0} rows)`);
         await done(run, 'song');
+      }
+      // The Kind filter on Artists (Albums), one found and the Top result: its row stays under the
+      // pressed chip, as Songs does; with the filter off again the row goes
+      for (const [kind, label, q, hits, name] of [['artist', 'Artists', 'sefa', [sefa, album, ...songs], 'Sefa'], ['album', 'Albums', 'journey', [{ ...album, exact: true }, ensemble, ...songs], 'Journey']]) {
+        const run = await open(q, 'library', [line('library', hits)]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const chip = async () => {
+          const fb = run.page.locator('#sbar > [data-sfilters]');
+          if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+          await run.page.locator(`#sresults [data-facet="kind:${kind}"]`).click();
+        };
+        await chip();
+        await run.page.waitForFunction((k) => (document.querySelector(`#sresults [data-facet="kind:${k}"]`) || {}).getAttribute?.('aria-pressed') === 'true', kind, { timeout: 4000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const r = await read(run.page);
+        const pressed = await run.page.evaluate((k) => { const b = document.querySelector(`#sresults [data-facet="kind:${k}"]`); return b ? `${b.getAttribute('aria-pressed')} "${b.textContent.trim()}"` : 'none'; }, kind);
+        await run.page.screenshot({ path: path.join(SHOTS, `kind-${kind}-${tag}.png`) });
+        check(/^true /.test(pressed), `${at} Kind ${label}: its chip is pressed (${pressed})`);
+        check(!!r[kind] && r[kind].tiles.join() === name, `${at} Kind ${label}: the ${label} row lists the one ${kind} under the pressed chip (${r[kind] ? r[kind].tiles.join(', ') : 'none'}; Top result ${r.top})`);
+        check(!r.song, `${at} Kind ${label}: the songs are filtered out (${r.song ? r.song.rows : 0} rows)`);
+        check(r.over <= 0, `${at} Kind ${label}: no sideways scroll (${r.over})`);
+        await chip();
+        await run.page.waitForFunction((k) => (document.querySelector(`#sresults [data-facet="kind:${k}"]`) || {}).getAttribute?.('aria-pressed') === 'false', kind, { timeout: 4000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const b = await read(run.page);
+        const foc = await run.page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.facet : null) || (document.activeElement || {}).tagName);
+        check(foc === `kind:${kind}`, `${at} Kind ${label} off again: the keyboard stays on its chip (${foc})`);
+        check(!b[kind] && b.top === name && !!b.song && b.song.rows === 2, `${at} Kind ${label} off again: the row goes, the Top result and songs stay (${b[kind] ? b[kind].tiles.join(', ') : 'no row'}; ${b.top}; ${b.song ? b.song.rows : 0} rows)`);
+        await done(run, `Kind ${label}`);
       }
       // A source still answering: the row keeps its place, then goes or fills
       for (const late of [[], [ensemble]]) {

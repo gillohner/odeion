@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-03
+
+- **Search's Artists and Albums filters always list what they found.** With the Kind filter on Artists (or Albums) and one artist found, the page showed that artist as the Top result and no Artists row under the pressed "Artists 1" chip, so the filter looked like it had emptied the page. The row now stays under its pressed filter, as Songs does. Without a filter the row is still left out when its one cover is the Top result.
+
 ### 2026-12-02
 
 - **Retry now is easier to tap on a phone.** When the connection to the node drops, a bar at the top says “Reconnecting…” or “Node offline” with Retry now. On a touch screen that button took taps only on its small drawn pill, so a tap just above or below it missed. It now takes taps over the bar’s whole height and a little to each side, with nothing drawn differently. The bar waits 2 s before it shows, so a short drop doesn’t flash it; in those 2 s it was see-through but still took the taps meant for the search field under it, and now it doesn’t. In an app installed to the home screen that draws under the phone’s status bar, the bar now sits below the status bar, as the top bar does, not behind the clock.
