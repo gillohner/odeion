@@ -13,6 +13,13 @@
 //     goes and Now playing stays open with the keyboard focus inside; by keyboard too;
 //   * not listening along, or a desktop window (its bar and Leave chip show beside the empty Now
 //     playing): no such button.
+//   * one leave at a time: Now playing drawn again (a queue change) while the node answers Leave draws
+//     its Leave disabled (api() shares an identical DELETE on its way, so no second one went before
+//     either: the button just looked as if it took the press); if leaving fails the drawn Leave
+//     comes back enabled with the keyboard focus on it (not Close), one error toast;
+//   * listening along starting or ending while the empty Now playing is open (the presence read a
+//     zone coming or going asks for) brings the button or takes it away;
+//   * a long name (two words, or one long word) at 360 px wraps inside the button, nothing cut.
 //   node tools/ui-np-more-name.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -38,10 +45,12 @@ const fixtures = (on, zone) => ({
   '/presence': { body: on ? [along] : [] }, '/me/presence': { body: { visible: 'hidden' } }, '/presence/along': { body: zone },
 });
 const LINE = "Leave Anna's music";
-const open = async (browser, width, on, { android = false, empty = false } = {}) => {
+const open = async (browser, width, on, { android = false, empty = false, name = null } = {}) => {
   const zone = empty ? idle : playing;
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fixtures(on, zone) });
-  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+  const fxs = fixtures(on, zone); if (name) fxs['/presence'] = { body: on ? [{ ...along, name }] : [] };
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fxs });
+  state.seq = 0;
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { state.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
   await context.addInitScript((a) => { localStorage.setItem('pm.zone', 'linn'); if (a) window.pmDesktop = { platform: 'android', version: '0.0.0' }; }, android);
   await fx.go(page, '/');
   if (empty) await page.waitForSelector('#np', { timeout: 8000 });
@@ -55,6 +64,9 @@ const open = async (browser, width, on, { android = false, empty = false } = {})
 };
 const menuLines = (page) => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((b) => b.textContent.replace(/\s+/g, ' ').trim()));
 const menuOpen = (page) => page.evaluate(() => !!document.querySelector('.popover.menu:not([hidden])'));
+// A node event, numbered after the snapshot's 0
+const send = (state, ev) => { state.seq += 1; state.ws.send(JSON.stringify({ ...ev, seq: state.seq })); };
+const toasts = (page, re) => page.evaluate((r) => [...document.querySelectorAll('.toast')].filter((t) => new RegExp(r).test(t.textContent)).length, re);
 const leaves = (state) => state.hits.filter((h) => h.v === '/presence/along' && h.m === 'DELETE').length;
 const nameOf = (page) => page.evaluate(() => document.querySelector('#npmore')?.getAttribute('aria-label') || '');
 // The ⋯'s name against its menu: each of Sound and Leave named exactly when it is a line
@@ -141,6 +153,72 @@ const nameMatches = async (page, where) => {
     const { context, page, state } = await open(browser, width, on, { empty: true });
     check(!await page.$('#nowplaying #npleave'), `${where}: no Leave button in Now playing`);
     if (on) check(await page.isVisible('#alongleave'), `${where}: the bar's Leave shows beside it`);
+    check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    await context.close();
+  }
+  // 5. One leave at a time: Now playing drawn again while the node answers
+  for (const fails of [false, true]) {
+    const where = `empty Now playing, 360 px, Leave pressed by keyboard, drawn again while it waits${fails ? ', leaving fails' : ''}`;
+    const { context, page, state } = await open(browser, 360, true, { empty: true });
+    state.delay = (v, m) => (v === '/presence/along' && m === 'DELETE' ? 3000 : 0);
+    if (fails) state.fixtures['/presence/along'] = { status: 500, body: { error: 'The node could not leave' } };
+    await page.evaluate(() => { window.firstLeave = document.querySelector('#npleave'); });
+    await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+    await until(() => leaves(state) === 1);
+    // a queue change on this zone: the queue is read again and Now playing drawn again (09-play-queue refreshQueue)
+    send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+    const redrawn = await until(() => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b !== window.firstLeave; }), 2500);
+    check(redrawn, `${where}: Now playing is drawn again with a new Leave button while the node answers`);
+    const dis = await page.evaluate(() => document.querySelector('#npleave')?.disabled);
+    check(dis === true, `${where}: the Leave drawn while it waits is disabled (${dis})`);
+    await page.evaluate(() => { const b = document.querySelector('#npleave'); if (b) b.click(); });
+    await sleep(200);
+    check(leaves(state) === 1, `${where}: a press on the drawn-again Leave asks nothing more (a guard: api() shares the DELETE on its way anyway; ${leaves(state)})`);
+    if (!fails) {
+      check(await until(() => page.evaluate(() => !document.querySelector('#npleave'))), `${where}: once left, the button goes`);
+      check(await toasts(page, 'You left Anna') === 1, `${where}: one "You left Anna's music" toast`);
+      const f = await page.evaluate(() => document.activeElement?.id || '');
+      check(f === 'npclose', `${where}: the keyboard focus goes to Close (${f})`);
+    } else {
+      check(await until(() => page.evaluate(() => document.querySelector('#npleave')?.disabled === false), 3000), `${where}: the Leave shown comes back enabled`);
+      await sleep(200);
+      const f = await page.evaluate(() => ({ id: document.activeElement?.id || '', fresh: document.activeElement !== window.firstLeave }));
+      check(f.id === 'npleave' && f.fresh, `${where}: the keyboard focus goes back to the Leave shown, not Close (${f.id}${f.fresh ? '' : ', the old button'})`);
+      check(await toasts(page, 'could not leave') === 1, `${where}: one error toast`);
+      check(!await page.locator('#alongleave').isDisabled(), `${where}: the bar's Leave chip is given back too`);
+    }
+    await sleep(3200);
+    check(leaves(state) === 1, `${where}: one leave asked in all (${leaves(state)})`);
+    check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    await context.close();
+  }
+  // 6. Listening along starts, then ends, while the empty Now playing is open: the read a zone coming
+  // or going asks for (the 20 s poll reads the same)
+  {
+    const where = 'empty Now playing, 360 px, listening along starts and ends while it is open';
+    const { context, page, state } = await open(browser, 360, false, { empty: true });
+    check(!await page.$('#npleave'), `${where}: no Leave before`);
+    state.fixtures['/presence'] = { body: [along] };
+    send(state, { type: 'zone', state: { ...idle, id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen' } });
+    check(await until(() => page.evaluate(() => !!document.querySelector('#nowplaying #npleave'))), `${where}: "${LINE}" comes once the node says you listen along`);
+    check(await page.isVisible('#nowplaying'), `${where}: Now playing stays open`);
+    state.fixtures['/presence'] = { body: [] };
+    send(state, { type: 'zone_removed', zone: 'kitchen' });
+    check(await until(() => page.evaluate(() => !document.querySelector('#nowplaying #npleave'))), `${where}: and goes once it says you don't`);
+    check(leaves(state) === 0, `${where}: nothing asked to leave (${leaves(state)})`);
+    check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    await context.close();
+  }
+  // 7. A long name: the button's text wraps inside it, nothing cut
+  for (const [name, shot] of [['Maximiliane Rosenzweig-Abendroth', 'long'], ['Wolfeschlegelsteinhausenbergerdorff', 'word']]) {
+    const where = `empty Now playing, 360 px, "${name}"`;
+    const { context, page, state } = await open(browser, 360, true, { empty: true, name });
+    const m = await page.evaluate(() => { const b = document.querySelector('#npleave'); if (!b) return null; const r = b.getBoundingClientRect(); const p = b.closest('.np-page').getBoundingClientRect(); return { w: r.width, l: r.left, rt: r.right, sw: b.scrollWidth, cw: b.clientWidth, pl: p.left, pr: p.right, text: b.textContent.trim(), vw: innerWidth, dw: document.documentElement.scrollWidth }; });
+    check(!!m && m.text === `Leave ${name}'s music`, `${where}: the button reads "Leave ${name}'s music" (${m && m.text})`);
+    check(!!m && m.sw <= m.cw + 1, `${where}: its text fits inside it (scrollWidth ${m && m.sw} <= ${m && m.cw})`);
+    check(!!m && m.l >= m.pl - 1 && m.rt <= m.pr + 1 && m.rt <= m.vw, `${where}: the button is inside Now playing (${m && Math.round(m.l)}-${m && Math.round(m.rt)} of ${m && Math.round(m.pl)}-${m && Math.round(m.pr)})`);
+    check(!!m && m.dw <= m.vw, `${where}: no sideways overflow (${m && m.dw} <= ${m && m.vw})`);
+    await page.screenshot({ path: path.join(SHOTS, `np-empty-leave-${shot}-360.png`) });
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
   }

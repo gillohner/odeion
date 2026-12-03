@@ -349,14 +349,16 @@
     }
   };
   const leaveAlong = async () => {
-    const a = state.along; const b = $('#alongleave'); if (!a) return;
-    b.disabled = true;
+    // One leave at a time, from any of its buttons: Now playing's Leave drawn again while this waits is
+    // drawn disabled (state.leavingAlong), and given back with the bar's chip if leaving failed
+    const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
+    state.leavingAlong = true; b.disabled = true;
     try {
       const zs = await api('DELETE', '/presence/along'); state.zones[zs.id] = zs;
       if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
       state.along = null; renderAlong(); renderZoneName(); renderBar(); refreshQueue();
       toast(`You left ${personName(a)}'s music`);
-    } catch (e) { toast(e.message, 'error'); } finally { b.disabled = false; }
+    } catch (e) { toast(e.message, 'error'); } finally { state.leavingAlong = false; b.disabled = false; const nl = $('#npleave'); if (nl) nl.disabled = false; }
   };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);
