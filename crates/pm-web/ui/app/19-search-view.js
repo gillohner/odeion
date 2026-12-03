@@ -48,7 +48,7 @@
   const srcSvc = (src) => {
     const v = String(src || '').toLowerCase(); if (v === 'library') return 'library';
     if (!v.includes('.')) return serviceKey(v);
-    const host = v.replace(/\.$/, '').replace(/^www\./, ''); const main = host.split('.').slice(-2).join('.');
+    const host = v.replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, ''); const main = host.split('.').slice(-2).join('.');
     return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;
   };
   // Sort anything that names a service (`svc(x)` gives its id): healthy first, then by play order

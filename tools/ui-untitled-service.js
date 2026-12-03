@@ -5,7 +5,8 @@
 // "Untitled on Spotify"; an address we can't name still says "another service", a library song
 // still says "Untitled". Checked on the Queue rows, a row's ⋯ heading, the player bar and a
 // collection's rows (a bare host as site, "soundcloud.com", reads "SoundCloud"), at 360 and 412 px
-// (phone) and 1280 px.
+// (phone) and 1280 px. A look-alike host (sound.cloud, you.tube) gets the plain note in an album's
+// "Open in" icons, not the service's logo; a scheme-less look-alike address doesn't colour the player.
 // Real UI assets, isolated API fixtures; no node or network.
 //   node tools/ui-untitled-service.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -107,6 +108,7 @@ const fixtures = {
           ['https://www.youtube.com/watch?v=h', 'www.youtube.com', 'Untitled on YouTube'],
           ['https://192-168-1-5.0123abcd.plex.direct:32400/library/parts/7/file.flac', null, 'Untitled on Plex'],
           ['https://spotify.link/i', null, 'Untitled on Spotify'],
+          ['https://open.spotify.com/track/j', null, 'Untitled on Spotify'],
           ['data:audio/mpeg;base64,AAAA', null, 'Untitled on another service'],
           ['pubky://8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty/pub/music/x.mp3', null, 'Untitled on Pubky'],
         ];
@@ -123,9 +125,32 @@ const fixtures = {
           check(!state.errors.length, `${w} lookalikes: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
+      // An album's "Open in" icons: a dotted host that only looks like a service (sound.cloud,
+      // you.tube) gets the plain note, not that service's logo (before: SoundCloud's and YouTube's);
+      // the service's own host keeps its logo, with or without a port (open.spotify.com:443)
+      {
+        const OPEN = [['sound.cloud', 'https://sound.cloud/a/b', null], ['you.tube', 'https://you.tube/c', null], ['soundcloud.com', 'https://soundcloud.com/a/b', 'soundcloud'], ['open.spotify.com:443', 'https://open.spotify.com/album/5', 'spotify']];
+        const base = { uri: null, target: { album_id: 7 }, year: 2021, image: null, plays_from: null, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], releases: [], versions: [], open_on: [], links: [], tags: [], opened_as: null, plays_note: null, song_uri: null, link: null, about: [] };
+        const pg = { ...base, kind: 'album', id: 'lib-7', title: 'Journey', source: 'Your library', source_id: 'library', section: 'albums', artist: { id: 'lib-11', name: 'Sefa' }, also_on: OPEN.map(([source, url]) => ({ source, label: `${source} · album`, url })) };
+        const { page, context, state } = await fx.create(browser, w, { fixtures: { '/item/album/lib-7': { body: pg } }, ...(w < 600 ? { mobile: true } : {}) });
+        try {
+          await fx.go(page, '/album/lib-7');
+          const got = await until(() => page.evaluate((n) => { const r = [...document.querySelectorAll('#main .also-icons.open-in .also-ico')].map((a) => (a.querySelector('svg') || {}).innerHTML || ''); return r.length >= n ? r : null; }, OPEN.length));
+          const isNote = (got || []).map((x) => x.includes('M9 3v12.3'));
+          check(JSON.stringify(isNote) === JSON.stringify(OPEN.map((x) => !x[2])), `${w}: an album's Open in icons: a look-alike host has the plain note, the service's own host its logo (${JSON.stringify(isNote)})`);
+          // the two hosts the service owns show two different logos (SoundCloud's, Spotify's)
+          check(!!got && got[2] !== got[3] && !isNote[2] && !isNote[3], `${w}: soundcloud.com and open.spotify.com:443 show their own logos`);
+          await page.screenshot({ path: path.join(SHOTS, `album-open-in-${w}.png`) });
+          check(!state.errors.length, `${w} album Open in: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
       // The player takes the colour of where the song plays from: open.spotify.com is Spotify's,
       // a lookalike host (spotify-1.com, spotify.xyz) gets none (before: Spotify's green)
-      for (const [uri, want] of [['https://open.spotify.com/track/abc', 'spotify'], ['https://spotify-1.com/track/a', null], ['https://spotify.xyz/track/b', null]]) {
+      // A queue item's address without a scheme counts only as a service's id ('tidal-41'), not as a
+      // lookalike host (spotify-1.com/track/a: before, Spotify's green)
+      const hostOf = (u) => { try { return new URL(u).hostname; } catch { return u; } };
+      // The bar's cover badge follows the same rule: Spotify's on open.spotify.com, none on a lookalike
+      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['tidal-41', 'tidal', undefined]]) {
         const it = song(uri); const Zc = { ...Z, now_playing: { item: it, index: 0, position_ms: 30000, duration_ms: 60000 }, queue: [it] };
         const { page, context, state } = await fx.create(browser, w, { fixtures: { ...fixtures, '/zones': { body: [Zc] }, '/zones/z1': { body: Zc } }, ...(w < 600 ? { mobile: true } : {}) });
         await context.addInitScript(() => localStorage.setItem('pm.zone', 'z1'));
@@ -136,8 +161,10 @@ const fixtures = {
           const shown = await until(() => page.evaluate(() => { const t = document.querySelector('#np .np-title'); return t && /^Untitled/.test(t.textContent.trim()) ? t.textContent.trim() : null; }));
           await sleep(300);
           const src = await page.evaluate(() => document.documentElement.dataset.src || null);
-          check(!!shown && src === want, `${w}: playing ${new URL(uri).hostname}, the player's colour is ${want || 'the app\'s own'} (${shown}; data-src ${src})`);
-          check(!state.errors.length, `${w} colour ${new URL(uri).hostname}: no page errors (${state.errors.join('; ')})`);
+          check(!!shown && src === want, `${w}: playing ${hostOf(uri)}, the player's colour is ${want || 'the app\'s own'} (${shown}; data-src ${src})`);
+          const got = await page.evaluate(() => { const b = document.querySelector('#npart .src-badge.cover'); return b ? b.title : null; });
+          if (badge !== undefined) check(got === badge, `${w}: playing ${hostOf(uri)}, the player's cover badge is ${badge || 'none'} (${got})`);
+          check(!state.errors.length, `${w} colour ${hostOf(uri)}: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
     }

@@ -323,7 +323,9 @@
     library: '<path d="M4 4h16v3H4zm0 5h16v3H4zm0 5h10v3H4zm12 0h4v3h-4z"/>',
   };
   const serviceKey = (site) => String(site || '').toLowerCase().replace(/[^a-z]/g, '').replace(/^youtubemusic$/, 'youtube').replace(/^internetarchive$/, 'archive');
-  const svcIcon = (site) => { const g = SERVICE_GLYPHS[serviceKey(site)]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
+  // An address is a service's only when srcSvc says so: a dotted host it doesn't name (sound.cloud,
+  // you.tube) keeps the plain note, not the look-alike service's glyph
+  const svcIcon = (site) => { const v = String(site || ''); const k = v.includes('.') ? srcSvc(v) : v; const g = !k.includes('.') && SERVICE_GLYPHS[serviceKey(k)]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
   const svcBadge = (site, extra = '') => site ? `<span class="src-badge ico${extra ? ' ' + extra : ''}" title="${esc(site)}">${svcIcon(site)}</span>` : '';
   // A service we can name on a cover: the library, or one with an accent or a glyph. Not a
   // MusicBrainz or Pubky page (nothing plays from those) and not a plain link.
