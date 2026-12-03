@@ -13,10 +13,11 @@
 //     goes and Now playing stays open with the keyboard focus inside; by keyboard too;
 //   * not listening along, or a desktop window (its bar and Leave chip show beside the empty Now
 //     playing): no such button.
-//   * one leave at a time: Now playing drawn again (a queue change) while the node answers Leave draws
-//     its Leave disabled (api() shares an identical DELETE on its way, so no second one went before
-//     either: the button just looked as if it took the press); if leaving fails the drawn Leave
-//     comes back enabled with the keyboard focus on it (not Close), one error toast;
+//   * one leave at a time: the pressed Leave, and one Now playing draws again (a queue change) while
+//     the node answers, shows it waits (disabled, aria-busy, a spinner); Leave again from the bar's
+//     chip meanwhile asks nothing more and, once left, the queue is read once; if leaving fails the drawn Leave
+//     comes back enabled with the keyboard focus on it (not Close), one error toast; failing with no
+//     drawing again, the pressed Leave itself comes back with no busy mark left on it;
 //   * listening along starting or ending while the empty Now playing is open (the presence read a
 //     zone coming or going asks for) brings the button or takes it away;
 //   * a long name (two words, or one long word) at 360 px wraps inside the button, nothing cut.
@@ -156,39 +157,64 @@ const nameMatches = async (page, where) => {
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
   }
-  // 5. One leave at a time: Now playing drawn again while the node answers
-  for (const fails of [false, true]) {
-    const where = `empty Now playing, 360 px, Leave pressed by keyboard, drawn again while it waits${fails ? ', leaving fails' : ''}`;
+  // 5. One leave at a time: Now playing drawn again while the node answers. The node's answer is
+  // held (page.route) until the checks ran (the spinner is read by its ring, drawn after the words as the icon goes:
+  // the fixture asks for reduced motion, which stops its turning), so a slow runner can't let it through early; the
+  // fixture's own route answers once let go
+  // (and once without the drawing again, leaving failing: the pressed Leave itself comes back, no busy
+  // mark left on it)
+  for (const [fails, redraw] of [[false, true], [true, true], [true, false]]) {
+    const where = `empty Now playing, 360 px, Leave pressed by keyboard${redraw ? ', drawn again while it waits' : ''}${fails ? ', leaving fails' : ''}`;
     const { context, page, state } = await open(browser, 360, true, { empty: true });
-    state.delay = (v, m) => (v === '/presence/along' && m === 'DELETE' ? 3000 : 0);
     if (fails) state.fixtures['/presence/along'] = { status: 500, body: { error: 'The node could not leave' } };
-    await page.evaluate(() => { window.firstLeave = document.querySelector('#npleave'); });
-    await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
-    await until(() => leaves(state) === 1);
-    // a queue change on this zone: the queue is read again and Now playing drawn again (09-play-queue refreshQueue)
-    send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
-    const redrawn = await until(() => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b !== window.firstLeave; }), 2500);
-    check(redrawn, `${where}: Now playing is drawn again with a new Leave button while the node answers`);
-    const dis = await page.evaluate(() => document.querySelector('#npleave')?.disabled);
-    check(dis === true, `${where}: the Leave drawn while it waits is disabled (${dis})`);
-    await page.evaluate(() => { const b = document.querySelector('#npleave'); if (b) b.click(); });
-    await sleep(200);
-    check(leaves(state) === 1, `${where}: a press on the drawn-again Leave asks nothing more (a guard: api() shares the DELETE on its way anyway; ${leaves(state)})`);
+    let held = 0; let release = () => {}; const gate = new Promise((r) => { release = r; });
+    const hold = async (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held += 1; await gate; return route.fallback(); };
+    await page.route('**/v1/presence/along', hold);
+    try {
+      await page.evaluate(() => { window.firstLeave = document.querySelector('#npleave'); });
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      check(await until(() => held === 1), `${where}: pressing it asks the node to leave (${held})`);
+      const busy = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return b ? { dis: b.disabled, busy: b.getAttribute('aria-busy'), spin: b.classList.contains('is-spinning'), ic: !!b.querySelector('.ic') && getComputedStyle(b.querySelector('.ic')).display === 'none', after: (() => { const a = getComputedStyle(b, '::after'); return a.content !== 'none' && parseFloat(a.width) >= 10 && a.borderTopWidth === '2px'; })() } : null; });
+      const b0 = await busy();
+      check(!!b0 && b0.dis && b0.busy === 'true' && b0.spin && b0.ic && b0.after, `${where}: the pressed Leave shows it waits: disabled, aria-busy, a spinner (${JSON.stringify(b0)})`);
+      if (redraw) {
+        // a queue change on this zone: the queue is read again and Now playing drawn again (09-play-queue refreshQueue)
+        send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+        const redrawn = await until(() => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b !== window.firstLeave; }));
+        check(redrawn, `${where}: Now playing is drawn again with a new Leave button while the node answers`);
+        const b1 = await busy();
+        check(!!b1 && b1.dis && b1.busy === 'true' && b1.spin && b1.ic && b1.after, `${where}: the Leave drawn while it waits shows it waits too: disabled, aria-busy, a spinner (${JSON.stringify(b1)})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-empty-leave-waiting-360${fails ? '-fails' : ''}.png`) });
+      }
+      // Leave again from another of its buttons while the first waits (the bar's chip under Now
+      // playing; its handler run as is, as its disabled look is not what keeps it to one leave)
+      await page.evaluate(() => { document.querySelector('#alongleave').onclick(); }); // (not awaited: it waits for the held answer)
+      await sleep(200);
+      check(held === 1, `${where}: no second leave asked while it waits (${held})`);
+    } finally { state.letGo = Date.now(); release(); }
     if (!fails) {
       check(await until(() => page.evaluate(() => !document.querySelector('#npleave'))), `${where}: once left, the button goes`);
+      await sleep(300);
       check(await toasts(page, 'You left Anna') === 1, `${where}: one "You left Anna's music" toast`);
+      // (the second press shares the one DELETE and its toast reads the same, so what tells it went
+      // ahead is the work after it: the queue read again a second time)
+      const reads = () => state.hits.filter((h) => h.at >= state.letGo && h.m === 'GET' && h.v === '/zones/linn/queue').length;
+      await until(() => reads() >= 1, 2000); await sleep(300);
+      check(reads() === 1, `${where}: once left, the queue is read once, not again for the second press (${reads()})`);
       const f = await page.evaluate(() => document.activeElement?.id || '');
       check(f === 'npclose', `${where}: the keyboard focus goes to Close (${f})`);
     } else {
-      check(await until(() => page.evaluate(() => document.querySelector('#npleave')?.disabled === false), 3000), `${where}: the Leave shown comes back enabled`);
-      await sleep(200);
+      const back = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && !b.disabled && !b.hasAttribute('aria-busy') && !b.hasAttribute('aria-disabled') && !b.classList.contains('is-spinning') && !b.classList.contains('is-busy'); });
+      check(await until(back, 3000), `${where}: the Leave shown comes back enabled, without the spinner`);
+      await sleep(300);
+      check(await back(), `${where}: and stays so, no busy mark put back on it (${await page.evaluate(() => document.querySelector('#npleave')?.outerHTML.slice(0, 120))})`);
       const f = await page.evaluate(() => ({ id: document.activeElement?.id || '', fresh: document.activeElement !== window.firstLeave }));
-      check(f.id === 'npleave' && f.fresh, `${where}: the keyboard focus goes back to the Leave shown, not Close (${f.id}${f.fresh ? '' : ', the old button'})`);
+      check(f.id === 'npleave' && f.fresh === redraw, `${where}: the keyboard focus goes back to the Leave shown, not Close (${f.id}${f.fresh ? '' : ', the pressed button'})`);
       check(await toasts(page, 'could not leave') === 1, `${where}: one error toast`);
       check(!await page.locator('#alongleave').isDisabled(), `${where}: the bar's Leave chip is given back too`);
     }
-    await sleep(3200);
-    check(leaves(state) === 1, `${where}: one leave asked in all (${leaves(state)})`);
+    await page.unroute('**/v1/presence/along', hold);
+    check(leaves(state) === 1 && held === 1, `${where}: one leave asked in all (${leaves(state)})`);
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
   }
