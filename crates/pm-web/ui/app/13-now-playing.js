@@ -203,13 +203,19 @@
   // when Now playing is drawn again: its opener is then this view's control that holds Sound, which says it
   // is open and gets the focus back on close. Where none does: the bar's Sound pill when it shows ("Nothing
   // playing" under 900 px on a computer brings the bar back), else Close. The pill holds it for Now playing:
-  // a song starting gives it back to ⋯ (under 900 px the bar goes again), and the panel stays
+  // a song starting under 900 px gives it back to ⋯ (the bar goes again), and the panel stays. ⋯ holds
+  // Sound only where it has a Sound line (npMoreHasSound: a phone, or the bar gone); where the bar shows,
+  // its pill does, also across a 900 px width change (called then too, before the bar's popovers go)
+  // (where Now playing's ⋯ has Sound in it: the bar, with its Sound pill, is out of reach)
+  const npMoreHasSound = () => shellMode() === 'phone' || barAway();
   const npSoundOpener = () => {
     if (qPanel.hidden || !(['#npsound', '#npmore', '#npclose'].includes(qOpener) || (qOpener === '#quality' && qFromNp))) return;
     const pill = $('#quality'); const pillSeen = !barAway() && !!pill && pill.getClientRects().length > 0;
-    qOpener = ['#npsound', '#npmore'].find((s) => $(s, overlay)) || (pillSeen ? '#quality' : '#npclose');
+    const was = qOpener;
+    qOpener = ['#npsound', ...(npMoreHasSound() ? ['#npmore'] : [])].find((s) => $(s, overlay)) || (pillSeen ? '#quality' : '#npclose');
     qFromNp = qOpener === '#quality';
     if (pill) pill.setAttribute('aria-expanded', String(qFromNp));
+    { const o = was !== qOpener && was !== '#quality' && $(was, overlay); if (o && o.hasAttribute('aria-expanded')) o.setAttribute('aria-expanded', 'false'); } // (the one it had, still drawn: a width change)
     if (qOpener !== '#npclose' && !qFromNp) $(qOpener, overlay).setAttribute('aria-expanded', 'true');
   };
   // The window made wider again (900 px and up): the bar is back and Now playing's transport and volume
@@ -227,7 +233,7 @@
     const t = (NP_TO_BAR.get(from.id) || Object.keys(NP_BAR_TWIN).filter((id) => from.matches(NP_BAR_TWIN[id]))).map((id) => $('#' + id)).find((e) => e && e.getClientRects().length);
     if (t) t.focus({ preventScroll: true });
   };
-  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); if (!overlay.hidden) npMoreSync(); }); }
+  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (!overlay.hidden) npSoundOpener(); if (e.matches) barGone(); else barBack(); if (!overlay.hidden) npMoreSync(); }); }
   // The song Now playing shows, and the zone it plays on: its seek bar and lyric lines act on that song
   // only while the zone still plays it. While a queue replace's new song opens, the old one stays drawn
   // (see holdNpIdle), and a seek sent then would start the new song at the old one's place
@@ -240,7 +246,7 @@
   // a song), so the name follows the bar, the listen-along and the song page. `b`: the button it opens from
   let npMorePage = null;
   const npMoreItems = (b, songPage) => [
-    ...(shellMode() === 'phone' || barAway() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
+    ...(npMoreHasSound() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
     // (listening along with someone: the bar's chip with Leave is out of reach there too)
     ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ say: 'leave listening along', label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),
     { say: 'dashboard', label: 'Dashboard', note: 'Full screen, for a TV or tablet', icon: 'external', run: () => window.open(`/now-playing?zone=${encodeURIComponent(state.zone)}`, '_blank', 'noopener') },

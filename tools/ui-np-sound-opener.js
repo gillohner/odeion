@@ -8,6 +8,9 @@
 // Under 900 px on a computer "Nothing playing" brings the bar back: its Sound pill holds the panel then
 // (main: Close did, while the pill showed with aria-expanded=false), and gives it back to ⋯ when a song
 // starts. Sound from ⋯ opens a moment after its menu closes: a draw in that gap moves the opener too.
+// From 900 px the bar shows beside Now playing and ⋯ has no Sound line: the bar's Sound pill holds the
+// panel then, also when the window is made wider or narrower with it open (main: ⋯ kept it, so it said
+// it was open, the pill didn't, and Escape put the focus on ⋯) and when a song starts there.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-sound-opener.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -219,6 +222,62 @@ const soundFromMore = async (page) => {
       check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
+  }
+
+  // 5. A computer across 900 px: Sound from ⋯ at 800 px, then the window made 1000 px wide: the bar is
+  //    back beside Now playing and ⋯ has no Sound line there, so the bar's Sound pill holds the panel
+  //    (which stays) and Escape puts the focus on it. The queue ending at 800 px, the window widened, then
+  //    a song starting: the pill keeps it. Made narrower again with a song: ⋯ holds it, the panel stays
+  {
+    const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+    const queue = [{ id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa' }];
+    const np = { item: { id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt };
+    const zone = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'playing', queue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np };
+    const fixtures = { '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue } };
+    const tag = '800 to 1000';
+    const { context, page, state } = await fx.create(browser, 800, { fixtures });
+    let seq = 0; let ws = null;
+    await context.routeWebSocket(/\/v1\/events/, (s) => { ws = s; s.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); }); s.send(JSON.stringify({ type: 'snapshot', seq: seq++, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
+    const width = async (w) => { await page.setViewportSize({ width: w, height: 800 }); await until(() => page.evaluate((x) => innerWidth === x, w)); await sleep(300); return look(page); };
+    const pillAx = () => page.evaluate(() => document.querySelector('#quality').getAttribute('aria-expanded'));
+    const escTo = async (want) => { await page.keyboard.press('Escape'); return await until(async () => { const v = await look(page); return !v.panel && v.focus === want ? v : null; }, 2000) || look(page); };
+    await fx.go(page, '/albums'); await page.waitForSelector('#np');
+    await until(() => page.evaluate(() => /Come On/.test(document.querySelector('#np').textContent)));
+    await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek'); await sleep(250);
+    // (a) Sound from ⋯ at 800 px, then wider
+    const opened = await soundFromMore(page);
+    const wide = await width(1000);
+    check(opened && wide.song && wide.panel && wide.focusInPanel, `${tag}: Sound from ⋯, the window made wider: the panel stays, the focus in it ${say(wide)}`);
+    check(wide.expanded.length === 1 && wide.expanded[0] === 'quality' && await pillAx() === 'true', `${tag}: the bar's Sound pill holds it now and says so, ⋯ doesn't ${say(wide.expanded)}`);
+    await page.screenshot({ path: path.join(shots, 'wider-sound-1000.png') });
+    const back = await escTo('quality');
+    check(!back.panel && back.focus === 'quality' && back.focusSeen && !back.focusInNp && !back.expanded.length, `${tag}: Escape closes Sound, the focus on the bar's Sound pill ${say(back)}`);
+    // (b) the queue ends at 800 px with Sound open, the window made wider, then a song starts
+    await width(800);
+    const opened2 = await soundFromMore(page);
+    ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 2, now_playing: null } }));
+    await until(async () => { const v = await look(page); return v.idle ? v : null; }, 3000); await sleep(250);
+    await width(1000);
+    ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, queue_version: 3 } }));
+    await until(async () => { const v = await look(page); return v.song ? v : null; }, 3000); await sleep(300);
+    const song = await look(page);
+    check(opened2 && song.song && song.panel && song.focusInPanel && song.expanded.length === 1 && song.expanded[0] === 'quality', `${tag}: queue ends, window made wider, a song starts: the panel stays, the bar's Sound pill holds it, not ⋯ ${say(song)}`);
+    // (c) made narrower again with the song: the bar goes, ⋯ holds the panel, which stays
+    const narrow = await width(800);
+    check(narrow.song && narrow.panel && narrow.focusInPanel && narrow.expanded.length === 1 && narrow.expanded[0] === 'npmore' && await pillAx() === 'false', `${tag}: made narrower again: the panel stays, ⋯ holds it, the hidden pill no longer says it is open ${say(narrow)}`);
+    const back2 = await escTo('npmore');
+    check(!back2.panel && back2.focus === 'npmore' && back2.focusSeen && back2.focusInNp && !back2.expanded.length, `${tag}: Escape: the focus on ⋯ in Now playing ${say(back2)}`);
+    // (d) unchanged: Sound opened from the bar's own pill at 1000 px with a song goes with the bar when
+    //     the window is made narrower, the focus on ⋯
+    await width(1000);
+    await page.evaluate(() => document.querySelector('#quality').focus()); await page.keyboard.press('Enter');
+    const pillOpen = await until(async () => { const v = await look(page); return v.panel && v.focusInPanel ? v : null; }, 2000) || await look(page);
+    const gone = await width(800);
+    check(pillOpen.panel && pillOpen.expanded.includes('quality') && !gone.panel && gone.focus === 'npmore' && gone.focusInNp, `${tag}: Sound from the bar's pill, made narrower: it goes with the bar, the focus on ⋯ ${say({ pillOpen: pillOpen.expanded, ...gone })}`);
+    check(back2.overflow <= 0, `${tag}: no sideways overflow (${back2.overflow})`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+    await context.close();
   }
 
   await browser.close();

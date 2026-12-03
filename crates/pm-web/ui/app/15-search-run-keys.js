@@ -245,9 +245,10 @@
   // chip, Tab away and Shift+Tab back within the second, and the chip came back as if clicked, so it
   // stayed where it was. Nor do Caps Lock, Num Lock, Fn and the other modifier and lock keys, or a key
   // the browser can't name: one arriving while a finger still pressed a chip had it centred as if
-  // reached by the keyboard)
+  // reached by the keyboard. Nor do they count as the keyboard used last: one pressed while a finger is
+  // down on a ⋯ had its menu take the focus as if opened by a key)
   const notAKey = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS', 'Super', 'Hyper', 'Fn', 'FnLock', 'CapsLock', 'NumLock', 'ScrollLock', 'Symbol', 'SymbolLock', 'Unidentified']);
-  document.addEventListener('keydown', (e) => { keyedLast = true; if (!notAKey.has(e.key)) pointerDown = { at: 0, target: null }; }, true);
+  document.addEventListener('keydown', (e) => { if (!notAKey.has(e.key)) { keyedLast = true; pointerDown = { at: 0, target: null }; } }, true);
   document.addEventListener('focusin', (e) => { const t = pointerDown.target; focusByPointer = !!t && performance.now() - pointerDown.at < 1000 && (e.target === t || (e.target.contains && e.target.contains(t))); }, true);
   // A song row's artist line cut with "…" (its artists, and under 900 px its album): the browser leaves a
   // focused link where it is once ~32 px of it shows, so a second artist took focus with most of its
