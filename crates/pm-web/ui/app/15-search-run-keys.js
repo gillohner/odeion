@@ -241,7 +241,10 @@
   // (and whether the last thing used was a key, not a mouse or a finger: a ⋯ menu then takes the focus)
   let keyedLast = false;
   document.addEventListener('pointerdown', (e) => { pointerDown = { at: performance.now(), target: e.target }; keyedLast = false; }, true);
-  document.addEventListener('keydown', () => { keyedLast = true; }, true);
+  // (pressing any key forgets the last click, except Shift, Ctrl, Alt or Cmd, held while clicking: press a
+  // chip, Tab away and Shift+Tab back within the second, and the chip came back as if clicked, so it
+  // stayed where it was)
+  document.addEventListener('keydown', (e) => { keyedLast = true; if (!['Shift', 'Control', 'Alt', 'AltGraph', 'Meta'].includes(e.key)) pointerDown = { at: 0, target: null }; }, true);
   document.addEventListener('focusin', (e) => { const t = pointerDown.target; focusByPointer = !!t && performance.now() - pointerDown.at < 1000 && (e.target === t || (e.target.contains && e.target.contains(t))); }, true);
   // A song row's artist line cut with "…" (its artists, and under 900 px its album): the browser leaves a
   // focused link where it is once ~32 px of it shows, so a second artist took focus with most of its
@@ -279,8 +282,11 @@
   document.addEventListener('focusin', (e) => {
     const a = e.target; if (focusByPointer || !a.matches || !a.matches('.chip')) return;
     const row = a.parentElement; if (!row || !row.matches('.libnav, .qualchips') || row.scrollWidth <= row.clientWidth) return;
+    // (the fades go by where the row is now: their classes follow a scroll a frame later, so the
+    // second of two focus moves in one frame, a held Tab, saw the fades from before the first)
     const b = row.getBoundingClientRect(), r = a.getBoundingClientRect();
-    const lo = b.left + (row.classList.contains('more-left') ? 28 : 0), hi = b.right - (row.classList.contains('more-right') ? 28 : 0);
+    const moreLeft = row.scrollLeft > 1, moreRight = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
+    const lo = b.left + (moreLeft ? 28 : 0), hi = b.right - (moreRight ? 28 : 0);
     if (r.left < lo || r.right > hi) row.scrollLeft += (r.left + r.right - b.left - b.right) / 2;
   });
   document.addEventListener('focusout', (e) => {

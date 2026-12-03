@@ -1,5 +1,6 @@
 // Phone Library navigation: the current section (or focused tab on resize) stays in view, with 44 px targets,
-// and a chip reached by Tab or Shift+Tab (Library chips, Albums' Quality chips) is whole and clear of the fades.
+// and a chip reached by Tab or Shift+Tab (Library chips, Albums' Quality chips) is whole and clear of the fades,
+// also right after the chip was pressed with the mouse, or in the frame its row scrolled.
 // Real app assets, isolated API fixtures; no live accounts or devices touched.
 // NODE_PATH=/path/to/node_modules node tools/ui-phone-library-nav.js [repo root] [shots dir]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -164,6 +165,45 @@ const keyWalk = async (page, rowSel, label) => {
           check(seen.length >= 8 && seen.includes('library') && seen.includes('sources'), `${label} ${at}: the keyboard walk reached both ends of the row (${seen.join(' ')})`);
         }
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `keyboard-walk-${width}-${android ? 'android' : 'browser'}.png`), clip: { x: 0, y: 0, width, height: 200 } });
+
+        // A chip pressed with the mouse and let go off it (no click, so no new page): Tab away and
+        // Shift+Tab back within the second, and the pressed chip comes back whole and clear of the
+        // fades (it was taken for a click and left where the walk had moved it)
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('.libnav [aria-current="page"]');
+        await settle(page);
+        const pressAt = await page.$eval('.main > .libnav [aria-current="page"]', (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+        await page.mouse.move(pressAt.x, pressAt.y); await page.mouse.down();
+        const pressedTime = Date.now();
+        await page.mouse.move(pressAt.x, pressAt.y + 160); await page.mouse.up();
+        const pressed = await page.evaluate(() => document.activeElement?.dataset.libnav);
+        for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+        for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
+        const backIn = Date.now() - pressedTime;
+        await settle(page);
+        const back = await focusedChip(page, '.main > .libnav');
+        check(pressed === 'favourites' && backIn < 900 && back?.name === 'favourites' && back.clear, `${label}: a chip pressed and let go off it, Tab x4 then Shift+Tab x4 in ${backIn} ms, comes back clear of the fades (${pressed} -> ${back?.name} ${back?.at})`);
+
+        // A key focus in the same frame as a scroll of the row (a held Tab, or a swipe): the chip is
+        // judged by where the row is now, not by its fades of the frame before (a chip just inside the
+        // left end stayed under the left fade the scroll had just turned on)
+        await page.$eval('.main > .libnav', (e) => { e.scrollLeft = 0; });
+        await settle(page);
+        const sameFrame = await page.evaluate(() => {
+          const row = document.querySelector('.main > .libnav'), chips = [...row.children];
+          const wasLeft = row.classList.contains('more-left');
+          document.activeElement?.blur(); // (a focus on the chip already focused is no focus move)
+          for (let x = 2; x < row.scrollWidth - row.clientWidth; x++) {
+            row.scrollLeft = x;
+            const b = row.getBoundingClientRect();
+            const chip = chips.find((c) => { const r = c.getBoundingClientRect(); return r.left > b.left + 2 && r.left < b.left + 20; });
+            if (chip && row.scrollLeft > 1) { chip.focus(); return { name: chip.dataset.libnav, wasLeft }; }
+          }
+          return null;
+        });
+        await settle(page);
+        const judged = await focusedChip(page, '.main > .libnav');
+        check(sameFrame && !sameFrame.wasLeft && judged?.name === sameFrame.name && judged.clear, `${label}: a chip focused in the frame its row scrolled is moved clear of the new left fade (${sameFrame?.name} ${judged?.at})`);
 
         await fx.go(page, '/library');
         await page.waitForSelector('.libnav [aria-current="page"]');
