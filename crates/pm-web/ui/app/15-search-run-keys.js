@@ -272,6 +272,17 @@
     if (r.left < lo) row.scrollLeft += r.left - lo;
     else if (r.right > hi) row.scrollLeft += r.right - hi;
   });
+  // The Library chips and Albums' Quality chips on a phone or tablet: the browser's own move to a
+  // focused chip, then the row's snapping, left every other Tab or Shift+Tab chip part way off the
+  // row or under its fade. Reached from the keyboard, a chip not clear of the fades is centred
+  // (where a phone's row snaps to anyway); at an end of the row that end has no fade.
+  document.addEventListener('focusin', (e) => {
+    const a = e.target; if (focusByPointer || !a.matches || !a.matches('.chip')) return;
+    const row = a.parentElement; if (!row || !row.matches('.libnav, .qualchips') || row.scrollWidth <= row.clientWidth) return;
+    const b = row.getBoundingClientRect(), r = a.getBoundingClientRect();
+    const lo = b.left + (row.classList.contains('more-left') ? 28 : 0), hi = b.right - (row.classList.contains('more-right') ? 28 : 0);
+    if (r.left < lo || r.right > hi) row.scrollLeft += (r.left + r.right - b.left - b.right) / 2;
+  });
   document.addEventListener('focusout', (e) => {
     const line = cutLineOf(e.target);
     if (line && !(e.relatedTarget && line.contains(e.relatedTarget))) { line.scrollLeft = 0; line.classList.remove('slid'); }
