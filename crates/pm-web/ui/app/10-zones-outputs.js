@@ -269,6 +269,7 @@
   const renderAlong = () => {
     const a = state.along; $('#along').hidden = !a;
     if (a) $('#alongname').textContent = personName(a);
+    npAlongSync(); // (Now playing's Leave, where the bar's chip is out of reach)
   };
   // Follow your music: into the group it plays on (you host it or listen along) from your own
   // zone, and back to your own zone once that group is gone. A zone you picked yourself stays.

@@ -213,7 +213,7 @@
     const t = (NP_TO_BAR.get(from.id) || Object.keys(NP_BAR_TWIN).filter((id) => from.matches(NP_BAR_TWIN[id]))).map((id) => $('#' + id)).find((e) => e && e.getClientRects().length);
     if (t) t.focus({ preventScroll: true });
   };
-  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); }); }
+  if (window.matchMedia) { const narrow = matchMedia('(max-width: 899px)'); if (narrow.addEventListener) narrow.addEventListener('change', (e) => { if (e.matches) barGone(); else barBack(); if (!overlay.hidden) npMoreSync(); }); }
   // The song Now playing shows, and the zone it plays on: its seek bar and lyric lines act on that song
   // only while the zone still plays it. While a queue replace's new song opens, the old one stays drawn
   // (see holdNpIdle), and a seek sent then would start the new song at the old one's place
@@ -221,6 +221,28 @@
   const npOnSong = () => { const c = currentZone(); const p = c && c.now_playing; return !!npDrawn && !!p && c.id === npDrawn.zone && p.item.id === npDrawn.id && (p.item.uri || '') === npDrawn.uri; };
   // (Now playing drawn for a song or zone that is not the one playing now: drawn again, unless its song is held)
   const npStale = () => { if (!npHeld()) renderNowPlaying(); };
+  // Now playing's ⋯ menu, and the name its button gets from it (`say`): Sound and Leave are in it only
+  // where the bar is out of reach (a phone's bar has no sound pill; a narrow window's bar is gone under
+  // a song), so the name follows the bar, the listen-along and the song page. `b`: the button it opens from
+  let npMorePage = null;
+  const npMoreItems = (b, songPage) => [
+    ...(shellMode() === 'phone' || barAway() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
+    // (listening along with someone: the bar's chip with Leave is out of reach there too)
+    ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ say: 'leave listening along', label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),
+    { say: 'dashboard', label: 'Dashboard', note: 'Full screen, for a TV or tablet', icon: 'external', run: () => window.open(`/now-playing?zone=${encodeURIComponent(state.zone)}`, '_blank', 'noopener') },
+    { say: 'sleep timer', label: sleepLabel() === 'Sleep' ? 'Sleep timer' : sleepLabel(), icon: 'moon', run: () => setTimeout(() => showMenu(b, [{ title: 'Sleep timer' }, ...[15, 30, 45, 60, 90].map((m) => ({ label: `${m} minutes`, icon: 'moon', run: () => setSleep(m * 60) })), { label: 'Off', icon: 'close', run: () => setSleep(null) }]), 0) },
+    ...(isBrowser() ? [] : [{ say: 'DSP', label: 'DSP', note: 'Equaliser, crossfeed, room correction', icon: 'settings', run: () => { state.dspOpen = state.zone; setView('settings', 'playback'); } }]),
+    ...(songPage ? [{ say: 'song page', label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: songPage }) }] : []),
+  ];
+  const npMoreSync = () => { const b = $('#npmore', overlay); if (b) b.setAttribute('aria-label', `More: ${npMoreItems(b, npMorePage).map((i) => i.say).join(', ')}`); };
+  // The empty Now playing on a phone covers the mini player and its "Along with … · Leave" chip:
+  // Leave is here then (a desktop's bar stays beside it with nothing playing). Drawn again when the
+  // listen-along starts or ends (renderAlong)
+  const npLeaveIdle = () => !!state.along && shellMode() === 'phone';
+  const npAlongSync = () => {
+    if (overlay.hidden) return;
+    if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
+  };
   const renderNowPlaying = () => {
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
@@ -232,11 +254,14 @@
     if (!np) {
       setTimeout(setArtTint, 0); // no cover: no tint
       // (the phone's bar has no zone button or sound pill: both are here, also with nothing playing)
-      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p></div></div>`;
+      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${npLeaveIdle() ? `<button class="btn" id="npleave">${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
       $('#npclose').onclick = () => toggleNowPlaying();
       $('#npq').onclick = () => setView('queue');
       $('#npzone').onclick = () => $('#zonebtn').click();
       { const sb = $('#npsound'); if (sb) sb.onclick = () => openQPanel('#npsound'); }
+      // (a focus it had, lost while it waited disabled, comes back to it if leaving failed, else goes to Close
+      // as the view is drawn again without it)
+      { const lb = $('#npleave'); if (lb) lb.onclick = async () => { const had = document.activeElement === lb; lb.disabled = true; await leaveAlong(); if (lb.isConnected) { lb.disabled = false; if (had && (!document.activeElement || document.activeElement === document.body)) lb.focus({ preventScroll: true }); return; } const c = $('#npclose', overlay); if (had && c && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll: true }); }; }
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
       npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
@@ -293,7 +318,7 @@
     const under = one && sheet ? ' inert' : ''; // (what the phone's sheet covers)
     overlay.innerHTML = `
       <div class="np-page np2${sheet && !one ? ' has-sheet' : ''}${one ? ' compact' : ''}">
-        <div class="np-top"${under}><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close (swipe down)">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z.name)}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z.name)}</span></button><span class="spacer"></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" id="npmore" aria-label="More: dashboard, sleep timer${isBrowser() ? '' : ', DSP'}" title="More">${icon('more')}</button></div>
+        <div class="np-top"${under}><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close (swipe down)">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z.name)}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z.name)}</span></button><span class="spacer"></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" id="npmore" aria-label="More" title="More">${icon('more')}</button></div>
         <div class="np-body"${under}>
           <section class="np-player" aria-label="Now playing">
             <div class="np-big">${itemArt(it, '', npSvc(np))}</div>
@@ -386,16 +411,8 @@
         }
       }
     }
-    $('#npmore').onclick = (e) => { const b = e.currentTarget; showMenu(b, [
-      // (a phone's bar has no sound pill, and a narrow window's bar is gone under Now playing: its panel opens from here)
-      ...(shellMode() === 'phone' || barAway() ? [{ label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
-      // (listening along with someone: the bar's chip with Leave is out of reach there too)
-      ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),
-      { label: 'Dashboard', note: 'Full screen, for a TV or tablet', icon: 'external', run: () => window.open(`/now-playing?zone=${encodeURIComponent(state.zone)}`, '_blank', 'noopener') },
-      { label: sleepLabel() === 'Sleep' ? 'Sleep timer' : sleepLabel(), icon: 'moon', run: () => setTimeout(() => showMenu(b, [{ title: 'Sleep timer' }, ...[15, 30, 45, 60, 90].map((m) => ({ label: `${m} minutes`, icon: 'moon', run: () => setSleep(m * 60) })), { label: 'Off', icon: 'close', run: () => setSleep(null) }]), 0) },
-      ...(isBrowser() ? [] : [{ label: 'DSP', note: 'Equaliser, crossfeed, room correction', icon: 'settings', run: () => { state.dspOpen = state.zone; setView('settings', 'playback'); } }]),
-      ...(songPage ? [{ label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: songPage }) }] : []),
-    ]); };
+    npMorePage = songPage; npMoreSync();
+    $('#npmore').onclick = (e) => showMenu(e.currentTarget, npMoreItems(e.currentTarget, songPage));
     // (the page opened replaces the one the focus came from: it goes to the mini player, as in setView)
     bindNpLinks(overlay, it, () => { npReturn = null; toggleNowPlaying(); });
     // (the row is busy until the zone answers, so a second press sends nothing; drawn again after it)
