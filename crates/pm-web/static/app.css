@@ -2810,6 +2810,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      inset counts from inside its 1 px border.) */
   .connbar-retry { position: relative; isolation: isolate; }
   .connbar-retry::before { content: ''; position: absolute; inset: -10px -7px; z-index: var(--z-below); }
+  /* Full-screen Now playing's "‹ Odeion" (35 px tall: small text and 8 px padding) reaches 6 px up
+     and down, 4 px to the sides: 47 px tall. It sits 12 px from the screen's top, alone in its corner */
+  .dash-home::before { content: ''; position: absolute; inset: -6px -4px; z-index: var(--z-below); }
   /* Mute is drawn after the transport, so where their reaches meet it took the whole gap. It reaches
      only 3 px towards them: beside Next, Next keeps the other 3 px; where the volume goes under the
      transport (a touch tablet's narrower cards, Mute 8-10 px under Previous) a tap just under Previous
