@@ -144,6 +144,17 @@ async function queue(browser, width) {
     let p0 = await presses(page);
     await page.keyboard.press('Space'); await page.waitForTimeout(400);
     check(!await menuOpen(page) && await presses(page) > p0, `${width} Queue: Space after a clicked item plays or pauses and opens no menu (${await presses(page) - p0} presses)`);
+    // A lock key (Caps Lock, Num Lock) pressed while the mouse is down on a ⋯ is no key used: the menu
+    // opens as from a click, the focus not in it (before, it took the focus as if opened by a key)
+    {
+      const b = await more(2).boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+      await page.keyboard.press('CapsLock'); await page.keyboard.press('NumLock'); await page.keyboard.press('CapsLock');
+      await page.mouse.up(); const open = await shown(page);
+      const at = await where(page);
+      check(open && !at.startsWith('menu:'), `${width} Queue: Caps Lock or Num Lock pressed while clicking a ⋯: its menu opens, the focus not in it (${open}, ${at})`);
+      await page.keyboard.press('NumLock'); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+    }
     // Now playing's ⋯ › Sleep timer opens a second menu: by mouse, its first item doesn't take the
     // focus (Space plays or pauses, sets no timer); by keyboard it does
     await page.keyboard.press('n'); await page.locator('#npmore').waitFor({ timeout: 3000 }).catch(() => {});
