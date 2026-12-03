@@ -556,6 +556,10 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 .empty .ic { width: 36px; height: 36px; color: var(--muted); margin-bottom: var(--sp-2h); }
 .empty h3 { color: var(--fg); margin-bottom: var(--sp-1h); }
 .empty .btn { margin-top: var(--sp-4); }
+/* A button's own icon keeps the button size (not the empty state's big one); on a phone it is a 44 px
+   tap, as a page's buttons are (Now playing's empty view with Leave is outside #main) */
+.empty .btn .ic { width: 18px; height: 18px; margin-bottom: 0; color: inherit; }
+html[data-shell="phone"] .empty .btn { min-height: 44px; }
 /* A list filter that matched nothing; empty (and no space) otherwise */
 .filter-none { margin: var(--sp-4) 0 0; overflow-wrap: anywhere; }
 .filter-none:empty { margin: 0; }
