@@ -282,15 +282,20 @@
   // focused chip, then the row's snapping, left every other Tab or Shift+Tab chip part way off the
   // row or under its fade. Reached from the keyboard, a chip not clear of the fades is centred
   // (where a phone's row snaps to anyway); at an end of the row that end has no fade.
+  // Albums' and Artists' A–Z row (it scrolls under 720 px) left a letter under a fade or cut at the
+  // row's edge the same way: it doesn't snap, so a letter moves only just clear of the fade.
   document.addEventListener('focusin', (e) => {
-    const a = e.target; if (focusByPointer || !a.matches || !a.matches('.chip')) return;
-    const row = a.parentElement; if (!row || !row.matches('.libnav, .qualchips') || row.scrollWidth <= row.clientWidth) return;
+    const a = e.target; if (focusByPointer || !a.matches || !a.matches('.chip, .az')) return;
+    const row = a.parentElement; if (!row || !row.matches(a.matches('.az') ? '.azbar' : '.libnav, .qualchips') || row.scrollWidth <= row.clientWidth) return;
     // (the fades go by where the row is now: their classes follow a scroll a frame later, so the
     // second of two focus moves in one frame, a held Tab, saw the fades from before the first)
     const b = row.getBoundingClientRect(), r = a.getBoundingClientRect();
     const moreLeft = row.scrollLeft > 1, moreRight = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
     const lo = b.left + (moreLeft ? 28 : 0), hi = b.right - (moreRight ? 28 : 0);
-    if (r.left < lo || r.right > hi) row.scrollLeft += (r.left + r.right - b.left - b.right) / 2;
+    if (r.left >= lo && r.right <= hi) return;
+    if (!row.matches('.azbar')) row.scrollLeft += (r.left + r.right - b.left - b.right) / 2;
+    // (the fade's 28 px stay in place once the row moves: only the row's very end has none)
+    else row.scrollLeft += r.left < lo ? r.left - b.left - 28 : r.right - b.right + 28;
   });
   document.addEventListener('focusout', (e) => {
     const line = cutLineOf(e.target);
