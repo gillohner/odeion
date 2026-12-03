@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-04
+
+- **A song known only by its service id is named after it, and a server on your network named like a service no longer shows that service's logo.** A song whose address is only its service's id (tidal-41) gave the player TIDAL's colour, but had no TIDAL badge on its cover and read "Untitled on another service" in the player and the Queue; it now has the badge and reads "Untitled on TIDAL". A source named by a server's name and port is the self-hosted service of that name (jellyfin:8096 is your Jellyfin, as before); any other such name (spotify:8080, tidal2:80) is no longer taken for Spotify or TIDAL, so it shows the plain note instead of their logo and is not sorted with that service's working sources. New browser checks: a song's source line and Versions show TIDAL's logo for listen.tidal.com, and a server named jellyfin:8096 or spotify:8080 sits where it should on the source line.
+
 ### 2026-12-03
 
 - **Leaving someone's music no longer waits for good on a node that doesn't answer.** If the node took the request to stop listening along but never answered, Leave in Now playing and the Leave chip in the player bar (the mini player on a phone) stayed disabled until the page was reloaded. After 15 seconds the page now stops waiting: both buttons work again and a message says the node didn't answer, so you may still be listening along. The page then asks the node again whether you left, so if the node did leave late, Leave goes away. The browser check also confirms that a second Leave pressed while the first one waits is turned away at once.

@@ -6,7 +6,10 @@
 // still says "Untitled". Checked on the Queue rows, a row's ⋯ heading, the player bar and a
 // collection's rows (a bare host as site, "soundcloud.com", reads "SoundCloud"), at 360 and 412 px
 // (phone) and 1280 px. A look-alike host (sound.cloud, you.tube) gets the plain note in an album's
-// "Open in" icons, not the service's logo; a scheme-less look-alike address doesn't colour the player.
+// "Open in" icons, not the service's logo; a scheme-less look-alike address doesn't colour the player,
+// a service's id form (tidal-41) names, colours and badges it. A song's source line and Versions:
+// listen.tidal.com has TIDAL's logo; a server named by name and port is the self-hosted service of
+// that name (jellyfin:8096 is Jellyfin), any other (spotify:8080) gets the plain note.
 // Real UI assets, isolated API fixtures; no node or network.
 //   node tools/ui-untitled-service.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -144,13 +147,58 @@ const fixtures = {
           check(!state.errors.length, `${w} album Open in: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
+      // A song's source line and its Versions take the source as Pinakes names it: a raw site host
+      // (listen.tidal.com) shows TIDAL's logo, not the plain note. A server on your network named by
+      // its name and port (a Docker container, jellyfin:8096, audiobookshelf:13378) is the self-hosted
+      // service of that name, so with the node's source (id "jellyfin", "audiobookshelf", as the node
+      // sends them) working it sits on the line. Another name with a port (spotify:8080) is not Spotify: it goes behind "more" with
+      // the plain note (before: Spotify's logo), as a service that isn't working (Qobuz) does.
+      // (The line's TIDAL logo comes through the source's service id; the Versions row passes the
+      // raw host to the icon.)
+      {
+        const base = { uri: null, target: { track_id: 2 }, year: 2021, image: null, plays_from: null, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], releases: [], open_on: [], links: [], tags: [], opened_as: null, plays_note: null, song_uri: null, link: null, about: [] };
+        const ALSO = [
+          { source: 'listen.tidal.com', label: 'TIDAL · song', page: 'tidal-41', url: 'https://listen.tidal.com/track/41' },
+          { source: 'jellyfin:8096', label: 'Home Jellyfin · song', page: 'jf-9', url: 'http://jellyfin:8096/x' },
+          { source: 'audiobookshelf:13378', label: 'Audiobooks · song', page: 'abs-5', url: 'http://audiobookshelf:13378/x' },
+          { source: 'spotify:8080', label: 'Home server · song', page: 'hs-4', url: 'http://spotify:8080/x' },
+          { source: 'qobuz', label: 'Qobuz · song', page: 'qobuz-3', url: 'https://open.qobuz.com/track/3' },
+        ];
+        const VERS = [{ source: 'listen.tidal.com', label: 'Journey (Live) · TIDAL', page: 'tidal-42', url: 'https://listen.tidal.com/track/42', uri: 'tidal:track:42' }];
+        const pg = { ...base, kind: 'song', id: 'lib-t2', title: 'Journey part 2', source: 'Your library', source_id: 'library', section: 'tracks', artist: { id: 'lib-11', name: 'Sefa' }, album: { id: 'lib-7', name: 'Journey' }, songs: [{ no: 2, title: 'Journey part 2', artist: 'Sefa', track_id: 2, uri: 'track:2', duration_ms: 60000, id: 'lib-t2' }], also_on: ALSO, versions: VERS };
+        const fixtures2 = {
+          '/item/song/lib-t2': { body: pg }, '/item/song/lib-t2/extras': { body: { related: [], concerts: [], similar: [] } },
+          '/sources': { body: [{ id: 'tidal', name: 'TIDAL', enabled: true, healthy: true }, { id: 'jellyfin', name: 'Jellyfin', enabled: true, healthy: true }, { id: 'audiobookshelf', name: 'Audiobookshelf', enabled: true, healthy: true }, { id: 'spotify', name: 'Spotify', enabled: true, healthy: true }] },
+          '/play-order': { body: { order: ['library', 'tidal', 'jellyfin', 'audiobookshelf', 'spotify'], services: [{ id: 'library', connected: true }, { id: 'tidal', connected: true }, { id: 'jellyfin', connected: true }, { id: 'audiobookshelf', connected: true }, { id: 'spotify', connected: true }] } },
+        };
+        const { page, context, state } = await fx.create(browser, w, { fixtures: fixtures2, ...(w < 600 ? { mobile: true } : {}) });
+        try {
+          await fx.go(page, '/song/lib-t2');
+          // (the line is drawn again once the services' health is read: wait for "more" to show)
+          const line = await until(() => page.evaluate(() => {
+            const l = document.querySelector('#ialso'); if (!l || !l.querySelector('[data-srcmore]')) return null;
+            const all = [...l.querySelectorAll('.src:not(.own)')]; const src = all.filter((x) => x.getClientRects().length > 0); // (the ones behind "more" are there, hidden)
+            const note = (el) => !!el && ((el.querySelector('svg') || {}).innerHTML || '').includes('M9 3v12.3');
+            const lan = all.find((x) => x.textContent.trim() === 'Home server');
+            return { names: src.map((x) => x.textContent.trim()), tidalNote: note(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: lan ? { shown: lan.getClientRects().length > 0, note: note(lan) } : null, more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
+          }), 5000);
+          check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks']), `${w}: a song's source line shows the working sources, jellyfin:8096 and audiobookshelf:13378 as theirs among them (${JSON.stringify(line)})`);
+          check(!!line && line.tidalNote === false, `${w}: listen.tidal.com on the source line has TIDAL's logo, not the plain note`);
+          check(!!line && !!line.lan && line.lan.shown === false && line.lan.note === true, `${w}: spotify:8080 is not Spotify: behind "more", with the plain note (${JSON.stringify(line && line.lan)})`);
+          check(!!line && /^Show 2 more sources/.test(line.more), `${w}: spotify:8080 and Qobuz, not working, are behind "more" (${line && line.more})`);
+          const ver = await until(() => page.evaluate(() => { const r = document.querySelector('#iversions .list-row .src-badge'); return r ? { note: ((r.querySelector('svg') || {}).innerHTML || '').includes('M9 3v12.3'), title: r.title } : null; }), 3000);
+          check(!!ver && ver.note === false, `${w}: a version from listen.tidal.com has TIDAL's logo, not the plain note (${JSON.stringify(ver)})`);
+          await page.screenshot({ path: path.join(SHOTS, `song-source-line-${w}.png`) });
+          check(!state.errors.length, `${w} song source line: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
       // The player takes the colour of where the song plays from: open.spotify.com is Spotify's,
       // a lookalike host (spotify-1.com, spotify.xyz) gets none (before: Spotify's green)
       // A queue item's address without a scheme counts only as a service's id ('tidal-41'), not as a
       // lookalike host (spotify-1.com/track/a: before, Spotify's green)
       const hostOf = (u) => { try { return new URL(u).hostname; } catch { return u; } };
       // The bar's cover badge follows the same rule: Spotify's on open.spotify.com, none on a lookalike
-      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['tidal-41', 'tidal', undefined]]) {
+      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['tidal-41', 'tidal', 'From TIDAL']]) {
         const it = song(uri); const Zc = { ...Z, now_playing: { item: it, index: 0, position_ms: 30000, duration_ms: 60000 }, queue: [it] };
         const { page, context, state } = await fx.create(browser, w, { fixtures: { ...fixtures, '/zones': { body: [Zc] }, '/zones/z1': { body: Zc } }, ...(w < 600 ? { mobile: true } : {}) });
         await context.addInitScript(() => localStorage.setItem('pm.zone', 'z1'));
@@ -164,6 +212,13 @@ const fixtures = {
           check(!!shown && src === want, `${w}: playing ${hostOf(uri)}, the player's colour is ${want || 'the app\'s own'} (${shown}; data-src ${src})`);
           const got = await page.evaluate(() => { const b = document.querySelector('#npart .src-badge.cover'); return b ? b.title : null; });
           if (badge !== undefined) check(got === badge, `${w}: playing ${hostOf(uri)}, the player's cover badge is ${badge || 'none'} (${got})`);
+          // the id form names the song by its service, as its colour and badge do (before: "another service")
+          if (uri === 'tidal-41') {
+            check(shown === 'Untitled on TIDAL', `${w}: playing tidal-41, the player bar says "Untitled on TIDAL" (${shown})`);
+            await fx.go(page, '/queue');
+            const qrow = await until(() => page.evaluate(() => { const r = document.querySelector('.queue [data-qrow] .name'); return r ? r.textContent.trim() : null; }));
+            check(qrow === 'Untitled on TIDAL', `${w}: queued tidal-41, its Queue row says "Untitled on TIDAL" (${qrow})`);
+          }
           check(!state.errors.length, `${w} colour ${hostOf(uri)}: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
