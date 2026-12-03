@@ -808,6 +808,11 @@ html[data-shell="phone"] .zone-card .zc-controls > [data-zt="next"] { margin-inl
    for that and Play to (or "selected"), they go under it, not over the level. The volume's own text
    size is the level's, so its ch is the level's ch */
 .zone-card .zc-vol > .vol-level { flex: none; width: max(56px, 8ch); line-height: 1.25; }
+/* On a phone the level keeps the height of its two short lines whatever it reads, so with larger
+   text (from ~130 %, where two lines are taller than Mute) "Level unknown" doesn't push Mute down;
+   one line ("20 %") stays in the middle, level with the slider. (In lh: Android's text zoom grows
+   the line, not an em length) */
+html[data-shell="phone"] .zone-card .zc-vol > .vol-level { min-height: 2lh; display: flex; flex-direction: column; justify-content: center; }
 html:not([data-shell="phone"]) .zone-card .zc-tail { flex-wrap: wrap; }
 html:not([data-shell="phone"]) .zone-card .zc-tail > .zc-vol { flex: 1 1 0; font-size: var(--fs-xs); min-width: calc(36px + 56px + max(56px, 8ch) + 2 * var(--sp-1h)); }
 /* A Home row that didn't answer: its words and Try again on one line of whole pixels, so the

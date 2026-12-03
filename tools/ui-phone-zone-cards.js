@@ -1,6 +1,7 @@
 // On a phone a zone card's "Play to" (or its "selected" mark) sits on the card's now-playing line,
 // and a zone without a volume says "Volume: set on the device" to screen readers only, so the
-// card's controls are one line with a full slider and an unselected card is ~181 px instead of 227.
+// card's controls are one line (Previous, Play, Next, Mute, the slider and the level; the slider is
+// 57 px at 360 px, 109 at 412) and an unselected card is ~181 px instead of 227.
 // Each "Play to" names its zone. Desktop keeps Play to and the note in the controls line, and the
 // cards move between the two when the window crosses the phone width. Opening Zones on a phone
 // scrolls the zone in use up above the mini player; redraws, Play to and Back keep the place.
@@ -104,8 +105,9 @@ const open = async (page) => { await fx.go(page, '/zones'); await page.waitForSe
         check(others.every((c) => c.pickLabel === `Play to ${(zones.find((z) => z.id === c.id) || { name: c.name }).name}`), `${at}: each Play to names its zone (${others.map((c) => c.pickLabel).join(' | ')})`);
         check(others.every((c) => c.hits && c.hits.mid && c.hits.above && c.hits.below && c.pick.right <= width), `${at}: each Play to takes a tap at its middle and just above and below, inside the screen`);
         check(cs.every((c) => c.ctlH <= 48), `${at}: every card's controls are one line (${cs.map((c) => Math.round(c.ctlH)).join('/')} px)`);
+        // (57 px: the room the 360 px line leaves the slider; 56 would be only its CSS minimum)
         const sliders = cs.filter((c) => c.slider);
-        check(sliders.length === 3 && sliders.every((c) => c.slider.w >= (width === 360 ? 56 : 100)), `${at}: the volume sliders keep room to drag beside Mute (${sliders.map((c) => Math.round(c.slider.w)).join('/')} px)`);
+        check(sliders.length === 3 && sliders.every((c) => Math.round(c.slider.w) >= (width === 360 ? 57 : 100)), `${at}: the volume sliders keep room to drag beside Mute (${sliders.map((c) => Math.round(c.slider.w)).join('/')} px)`);
         const noVol = cs.filter((c) => !c.slider);
         check(noVol.length === 2 && noVol.every((c) => c.note && c.note.text === 'Volume: set on the device' && !c.note.shown), `${at}: a card without a volume says so to screen readers only`);
         check(others.every((c) => c.h <= 190), `${at}: unselected cards are compact (${others.map((c) => Math.round(c.h)).join('/')} px)`);

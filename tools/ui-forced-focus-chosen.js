@@ -179,9 +179,9 @@ async function walk(page, n) {
           // the side menu's chosen item with the focus, for the eye
           await page.keyboard.press('Shift'); await page.evaluate(() => document.querySelector('.nav-item.on')?.focus()); await sleep(150);
           const nb = await page.evaluate(() => { const b = document.querySelector('.nav-item.on').getBoundingClientRect(); return { x: 0, y: Math.max(0, b.top - 60), width: Math.min(innerWidth, b.right + 20), height: b.height + 120 }; });
-          await page.screenshot({ path: path.join(SHOTS, `chosen-nav-focus-${width}.png`), clip: nb });
+          await page.screenshot({ path: path.join(SHOTS, `chosen-nav-focus-${width}${side ? `-${side}` : ''}.png`), clip: nb });
         }
-        if (width === 1024 && url === '/albums') {
+        if (width === 1024 && url === '/albums' && !side) {
           // A menu's ticked line, Now playing's tabs and the copy dialog's rows (not reached on this page): the
           // page's classes in their own kinds of parent
           await page.evaluate(() => {
