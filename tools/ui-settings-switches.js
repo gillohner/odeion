@@ -61,11 +61,18 @@ const SWITCHES = [
       // A press still sends the change, and the switch shows it
       await p.locator(sel).scrollIntoViewIfNeeded();
       const n0 = state.hits.length;
+      // (First steps: mark this switch, so its row is read and pictured only once the redraw is in)
+      if (tab === 'nodehome') await p.evaluate((q) => { document.querySelector(q).dataset.beforePress = '1'; }, sel);
       if (mobile) { const b = await p.locator(sel).boundingBox(); await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); } else await p.click(sel);
       let sent = []; for (let i = 0; i < 30 && !sent.length; i++) { await sleep(100); sent = state.hits.slice(n0).filter((h) => h.m === 'PUT' && h.v === url).map((h) => read(JSON.parse(h.body))); }
       check(sent.length === 1 && sent[0] === want, `${tag} a press on ${name} sends ${url} ${JSON.stringify(want)} once (${JSON.stringify(sent)})`);
-      // (First steps draws the page again from the node's answer, which the fixture keeps as it was)
-      if (tab !== 'nodehome') { const now = await p.isChecked(sel); check(now === !s.checked, `${tag} and the switch shows it (${s.checked} → ${now})`); }
+      // First steps draws the page again from the node's answer (the fixture keeps it as it was), so
+      // wait for the new switch before its row is pictured; the old one goes mid-screenshot otherwise
+      if (tab === 'nodehome') {
+        const redrawn = await p.waitForFunction((q) => { const e = document.querySelector(q); return !!e && !e.dataset.beforePress; }, sel, { timeout: 5000 }).then(() => true, () => false);
+        const now = await p.evaluate((q) => { const e = document.querySelector(q); return e ? `${e.dataset.beforePress ? 'old' : 'new'} switch, ${e.checked ? 'on' : 'off'}` : 'no switch'; }, sel);
+        check(redrawn && now === 'new switch, on', `${tag} ${name}: the page is drawn again from the node's answer, still on (${now})`);
+      } else { const now = await p.isChecked(sel); check(now === !s.checked, `${tag} and the switch shows it (${s.checked} → ${now})`); }
       if (tab === 'accounts') {
         // A change the node refuses puts the switch back, as the other three do
         await p.route('**/v1/listenbrainz', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'ListenBrainz is not answering' }) }) : r.fallback()));
