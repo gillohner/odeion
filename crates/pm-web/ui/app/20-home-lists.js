@@ -230,10 +230,14 @@
         const now = document.activeElement; if (now && now !== document.body && now !== main) return true;
         const b = at(sel)[i] || (alt && (at(alt.sel)[alt.i] || at(alt.last).pop())); if (!b || b.disabled) return false;
         if (b.matches(UNTAGGED)) keyable(b);
+        // (Select drawn unseen on a list of one row (selone, enableSelect) while the keyboard was on
+        // it, as after a selection carried into that list ended: it shows again, with the focus; unseen
+        // again when the focus doesn't take, its list held while a Remove runs)
+        const one = b.matches('.selstart.selone'); if (one) b.classList.remove('selone');
         const mark = nav && !b.hasAttribute('tabindex');
         if (mark) { b.setAttribute('tabindex', '-1'); b.dataset.navfocus = ''; }
         b.focus({ preventScroll: true });
-        if (document.activeElement !== b) { if (mark) { b.removeAttribute('tabindex'); delete b.dataset.navfocus; } return false; }
+        if (document.activeElement !== b) { if (one) b.classList.add('selone'); if (mark) { b.removeAttribute('tabindex'); delete b.dataset.navfocus; } return false; }
         if (mark) b.addEventListener('blur', () => { if (b.dataset.navfocus != null) { b.removeAttribute('tabindex'); delete b.dataset.navfocus; } }, { once: true });
         if (alt && alt.seen && !inSight(b)) b.scrollIntoView({ block: 'nearest', behavior: 'instant' });
         return true;
