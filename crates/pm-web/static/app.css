@@ -2795,6 +2795,10 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      transport (a touch tablet's narrower cards, Mute 8-10 px under Previous) a tap just under Previous
      is Previous's again, which keeps its 6 px down. (Mute stays 45 px tall.) */
   .zone-card .zc-vol > .zc-mute::before { inset: -3px -6px -6px -3px; }
+  /* A phone's Now playing: under its Mute, 1-2 px down, the dock (Up next, Lyrics, More) begins on a
+     short screen; above it the transport is 11 px or more away. Its reach goes 8 px up and 1 px down
+     (still 45 px tall), so it stops short of the dock's box */
+  .np2.compact .np-vol #npmute::before { inset: -8px -6px -1px; }
   /* A row of chips that scrolls sideways keeps the reach inside its box (no vertical scroll, no clip):
      the room above and below is padding, taken out of the row's own margins so nothing moves
      (the library nav already has its 8 px; the scope chips scroll up to 720 px on any shell; the
@@ -2914,6 +2918,9 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np2.compact .np-dock { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-1); flex: none; margin: var(--sp-1) -8px 0; }
 .np-dockbtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 48px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); cursor: pointer; }
 .np-dockbtn .ic { width: 20px; height: 20px; flex: none; }
+/* (a dock button is drawn over the Mute above it: on a very short screen Mute's box comes down onto
+   the dock's top edge, and a tap there opens the sheet, not mutes) */
+.np-dockbtn { position: relative; }
 .np-dockbtn:hover { background: var(--surface-2); color: var(--fg); }
 .np-dockbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .np-dockbtn[aria-expanded="true"] { color: var(--accent-strong); }
