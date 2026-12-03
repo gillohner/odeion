@@ -204,9 +204,9 @@
   // is open and gets the focus back on close. Where none does: the bar's Sound pill when it shows ("Nothing
   // playing" under 900 px on a computer brings the bar back), else Close. The pill holds it for Now playing:
   // a song starting under 900 px gives it back to ⋯ (the bar goes again), and the panel stays. ⋯ holds
-  // Sound only where it has a Sound line (npMoreHasSound: a phone, or the bar gone); where the bar shows,
-  // its pill does, also across a 900 px width change (called then too, before the bar's popovers go)
-  // (where Now playing's ⋯ has Sound in it: the bar, with its Sound pill, is out of reach)
+  // Sound only where it has a Sound line (npMoreHasSound: a phone, or the bar gone, where the bar's Sound
+  // pill is out of reach); where the bar shows, its pill does, also across a 900 px width change (called
+  // then too, before the bar's popovers go)
   const npMoreHasSound = () => shellMode() === 'phone' || barAway();
   const npSoundOpener = () => {
     if (qPanel.hidden || !(['#npsound', '#npmore', '#npclose'].includes(qOpener) || (qOpener === '#quality' && qFromNp))) return;
