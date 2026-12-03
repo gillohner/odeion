@@ -2808,8 +2808,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   /* A phone's Now playing: at the default text size Mute sits 10 px or more under the transport's Shuffle
      and 4 px or more over the dock (Up next, Lyrics, More), see .np-vol's room further down. Shuffle's reach and Mute's
      share that gap half and half, 5 px each, so a tap just under Shuffle is Shuffle's; Mute reaches
-     4 px down, onto the dock's edge at the least (45 px tall; the dock is drawn over it) */
-  .np2.compact .np-transport .icon-btn::before { bottom: -5px; }
+     4 px down, onto the dock's edge at the least (45 px tall; the dock is drawn over it). Only Shuffle
+     is above Mute: Previous, Play, Next and Repeat keep their 6 px down */
+  .np2.compact .np-transport [data-npt="shuffle"]::before { bottom: -5px; }
   .np2.compact .np-vol #npmute::before { inset: -5px -6px -4px; }
   /* A row of chips that scrolls sideways keeps the reach inside its box (no vertical scroll, no clip):
      the room above and below is padding, taken out of the row's own margins so nothing moves

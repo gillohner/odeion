@@ -194,6 +194,13 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const sTaps = (g.who.match(/^S*/) || [''])[0].length;
       check(g.gap >= 10 && sTaps >= Math.min(5, Math.floor(g.gap / 2)) - 1 && /^S*-*M*$/.test(g.who), `${tag}: Shuffle and Mute share the gap between them, half each ${say(g)}`);
       if (g.h >= 600) check(Math.abs(g.big - g.want) <= 1, `${tag}: with room to spare the cover keeps its size ${say(g)}`);
+      // Only Shuffle gives up 1 px of its reach to Mute: the other transport buttons (Previous, Play, Next,
+      // Repeat) keep their 6 px down, so a tap 5-6 px under one is that button's, not the volume slider's
+      const under = await page.evaluate(() => [...document.querySelectorAll('#nowplaying .np-transport .icon-btn:not([data-npt="shuffle"])')].map((t) => {
+        const q = t.getBoundingClientRect(), h = document.elementFromPoint(q.left + q.width / 2, q.bottom + 5.5);
+        return { b: t.dataset.npt, hit: h && (h === t || t.contains(h)) ? 'own' : h ? (h.id || h.className || h.tagName) : null };
+      }));
+      check(under.length === 4 && under.every((u) => u.hit === 'own'), `${tag}: a tap 5-6 px under Previous, Play, Next or Repeat is that button's ${say(under)}`);
       if (!opts.android) await page.screenshot({ path: path.join(SHOTS, `np-mute-phone-${tag.split(' ')[0]}.png`) });
       // A tap on Shuffle's bottom edge turns Shuffle on, it doesn't mute
       const sb = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-transport [data-npt="shuffle"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 1 }; });
