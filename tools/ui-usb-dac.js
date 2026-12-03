@@ -108,7 +108,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     const at = `${w}px`;
     const run = await open(browser, w, true);
     const { page, state } = run;
-    await fx.go(page, '/'); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && q.textContent !== '—'; }); await sleep(500);
+    await fx.go(page, '/'); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && !['—', 'Sound'].includes(q.textContent); }); await sleep(500);
     check(!/FiiO/.test(await pill(page)), `${at}: before the DAC the sound pill names none ("${await pill(page)}")`);
     const before = await pickerLine(page); await closePicker(page);
     check(before !== null && !/FiiO/.test(before), `${at}: and the picker line under the phone neither ("${before}")`);
@@ -373,7 +373,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     }
 
     // Unplugged
-    await fx.go(page, '/'); await page.evaluate(appScript([OUT])); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && q.textContent !== '—'; }); await sleep(300);
+    await fx.go(page, '/'); await page.evaluate(appScript([OUT])); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && !['—', 'Sound'].includes(q.textContent); }); await sleep(300);
     await plug(run, null);
     check(!/FiiO/.test(await pill(page)), `${at}: unplugged, the pill names no DAC ("${await pill(page)}")`);
     const gone = await pickerLine(page); await closePicker(page);
@@ -388,7 +388,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     const run = await open(browser, 1280, false);
     run.state.fixtures['/outputs'] = { body: [phoneOut(KA17)] };
     const { page } = run;
-    await fx.go(page, '/'); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && q.textContent !== '—'; }); await sleep(500);
+    await fx.go(page, '/'); await page.waitForFunction(() => { const q = document.querySelector('#quality .qtext'); return q && !['—', 'Sound'].includes(q.textContent); }); await sleep(500);
     // The pill first: it must not wait for the picker to have fetched the outputs
     check(/→ FiiO KA17 · shared$/.test(await pill(page)), `web UI: the pill names the DAC without the picker opened first ("${await pill(page)}")`);
     const line = await pickerLine(page); await closePicker(page);
