@@ -155,14 +155,20 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       for (const t of document.querySelectorAll('#nowplaying .np-transport .icon-btn, #nowplaying .np-dockbtn')) {
         const q = t.getBoundingClientRect(); if (!q.width) continue;
         const ys = t.matches('.np-dockbtn') ? [q.top + 0.5, q.top + 4] : [q.bottom - 0.5, q.bottom - 4];
-        for (let x = q.left + 1; x < q.right - 1; x += 2) for (const y of ys) { const h = document.elementFromPoint(x, y); if (h && b.contains(h)) lost.push(`${t.getAttribute('aria-label') || t.textContent.trim()}@${Math.round(x)},${Math.round(y)}`); }
+        // (a dock button is a pill: its top edge runs between its rounded corners, outside them is no button)
+        const cut = t.matches('.np-dockbtn') ? Math.min(q.height / 2, parseFloat(getComputedStyle(t).borderTopLeftRadius) || 0) : 0;
+        for (let x = q.left + 1 + cut; x < q.right - 1 - cut; x += 2) for (const y of ys) { const h = document.elementFromPoint(x, y); if (h && b.contains(h)) lost.push(`${t.getAttribute('aria-label') || t.textContent.trim()}@${Math.round(x)},${Math.round(y)}`); }
       }
       return { w: Math.round(r.width + out(-1, 0) + out(1, 0)), h: Math.round(r.height + out(0, -1) + out(0, 1)), lost };
     });
-    // (560 px tall: a 360 x 640 phone's browser or app page, where Mute sits just over the dock)
-    for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [360, { mobile: true, height: 560 }], [412, { mobile: true, height: 600 }], [360, { mobile: true, android: true }]]) {
-      const tag = `${w}${opts.height ? `x${opts.height}` : ''} phone${opts.android ? ' Android' : ''}`;
+    // (560 px tall: a 360 x 640 phone's browser or app page, where Mute sits just over the dock; 540 px
+    // or less (a split screen, a phone on its side: 640 x 360 is the compact computer layout) the column
+    // has no room to spare and Shuffle's box ended 6 px over Mute's; just over 540 px the gap is the least, 8.6 px)
+    for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [360, { mobile: true, height: 560 }], [412, { mobile: true, height: 600 }], [360, { mobile: true, android: true }], [360, { mobile: true, height: 520 }], [360, { mobile: true, height: 545 }], [640, { mobile: true, height: 360 }]]) {
+      const tag = `${w}${opts.height ? `x${opts.height}` : ''} ${w < 600 ? 'phone' : 'phone on its side'}${opts.android ? ' Android' : ''}`;
       const { context, page, state } = await openKitchen(browser, w, opts);
+      // (360 px tall, Now playing scrolls: the transport and Mute brought into view, as a thumb would)
+      if (opts.height && opts.height < 400) { await page.evaluate(() => document.querySelector('#nowplaying .np-vol').scrollIntoView({ block: 'end' })); await sleep(200); }
       const s = await speaker(page);
       check(!!s && s.shown && s.button && s.onTop && s.label === 'Mute' && s.pressed === 'false', `${tag}: Now playing's speaker is Mute, not pressed ${say(s)}`);
       if (!s || !s.button) { await context.close(); continue; }
@@ -172,14 +178,22 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const t = await reach(page);
       check(!!t && t.w >= 44 && t.h >= 44, `${tag}: a tap reaches Mute across 44 px or more ${say(t)}`);
       check(!!t && !t.lost.length, `${tag}: no tap on a transport button or on the dock lands on Mute ${say(t && t.lost.slice(0, 4))}`);
-      if (w === 360 && !opts.android) await page.screenshot({ path: path.join(SHOTS, `np-mute-phone-${tag.split(' ')[0]}.png`) });
+      if (!opts.android) await page.screenshot({ path: path.join(SHOTS, `np-mute-phone-${tag.split(' ')[0]}.png`) });
+      // A tap on Shuffle's bottom edge turns Shuffle on, it doesn't mute
+      const sb = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-transport [data-npt="shuffle"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 1 }; });
+      const hitsBefore = state.hits.length;
+      await page.touchscreen.tap(sb.x, sb.y);
+      const sh = await until(async () => { const h = state.hits.slice(hitsBefore).filter((x) => x.m !== 'GET'); return h.length ? h : null; }, 2000) || [];
+      check(!posts(state).length && sh.some((x) => x.m === 'PUT' && x.v === '/zones/kitchen/shuffle'), `${tag}: a tap on Shuffle's bottom edge goes to Shuffle, not Mute ${say({ sent: sh.map((x) => `${x.m} ${x.v} ${x.body || ''}`), mute: posts(state) })}`);
       await page.tap('#npmute');
       const m = await until(async () => { const v = await speaker(page); return posts(state).length === 1 && v.pressed === 'true' ? v : null; }) || await speaker(page);
       check(say(posts(state)) === '[{"mute":true}]' && m.pressed === 'true' && m.title === 'Unmute' && /Muted/.test(m.level), `${tag}: one tap mutes the zone, the level says Muted ${say({ posts: posts(state), pressed: m.pressed, level: m.level })}`);
+      const levelBefore = s.level;
       check(await page.evaluate(() => !document.getElementById('nowplaying').hidden), `${tag}: Now playing stays open`);
       await page.tap('#npmute');
       const u = await until(async () => { const v = await speaker(page); return posts(state).length === 2 && v.pressed === 'false' ? v : null; }) || await speaker(page);
       check(say(posts(state)) === '[{"mute":true},{"mute":false}]' && u.pressed === 'false', `${tag}: a second tap unmutes (${say(posts(state))}, ${u.pressed})`);
+      check(!!levelBefore && u.level === levelBefore && !u.sliderMuted, `${tag}: unmuted, the level shown before muting is back ${say({ before: levelBefore, after: u.level })}`);
       check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }

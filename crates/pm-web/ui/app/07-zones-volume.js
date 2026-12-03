@@ -371,7 +371,14 @@
   };
   const setZoneMute = async (z, m) => {
     if (!z) return;
-    if (z.id === BROWSER && appVolume() && state.natOn) { try { window.OdeionAndroid.setMediaVolume(m, 'mute'); } catch { /* the app's side is gone */ } return; }
+    // (the app's player: shown at once, as a node zone's, so a second quick tap unmutes; the app's
+    // answer, `pmdesktop:mediavolume`, says the level it took)
+    if (z.id === BROWSER && appVolume() && state.natOn) {
+      const pv = window.pmDesktop.phoneVolume;
+      if (pv) { window.pmDesktop.phoneVolume = { ...pv, muted: m }; syncVolumeSliders(z); }
+      try { window.OdeionAndroid.setMediaVolume(m, 'mute'); } catch { if (pv) { window.pmDesktop.phoneVolume = pv; syncVolumeSliders(z); } }
+      return;
+    }
     if (z.id === BROWSER) { audio.muted = m; syncVolumeSliders(z); return; }
     const was = z.volume;
     z.volume = { ...(z.volume || {}), muted: m };
