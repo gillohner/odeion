@@ -2420,6 +2420,12 @@ body.listener .np-tags, body.listener [data-sel="tag"], body.listener [data-sel=
 .quality .qshort .qdev { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quality .qshort .qbadge { font-size: var(--fs-2xs); font-weight: var(--fw-bold); padding: 1px 5px; border-radius: var(--r-sm); background: var(--surface-3); color: var(--fg-2); font-variant-numeric: tabular-nums; }
 .quality .qshort:empty { display: none; }
+/* Nothing playing: the pill reads "Sound" (what it opens), with no grey dot beside it (its line says
+   "Sound" where the line shows; .qidle is the word in the desktop bar's short form). A phone hides
+   the idle pill */
+html[data-shell="desktop"] .quality.idle .qdot { display: none; }
+.quality .qshort .qidle { display: none; }
+html[data-shell="desktop"] .quality.idle .qshort .qidle { display: inline; }
 @media (max-width: 720px) { .quality .qdsp { display: none; } .quality .qshort { display: inline-flex; } }
 /* The sound panel: the pill in full */
 .qpanel { width: 340px; max-height: 72vh; }
