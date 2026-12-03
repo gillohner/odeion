@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-03
+
+- **Select counts the songs you can see.** A collection filtered by source (say, only the songs from your library) with one song left on screen still showed Select, though picking from one song only does what its ⋯ does. Now it shows no Select there, and on a phone a long press on that song opens its ⋯; the song doesn't move. Also, after you ended a selection on a list of one song with the keyboard, the list could be drawn again with Select hidden and the keyboard focus lost to the page; Select now stays shown while the keyboard is on it.
+
 ### 2026-12-02
 
 - **A list of one song has no Select.** A one-song album, an artist with one top song or a collection of one showed Select above its song, though picking from one song can only do what the song's ⋯ already does. Now Select shows from two songs up, and on a phone a long press on a lone song opens its ⋯. A selection that is on while a collection goes down to one song keeps its Select, so you can end it.

@@ -9,7 +9,12 @@
 //     on a phone selects that row;
 //   * a collection of two, Select on with the 2nd song ticked, the 1st taken out by its row's own
 //     Remove: the list of one drawn again keeps Select pressed, its tick and the bar; Cancel ends it
-//     and the button stays where it was (not taken away from under the keyboard focus).
+//     and the button stays where it was (not taken away from under the keyboard focus);
+//   * that list of one drawn again by the page itself (where its songs play answering late), the
+//     keyboard still on Select: Select still shows and keeps the focus (it fell to the page);
+//   * a collection of three whose source filter leaves one row on screen: no Select there (the row
+//     doesn't move, a long press opens the ⋯); all three again: Select; selecting, the filter keeps
+//     Select pressed so it can be ended.
 // Real candidate assets, isolated responses: node tools/ui-select-one-row.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -89,7 +94,9 @@ async function run(browser, width) {
     const summary = { ...fx.summary, items: 2 };
     const body = () => ({ summary: { ...summary, items: list.length }, playlist: { ...summary, items: list.map((t) => ({ uri: t.canonical_uri })) }, tracks: list, entries: list.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] });
     const lib = { service: 'library', name: 'Your library', label: 'Your library', available: true, chosen: true };
-    await context.route('**/v1/playlists/c1/play-from', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: list.map((t, k) => ({ index: k, uri: t.canonical_uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [lib] })) }) }));
+    // (held from the Remove on, until the test opens it: the answer for where the songs play comes late)
+    const pfGate = { held: false, wait: [], open() { this.held = false; this.wait.splice(0).forEach((f) => f()); } };
+    await context.route('**/v1/playlists/c1/play-from', async (r) => { if (pfGate.held) await new Promise((f) => pfGate.wait.push(f)); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: list.map((t, k) => ({ index: k, uri: t.canonical_uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [lib] })) }) }); });
     await context.route('**/v1/playlists/c1', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(body()) }));
     await context.route('**/v1/playlists/c1/items/*', (r) => { if (r.request().method() !== 'DELETE') return r.fallback(); list.splice(Number(new URL(r.request().url()).pathname.split('/').pop()), 1); return r.fulfill({ contentType: 'application/json', body: '{}' }); });
     state.collections = [summary];
@@ -98,6 +105,7 @@ async function run(browser, width) {
     check(l.rows === 2 && l.select, `${at} a collection of two: Select is there (${l.rows} rows)`);
     await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
     await page.evaluate(() => document.querySelector('#plsongs .selbox input[data-k="1"]').click());
+    pfGate.held = true;
     await page.evaluate(() => document.querySelector('#plsongs [data-rm="0"]').click());
     await page.waitForFunction(() => document.querySelectorAll('#plsongs .srow').length === 1, null, { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(400);
@@ -108,6 +116,53 @@ async function run(browser, width) {
     l = await look(page, '#plsongs');
     const focus = await page.evaluate(() => document.activeElement && document.activeElement.matches('[data-selstart]'));
     check(!l.selecting && !l.bar && l.select && l.pressed === 'false' && focus, `${at} Select pressed again ends it; the button stays, with the focus (selecting ${l.selecting}, bar ${l.bar}, Select ${l.select}, focus ${focus})`);
+
+    // 4. The list of one drawn again after that by the page itself (the answer for where its songs
+    // play comes after Cancel): Select keeps its place shown while the keyboard is on it, and the focus
+    await page.evaluate(() => { document.querySelector('#plsongs').dataset.was = '1'; });
+    pfGate.open();
+    await page.waitForFunction(() => { const s = document.querySelector('#plsongs'); return s && !s.dataset.was; }, null, { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    l = await look(page, '#plsongs');
+    const kept = await page.evaluate(() => { const a = document.activeElement; return a ? (a.matches('[data-selstart]') ? 'Select' : a === document.body ? 'the page' : a.tagName + (a.className ? '.' + a.className : '')) : 'none'; });
+    const redrawn = await page.evaluate(() => !document.querySelector('#plsongs').dataset.was);
+    check(redrawn && l.rows === 1 && l.select && kept === 'Select', `${at} a one-row collection drawn again while the keyboard is on Select: Select still shows and keeps the focus (redrawn ${redrawn}, Select ${l.select}, focus on ${kept})`);
+    check(!l.selecting && !l.bar, `${at} …and it isn't selecting (selecting ${l.selecting}, bar ${l.bar})`);
+
+    // 5. A collection of three, one from the library and two from Spotify: its source filter leaving
+    // one row on screen shows no Select (its place kept: the row doesn't move); all three: Select again.
+    // Selecting, the same filter keeps Select pressed, so it can be ended
+    const three = [fx.track, two, { ...fx.track, id: 3, title: 'Third Song', mbid: uri(3).split('/').pop(), canonical_uri: uri(3) }];
+    const svc = (t) => (t.id === 1 ? 'library' : 'spotify');
+    const sum3 = { ...fx.summary, id: 'c3', name: 'Three', items: 3 };
+    await context.route('**/v1/playlists/c3/play-from', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: { order: ['library', 'spotify'], services: [{ id: 'library', name: 'Your library', connected: true }, { id: 'spotify', name: 'Spotify', connected: true }] }, own_order: false, items: three.map((t, k) => ({ index: k, uri: t.canonical_uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: svc(t), label: svc(t) }, sources: [{ ...lib, service: svc(t) }] })) }) }));
+    await context.route('**/v1/playlists/c3', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: sum3, playlist: { ...sum3, items: three.map((t) => ({ uri: t.canonical_uri })) }, tracks: three, entries: three.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] }) }));
+    state.collections = [summary, sum3];
+    await fx.go(page, '/playlist/c3'); await page.waitForSelector('#plsongs [data-pfilter="library"]', { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(300);
+    l = await look(page, '#plsongs');
+    const top3 = l.rowTop;
+    check(l.rows === 3 && l.select, `${at} a collection of three: Select is there (${l.rows} rows, Select ${l.select})`);
+    const filterTo = async (key) => { await page.evaluate((k) => document.querySelector(`#plsongs [data-pfilter="${k}"]`).click(), key); await page.waitForFunction((k) => { const c = document.querySelector(`#plsongs [data-pfilter="${k}"]`); return c && c.getAttribute('aria-pressed') === 'true'; }, key, { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(200); };
+    await filterTo('library');
+    l = await look(page, '#plsongs');
+    const onScreen = await page.evaluate(() => [...document.querySelectorAll('#plsongs [data-srow]')].filter((r) => r.getClientRects().length).length);
+    await page.screenshot({ path: path.join(SHOTS, `collection-filtered-one-${width}.png`) });
+    check(onScreen === 1 && !l.select, `${at} filtered to the library, one row on screen: no Select (${onScreen} shown of ${l.rows}, Select ${l.select})`);
+    check(l.rowTop === top3, `${at} …and the first row doesn't move (${top3} → ${l.rowTop})`);
+    if (phone) {
+      await longPress(page, '#plsongs'); await page.waitForTimeout(300);
+      const p = await look(page, '#plsongs');
+      check(p.menu.includes('Play next') && !p.selecting && !p.bar, `${at} filtered to one row: a long press opens the row's ⋯, no selection of one (menu ${JSON.stringify(p.menu.slice(0, 3))}, selecting ${p.selecting})`);
+      await closeMenu(page);
+    }
+    await filterTo('');
+    l = await look(page, '#plsongs');
+    check(l.select && l.pressed === 'false', `${at} all three again: Select is back (Select ${l.select})`);
+    await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+    await filterTo('library');
+    l = await look(page, '#plsongs');
+    check(l.select && l.pressed === 'true' && l.selecting && l.bar, `${at} selecting, then filtered to one row: Select stays shown and pressed, so it can be ended (Select ${l.select} ${l.pressed}, bar ${l.bar})`);
+    await page.evaluate(() => document.querySelector('.selbar [data-sel="cancel"]').click());
     check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
   } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
 }

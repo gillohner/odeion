@@ -364,11 +364,12 @@
     // (a list of one row has no Select: its bar would only offer what the row's ⋯ has, and a long
     // press there opens the ⋯. The button keeps its place unseen (selone, app.css), so the rows
     // don't move when a second song comes or goes, and shows for a selection a redraw carries
-    // over, as when a song is taken out while selecting; it stays shown once it has been)
-    head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${songs.length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
-    const sel = new Set();
+    // over, as when a song is taken out while selecting; it stays shown once it has been. One row
+    // on screen: a collection's source filter leaving one row shows no Select either)
     // (the songs on screen: not the rows the playlist's source filter hides)
     const shown = () => { const hid = new Set($$('.list-row.filtered[data-srow]', section).map((r) => Number(r.dataset.srow))); return songs.map((_, k) => k).filter((k) => !hid.has(k)); };
+    head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
+    const sel = new Set();
     const draw = () => {
       if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); document.body.appendChild(selBar); const bar = selBar; bar.ro = new ResizeObserver(() => { if (bar.isConnected) document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); }); bar.ro.observe(bar); }
       const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
