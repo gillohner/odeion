@@ -560,6 +560,9 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
    tap, as a page's buttons are (Now playing's empty view with Leave is outside #main) */
 .empty .btn .ic { width: 18px; height: 18px; margin-bottom: 0; color: inherit; }
 html[data-shell="phone"] .empty .btn { min-height: 44px; }
+/* Now playing's Leave names the person: a long name (or a big text size) wraps inside the button, as
+   the narrow Now playing would cut it */
+.empty #npleave { white-space: normal; max-width: 100%; overflow-wrap: anywhere; text-align: center; justify-content: center; }
 /* A list filter that matched nothing; empty (and no space) otherwise */
 .filter-none { margin: var(--sp-4) 0 0; overflow-wrap: anywhere; }
 .filter-none:empty { margin: 0; }

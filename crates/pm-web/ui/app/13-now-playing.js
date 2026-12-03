@@ -263,14 +263,15 @@
     if (!np) {
       setTimeout(setArtTint, 0); // no cover: no tint
       // (the phone's bar has no zone button or sound pill: both are here, also with nothing playing)
-      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${npLeaveIdle() ? `<button class="btn" id="npleave">${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
+      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${npLeaveIdle() ? `<button class="btn" id="npleave"${state.leavingAlong ? ' disabled' : ''}>${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
       $('#npclose').onclick = () => toggleNowPlaying();
       $('#npq').onclick = () => setView('queue');
       $('#npzone').onclick = () => $('#zonebtn').click();
       { const sb = $('#npsound'); if (sb) sb.onclick = () => openQPanel('#npsound'); }
-      // (a focus it had, lost while it waited disabled, comes back to it if leaving failed, else goes to Close
-      // as the view is drawn again without it)
-      { const lb = $('#npleave'); if (lb) lb.onclick = async () => { const had = document.activeElement === lb; lb.disabled = true; await leaveAlong(); if (lb.isConnected) { lb.disabled = false; if (had && (!document.activeElement || document.activeElement === document.body)) lb.focus({ preventScroll: true }); return; } const c = $('#npclose', overlay); if (had && c && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll: true }); }; }
+      // (a focus it had, lost while it waited disabled, comes back to Leave if leaving failed (the one shown
+      // then: the view may have been drawn again meanwhile), else goes to Close as the view is drawn
+      // again without it. leaveAlong gives the button back)
+      { const lb = $('#npleave'); if (lb) lb.onclick = async () => { const had = document.activeElement === lb; lb.disabled = true; await leaveAlong(); if (!had || (document.activeElement && document.activeElement !== document.body)) return; const t = $('#npleave', overlay) || $('#npclose', overlay); if (t) t.focus({ preventScroll: true }); }; }
       npSoundOpener();
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
