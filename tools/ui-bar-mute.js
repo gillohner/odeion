@@ -8,8 +8,9 @@
 // height and the slider keeps its length. Under 1280 px the bar's volume button (and its popover's
 // Mute) stays as it was; a phone has neither. Across 1280 px the keyboard follows: the bar's Mute or
 // slider ↔ its volume button (also at 1600 px while a files job shows its chip); the volume popover
-// open as the window gets 1280 px wide closes, its focus (or one on its button) to the bar's Mute or
-// slider, and under 760 px beside a files job's chip, to the chip (a phone keeps it). Offline the slider
+// open as the window gets 1280 px wide (or, between 1280 and 1599 px, as a files job's chip goes)
+// closes, its focus (or one on its button) to the bar's Mute or slider, and under 760 px beside a
+// files job's chip, to the chip (a phone keeps it). Offline the slider
 // and Mute stay down to 760 px (no Sound panel there), and Now playing's Mute hands the focus to it.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-bar-mute.js [repo] [shots]
@@ -307,6 +308,36 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       if (sel === '#volpopvol') await page.screenshot({ path: path.join(SHOTS, 'bar-volpop-chip-700.png') });
       check(chip && before.open === popOpen && before.focus === sel.slice(1) && !p.open && !p.scrim && p.expanded === 'false' && p.focus === 'jobchip' && p.seen, `800 → 700 with a files job, the focus on the ${from}: ${popOpen ? 'the popover and its scrim close, ' : ''}the focus to the job's chip ${say({ chip, before, p })}`);
       check(!state.errors.length, `800 → 700 with a files job from the ${from}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // (between 1280 and 1599 px the volume popover, opened from the button a files job's chip brings,
+    //  open as the job ends and its chip goes: no width change, but the button goes and the bar's own
+    //  slider and Mute show, so the popover and its scrim close, and a focus in it (or on its button)
+    //  moves to the bar's Mute (from the popover's Mute) or slider, not to the page; the page stays)
+    for (const [from, sel, to] of [["popover's slider", '#volpopvol', 'vol'], ["popover's Mute", '#volpop [data-volmute]', 'barmute'], ['volume button', '#volbtn', 'vol']]) {
+      const job = { id: 'j1', kind: 'copy', state: 'running', total: 25, done: 9, failed: 0, skipped: 0, bytes_total: 750e6, bytes_done: 270e6, errors: [], errors_count: 0, current_folder: '/music/Artist 0001' };
+      const running = { current: job, queued: [], last: null }; const none = { current: null, queued: [], last: null };
+      const { context, page, state, sock } = await openKitchen(browser, 1500, { fixtures: { '/pubky/files/jobs': { body: running }, '/pubky/files/jobs/j1': { status: 404, body: { error: 'no such job' } } } });
+      // (the page's own first look at the jobs answered first, so it can't undo the event below)
+      const looked = await until(async () => (state.hits.some((h) => h.v === '/pubky/files/jobs') ? true : null), 8000);
+      const chip = looked && await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); const b = document.getElementById('volbtn'); return !!c && !c.hidden && c.getClientRects().length > 0 && b.getClientRects().length > 0; }), 8000);
+      await sleep(300);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 3000 }).catch(() => null);
+      await page.focus(sel).catch(() => null);
+      const before = await popState(page);
+      state.fixtures['/pubky/files/jobs'] = { body: none };
+      sock.ws.send(JSON.stringify({ type: 'jobs', seq: 1, jobs: none }));
+      const gone = await until(() => page.evaluate(() => { const c = document.getElementById('jobchip'); return !!c && (c.hidden || !c.getClientRects().length); }), 4000);
+      const p = await until(async () => { const v = await popState(page); return !v.open && v.focus === to ? v : null; }, 2000) || await popState(page);
+      if (sel === '#volpopvol') await page.screenshot({ path: path.join(SHOTS, 'bar-volpop-chip-goes-1500.png') });
+      check(chip && gone && before.open && (sel === '#volbtn' ? before.focus === 'volbtn' : before.inPop && (sel === '#volpopvol') === (before.focus === 'volpopvol')) && !p.open && !p.scrim && p.expanded === 'false', `1500 with the volume popover open (focus on its ${from}), a files job's chip goes: the popover and its scrim close ${say({ chip, gone, before, p })}`);
+      check(p.focus === to && p.seen, `1500, the chip gone: the focus on the ${from} moves to the bar's ${to} ${say(p)}`);
+      // (the popover's history entry goes by an async history.go(-1): read again once it has settled)
+      await sleep(700);
+      const q = await popState(page);
+      check(q.path === '/albums' && !q.transient && !q.open && q.focus === to && q.seen, `1500, the chip gone (${from}): the page stays on Albums, its popover's history entry gone, the focus kept ${say(q)}`);
+      check(!state.errors.length, `1500 popover open as the chip goes (${from}): no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
     // (made a phone's width with the popover open, a files job's chip showing: the popover stays, as
