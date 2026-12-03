@@ -2266,6 +2266,9 @@ html[data-shell="phone"] .qualchips .chip { flex: none; scroll-snap-align: cente
 .az:hover:not(:disabled) { background: var(--surface-2); color: var(--fg); }
 .az:disabled { opacity: .35; cursor: default; }
 .az.on { background: var(--accent-soft); color: var(--accent-strong); }
+/* (inside: under 720 px the row scrolls sideways, and its box cut the ring above every letter and
+   beside the first and last; the same ring at every width) */
+.az:focus-visible { outline-offset: -2px; }
 @media (max-width: 720px) { .azbar { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; } }
 /* On a phone the A–Z strip fades at its end like the other sideways rows (letters past the edge
    are there, not missing), and its letters sit edge to edge, 28 px wide, so a tap between two
@@ -3285,6 +3288,8 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
   input[type="range"], .switch { appearance: auto; -webkit-appearance: auto; }
   .switch::after { display: none; }
   .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* (an A–Z letter's focus ring is inside it too, as the chosen letter's mark: a double line tells them apart) */
+  .az:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
   .jobbar, .sprog, .dash-progress, .mini-prog { border: 1px solid CanvasText; }
   .jobbar span, .sprog > span, .dash-progress span, .mini-prog span { background: Highlight; forced-color-adjust: none; }
   /* (a spinner: its ring was one colour all round, so it showed no turning; now its turning part is Highlight.
