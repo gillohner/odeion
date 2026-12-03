@@ -3292,6 +3292,12 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
   input[type="range"], .switch { appearance: auto; -webkit-appearance: auto; }
   .switch::after { display: none; }
   .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* (and its words are underlined: the keyboard ring below takes the single line's place while it has the
+     focus, so the underline is what still tells a focused chosen item from a focused other one) */
+  .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { text-decoration: underline 2px; text-underline-offset: 3px; }
+  /* (the side menu showing only its icons has no words to underline: a line under the chosen icon instead,
+     drawn below it without moving it) */
+  .shell.collapsed .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
   /* (an A–Z letter's focus ring is inside it too, as the chosen letter's mark: a double line tells them apart) */
   .az:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
   .jobbar, .sprog, .dash-progress, .mini-prog { border: 1px solid CanvasText; }
@@ -3310,4 +3316,8 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
      bar's and Now playing's tabs drew the same line on any focused item, so it looked chosen too; a double
      line inside tells them apart) */
   :is(.nav-item, .bnav, .chip, .set-tab, .pop-item, .np-stab):focus-visible, .list .cpitem:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
+}
+/* (as the collapsed side menu's: up to 1100 px wide the side menu shows only its icons, unless opened with ☰) */
+@media (forced-colors: active) and (max-width: 1100px) {
+  .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
 }
