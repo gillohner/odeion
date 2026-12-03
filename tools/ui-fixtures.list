@@ -127,6 +127,7 @@ ui-song-row-focus-ring.js song-row-focus-ring-shots
 ui-row-click.js row-click-shots 2
 ui-menu-close-click.js menu-close-click-shots
 ui-list-focus-ring.js list-focus-ring-shots
+ui-forced-focus-chosen.js forced-focus-chosen-shots
 ui-list-filter-ends.js list-filter-ends-shots
 ui-srow-click.js srow-click-shots 1
 ui-browser-start-title.js browser-start-title-shots 2

@@ -3305,4 +3305,9 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
   :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #favplay, #favshuffle, #gplay, #gshuffle):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
   /* (and a queue item's length, under the spinner that takes its place) */
   .np-qitem.is-spinning > :last-child { forced-color-adjust: none; color: transparent; }
+  /* (the keyboard ring of an item that can be the chosen one: the chosen one's mark above is a single line
+     inside it, which hid the ring when the chosen one had the focus, and the side menu's, the phone's bottom
+     bar's and Now playing's tabs drew the same line on any focused item, so it looked chosen too; a double
+     line inside tells them apart) */
+  :is(.nav-item, .bnav, .chip, .set-tab, .pop-item, .np-stab):focus-visible, .list .cpitem:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
 }
