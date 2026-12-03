@@ -9,7 +9,11 @@
 //   * Pubky has more artists than came ("1 of 5 on Pubky"): the row stays and says so;
 //   * the Top result a song, the only song: the Songs row stays (its ⋯ and Select are there);
 //   * the Kind filter on Artists (Albums) with that one artist (album) found: its row stays under
-//     the pressed chip, as Songs does; with the filter off again the row goes;
+//     the pressed chip and no Top result card draws it a second time above (the tile has its Play);
+//     with the filter off again the row goes and the Top result comes back;
+//   * the Kind filter on Artists with two found, the Top result listed second: no Top result card,
+//     the Top result leads the row and Down then Enter in the search field opens it; the Kind
+//     filter on Songs keeps its Top result;
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
@@ -142,6 +146,9 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         await run.page.screenshot({ path: path.join(SHOTS, `kind-${kind}-${tag}.png`) });
         check(/^true /.test(pressed), `${at} Kind ${label}: its chip is pressed (${pressed})`);
         check(!!r[kind] && r[kind].tiles.join() === name, `${at} Kind ${label}: the ${label} row lists the one ${kind} under the pressed chip (${r[kind] ? r[kind].tiles.join(', ') : 'none'}; Top result ${r.top})`);
+        check(r.top === null, `${at} Kind ${label}: no Top result card drawing the one ${kind} a second time (${r.top})`);
+        const tplay = await run.page.locator(`#sresults [data-skind="${kind}"] .tile [data-tileplay]`).count();
+        check(tplay === 1, `${at} Kind ${label}: its tile keeps a Play (${tplay})`);
         check(!r.song, `${at} Kind ${label}: the songs are filtered out (${r.song ? r.song.rows : 0} rows)`);
         check(r.over <= 0, `${at} Kind ${label}: no sideways scroll (${r.over})`);
         await chip();
@@ -150,8 +157,48 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         const b = await read(run.page);
         const foc = await run.page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.facet : null) || (document.activeElement || {}).tagName);
         check(foc === `kind:${kind}`, `${at} Kind ${label} off again: the keyboard stays on its chip (${foc})`);
-        check(!b[kind] && b.top === name && !!b.song && b.song.rows === 2, `${at} Kind ${label} off again: the row goes, the Top result and songs stay (${b[kind] ? b[kind].tiles.join(', ') : 'no row'}; ${b.top}; ${b.song ? b.song.rows : 0} rows)`);
+        check(!b[kind] && b.top === name && !!b.song && b.song.rows === 2, `${at} Kind ${label} off again: the row goes, the Top result comes back and the songs stay (${b[kind] ? b[kind].tiles.join(', ') : 'no row'}; ${b.top}; ${b.song ? b.song.rows : 0} rows)`);
         await done(run, `Kind ${label}`);
+      }
+      // The Kind filter on Artists with two found, the Top result (the exact one) listed second: it
+      // leads the row and no card draws it again; Down then Enter in the field opens it. The Kind
+      // filter on Songs keeps the song's Top result.
+      {
+        const run = await open('sefa', 'library', [line('library', [{ ...ensemble }, sefa, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const a = await read(run.page);
+        check(a.top === 'Sefa' && !!a.artist && a.artist.tiles.join() === 'Sefa Ensemble,Sefa', `${at} two artists: without a filter the Top result and the row as they came (${a.top}; ${a.artist ? a.artist.tiles.join(', ') : 'none'})`);
+        const press = async (kind) => {
+          const fb = run.page.locator('#sbar > [data-sfilters]');
+          if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+          await run.page.locator(`#sresults [data-facet="kind:${kind}"]`).click();
+          await run.page.waitForFunction((k) => (document.querySelector(`#sresults [data-facet="kind:${k}"]`) || {}).getAttribute?.('aria-pressed') === 'true', kind, { timeout: 4000 }).catch(() => {});
+          await run.page.waitForTimeout(300);
+        };
+        await press('artist');
+        const r = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `kind-artist-two-${tag}.png`) });
+        check(r.top === null, `${at} Kind Artists, two found: no Top result card (${r.top})`);
+        check(!!r.artist && r.artist.tiles.join() === 'Sefa,Sefa Ensemble', `${at} Kind Artists, two found: the Top result leads the row (${r.artist ? r.artist.tiles.join(', ') : 'none'})`);
+        await run.page.locator('#search').focus();
+        await run.page.keyboard.press('ArrowDown');
+        await run.page.keyboard.press('Enter');
+        await run.page.waitForFunction(() => !/^\/search/.test(location.pathname), null, { timeout: 4000 }).catch(() => {});
+        const where = await run.page.evaluate(() => location.pathname);
+        check(where.includes('lib-11'), `${at} Kind Artists, two found: Down then Enter in the field opens the Top result (${where})`);
+        await done(run, 'Kind Artists, two found');
+      }
+      {
+        const run = await open('journey through time', 'library', [line('library', [{ ...songs[0], exact: true }, ensemble])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const fb = run.page.locator('#sbar > [data-sfilters]');
+        if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+        await run.page.locator('#sresults [data-facet="kind:song"]').click();
+        await run.page.waitForFunction(() => (document.querySelector('#sresults [data-facet="kind:song"]') || {}).getAttribute?.('aria-pressed') === 'true', null, { timeout: 4000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const r = await read(run.page);
+        check(r.top === 'Journey Through Time' && !!r.song && r.song.rows === 1 && !r.artist, `${at} Kind Songs: the song's Top result stays above its row (${r.top}; ${r.song ? r.song.rows : 0} rows; artists ${r.artist ? 'shown' : 'filtered out'})`);
+        await done(run, 'Kind Songs');
       }
       // A source still answering: the row keeps its place, then goes or fills
       for (const late of [[], [ensemble]]) {
