@@ -198,6 +198,14 @@
     const t = to && $(to, overlay);
     if (t && t.getClientRects().length) t.focus({ preventScroll: true }); else barFocusOut();
   };
+  // The Sound panel opened from Now playing (its Sound button with nothing playing, ⋯ with a song) stays
+  // when Now playing is drawn again: its opener is then this view's control that holds Sound (Close where
+  // none does: "Nothing playing" off a phone), which says it is open and gets the focus back on close
+  const npSoundOpener = () => {
+    if (qPanel.hidden || !['#npsound', '#npmore', '#npclose'].includes(qOpener)) return;
+    qOpener = ['#npsound', '#npmore'].find((s) => $(s, overlay)) || '#npclose';
+    if (qOpener !== '#npclose') $(qOpener, overlay).setAttribute('aria-expanded', 'true');
+  };
   // The window made wider again (900 px and up): the bar is back and Now playing's transport and volume
   // go; a focus on one of them moves to the same control in the bar. Now playing's control last focused
   // is kept, as the bar's is above (a redraw or the browser may drop the focus before the width change is told)
@@ -262,6 +270,7 @@
       // (a focus it had, lost while it waited disabled, comes back to it if leaving failed, else goes to Close
       // as the view is drawn again without it)
       { const lb = $('#npleave'); if (lb) lb.onclick = async () => { const had = document.activeElement === lb; lb.disabled = true; await leaveAlong(); if (lb.isConnected) { lb.disabled = false; if (had && (!document.activeElement || document.activeElement === document.body)) lb.focus({ preventScroll: true }); return; } const c = $('#npclose', overlay); if (had && c && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll: true }); }; }
+      npSoundOpener();
       { const k = transients.indexOf(npSheetTr); if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
       if (npCompact()) state.npSheet = null;
       npFocus = null; // (the song's controls are gone: a focus on one is not followed later)
@@ -443,6 +452,7 @@
     loadLyrics(it);
     setArtTint();
     npRestore();
+    npSoundOpener();
     if (barWas) barGone(); else barFocusOut();
     refreshSleep();
   };

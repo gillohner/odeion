@@ -1,0 +1,148 @@
+// The Sound panel opened from Now playing on a phone stays open when Now playing is drawn again for
+// another state, and Escape puts the keyboard focus back on the control that now holds Sound.
+// With nothing playing a phone's Now playing has a Sound button (#npsound); with a song it is in
+// ⋯ More (#npmore). Opened from one, the panel outlived it: a song starting (or the queue ending)
+// drew the other view, and closing the panel looked for the gone button, so the focus fell to the
+// page. Now the panel's opener moves to the view's own Sound control (⋯ for a song, Sound for
+// nothing playing; Close where the view has neither), which also says it is expanded.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-np-sound-opener.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const shots = path.resolve(process.argv[3] || '/tmp/np-sound-opener-shots');
+fs.mkdirSync(shots, { recursive: true });
+
+let failed = 0; let passed = 0;
+const check = (ok, what) => { if (ok) { passed++; console.log(`ok   ${what}`); } else { failed++; console.log(`FAIL ${what}`); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return v; await sleep(40); } };
+const say = (s) => JSON.stringify(s);
+
+// The panel, the focus (where, seen, in which layer) and who says it is expanded
+const look = (page) => page.evaluate(() => {
+  const p = document.querySelector('#qpanel'); const ov = document.querySelector('#nowplaying'); const a = document.activeElement;
+  return {
+    panel: !!p && !p.hidden,
+    focus: a && a !== document.body ? (a.id || a.tagName) : 'body',
+    focusSeen: !!a && a !== document.body && a.getClientRects().length > 0,
+    focusInPanel: !!p && !!a && p.contains(a),
+    focusInNp: !!ov && !!a && ov.contains(a),
+    idle: !!ov && /Nothing playing/.test(ov.textContent),
+    song: !!document.querySelector('#nowplaying #npseek'),
+    expanded: [...document.querySelectorAll('[aria-expanded="true"]')].filter((e) => e.getClientRects().length).map((e) => e.id || e.className),
+    overflow: document.documentElement.scrollWidth - innerWidth,
+  };
+});
+
+// ⋯ More's Sound, by keyboard: Enter on ⋯, then the menu's Sound item
+const soundFromMore = async (page) => {
+  await page.evaluate(() => document.querySelector('#npmore').focus());
+  await page.keyboard.press('Enter');
+  const item = await until(() => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].some((b) => /^Sound/.test(b.textContent.trim()) && b.getClientRects().length)), 2000);
+  if (!item) return false;
+  await page.evaluate(() => { const b = [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].find((x) => /^Sound/.test(x.textContent.trim()) && x.getClientRects().length); b.focus(); });
+  await page.keyboard.press('Enter');
+  return !!await until(() => page.evaluate(() => { const p = document.querySelector('#qpanel'); return p && !p.hidden && p.contains(document.activeElement); }), 2000);
+};
+
+(async () => {
+  const browser = await chromium.launch();
+
+  // 1. Nothing playing, Sound opened from Now playing's Sound button by keyboard; then a song starts:
+  //    the panel stays (it was asked for), ⋯ now holds it and says so, and Escape closes it with the
+  //    focus on ⋯ (main: the focus fell to the page)
+  for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [412, { mobile: true, android: true }]]) {
+    const tag = `${w}${opts.android ? ' Android app' : ''}`;
+    const { context, page, state } = await fx.create(browser, w, { mobile: true });
+    if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+    await page.evaluate(() => document.querySelector('#np').click());
+    await page.waitForSelector('#nowplaying:not([hidden]) #npsound'); await sleep(250);
+    await page.evaluate(() => document.querySelector('#npsound').focus());
+    await page.keyboard.press('Enter');
+    const open = await until(async () => { const v = await look(page); return v.panel && v.focusInPanel ? v : null; }, 2000) || await look(page);
+    check(open.panel && open.focusInPanel && open.expanded.includes('npsound'), `${tag}: nothing playing: Sound opens from Now playing's Sound button, the focus in it ${say(open)}`);
+    await page.evaluate(() => document.querySelector('#main .hero .btn.primary').click()); // (a song starts)
+    const s = await until(async () => { const v = await look(page); return v.song ? v : null; }, 3000) || await look(page);
+    await sleep(300);
+    const after = await look(page);
+    check(s.song && after.panel && after.focusInPanel, `${tag}: a song starts: the Sound panel stays open, the focus in it ${say(after)}`);
+    check(after.expanded.includes('npmore') && !after.expanded.includes('npsound'), `${tag}: ⋯ More (which holds Sound now) says the panel is open ${say(after.expanded)}`);
+    await page.screenshot({ path: path.join(shots, `idle-to-song-sound-${w}${opts.android ? '-android' : ''}.png`) });
+    await page.keyboard.press('Escape');
+    const back = await until(async () => { const v = await look(page); return !v.panel && v.focus === 'npmore' ? v : null; }, 2000) || await look(page);
+    check(!back.panel && back.focus === 'npmore' && back.focusSeen && back.focusInNp, `${tag}: Escape closes Sound, the focus on ⋯ More in Now playing ${say(back)}`);
+    check(!back.expanded.includes('npmore'), `${tag}: ⋯ no longer says it is expanded ${say(back.expanded)}`);
+    check(back.overflow <= 0, `${tag}: no sideways overflow (${back.overflow})`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+    await context.close();
+  }
+
+  // 2. A song on a node zone, Sound opened from ⋯ More by keyboard; then the queue ends: the panel
+  //    stays, Now playing's Sound button holds it, and Escape puts the focus there. Under 900 px on a
+  //    computer "Nothing playing" has no Sound button: the focus goes to Close
+  {
+    const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+    const queue = [{ id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa' }];
+    const np = { item: { id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt };
+    const zone = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'playing', queue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np };
+    const fixtures = { '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue } };
+    for (const [w, opts, want] of [[412, { mobile: true }, 'npsound'], [360, { mobile: true }, 'npsound'], [800, {}, 'npclose']]) {
+      const tag = `${w}${opts.mobile ? ' phone' : ''}`;
+      const { context, page, state } = await fx.create(browser, w, { fixtures, ...opts });
+      let seq = 0; let ws = null;
+      await context.routeWebSocket(/\/v1\/events/, (s) => { ws = s; s.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); }); s.send(JSON.stringify({ type: 'snapshot', seq: seq++, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
+      await fx.go(page, '/albums'); await page.waitForSelector('#np');
+      await until(() => page.evaluate(() => /Come On/.test(document.querySelector('#np').textContent)));
+      await page.click(w < 600 ? '#np' : '#npart'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek'); await sleep(250);
+      const opened = await soundFromMore(page);
+      const open = await look(page);
+      check(opened && open.panel && open.expanded.includes('npmore'), `${tag}: a song: Sound opens from ⋯ More, the focus in it ${say(open)}`);
+      // (the same song drawn again with the panel open, here for a new stream title: ⋯ still says
+      // the panel is open, and the focus stays in it)
+      await page.evaluate(() => { const ov = document.querySelector('#nowplaying'); ov.dataset.redrawMark = '1'; const m = document.querySelector('#npmore'); if (m) m.dataset.redrawMark = '1'; });
+      ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, now_playing: { ...np, stream_title: 'Live set' } } }));
+      const redrawn = await until(() => page.evaluate(() => { const m = document.querySelector('#npmore'); return !!m && !m.dataset.redrawMark; }), 3000);
+      const same = await look(page);
+      check(redrawn && same.panel && same.focusInPanel && same.expanded.includes('npmore'), `${tag}: the same song drawn again: the panel stays, ⋯ still says it is open ${say({ redrawn, ...same })}`);
+      ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 2, now_playing: null } })); // (the queue ends)
+      await until(async () => { const v = await look(page); return v.idle ? v : null; }, 3000);
+      await sleep(300);
+      const after = await look(page);
+      check(after.idle && after.panel && after.focusInPanel, `${tag}: the queue ends: the Sound panel stays open, the focus in it ${say(after)}`);
+      if (want === 'npsound') check(after.expanded.includes('npsound') && !after.expanded.includes('npmore'), `${tag}: Now playing's Sound button (which holds Sound now) says the panel is open ${say(after.expanded)}`);
+      await page.screenshot({ path: path.join(shots, `song-to-idle-sound-${w}${opts.mobile ? '-phone' : ''}.png`) });
+      await page.keyboard.press('Escape');
+      const back = await until(async () => { const v = await look(page); return !v.panel && v.focus === want ? v : null; }, 2000) || await look(page);
+      check(!back.panel && back.focus === want && back.focusSeen && back.focusInNp, `${tag}: Escape closes Sound, the focus on ${want} in Now playing ${say(back)}`);
+      check(!back.expanded.includes('npsound') && !back.expanded.includes('npmore'), `${tag}: nothing says it is expanded after ${say(back.expanded)}`);
+      if (want === 'npclose') { const ax = await page.evaluate(() => document.querySelector('#npclose').getAttribute('aria-expanded')); check(ax === null, `${tag}: Close is not marked as a button that expands (${ax})`); }
+      check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+  }
+
+  // 3. Unchanged: Sound opened from ⋯ More and closed by Escape while the same song plays: the focus
+  //    goes back to ⋯ (the opener is moved only when its view is gone)
+  {
+    const { context, page, state } = await fx.create(browser, 412, { mobile: true });
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+    await page.click('#main .hero .btn.primary');
+    await until(() => page.evaluate(() => !/Nothing playing/.test(document.querySelector('#np').textContent)));
+    await page.evaluate(() => document.querySelector('#np').click());
+    await page.waitForSelector('#nowplaying:not([hidden]) #npseek'); await sleep(250);
+    const opened = await soundFromMore(page);
+    await page.keyboard.press('Escape');
+    const back = await until(async () => { const v = await look(page); return !v.panel && v.focus === 'npmore' ? v : null; }, 2000) || await look(page);
+    check(opened && !back.panel && back.focus === 'npmore' && back.focusSeen, `412 same song: Sound from ⋯, Escape: the focus back on ⋯ ${say(back)}`);
+    check(!state.errors.length, `412 same song: no page errors ${state.errors.join(' | ')}`);
+    await context.close();
+  }
+
+  await browser.close();
+  console.log(`\n${passed} ok, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
