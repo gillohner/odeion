@@ -324,8 +324,9 @@
   };
   const serviceKey = (site) => String(site || '').toLowerCase().replace(/[^a-z]/g, '').replace(/^youtubemusic$/, 'youtube').replace(/^internetarchive$/, 'archive');
   // An address is a service's only when srcSvc says so: a dotted host it doesn't name (sound.cloud,
-  // you.tube) keeps the plain note, not the look-alike service's glyph
-  const svcIcon = (site) => { const v = String(site || ''); const k = v.includes('.') ? srcSvc(v) : v; const g = !k.includes('.') && SERVICE_GLYPHS[serviceKey(k)]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
+  // you.tube) keeps the plain note, not the look-alike service's glyph; so does a name with a port
+  // srcSvc doesn't give to a service (spotify:8080, tidal2:80)
+  const svcIcon = (site) => { const v = String(site || ''); const k = /[.:]/.test(v) ? srcSvc(v) : v; const g = !/[.:]/.test(k) && SERVICE_GLYPHS[serviceKey(k)]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
   const svcBadge = (site, extra = '') => site ? `<span class="src-badge ico${extra ? ' ' + extra : ''}" title="${esc(site)}">${svcIcon(site)}</span>` : '';
   // A service we can name on a cover: the library, or one with an accent or a glyph. Not a
   // MusicBrainz or Pubky page (nothing plays from those) and not a plain link.
@@ -352,7 +353,8 @@
     const id = String(x.id || ''); if (/^lib-/.test(id)) return 'library';
     let m = /^([a-z]+)-/.exec(id); if (m && knownSvc(m[1])) return m[1];
     const u = String(x.uri || x.page || ''); if (/^track:\d+$/.test(u)) return 'library';
-    m = /^([a-z]+):/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
+    // 'tidal:…' or an id 'tidal-41' (as svcOfItem), not a host 'spotify-1.com/x'
+    m = /^([a-z]+)(?::|-[^./:]+$)/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
     if (/^https?:/.test(u)) { try { return knownSvc(srcSvc(new URL(u).hostname)); } catch { return null; } }
     return null;
   };
@@ -363,7 +365,7 @@
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.
   // A site the node gives as a bare host ("soundcloud.com") reads as the service's name too.
-  const untitledOn = (it) => { const k = coverSvc(it) || (/^([a-z]+):/.exec(String(it.uri || '')) || [])[1]; return k === 'library' ? '' : (k && k !== 'musicbrainz' && SERVICE_NAMES[k]) || null; };
+  const untitledOn = (it) => { const k = coverSvc(it) || (/^([a-z]+)(?::|-[^./:]+$)/.exec(String(it.uri || '')) || [])[1]; return k === 'library' ? '' : (k && k !== 'musicbrainz' && SERVICE_NAMES[k]) || null; };
   const siteName = (site) => { const k = knownSvc(srcSvc(site)); return (k && k !== 'library' && SERVICE_NAMES[k]) || site; };
   const itemName = (it) => {
     if (it.title) return it.title;
