@@ -2805,10 +2805,12 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      transport (a touch tablet's narrower cards, Mute 8-10 px under Previous) a tap just under Previous
      is Previous's again, which keeps its 6 px down. (Mute stays 45 px tall.) */
   .zone-card .zc-vol > .zc-mute::before { inset: -3px -6px -6px -3px; }
-  /* A phone's Now playing: under its Mute, 1-2 px down, the dock (Up next, Lyrics, More) begins on a
-     short screen; above it the transport is 8.6 px or more away (10 px at 540 px tall or less, see
-     there). Its reach goes 8 px up and 1 px down (still 45 px tall), so it stops short of the dock's box */
-  .np2.compact .np-vol #npmute::before { inset: -8px -6px -1px; }
+  /* A phone's Now playing: at the default text size Mute sits 10 px or more under the transport's Shuffle
+     and 4 px or more over the dock (Up next, Lyrics, More), see .np-vol's room further down. Shuffle's reach and Mute's
+     share that gap half and half, 5 px each, so a tap just under Shuffle is Shuffle's; Mute reaches
+     4 px down, onto the dock's edge at the least (45 px tall; the dock is drawn over it) */
+  .np2.compact .np-transport .icon-btn::before { bottom: -5px; }
+  .np2.compact .np-vol #npmute::before { inset: -5px -6px -4px; }
   /* A row of chips that scrolls sideways keeps the reach inside its box (no vertical scroll, no clip):
      the room above and below is padding, taken out of the row's own margins so nothing moves
      (the library nav already has its 8 px; the scope chips scroll up to 720 px on any shell; the
@@ -3159,9 +3161,16 @@ html:not([data-shell="phone"]) .np-bsheet { bottom: max(var(--kb, 0px), var(--pl
 /* A short screen (split screen, landscape, a large system font): the first screen scrolls rather than
    cut off. Its vertical swipes are then the scroll's (the chevron and the three buttons still work). */
 @media (max-height: 540px) { .np2.compact { overflow-y: auto; touch-action: pan-y; } .np2.compact .np-body { flex: none; } }
-/* (there, with no room to spread, Shuffle's box ends 6 px over Mute's and the dock begins inside Mute's:
-   a touch screen's volume row takes 4 px more above and 8 px below, so Mute's 45 px reach stays 2 px clear of both) */
-@media (max-height: 540px) and (pointer: coarse) { .np2.compact .np-vol { margin-block: var(--sp-1) var(--sp-2); } }
+/* On a touch screen with little room to spread (the screen less its system bars under 600 px tall:
+   from 540 px down it scrolls) Shuffle's box ended 6-9 px over Mute's and the dock began inside Mute's.
+   The volume row then takes up to 4 px more above and 8 px below, and the cover gives up the same
+   12 px, so nothing else moves; with 12 px or more to spare it gets nothing, the cover keeps its size.
+   (keyed on the height the cover's own size reads, so a phone's system bars count too; a large system
+   font takes room the height doesn't show, and the gaps can then be smaller) */
+@media (pointer: coarse) {
+  .np2.compact .np-vol { margin-block: clamp(0px, (600px - 100dvh + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)) / 3, 4px) clamp(0px, (600px - 100dvh + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)) * 2 / 3, 8px); }
+  .np2.compact .np-big { width: calc(min(100%, max(140px, calc(100dvh - 450px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)))) - clamp(0px, 600px - 100dvh + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px), 12px)); }
+}
 /* Nothing playing on a phone: the top bar and the message */
 .np2.compact.np-idle { justify-content: flex-start; }
 .np2.compact.np-idle .empty { margin: auto 0; }

@@ -163,12 +163,13 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
     });
     // (560 px tall: a 360 x 640 phone's browser or app page, where Mute sits just over the dock; 540 px
     // or less (a split screen, a phone on its side: 640 x 360 is the compact computer layout) the column
-    // has no room to spare and Shuffle's box ended 6 px over Mute's; just over 540 px the gap is the least, 8.6 px)
-    for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [360, { mobile: true, height: 560 }], [412, { mobile: true, height: 600 }], [360, { mobile: true, android: true }], [360, { mobile: true, height: 520 }], [360, { mobile: true, height: 545 }], [640, { mobile: true, height: 360 }]]) {
+    // has no room to spare; 541-600 px it has a little, and before, just over 540 px, Shuffle's box ended
+    // 9 px over Mute's: the volume row's room then comes from the cover)
+    for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [360, { mobile: true, height: 560 }], [412, { mobile: true, height: 600 }], [360, { mobile: true, android: true }], [360, { mobile: true, height: 520 }], [360, { mobile: true, height: 545 }], [360, { mobile: true, height: 552 }], [360, { mobile: true, height: 580 }], [360, { mobile: true, height: 594 }], [640, { mobile: true, height: 360 }]]) {
       const tag = `${w}${opts.height ? `x${opts.height}` : ''} ${w < 600 ? 'phone' : 'phone on its side'}${opts.android ? ' Android' : ''}`;
       const { context, page, state } = await openKitchen(browser, w, opts);
-      // (360 px tall, Now playing scrolls: the transport and Mute brought into view, as a thumb would)
-      if (opts.height && opts.height < 400) { await page.evaluate(() => document.querySelector('#nowplaying .np-vol').scrollIntoView({ block: 'end' })); await sleep(200); }
+      // (360 px tall, Now playing scrolls: the transport, Mute and the dock under it brought into view, as a thumb would)
+      if (opts.height && opts.height < 400) { await page.evaluate(() => document.querySelector('#nowplaying .np-dock').scrollIntoView({ block: 'end' })); await sleep(200); }
       const s = await speaker(page);
       check(!!s && s.shown && s.button && s.onTop && s.label === 'Mute' && s.pressed === 'false', `${tag}: Now playing's speaker is Mute, not pressed ${say(s)}`);
       if (!s || !s.button) { await context.close(); continue; }
@@ -178,6 +179,21 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       const t = await reach(page);
       check(!!t && t.w >= 44 && t.h >= 44, `${tag}: a tap reaches Mute across 44 px or more ${say(t)}`);
       check(!!t && !t.lost.length, `${tag}: no tap on a transport button or on the dock lands on Mute ${say(t && t.lost.slice(0, 4))}`);
+      // Shuffle (above Mute) and Mute share the gap between their boxes half and half: going down from
+      // Shuffle's box, taps are Shuffle's for 5 px (or half a narrower gap), then Mute's, never back;
+      // the gap is 10 px or more at any height (before, 6-9 px just over 540 px tall, and Mute's reach
+      // took all but 2 px of it; 1 px is left to the page's rounding to whole pixels). Where there's room the cover keeps its size (the screen less 450 px)
+      const g = await page.evaluate(() => {
+        const sh = document.querySelector('#nowplaying .np-transport [data-npt="shuffle"]'), mu = document.querySelector('#npmute');
+        const a = sh.getBoundingClientRect(), b = mu.getBoundingClientRect();
+        const x = (Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2;
+        const who = []; for (let y = a.bottom + 0.5; y < b.top; y += 1) { const h = document.elementFromPoint(x, y); who.push(h && (h === sh || sh.contains(h)) ? 'S' : h && (h === mu || mu.contains(h)) ? 'M' : '-'); }
+        const big = document.querySelector('#nowplaying .np-big').getBoundingClientRect().width, pw = document.querySelector('#nowplaying .np-player').clientWidth;
+        return { gap: +(b.top - a.bottom).toFixed(1), who: who.join(''), h: innerHeight, big: Math.round(big), want: Math.round(Math.min(pw, Math.max(140, innerHeight - 450))) };
+      });
+      const sTaps = (g.who.match(/^S*/) || [''])[0].length;
+      check(g.gap >= 10 && sTaps >= Math.min(5, Math.floor(g.gap / 2)) - 1 && /^S*-*M*$/.test(g.who), `${tag}: Shuffle and Mute share the gap between them, half each ${say(g)}`);
+      if (g.h >= 600) check(Math.abs(g.big - g.want) <= 1, `${tag}: with room to spare the cover keeps its size ${say(g)}`);
       if (!opts.android) await page.screenshot({ path: path.join(SHOTS, `np-mute-phone-${tag.split(' ')[0]}.png`) });
       // A tap on Shuffle's bottom edge turns Shuffle on, it doesn't mute
       const sb = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-transport [data-npt="shuffle"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 1 }; });
