@@ -1,0 +1,74 @@
+// Comments on an item page say that a comment is public in the box itself: the box reads "Add a
+// public comment" (its placeholder and its name), and the line that ended every thread, "A comment
+// is a public post on your homeserver, so every Pubky app shows it.", is no longer drawn: it is
+// the comment and reply boxes' description, read out by a screen reader. Song page, with no comments
+// and with one (its Reply box too), at 1280, 412 and 360 (phone).
+//   node tools/ui-comments-public.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'comments-public-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+
+const ME = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const SENTENCE = 'A comment is a public post on your homeserver, so every Pubky app shows it.';
+const one = { post: `pubky://${ME}/pub/social/v1/posts/0034A`, id: '0034A', author: ME, content: 'Lovely bass line', at: Date.now() - 60000, replies: 0, mine: true, parent: fx.SONG };
+const base = { '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } } };
+// (a box's description as a screen reader gets it: from Chromium's accessibility tree, by CDP, so a
+// description the browser doesn't take, e.g. from an element it leaves out, doesn't count)
+const described = async (page, loc) => {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await loc.evaluate((e) => { e.dataset.axProbe = '1'; });
+    const { result } = await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("[data-ax-probe]")' });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { objectId: result.objectId, fetchRelatives: false });
+    const n = nodes.find((x) => !x.ignored) || nodes[0];
+    return n && n.description ? String(n.description.value).trim() : '';
+  } finally { await loc.evaluate((e) => { delete e.dataset.axProbe; }); await cdp.detach(); }
+};
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, mobile] of [[1280, false], [412, true], [360, true]]) {
+      for (const [name, comments] of [['empty', []], ['one', [one]]]) {
+        const at = `${width} ${name}`;
+        const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: { ...base, '/comments': { body: { parent: fx.SONG, comments, indexed: true } } } });
+        try {
+          await fx.go(page, '/song/lib-1');
+          const sec = page.locator('#icomments');
+          const box = sec.locator('.comments-body > form.comment-form textarea');
+          const drawn = await box.waitFor({ timeout: 8000 }).then(() => true, () => false);
+          check(drawn, `${at}: the comment box is drawn`);
+          if (!drawn) continue;
+          if (comments.length) await sec.locator('li.comment').first().waitFor();
+          const ph = await box.getAttribute('placeholder'); const label = await box.getAttribute('aria-label');
+          check(ph === 'Add a public comment', `${at}: the box says "Add a public comment" (${ph})`);
+          check(label === ph, `${at}: its name is what it shows (${label})`);
+          const text = (await sec.innerText()).replace(/\s+/g, ' ');
+          check(!text.includes('A comment is a public post'), `${at}: the explanation line is not drawn (${text})`);
+          check(text.includes(comments.length ? 'Lovely bass line' : 'No comments yet.'), `${at}: the thread still shows (${text})`);
+          const desc = await described(page, box);
+          check(desc === SENTENCE, `${at}: the box's description says it (${desc})`);
+          if (comments.length) {
+            await sec.locator('li.comment [data-creply]').first().click();
+            const reply = sec.locator('li.comment form.comment-form textarea');
+            await reply.waitFor();
+            const rd = await described(page, reply);
+            check(rd === SENTENCE, `${at}: the Reply box has the same description (${rd})`);
+            check((await reply.getAttribute('aria-label')) === 'Reply', `${at}: the Reply box is still named Reply`);
+          }
+          const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          check(o <= 0, `${at}: nothing wider than the screen (${o})`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+          await sec.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(SHOTS, `${name}-${width}.png`) });
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'comments-public: ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
