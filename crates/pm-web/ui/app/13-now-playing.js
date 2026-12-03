@@ -136,9 +136,9 @@
   const npTabs = () => (npCompact() ? NP_COMPACT : npSheets());
   // The speaker before Now playing's volume slider is Mute, as in the bar's volume popover and on a Zones
   // card: under 900 px the bar, with that popover, goes while Now playing shows a song, so muting meant
-  // closing Now playing first. A phone keeps the plain speaker (its Zones cards have no Mute either)
+  // closing Now playing first. A phone has no player bar at all, so this is its only Mute (its Zones
+  // cards have none): before, muting a speaker from a phone meant dragging its volume to 0 and back
   const npMuteHtml = (z) => {
-    if (shellMode() === 'phone') return icon('volume');
     const m = !!zoneVolume(z).muted;
     return `<button class="icon-btn" id="npmute" data-volmute="${esc(z.id)}" aria-pressed="${m}" title="${m ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>`;
   };

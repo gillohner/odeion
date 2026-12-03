@@ -5,8 +5,12 @@
 // volume popover and on a Zones card: one press mutes the zone it plays on (a node zone by POST, this
 // browser's own player by its audio), the level says Muted, the button is pressed and says Unmute;
 // pressed again it unmutes. The row keeps its height (Mute's 36 px reach past it). Enter works and keeps the focus, also over a redraw (the next song). A
-// refused mute puts it back; one muted elsewhere (the node's zone event) follows. A phone keeps the
-// plain speaker (its Zones cards have no Mute either); from 900 px Now playing has no volume of its own.
+// refused mute puts it back; one muted elsewhere (the node's zone event) follows. A phone (and the
+// Android app) has the same Mute: it has no player bar, so muting a speaker meant dragging its volume
+// to 0 and back; a tap there reaches 44 px without taking a tap meant for the transport above or, on a
+// short screen, the dock below (Up next, Lyrics, More). In the Android app it mutes a zone, or the
+// phone's own player without touching the phone's media volume. From
+// 900 px Now playing has no volume of its own.
 // Across 900 px the keyboard follows Mute: Now playing's Mute ↔ the bar's Mute (from 1280 px) or volume (its popover's Mute).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-mute.js [repo] [shots]
@@ -32,6 +36,9 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
 const openKitchen = async (browser, width, opts = {}) => {
   const zones = [kitchen()];
   const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], ...opts, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue }, '/zones/kitchen/volume': { body: {} } } });
+  // (the Android app's page: its shell says so, as the app does before the page's own script)
+  if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
+  if (opts.height) await page.setViewportSize({ width, height: opts.height });
   const sock = {};
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
   await fx.go(page, '/albums');
@@ -132,13 +139,83 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       await context.close();
     }
 
-    // 3. A phone keeps the plain speaker; from 900 px Now playing has no volume of its own (the bar's stays)
-    for (const w of [412, 360]) {
-      const { context, page, state } = await openKitchen(browser, w, { mobile: true });
+    // 3. A phone (the browser, and the Android app's page) has the same Mute: a tap mutes the zone and
+    //    a second unmutes it; the row keeps its height; a tap reaches 44 px round its 36 px, and the
+    //    transport above keeps every tap on its own buttons. From 900 px Now playing has no volume of
+    //    its own (the bar's stays)
+    // (who a tap at each point gets: Mute's reach, and the transport buttons' bottom strip)
+    const reach = (page) => page.evaluate(() => {
+      const b = document.querySelector('#npmute'); if (!b) return null;
+      const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === b || b.contains(h)); };
+      const r = b.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const out = (dx, dy) => { let n = 0; while (n < 30 && on(cx + dx * (r.width / 2 + n + 1), cy + dy * (r.height / 2 + n + 1))) n++; return n; };
+      const lost = [];
+      // (inside the drawn boxes round it: the transport's bottom strip above (48 px buttons: their own
+      // touch reach under them may be Mute's), and on a short screen the dock's top strip below: Up next, Lyrics, More)
+      for (const t of document.querySelectorAll('#nowplaying .np-transport .icon-btn, #nowplaying .np-dockbtn')) {
+        const q = t.getBoundingClientRect(); if (!q.width) continue;
+        const ys = t.matches('.np-dockbtn') ? [q.top + 0.5, q.top + 4] : [q.bottom - 0.5, q.bottom - 4];
+        // (a dock button is a pill: its top edge runs between its rounded corners, outside them is no button)
+        const cut = t.matches('.np-dockbtn') ? Math.min(q.height / 2, parseFloat(getComputedStyle(t).borderTopLeftRadius) || 0) : 0;
+        for (let x = q.left + 1 + cut; x < q.right - 1 - cut; x += 2) for (const y of ys) { const h = document.elementFromPoint(x, y); if (h && b.contains(h)) lost.push(`${t.getAttribute('aria-label') || t.textContent.trim()}@${Math.round(x)},${Math.round(y)}`); }
+      }
+      return { w: Math.round(r.width + out(-1, 0) + out(1, 0)), h: Math.round(r.height + out(0, -1) + out(0, 1)), lost };
+    });
+    // (560 px tall: a 360 x 640 phone's browser or app page, where Mute sits just over the dock; 540 px
+    // or less (a split screen, a phone on its side: 640 x 360 is the compact computer layout) the column
+    // has no room to spare and Shuffle's box ended 6 px over Mute's; just over 540 px the gap is the least, 8.6 px)
+    for (const [w, opts] of [[412, { mobile: true }], [360, { mobile: true }], [360, { mobile: true, height: 560 }], [412, { mobile: true, height: 600 }], [360, { mobile: true, android: true }], [360, { mobile: true, height: 520 }], [360, { mobile: true, height: 545 }], [640, { mobile: true, height: 360 }]]) {
+      const tag = `${w}${opts.height ? `x${opts.height}` : ''} ${w < 600 ? 'phone' : 'phone on its side'}${opts.android ? ' Android' : ''}`;
+      const { context, page, state } = await openKitchen(browser, w, opts);
+      // (360 px tall, Now playing scrolls: the transport and Mute brought into view, as a thumb would)
+      if (opts.height && opts.height < 400) { await page.evaluate(() => document.querySelector('#nowplaying .np-vol').scrollIntoView({ block: 'end' })); await sleep(200); }
       const s = await speaker(page);
-      check(!!s && s.shown && !s.button && s.tag === 'svg', `${w} phone: the speaker stays a picture, no Mute ${say(s)}`);
-      check(!s || s.overflow <= 0, `${w} phone: no sideways overflow (${s && s.overflow})`);
-      check(!state.errors.length, `${w} phone: no page errors ${state.errors.join(' | ')}`);
+      check(!!s && s.shown && s.button && s.onTop && s.label === 'Mute' && s.pressed === 'false', `${tag}: Now playing's speaker is Mute, not pressed ${say(s)}`);
+      if (!s || !s.button) { await context.close(); continue; }
+      check(s.next === 'npvol', `${tag}: it sits just before the volume slider (${s.next})`);
+      check(s.overflow <= 0, `${tag}: no sideways overflow (${s.overflow})`);
+      check(s.rowH <= 24, `${tag}: the volume row keeps a speaker's height, nothing below moves (${s.rowH} px)`);
+      const t = await reach(page);
+      check(!!t && t.w >= 44 && t.h >= 44, `${tag}: a tap reaches Mute across 44 px or more ${say(t)}`);
+      check(!!t && !t.lost.length, `${tag}: no tap on a transport button or on the dock lands on Mute ${say(t && t.lost.slice(0, 4))}`);
+      if (!opts.android) await page.screenshot({ path: path.join(SHOTS, `np-mute-phone-${tag.split(' ')[0]}.png`) });
+      // A tap on Shuffle's bottom edge turns Shuffle on, it doesn't mute
+      const sb = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-transport [data-npt="shuffle"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 1 }; });
+      const hitsBefore = state.hits.length;
+      await page.touchscreen.tap(sb.x, sb.y);
+      const sh = await until(async () => { const h = state.hits.slice(hitsBefore).filter((x) => x.m !== 'GET'); return h.length ? h : null; }, 2000) || [];
+      check(!posts(state).length && sh.some((x) => x.m === 'PUT' && x.v === '/zones/kitchen/shuffle'), `${tag}: a tap on Shuffle's bottom edge goes to Shuffle, not Mute ${say({ sent: sh.map((x) => `${x.m} ${x.v} ${x.body || ''}`), mute: posts(state) })}`);
+      await page.tap('#npmute');
+      const m = await until(async () => { const v = await speaker(page); return posts(state).length === 1 && v.pressed === 'true' ? v : null; }) || await speaker(page);
+      check(say(posts(state)) === '[{"mute":true}]' && m.pressed === 'true' && m.title === 'Unmute' && /Muted/.test(m.level), `${tag}: one tap mutes the zone, the level says Muted ${say({ posts: posts(state), pressed: m.pressed, level: m.level })}`);
+      const levelBefore = s.level;
+      check(await page.evaluate(() => !document.getElementById('nowplaying').hidden), `${tag}: Now playing stays open`);
+      await page.tap('#npmute');
+      const u = await until(async () => { const v = await speaker(page); return posts(state).length === 2 && v.pressed === 'false' ? v : null; }) || await speaker(page);
+      check(say(posts(state)) === '[{"mute":true},{"mute":false}]' && u.pressed === 'false', `${tag}: a second tap unmutes (${say(posts(state))}, ${u.pressed})`);
+      check(!!levelBefore && u.level === levelBefore && !u.sliderMuted, `${tag}: unmuted, the level shown before muting is back ${say({ before: levelBefore, after: u.level })}`);
+      check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // The Android app playing on the phone itself (its WebView player): Mute mutes that player and
+    // leaves the phone's media volume alone; a second tap unmutes
+    {
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true });
+      await context.addInitScript(() => { window.pmDesktop = { platform: 'android', mediaVolume: 40 }; window.__vol = []; window.OdeionAndroid = { controlling() {}, setMediaVolume(p, k) { window.__vol.push([p, k || null]); } }; });
+      await fx.go(page, '/album/lib-7'); await page.waitForSelector('#main .hero .btn.primary');
+      await page.tap('#main .hero .btn.primary');
+      await until(() => page.evaluate(() => !/Nothing playing/.test(document.querySelector('#np').textContent)), 5000);
+      await page.locator('#np .np-art').click(); await page.waitForSelector('#nowplaying:not([hidden]) .np-top'); await sleep(300);
+      const s = await speaker(page);
+      check(!!s && s.shown && s.button && s.onTop, `360 Android, this phone: Now playing's speaker is Mute ${say(s)}`);
+      if (s && s.button) {
+        await page.tap('#npmute');
+        const m = await until(() => page.evaluate(() => (document.querySelector('audio').muted ? { muted: true, pressed: document.querySelector('#npmute').getAttribute('aria-pressed'), vol: window.__vol } : null)), 3000);
+        check(!!m && m.pressed === 'true' && !m.vol.length, `360 Android, this phone: a tap mutes its player, the media volume untouched ${say(m)}`);
+        await page.tap('#npmute');
+        check(await until(() => page.evaluate(() => document.querySelector('audio').muted === false && document.querySelector('#npmute').getAttribute('aria-pressed') === 'false')) === true, '360 Android, this phone: a second tap unmutes');
+      }
+      check(!state.errors.length, `360 Android, this phone: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
     for (const w of [1024, 1280]) {

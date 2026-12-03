@@ -180,6 +180,20 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await p.evaluate(() => { window.pmDesktop.phoneVolume = { kind: 'db', min: -60, max: 0, step: 1, value: -24, muted: false }; window.dispatchEvent(new Event('pmdesktop:mediavolume')); });
       const volume = await p.evaluate(() => { const s = document.querySelector('#vol'); return { min: +s.min, max: +s.max, value: +s.value }; });
       check(volume.min === -60 && volume.max === 0 && volume.value === -24, `${at}: native slider reads the DAC dB level (${JSON.stringify(volume)})`);
+      // Mute (a phone's in Now playing, from 1280 px the bar's) shows at once: two taps before the
+      // app answers mute and unmute, not mute twice
+      if (w < 600) { await p.locator('#np .np-art').click(); await waitFor(() => p.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npmute'))); }
+      const muteSel = w < 600 ? '#npmute' : '#barmute';
+      // (the fake app never answers a mute, so both taps come before its answer)
+      const pressed = () => p.evaluate((sel) => { const b = document.querySelector(sel); return b && b.getAttribute('aria-pressed'); }, muteSel);
+      let mutes = null;
+      if (await pressed()) {
+        await p.click(muteSel); const one = await pressed();
+        await p.click(muteSel); const two = await pressed();
+        mutes = { one, two, sent: await p.evaluate(() => window.__media.filter((m) => m.t === 'volume' && 'mute' in m).map((m) => m.mute)) };
+      }
+      check(!!mutes && mutes.one === 'true' && mutes.two === 'false' && JSON.stringify(mutes.sent) === '[true,false]', `${at}: native Mute shows at once, a quick second tap unmutes (${JSON.stringify(mutes)})`);
+      if (w < 600) { await p.click('#npclose'); await sleep(300); }
       await p.evaluate(() => { const s = document.querySelector('#vol'); s.value = '-30'; s.dispatchEvent(new Event('change', { bubbles: true })); });
       check(await p.evaluate(() => window.__media.some((m) => m.t === 'volume' && m.native && m.db === -30) && document.querySelector('#browser').volume === 1), `${at}: native slider sends actual DAC volume, with no PCM gain`);
       await p.evaluate(() => { window.pmDesktop.phoneVolume = null; window.dispatchEvent(new Event('pmdesktop:mediavolume')); });
