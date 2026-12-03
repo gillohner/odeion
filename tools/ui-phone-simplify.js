@@ -225,6 +225,7 @@ const overflow = (page) => page.evaluate(() => {
       });
       check(!!spin && spin.n === 1 && spin.dx <= 1 && spin.dy <= 1 && spin.w >= 14 && spin.w === spin.h && spin.anim !== 'none' && spin.inline, `${at}: one loader, centred in the mini player's cover square, ${spin && spin.w}x${spin && spin.h} px, animated (${spin && spin.anim})`);
       await until(() => heldN > 0, 3000); // (the ring is drawn before the request leaves)
+      await sleep(300); // (read again a moment later: a second start sent after the first is counted too)
       check(heldN === 1, `${at}: the row's start (POST …/queue) is what the ring waits on (${heldN} held)`);
       await page.screenshot({ path: path.join(SHOTS, `starting-${w}.png`), clip: { x: 0, y: h - 140, width: w, height: 140 } });
     } finally { release(); await page.unroute(zoneUrl, hold).catch(() => {}); }
