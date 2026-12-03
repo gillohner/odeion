@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-03
 
+- **The comment box says comments are public.** Comments on a song, album or artist page ended on a note, "A comment is a public post on your homeserver, so every Pubky app shows it.", two lines on a phone. Now the box itself reads "Add a public comment" and the note is gone from the page, about 45 px less on a phone. Screen readers still read the full sentence for the comment and reply boxes.
 - **Select counts the songs you can see.** A collection filtered by source (say, only the songs from your library) with one song left on screen still showed Select, though picking from one song only does what its ⋯ does. Now it shows no Select there, and on a phone a long press on that song opens its ⋯; the song doesn't move. Also, after you ended a selection on a list of one song with the keyboard, the list could be drawn again with Select hidden and the keyboard focus lost to the page; Select now stays shown while the keyboard is on it.
 - **Search's Artists and Albums filters always list what they found.** With the Kind filter on Artists (or Albums) and one artist found, the page showed that artist as the Top result and no Artists row under the pressed "Artists 1" chip, so the filter looked like it had emptied the page. The row now stays under its pressed filter, as Songs does. Without a filter the row is still left out when its one cover is the Top result.
 

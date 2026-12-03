@@ -158,7 +158,7 @@ const clean = async (page, state, where) => {
         const asked = () => state.hits.filter((h) => h.v === '/comments').map((h) => h.m);
         const headings = () => page.locator('#main h3').allInnerTexts().then((hs) => hs.map((h) => h.trim()));
         if (c.owner) {
-          await page.locator('#icomments form.comment-form textarea[aria-label="Add a comment"]').waitFor();
+          await page.locator('#icomments form.comment-form textarea[aria-label="Add a public comment"]').waitFor();
           assert.ok((await headings()).includes('Comments'), `${at}: the Comments heading`);
           await sleep(400);
           assert.deepEqual(asked(), ['GET'], `${at}: the comments are asked for once`);
