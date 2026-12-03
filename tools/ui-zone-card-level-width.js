@@ -5,7 +5,7 @@
 // wider than its box, and the box is no taller than the controls' line. Before, "Level unknown" made
 // its box ~24 px wider than "40 %", and at some widths that one card's volume went under the
 // transport while the others stayed beside it. A level that goes unknown while the page is open (a
-// zone event) leaves the card's volume where it was. Phones are not changed (tools/ui-phone-zone-cards.js).
+// zone event) leaves the card's volume where it was. Phones: tools/ui-zone-card-mute.js.
 // With a larger font size (Android's reaches the app's page as text zoom: the words grow, a px box
 // doesn't; 130, 150 and 200 % at 1280, 1024 and 768 px) every level's words stay whole and in their own
 // box, never under Play to, "selected" or the slider (where the line has no room, Play to goes under

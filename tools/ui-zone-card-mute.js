@@ -12,7 +12,7 @@
 // transport a press just under Previous is Previous's, not Mute's (the split checked by the half
 // pixel: 4 / 4.5 px on this browser's card, 5.5 / 6.5 px on a node's). Three quick presses while the zone
 // answers: busy at once, one request. With another zone in use, only the card's own zone changes.
-// Phones are as before: no Mute, one line.
+// Phones (a browser and the Android app) have Mute too, one tap, on the cards' one line.
 //   node tools/ui-zone-card-mute.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -32,10 +32,11 @@ const zones = [
 ];
 const outputs = zones.map((z) => ({ id: z.output, name: z.name, kind: z.output.split(':')[0], caps: z.volume ? { hw_volume: 'percent' } : {} }));
 
-const setup = async (browser, width, touch, inUse) => {
+const setup = async (browser, width, touch, inUse, android) => {
   const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, touch, zone: inUse, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/linn/volume': { body: {} }, '/zones/kitchen/volume': { body: {} }, '/zones/frame/volume': { body: { error: 'The TV did not answer' }, status: 502 } } });
   const sock = {};
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   await fx.go(page, '/zones');
   await page.waitForSelector('[data-zcard="frame"] [data-zvol]');
   await page.waitForTimeout(400);
@@ -217,15 +218,79 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
       await context.close();
     }
 
-    // Phones: as before, no Mute, controls on one line
-    for (const width of [360, 412]) {
-      const { context, page } = await setup(browser, width, true);
-      check(await page.$$eval('#main [data-volmute]', (bs) => bs.filter((b) => b.getClientRects().length).length) === 0, `${width}: a phone's cards show no Mute`);
-      for (const id of ['browser', 'linn']) { const l = await lineOf(page, id); check(l.lines === 1 || l.spread <= 8, `${width}: ${id}'s controls stay on one line (${JSON.stringify(l)})`); }
-      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}: no sideways scroll`);
-      await page.screenshot({ path: path.join(SHOTS, `zones-${width}.png`) });
+    // Phones (a browser and the Android app): Mute on each card with a volume too, as on a phone's Now
+    // playing, so a zone is muted from Zones without choosing it (before: Play to, open Now playing,
+    // Mute, and Play to back: 4 taps, 1 now). The controls keep their one line: the slider gives up
+    // the room, as on a wider card (360 px: 57 px). Mute and Next each take a touch of 44 px or more
+    // and share the 9 px between them
+    for (const width of [360, 412]) for (const android of [false, true]) {
+      const at = `${width}${android ? ' android' : ''}`;
+      const { context, page, state, sock } = await setup(browser, width, true, undefined, android);
+      const shown = await page.$$eval('#main [data-volmute]', (bs) => bs.filter((b) => b.getClientRects().length).map((b) => b.closest('[data-zcard]').dataset.zcard).sort());
+      check(JSON.stringify(shown) === JSON.stringify(['browser', 'frame', 'kitchen', 'linn']), `${at}: each phone card with a volume shows Mute, none without (${shown.join(', ')})`);
+      if (shown.includes('linn')) {
+        const info = await page.$eval(mute('linn'), (b) => ({ label: b.getAttribute('aria-label'), next: b.nextElementSibling && b.nextElementSibling.dataset.zvol, w: Math.round(b.getBoundingClientRect().width), h: Math.round(b.getBoundingClientRect().height) }));
+        check(info.label === 'Mute Linn Klimax DS3' && info.next === 'linn' && info.w === 36 && info.h === 36, `${at}: Mute names its zone, sits before the slider, drawn 36 px (${JSON.stringify(info)})`);
+        for (const id of ['browser', 'linn', 'kitchen', 'frame']) { const l = await lineOf(page, id); check(l.lines === 1 || l.spread <= 8, `${at}: ${id}'s controls stay on one line (${JSON.stringify(l)})`); }
+        const sw = await page.$$eval('#main [data-zvol]', (rs) => rs.map((r) => Math.round(r.getBoundingClientRect().width)));
+        check(sw.length === 4 && sw.every((w) => w >= (width === 360 ? 56 : 100)), `${at}: the sliders keep room to drag (${sw.join('/')} px)`);
+        const reach = await page.$eval(card('linn'), (c) => {
+          const n = c.querySelector('[data-zt="next"]'); const m = c.querySelector('[data-volmute]');
+          m.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const a = n.getBoundingClientRect(); const b = m.getBoundingClientRect(); const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+          const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && m.contains(h); };
+          const run = (dx, dy) => { let k = 0; while (k < 40 && on(cx + dx * (k + 1), cy + dy * (k + 1))) k++; return k; };
+          const who = (x) => { const h = document.elementFromPoint(x, cy); return h && (n.contains(h) ? 'next' : m.contains(h) ? 'mute' : 'other'); };
+          const onN = (x) => { const h = document.elementFromPoint(x, cy); return !!h && n.contains(h); }; const nx = a.left + a.width / 2; let nl = 0, nr = 0; while (nl < 40 && onN(nx - nl - 1)) nl++; while (nr < 40 && onN(nx + nr + 1)) nr++;
+          return { nextAcross: nl + nr + 1, across: run(-1, 0) + run(1, 0) + 1, down: run(0, -1) + run(0, 1) + 1, gap: Math.round(b.left - a.right), nearNext: who(a.right + 1), nearMute: who(b.left - 1) };
+        });
+        check(reach.across >= 44 && reach.down >= 44, `${at}: Mute takes a touch at least 44 px wide and tall (${reach.across}x${reach.down})`);
+        check(reach.gap === 9 && reach.nearNext === 'next' && reach.nearMute === 'mute' && reach.nextAcross >= 45, `${at}: Next and Mute share the 9 px between them, Next keeps 45 px (${JSON.stringify(reach)})`);
+        await page.screenshot({ path: path.join(SHOTS, `zones-${width}${android ? '-android' : ''}.png`) });
+        // One tap mutes that zone; the zone in use stays this browser
+        await press(page, mute('linn'), true);
+        check(JSON.stringify(posts(state, 'linn')) === '[{"mute":true}]', `${at}: a tap on Mute sends that zone's mute (${JSON.stringify(posts(state, 'linn'))})`);
+        check(await page.$eval(mute('linn'), (b) => b.getAttribute('aria-pressed') === 'true' && b.title === 'Unmute') && /Muted/.test(await page.textContent(`${card('linn')} .vol-level`)), `${at}: and is pressed, the card's level says Muted`);
+        check(await page.evaluate(() => localStorage.getItem('pm.zone')) === 'browser', `${at}: the zone in use stays this browser`);
+        const l = await lineOf(page, 'linn'); check(l.lines === 1 || l.spread <= 8, `${at}: "Muted" keeps the card's one line (${JSON.stringify(l)})`);
+        await page.screenshot({ path: path.join(SHOTS, `zones-muted-${width}${android ? '-android' : ''}.png`) });
+        await press(page, mute('linn'), true);
+        check(JSON.stringify(posts(state, 'linn')) === '[{"mute":true},{"mute":false}]', `${at}: tapped again it unmutes (${JSON.stringify(posts(state, 'linn'))})`);
+        // A level not read yet ("Level unknown", two short lines) keeps the level's width: Mute stays
+        // 36 px and the card's line doesn't change
+        sock.ws.send(JSON.stringify({ type: 'zone', state: { ...zones[2], volume: { percent: null, muted: false } } }));
+        await page.waitForFunction(() => /unknown/.test(document.querySelector('[data-zcard="frame"] .vol-level')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+        const unk = await page.$$eval('#main [data-zcard="frame"], #main [data-zcard="linn"]', (cs) => cs.map((c) => { const b = (s) => c.querySelector(s).getBoundingClientRect(); return { id: c.dataset.zcard, text: c.querySelector('.vol-level').textContent, level: Math.round(b('.vol-level').width), mute: Math.round(b('[data-volmute]').width), muteX: Math.round(b('[data-volmute]').left) }; }));
+        const [f, l2] = [unk.find((c) => c.id === 'frame'), unk.find((c) => c.id === 'linn')];
+        check(/unknown/.test(f.text) && f.mute === 36 && f.level === l2.level && f.muteX === l2.muteX, `${at}: "Level unknown" keeps Mute 36 px and the level's width, nothing moves (${JSON.stringify(unk)})`);
+      }
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
+      check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+    // A larger font size (Android's reaches the page as text zoom: words and ch grow, px boxes don't):
+    // a tap on Mute ("20 %" -> "Muted") never moves the card's volume between beside and under the
+    // transport, so a second tap still lands on Mute
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const width of [360, 412]) for (const pct of [130, 200]) {
+        const at = `${width} ${pct} %`;
+        const { context, page, state } = await setup(zoomed, width, true, undefined, true);
+        await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${pct}%; text-size-adjust: ${pct}%; }` });
+        await page.waitForTimeout(300);
+        const where = () => page.$eval(mute('linn'), (b) => { b.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = b.getBoundingClientRect(); const c = b.closest('[data-zcard]').getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top - c.top), w: Math.round(r.width) }; });
+        const a = await where();
+        await press(page, mute('linn'), true);
+        const b = await where();
+        check(JSON.stringify(posts(state, 'linn')) === '[{"mute":true}]' && /Muted/.test(await page.textContent(`${card('linn')} .vol-level`)), `${at}: a tap on Mute mutes (${JSON.stringify(posts(state, 'linn'))})`);
+        check(a.x === b.x && a.y === b.y && b.w === 36, `${at}: muting doesn't move Mute (${JSON.stringify(a)} -> ${JSON.stringify(b)})`);
+        await press(page, mute('linn'), true);
+        check(JSON.stringify(posts(state, 'linn')) === '[{"mute":true},{"mute":false}]', `${at}: a second tap in the same place unmutes`);
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
+        if (pct === 200) await page.screenshot({ path: path.join(SHOTS, `zones-muted-${width}-zoom${pct}.png`) });
+        await context.close();
+      }
+    } finally { await zoomed.close(); }
   } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);

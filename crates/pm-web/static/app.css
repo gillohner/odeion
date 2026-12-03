@@ -781,10 +781,16 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .zone-card .zc-controls input[type=range] { flex: 1; min-width: 100px; }
 /* A card's volume is the bar's volume popover's: Mute, the slider, the level, kept together (where
    the line has no room they go under the transport as one, not the level alone). Its slider gives up
-   some width for Mute so the cards keep the one line they had. A phone's card has no Mute (a phone's
-   volume has none anywhere) and keeps its one line with the wider slider */
+   some width for Mute so the cards keep the one line they had. A phone's card has Mute too (as its
+   Now playing has), so a zone is muted from Zones without choosing it; at 360 px its line keeps
+   Previous, Play, Next, Mute, a 57 px slider and the level (under ~359 px they go under the transport,
+   as before). Mute never shrinks below its 36 px */
 .zone-card .zc-vol { display: flex; align-items: center; gap: var(--sp-1h); flex: 1; }
-html:not([data-shell="phone"]) .zone-card .zc-mute ~ input[type=range] { min-width: 56px; }
+.zone-card .zc-mute ~ input[type=range] { min-width: 56px; }
+.zone-card .zc-vol > .zc-mute { flex: none; }
+/* (9 px from Next to Mute on a phone, not 6: on a touch screen Next reaches 6 px of it, Mute 3, so Next
+   takes 45 px and Mute 45; Next's margin does nothing where the volume goes under the transport) */
+html[data-shell="phone"] .zone-card .zc-controls > [data-zt="next"] { margin-inline-end: 3px; }
 /* On a wider card the volume and Play to (or "selected") are one group: beside the transport while
    the slider gets its 80 px there (the group's own width, Play to's included, decides), else under it
    together, where the slider takes the line. Never the volume squeezed beside the transport with
@@ -801,10 +807,9 @@ html:not([data-shell="phone"]) .zone-card .zc-mute ~ input[type=range] { min-wid
    never squeezed below Mute (36 px, an .icon-btn's width), the slider's 56 px and the level: where the line has no room
    for that and Play to (or "selected"), they go under it, not over the level. The volume's own text
    size is the level's, so its ch is the level's ch */
-html:not([data-shell="phone"]) .zone-card .zc-vol > .vol-level { flex: none; width: max(56px, 8ch); line-height: 1.25; }
+.zone-card .zc-vol > .vol-level { flex: none; width: max(56px, 8ch); line-height: 1.25; }
 html:not([data-shell="phone"]) .zone-card .zc-tail { flex-wrap: wrap; }
 html:not([data-shell="phone"]) .zone-card .zc-tail > .zc-vol { flex: 1 1 0; font-size: var(--fs-xs); min-width: calc(36px + 56px + max(56px, 8ch) + 2 * var(--sp-1h)); }
-html[data-shell="phone"] .zone-card .zc-mute { display: none; }
 /* A Home row that didn't answer: its words and Try again on one line of whole pixels, so the
    height kept for its next placeholder is the height it draws (no jump when Home opens again) */
 .hfail { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin: 0; line-height: 20px; }
