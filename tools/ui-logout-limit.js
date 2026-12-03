@@ -144,8 +144,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     }
 
     // 4. Pressed again while it waits: one Log out, not two
-    const waitBoth = async (what, r0, d0) => {
-      const cut0 = await cuts(); // (before the jump that passes its limit)
+    // (r0, d0 and cut0 are read at the case's start, before its first press: a case that runs long
+    // on a slow runner can pass the 15 s limit before waitBoth, and a later read would miss that stop)
+    const waitBoth = async (what, r0, d0, cut0) => {
       await page.clock.fastForward(5500);
       check(await until(() => deletes.length === d0 + 1), `${at}: ${what}: one session end asked (${deletes.length - d0})`);
       await page.waitForTimeout(300);
@@ -173,12 +174,12 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     mode = 'hang';
     {
       await noneLeft('menu twice');
-      const r0 = renewals.length; const d0 = deletes.length;
+      const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
       await logOut(); await page.clock.fastForward(300); await page.waitForTimeout(100);
       check(await spins('#me'), `${at}: menu twice: the account button shows its loader while Log out waits`);
       await logOut(); await page.clock.fastForward(300); await page.waitForTimeout(100);
       check(await spins('#me'), `${at}: menu twice: after the second press the account button still shows its loader`);
-      await waitBoth('menu twice', r0, d0);
+      await waitBoth('menu twice', r0, d0, cut0);
     }
     {
       await fx.go(page, '/settings/people'); await page.evaluate(() => { window.__sameLoad = true; });
@@ -186,7 +187,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       check(there, `${at}: Settings › People has Log out`);
       if (there) {
         await page.$eval('#logout', (b) => { for (let d = b.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; b.scrollIntoView({ block: 'center' }); });
-        const r0 = renewals.length; const d0 = deletes.length;
+        const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
         await page.click('#logout'); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: Settings: its Log out shows its loader while it waits`);
         await page.screenshot({ path: path.join(SHOTS, `${at}-settings-busy.png`) });
@@ -194,7 +195,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         // menu's Log out is the second press that reached the node)
         await page.click('#logout', { force: true }); await logOut(); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#me') && await spins('#logout'), `${at}: Settings, then the menu: the account button shows its loader too, and Settings' still does`);
-        await waitBoth('Settings, then the menu', r0, d0);
+        await waitBoth('Settings, then the menu', r0, d0, cut0);
       }
     }
 
@@ -213,7 +214,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         const mark = () => page.$eval('#logout', (b) => { b.dataset.fxOld = '1'; });
         const fresh = () => page.evaluate(() => { const b = document.querySelector('#logout'); return !!b && !b.dataset.fxOld; });
         await open();
-        const r0 = renewals.length; const d0 = deletes.length;
+        const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
         await page.click('#logout'); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: drawn again: Settings' Log out shows its loader while it waits`);
         // the sign-ins list drawn again (its Try again: the fixture has no sign-ins list, so it says it couldn't read it)
@@ -235,7 +236,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await page.screenshot({ path: path.join(SHOTS, `${at}-settings-drawn-again.png`) });
         // a press on the new one is dropped, as a second press on the one pressed: the node is asked once
         await open(); await page.click('#logout', { force: true }); await page.waitForTimeout(100);
-        await waitBoth('Settings drawn again, then its new Log out', r0, d0);
+        await waitBoth('Settings drawn again, then its new Log out', r0, d0, cut0);
         check(await page.evaluate(() => { const b = document.querySelector('#logout'); return !!b && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy') && !b.classList.contains('is-spinning'); }), `${at}: drawn again: once Log out has ended, Log out is idle again`);
       }
       delete state.fixtures['/info'];

@@ -211,19 +211,23 @@ const overflow = (page) => page.evaluate(() => {
 
     // ---- the loader: a zone starting shows one ring, centred in the cover's square ----
     // (the loader is read once it shows, not after a fixed sleep: a slow runner drew it later than
-    // 250 ms. The zone's start is held until the ring is measured, so no answer can end it first.)
-    let release; const held = new Promise((r) => { release = r; });
-    const hold = async (route) => { if (route.request().method() !== 'GET' && !/transport/.test(new URL(route.request().url()).pathname)) await held; return route.fallback(); };
+    // 250 ms. The zone's start, the row's POST …/queue, is held until the ring is measured, so no
+    // answer can end it first; the hold is let go in finally.)
+    let release; let heldN = 0; const held = new Promise((r) => { release = r; });
+    const hold = async (route) => { if (route.request().method() === 'POST' && /\/v1\/zones\/linn\/queue$/.test(new URL(route.request().url()).pathname)) { heldN++; await held; } return route.fallback(); };
     const zoneUrl = /\/v1\/zones\/linn\//; await page.route(zoneUrl, hold);
-    await page.evaluate(() => { const r = document.querySelectorAll('#isongs .srow')[2]; r.click(); });
-    await page.waitForSelector('#np .spin', { timeout: 3000 }).catch(() => {});
-    const spin = await page.evaluate(() => {
-      const sp = document.querySelector('#np .spin'); if (!sp) return null; const a = sp.closest('.np-art').getBoundingClientRect(); const r = sp.getBoundingClientRect(); const cs = getComputedStyle(sp);
-      return { dx: Math.abs((a.left + a.right) / 2 - (r.left + r.right) / 2), dy: Math.abs((a.top + a.bottom) / 2 - (r.top + r.bottom) / 2), w: r.width, h: r.height, anim: cs.animationName, n: document.querySelectorAll('#np .spin').length, inline: [...document.querySelectorAll('.spin')].every((x) => getComputedStyle(x).display !== 'inline') };
-    });
-    check(!!spin && spin.n === 1 && spin.dx <= 1 && spin.dy <= 1 && spin.w >= 14 && spin.w === spin.h && spin.anim !== 'none' && spin.inline, `${at}: one loader, centred in the mini player's cover square, ${spin && spin.w}x${spin && spin.h} px, animated (${spin && spin.anim})`);
-    await page.screenshot({ path: path.join(SHOTS, `starting-${w}.png`), clip: { x: 0, y: h - 140, width: w, height: 140 } });
-    release(); await page.unroute(zoneUrl, hold);
+    try {
+      await page.evaluate(() => { const r = document.querySelectorAll('#isongs .srow')[2]; r.click(); });
+      await page.waitForSelector('#np .spin', { timeout: 3000 }).catch(() => {});
+      const spin = await page.evaluate(() => {
+        const sp = document.querySelector('#np .spin'); if (!sp) return null; const a = sp.closest('.np-art').getBoundingClientRect(); const r = sp.getBoundingClientRect(); const cs = getComputedStyle(sp);
+        return { dx: Math.abs((a.left + a.right) / 2 - (r.left + r.right) / 2), dy: Math.abs((a.top + a.bottom) / 2 - (r.top + r.bottom) / 2), w: r.width, h: r.height, anim: cs.animationName, n: document.querySelectorAll('#np .spin').length, inline: [...document.querySelectorAll('.spin')].every((x) => getComputedStyle(x).display !== 'inline') };
+      });
+      check(!!spin && spin.n === 1 && spin.dx <= 1 && spin.dy <= 1 && spin.w >= 14 && spin.w === spin.h && spin.anim !== 'none' && spin.inline, `${at}: one loader, centred in the mini player's cover square, ${spin && spin.w}x${spin && spin.h} px, animated (${spin && spin.anim})`);
+      await until(() => heldN > 0, 3000); // (the ring is drawn before the request leaves)
+      check(heldN === 1, `${at}: the row's start (POST …/queue) is what the ring waits on (${heldN} held)`);
+      await page.screenshot({ path: path.join(SHOTS, `starting-${w}.png`), clip: { x: 0, y: h - 140, width: w, height: 140 } });
+    } finally { release(); await page.unroute(zoneUrl, hold).catch(() => {}); }
 
     // ---- Confirm matches: the header in the first frame, rows while it loads, no jump after ----
     await fx.go(page, '/identify'); await page.waitForSelector('#main .page-head h2');
