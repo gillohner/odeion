@@ -197,6 +197,22 @@
     // the Top result would, so the Top result isn't drawn over it (it was the one found drawn twice);
     // it leads the row instead. Under Songs the Top result stays, as before.
     const topInRow = top && (top.kind === 'artist' || top.kind === 'album') && run.facets.kind === top.kind;
+    // That row's first tile, once drawn, stays first while the filter stays on: a late source's
+    // better match (a new Top result) comes next to it instead of pushing the tile under the pointer
+    // aside. The filter pressed again starts from the Top result. (The same one across redraws: a
+    // later merge can rebuild it under another source's keys, so it is followed by every key and id
+    // it had, an artist also by name; a library album often has no key. Hidden for a while by the
+    // Source filter, it is still the one that comes back first.)
+    const rowKind = run.facets.kind === 'artist' || run.facets.kind === 'album' ? run.facets.kind : null;
+    if (!rowKind || (run.rowLead && run.rowLead.kind !== rowKind)) run.rowLead = null;
+    let rowLead = null;
+    if (rowKind) {
+      const was = run.rowLead;
+      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (x.id != null && was.ids.has(x.id)) || (rowKind === 'artist' && searchWords(x.title).join(' ') === was.name));
+      const held = byKind[rowKind].find(same);
+      rowLead = held || (topInRow ? top : byKind[rowKind][0]) || null;
+      if (rowLead && (held || !allKinds[rowKind].some(same))) run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set([...(held ? was.ids : []), ...(rowLead.id != null ? [rowLead.id] : [])]), name: searchWords(rowLead.title).join(' ') };
+    }
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
     if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
     const songCap = run.allSongs ? 50 : 6;
@@ -205,7 +221,7 @@
     // is (its place kept while sources still answer). Not when Pubky has more of them to say ("1 of
     // 5"), and not Songs: a song's row has its ⋯ and Select, which the Top result hasn't. Nor when
     // the Kind filter is on that kind: "Artists 1" pressed lists that artist, as "Songs 1" its song.
-    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) && run.facets.kind !== k ? [] : topInRow && k === top.kind ? [top, ...byKind[k].filter((x) => x !== top)] : byKind[k]]));
+    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) && run.facets.kind !== k ? [] : rowLead && k === rowKind ? [rowLead, ...byKind[k].filter((x) => x !== rowLead)] : byKind[k]]));
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;

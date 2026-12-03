@@ -14,6 +14,10 @@
 //   * the Kind filter on Artists with two found, the Top result listed second: no Top result card,
 //     the Top result leads the row and Down then Enter in the search field opens it; the Kind
 //     filter on Songs keeps its Top result;
+//   * the Kind filter on Artists (Albums) while a source answers: the first tile drawn stays first
+//     when a late source brings an exact match (it comes second; the keyboard's row stays; a
+//     library album without keys too), the Source filter hiding it for a while doesn't change that,
+//     and the filter pressed again once all answered starts from the Top result;
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
@@ -199,6 +203,57 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         const r = await read(run.page);
         check(r.top === 'Journey Through Time' && !!r.song && r.song.rows === 1 && !r.artist, `${at} Kind Songs: the song's Top result stays above its row (${r.top}; ${r.song ? r.song.rows : 0} rows; artists ${r.artist ? 'shown' : 'filtered out'})`);
         await done(run, 'Kind Songs');
+      }
+      // The Kind filter on Artists while a source still answers: the first tile drawn stays first.
+      // A late source's exact match (the new Top result) takes the next place instead of pushing the
+      // tile under the pointer aside; the keyboard's row stays on what it was. Pressed again after
+      // everything answered, the row starts from the Top result.
+      for (const kind of ['artist', 'album']) {
+        const label = kind === 'artist' ? 'Artists' : 'Albums';
+        // (a library album without a UPC has no keys: it is followed by its id)
+        const first = kind === 'artist' ? { ...ensemble } : { ...album, id: 'lib-8', title: 'Journey Home', keys: [] };
+        const late = kind === 'artist' ? { ...sefa, id: 'dz-artist-9', keys: ['artist:dz9'] } : { ...album, id: 'dz-album-9', title: 'Journey', keys: ['album:dz9'], exact: true };
+        const q = kind === 'artist' ? 'sefa' : 'journey';
+        const run = await open(q, 'library,deezer', [line('library', [first, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const fb = run.page.locator('#sbar > [data-sfilters]');
+        const press = async () => {
+          if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+          await run.page.locator(`#sresults [data-facet="kind:${kind}"]`).click();
+          await run.page.waitForTimeout(300);
+        };
+        await press();
+        const a = await read(run.page);
+        check(!!a[kind] && a[kind].tiles.join() === first.title, `${at} Kind ${label}, a source answering: the row shows the one found so far (${a[kind] ? a[kind].tiles.join(', ') : 'none'})`);
+        await run.page.locator('#search').focus();
+        await run.page.keyboard.press('ArrowDown');
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', [late]));
+        await run.page.waitForFunction((k) => { const s = document.querySelector(`#sresults [data-skind="${k}"]`); return !!s && s.querySelectorAll('.tile:not(.sk-tile)').length >= 2; }, kind, { timeout: 6000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const b = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `kind-${kind}-late-${tag}.png`) });
+        check(!!b[kind] && b[kind].tiles.join() === `${first.title},${late.title}`, `${at} Kind ${label}, a late exact match: the first tile stays first and the new one comes after it (${b[kind] ? b[kind].tiles.join(', ') : 'none'})`);
+        check(b.top === null, `${at} Kind ${label}, a late exact match: still no Top result card (${b.top})`);
+        const hl = await run.page.evaluate(() => { const el = document.querySelector('#sresults .kfocus'); const t = el && (el.querySelector('.t') || el); return t ? t.textContent.trim() : null; });
+        check(hl === first.title, `${at} Kind ${label}, a late exact match: the keyboard's row is still ${first.title} (${hl})`);
+        await run.page.locator('#search').blur();
+        // The Source filter on Deezer hides the first tile for a while; off again, it leads again
+        const src = async () => {
+          if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+          await run.page.locator('#sresults [data-facet="service:deezer"]').click();
+          await run.page.waitForTimeout(300);
+        };
+        await src();
+        const d = await read(run.page);
+        check(!!d[kind] && d[kind].tiles.join() === late.title, `${at} Kind ${label}, Source Deezer: only Deezer's (${d[kind] ? d[kind].tiles.join(', ') : 'none'})`);
+        await src();
+        const e = await read(run.page);
+        check(!!e[kind] && e[kind].tiles.join() === `${first.title},${late.title}`, `${at} Kind ${label}, Source Deezer off again: the first tile leads again (${e[kind] ? e[kind].tiles.join(', ') : 'none'})`);
+        await press(); await press();
+        const c = await read(run.page);
+        check(!!c[kind] && c[kind].tiles.join() === `${late.title},${first.title}`, `${at} Kind ${label} pressed again once all answered: the Top result leads the row (${c[kind] ? c[kind].tiles.join(', ') : 'none'})`);
+        check(c.over <= 0, `${at} Kind ${label}, a late exact match: no sideways scroll (${c.over})`);
+        await done(run, `Kind ${label}, a late exact match`);
       }
       // A source still answering: the row keeps its place, then goes or fills
       for (const late of [[], [ensemble]]) {
