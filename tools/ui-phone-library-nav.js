@@ -1,4 +1,5 @@
-// Phone Library navigation: the current section (or focused tab on resize) stays in view, with 44 px targets.
+// Phone Library navigation: the current section (or focused tab on resize) stays in view, with 44 px targets,
+// and a chip reached by Tab or Shift+Tab (Library chips, Albums' Quality chips) is whole and clear of the fades.
 // Real app assets, isolated API fixtures; no live accounts or devices touched.
 // NODE_PATH=/path/to/node_modules node tools/ui-phone-library-nav.js [repo root] [shots dir]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -15,12 +16,13 @@ const geometry = (page, section) => page.evaluate((section) => {
   const chip = row?.querySelector(section ? `[data-libnav="${section}"]` : '[aria-current="page"]');
   if (!row || !chip || !row.clientWidth) return null;
   const r = row.getBoundingClientRect(), c = chip.getBoundingClientRect();
-  // The right-hand fade is not a readable part of the row.
+  // Neither fade is a readable part of the row.
+  const start = r.left + (row.classList.contains('more-left') ? 28 : 0);
   const edge = r.right - (row.classList.contains('more-right') ? 28 : 0);
   // (tappable: its whole label is on the readable part, and so is its middle; only a neighbour's
-  // rounded end, its padding after the label, may reach under the fade)
+  // rounded end, its padding beside the label, may reach under a fade)
   const words = document.createRange(); words.selectNodeContents(chip); const t = words.getBoundingClientRect();
-  return { visible: c.left >= r.left - 1 && c.right <= edge + 1, tappable: t.width > 0 && t.left >= r.left - 1 && t.right <= edge + 1 && c.x + c.width / 2 >= r.left && c.x + c.width / 2 <= edge, x: c.x + c.width / 2, y: c.y + c.height / 2,
+  return { visible: c.left >= start - 1 && c.right <= edge + 1, tappable: t.width > 0 && t.left >= start - 1 && t.right <= edge + 1 && c.x + c.width / 2 >= start && c.x + c.width / 2 <= edge, x: c.x + c.width / 2, y: c.y + c.height / 2,
     left: row.scrollLeft, current: row.querySelector('[aria-current="page"]')?.dataset.libnav,
     targets: [...row.children].every((e) => e.getBoundingClientRect().height >= 44 && e.getBoundingClientRect().width >= 44) };
 }, section);
@@ -33,6 +35,35 @@ const tap = async (page, section) => {
   await page.waitForURL(`**/${section}`);
   await settle(page);
   return true;
+};
+
+// Where the focused chip of a sideways row is: whole, and clear of the row's fades
+const focusedChip = (page, rowSel) => page.evaluate((rowSel) => {
+  const row = document.querySelector(rowSel), a = document.activeElement;
+  if (!row || !a || a.parentElement !== row) return null;
+  const r = row.getBoundingClientRect(), c = a.getBoundingClientRect();
+  const lo = r.left + (row.classList.contains('more-left') ? 28 : 0), hi = r.right - (row.classList.contains('more-right') ? 28 : 0);
+  return { name: a.dataset.libnav ?? a.dataset.focus, clear: c.left >= lo - 1 && c.right <= hi + 1, at: `${Math.round(c.left - r.left)}..${Math.round(c.right - r.left)} of ${Math.round(r.width)}` };
+}, rowSel);
+// Shift+Tab from the chosen chip to the row's first, then Tab to its last: every chip the keyboard
+// lands on is whole and clear of the fades (the browser's move plus the row's snapping left them
+// part way off the row or under a fade)
+const keyWalk = async (page, rowSel, label) => {
+  for (let i = 0; i < 40; i++) { await page.keyboard.press('Tab'); if (await page.evaluate((rowSel) => document.activeElement?.parentElement === document.querySelector(rowSel) && document.activeElement.matches('[aria-current="page"], [aria-pressed="true"]'), rowSel)) break; }
+  await settle(page);
+  const first = await focusedChip(page, rowSel);
+  const seen = first ? [first.name] : [];
+  for (const key of ['Shift+Tab', 'Tab']) {
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press(key); await settle(page);
+      const f = await focusedChip(page, rowSel);
+      if (!f) break;
+      seen.push(f.name);
+      check(f.clear, `${label}: ${key} to ${f.name} shows it whole, clear of the fades (${f.at})`);
+    }
+    if (key === 'Shift+Tab') { await page.keyboard.press('Tab'); await settle(page); }
+  }
+  return seen;
 };
 
 (async () => {
@@ -102,6 +133,7 @@ const tap = async (page, section) => {
         // Use the keyboard, not locator.focus/click (which can scroll for us).
         const focusedLibrary = () => page.evaluate(() => document.activeElement?.dataset.libnav === 'library');
         for (let i = 0; i < 30 && !await focusedLibrary(); i++) await page.keyboard.press('Tab');
+        await settle(page); // (the fades follow the row's scroll a frame later)
         check(await focusedLibrary() && (await geometry(page, 'library'))?.visible, `${label}: Tab reaches a visible Your library button`);
         await page.setViewportSize({ width: width === 360 ? 412 : 360, height: 900 });
         await settle(page);
@@ -124,11 +156,39 @@ const tap = async (page, section) => {
         await settle(page);
         check((await geometry(page))?.current === 'library' && (await geometry(page))?.visible, `${label}: Enter opens the visible focused section`);
 
+        for (const at of ['/favourites', '/sources']) {
+          await fx.go(page, at);
+          await page.waitForSelector('.libnav [aria-current="page"]');
+          await settle(page);
+          const seen = await keyWalk(page, '.main > .libnav', `${label} ${at}`);
+          check(seen.length >= 8 && seen.includes('library') && seen.includes('sources'), `${label} ${at}: the keyboard walk reached both ends of the row (${seen.join(' ')})`);
+        }
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `keyboard-walk-${width}-${android ? 'android' : 'browser'}.png`), clip: { x: 0, y: 0, width, height: 200 } });
+
         await fx.go(page, '/library');
         await page.waitForSelector('.libnav [aria-current="page"]');
         await settle(page);
         check((await geometry(page))?.visible && (await geometry(page))?.left === 0, `${label}: the first Library section starts at the beginning`);
         check(state.errors.length === 0, `${label}: no page errors (${state.errors.join(', ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Albums' Quality chips on a phone are the same kind of row
+    for (const width of [360, 412]) {
+      const many = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, title: `Album ${i + 1}`, album_artist: 'Band', year: 2000 + (i % 20), tracks: 1 }));
+      const fmts = many.map((a) => ({ album_id: a.id, hi_res: a.id % 5 === 0, dsd: a.id % 13 === 0, lossless: a.id % 4 !== 0 }));
+      const { context, page, state } = await fx.create(browser, width, { mobile: true, fixtures: { '/library/albums': { body: many }, '/library/albums/formats': { body: fmts } } });
+      try {
+        await fx.go(page, '/albums');
+        await page.locator('#albumgrid .tile').first().waitFor();
+        // Choose Lossy, the last chip, so the walk goes back along the whole row first
+        await page.$eval('[data-focus="lossy"]', (b) => b.click());
+        await page.locator('[data-focus="lossy"][aria-pressed="true"]').waitFor();
+        await settle(page);
+        const seen = await keyWalk(page, '.qualchips', `${width} Quality`);
+        check(seen.filter((n) => n === 'hi_res').length === 2, `${width} Quality: Shift+Tab and Tab both crossed the row (${seen.join(' ')})`);
+        check(seen.includes('') && seen.includes('lossy'), `${width} Quality: the keyboard walk reached both ends of the row (${seen.join(' ')})`);
+        check(state.errors.length === 0, `${width} Quality: no page errors (${state.errors.join(', ')})`);
       } finally { await context.close(); }
     }
 
