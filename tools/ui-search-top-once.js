@@ -20,6 +20,8 @@
 //     and the filter pressed again once all answered starts from the Top result;
 //   * the same with the row already full (13 tiles) and a lower-ranked late source (Spotify)
 //     bringing the exact match: it is the second tile, not left out past the row's 12;
+//   * an artist named without a-z or 0-9 (Кино, "!!!") stays first when the library answers late
+//     with another such artist (坂本龍一, "???");
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
@@ -285,6 +287,31 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         check(b.top === null, `${at} Kind ${label}, a full row, a late exact match: no Top result card (${b.top})`);
         check(b.over <= 0, `${at} Kind ${label}, a full row, a late exact match: no sideways scroll (${b.over})`);
         await done(run, `Kind ${label}, a full row, a late exact match`);
+      }
+      // An artist whose name has no a-z or 0-9 once accents come off (Кино, 坂本龍一, "!!!") leads the row
+      // under the Kind filter and stays first when a higher-ranked source (the library) answers late
+      // with another such artist: an empty name is no name to follow it by (it "matched" them all,
+      // and the late one took the first place)
+      for (const [q, firstName, lateName] of [['кино', 'Кино', '坂本龍一'], ['!!!', '!!!', '???']]) {
+        const first = { kind: 'artist', id: 'dz-artist-21', title: firstName, subtitle: '', keys: ['artist:dz21'] };
+        const late = { kind: 'artist', id: 'lib-21', title: lateName, subtitle: '', keys: ['artist:21'] };
+        // (a song too: with one kind found there is no Kind filter)
+        const run = await open(q, 'library,deezer', [line('deezer', [first, { ...songs[0], id: 'dz-song-21', keys: ['track:dz21'], subtitle: firstName }])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const fb = run.page.locator('#sbar > [data-sfilters]');
+        if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+        await run.page.locator('#sresults [data-facet="kind:artist"]').click();
+        await run.page.waitForTimeout(300);
+        const a = await read(run.page);
+        check(!!a.artist && a.artist.tiles.join() === firstName, `${at} Kind Artists, "${firstName}" while the library answers: the row shows it (${a.artist ? a.artist.tiles.join(', ') : 'none'})`);
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('library', [late]));
+        await run.page.waitForFunction((t) => { const s = document.querySelector('#sresults [data-skind="artist"]'); return !!s && [...s.querySelectorAll('.tile:not(.sk-tile) .t')].some((e) => e.textContent.trim() === t); }, lateName, { timeout: 4000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const b = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `kind-artist-noword-${q === '!!!' ? 'punct' : 'script'}-${tag}.png`) });
+        check(!!b.artist && b.artist.tiles.join() === `${firstName},${lateName}`, `${at} Kind Artists, "${firstName}" then the library's late "${lateName}": the first tile stays first (${b.artist ? b.artist.tiles.join(', ') : 'none'})`);
+        check(b.over <= 0, `${at} Kind Artists, "${firstName}": no sideways scroll (${b.over})`);
+        await done(run, `Kind Artists, "${firstName}"`);
       }
       // A source still answering: the row keeps its place, then goes or fills
       for (const late of [[], [ensemble]]) {
