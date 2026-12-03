@@ -65,9 +65,9 @@ const ring = () => {
           const box = await page.evaluate(() => { const b = document.querySelector('.azbar').getBoundingClientRect(); return { x: 0, y: Math.max(0, b.top - 60), width: innerWidth, height: 120 }; });
           await page.screenshot({ path: path.join(SHOTS, `ring-a-${width}-${view}.png`), clip: box });
         }
-        const bad = []; const plain = []; let n = 0; let shot = false;
+        const bad = []; const plain = []; const seq = []; let shot = false;
         for (let i = 0; i < 26 && r; i++) {
-          n++;
+          seq.push(r.l);
           if (!r.drawn) plain.push(r.l);
           if (r.cut.length) {
             bad.push(`${r.l} ${r.cut.join('/')}`);
@@ -76,7 +76,8 @@ const ring = () => {
           await page.keyboard.press('Tab'); await sleep(40);
           r = await page.evaluate(ring);
         }
-        check(n === 26, `${at}: Tab goes through all 26 letters (${n})`);
+        // (each Tab lands on the next letter: a Tab that stays put would count 26 too)
+        check(seq.join('') === L.join(''), `${at}: Tab goes through all 26 letters, A to Z in turn (${seq.join('')})`);
         check(!plain.length, `${at}: every letter reached shows a focus ring${plain.length ? ` (none on ${plain.join(' ')})` : ''}`);
         check(!bad.length, `${at}: no letter's focus ring is cut by the row${bad.length ? ` (${bad.join(', ')})` : ''}`);
         if (!android && width !== 1024) {
@@ -86,12 +87,15 @@ const ring = () => {
           await page.click('.azbar .az[data-az="B"]'); await sleep(200);
           await page.evaluate(() => document.querySelector('.azbar .az[data-az="B"]').focus());
           await page.keyboard.press('Tab'); await sleep(100);
-          const style = (l) => page.evaluate((l) => { const s = getComputedStyle(document.querySelector(`.azbar .az[data-az="${l}"]`)); return `${s.outlineStyle} ${s.outlineWidth}`; }, l);
+          const style = (l) => page.evaluate((l) => { const s = getComputedStyle(document.querySelector(`.azbar .az[data-az="${l}"]`)); return `${s.outlineStyle} ${s.outlineWidth}${s.textDecorationLine.includes('underline') ? ' underlined' : ''}`; }, l);
           const c = await page.evaluate(ring); const b = await style('B'); const cs = await style('C');
-          check(c?.l === 'C' && cs.startsWith('double') && !c.cut.length && b.startsWith('solid'), `${at} forced colours: the focused letter's ring is a whole double line, the chosen letter's mark a single one (C ${cs} ${JSON.stringify(c?.cut)}, B ${b})`);
+          check(c?.l === 'C' && cs.startsWith('double') && !cs.endsWith('underlined') && !c.cut.length && b.startsWith('solid'), `${at} forced colours: the focused letter's ring is a whole double line, the chosen letter's mark a single one (C ${cs} ${JSON.stringify(c?.cut)}, B ${b})`);
+          check(b.endsWith('underlined'), `${at} forced colours: the chosen letter is underlined (B ${b})`);
           await page.keyboard.press('Shift+Tab'); await sleep(100);
           const bf = await page.evaluate(ring); const bs = await style('B');
           check(bf?.l === 'B' && bs.startsWith('double') && !bf.cut.length, `${at} forced colours: the chosen letter with the focus shows the double line (${bf?.l} ${bs})`);
+          // (and stays underlined, so a focused chosen letter differs from the focused C above)
+          check(bf?.l === 'B' && bs.endsWith('underlined'), `${at} forced colours: the chosen letter with the focus keeps its underline (${bs})`);
           await page.emulateMedia({ forcedColors: 'none' });
         }
       } finally { await context.close(); }

@@ -38,6 +38,18 @@ const ring = () => {
     fadeL: row.classList.contains('more-left'), fadeR: row.classList.contains('more-right') };
 };
 
+// After a Tab: wait until the row has stopped scrolling and its fades follow (they change on the scroll
+// event, a frame after the scroll), here as the row's scroll place and classes unchanged over 3 frames;
+// then `want` (the fades expected there), if given, up to 3 s. A slow machine only waits longer.
+const settle = (page, want) => page.evaluate(() => { window.__libnavSettle = null; }).then(() => page.waitForFunction((want) => {
+  const r = document.querySelector('.main > .libnav'); if (!r) return false;
+  const k = `${r.scrollLeft}|${r.className}`; const w = window.__libnavSettle;
+  if (!w || w.k !== k) { window.__libnavSettle = { k, n: 0 }; return false; }
+  if (++w.n < 3) return false;
+  return !want || ((want.left === undefined || r.classList.contains('more-left') === want.left)
+    && (want.right === undefined || r.classList.contains('more-right') === want.right));
+}, want || null, { polling: 'raf', timeout: 3000 })).catch(() => {});
+
 (async () => {
   const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {});
   try {
@@ -65,7 +77,7 @@ const ring = () => {
         check(row.wide <= 0 && row.mainWide <= 0, `${at}: nothing is wider than the screen (page +${row.wide}, main +${row.mainWide})`);
 
         for (let i = 0; i < 60; i++) { await page.keyboard.press('Tab'); if (await page.evaluate(() => document.activeElement?.matches('.main > .libnav .chip'))) break; }
-        await sleep(150);
+        await settle(page, { left: false });
         let r = await page.evaluate(ring);
         check(r?.first, `${at}: Tab reaches the row's first chip (${r?.k})`);
         check(r?.first && r.start && !r.fadeL, `${at}: on the first chip the row is at its start, no left fade (${JSON.stringify(r)})`);
@@ -79,8 +91,9 @@ const ring = () => {
             await page.screenshot({ path: path.join(SHOTS, `cut-${width}-${android ? 'android' : 'browser'}-${r.k}.png`), clip: { x: 0, y: 0, width, height: 140 } });
           }
           if (r.last) break;
-          await page.keyboard.press('Tab'); await sleep(150);
+          await page.keyboard.press('Tab'); await settle(page);
           r = await page.evaluate(ring);
+          if (r?.last) { await settle(page, { right: false }); r = await page.evaluate(ring); }
         }
         check(seen.length === row.n && lastR?.last, `${at}: Tab goes through every chip to the last (${seen.join(' ')})`);
         check(!plain.length, `${at}: every chip reached shows a focus ring${plain.length ? ` (none on ${plain.join(' ')})` : ''}`);
@@ -88,7 +101,8 @@ const ring = () => {
         check(lastR?.last && lastR.end && !lastR.fadeR, `${at}: on the last chip the row is at its end, no right fade (${JSON.stringify(lastR)})`);
         if (!android) await page.screenshot({ path: path.join(SHOTS, `ring-last-${width}.png`), clip: { x: 0, y: 0, width, height: 140 } });
         // and back with Shift+Tab: the row returns to its start, the first chip's ring whole again
-        for (let i = 1; i < seen.length; i++) { await page.keyboard.press('Shift+Tab'); await sleep(150); }
+        for (let i = 1; i < seen.length; i++) { await page.keyboard.press('Shift+Tab'); await settle(page); }
+        await settle(page, { left: false });
         const back = await page.evaluate(ring);
         check(back?.first && back.start && !back.fadeL && !back.cut.length, `${at}: Shift+Tab back to the first chip: the row at its start, its ring whole (${JSON.stringify(back)})`);
       } finally { await context.close(); }
