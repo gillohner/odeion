@@ -40,9 +40,17 @@
     state.svcRankLoading = load;
     return load;
   };
-  // A source row's service id: Pinakes names sites by slug or host ("youtube-music", "listen.tidal.com");
-  // a host counts by its main domain
-  const srcSvc = (src) => { const v = String(src || '').toLowerCase(); if (v === 'library') return 'library'; const parts = v.split('.'); return serviceKey(parts.length > 1 ? parts[parts.length - 2] : v); };
+  // A source row's service id: Pinakes names sites by slug or host ("youtube-music", "listen.tidal.com").
+  // A host is a service's only when its main domain is that service's own (open.spotify.com,
+  // artist.bandcamp.com, a server's *.plex.direct); a lookalike (spotify-1.com, spotify.xyz,
+  // tidal2.net) keeps its host.
+  const SVC_DOMAINS = { 'spotify.com': 'spotify', 'tidal.com': 'tidal', 'qobuz.com': 'qobuz', 'deezer.com': 'deezer', 'bandcamp.com': 'bandcamp', 'soundcloud.com': 'soundcloud', 'youtube.com': 'youtube', 'youtu.be': 'youtube', 'jamendo.com': 'jamendo', 'audius.co': 'audius', 'archive.org': 'archive', 'plex.tv': 'plex', 'plex.direct': 'plex', 'spotify.link': 'spotify', 'musicbrainz.org': 'musicbrainz' };
+  const srcSvc = (src) => {
+    const v = String(src || '').toLowerCase(); if (v === 'library') return 'library';
+    if (!v.includes('.')) return serviceKey(v);
+    const host = v.replace(/\.$/, '').replace(/^www\./, ''); const main = host.split('.').slice(-2).join('.');
+    return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;
+  };
   // Sort anything that names a service (`svc(x)` gives its id): healthy first, then by play order
   const rankSvc = (list, svc = (x) => x, r = state.svcRank) => {
     if (!r || r.failed) return list;

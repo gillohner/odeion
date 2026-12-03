@@ -90,6 +90,56 @@ const fixtures = {
           check(!state.errors.length, `${w} collection: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
+      // An address only counts as a service's when its domain is that service's own: a lookalike
+      // (spotify-1.com, spotify.xyz, tidal2.net, open.spotify.com.evil.example) is "another
+      // service" and a lookalike site keeps its host; the service's own addresses
+      // (music.youtube.com, someone.bandcamp.com, *.plex.direct, spotify.link) still name it.
+      // A data: address is "another service"; a pubky:// one is "Pubky".
+      {
+        const LOOK = [
+          ['https://spotify-1.com/track/a', null, 'Untitled on another service'],
+          ['https://spotify.xyz/track/b', null, 'Untitled on another service'],
+          ['https://tidal2.net/track/c', null, 'Untitled on another service'],
+          ['https://open.spotify.com.evil.example/track/d', null, 'Untitled on another service'],
+          ['https://www.spotify-music.com/track/e', 'spotify-music.com', 'Untitled on spotify-music.com'],
+          ['https://music.youtube.com/watch?v=f', null, 'Untitled on YouTube'],
+          ['https://someone.bandcamp.com/track/g', null, 'Untitled on Bandcamp'],
+          ['https://www.youtube.com/watch?v=h', 'www.youtube.com', 'Untitled on YouTube'],
+          ['https://192-168-1-5.0123abcd.plex.direct:32400/library/parts/7/file.flac', null, 'Untitled on Plex'],
+          ['https://spotify.link/i', null, 'Untitled on Spotify'],
+          ['data:audio/mpeg;base64,AAAA', null, 'Untitled on another service'],
+          ['pubky://8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty/pub/music/x.mp3', null, 'Untitled on Pubky'],
+        ];
+        const summary = { id: 'c2', name: 'Lookalike finds', items: LOOK.length, covers: [], visibility: 'private', synced: false, layout: 'list' };
+        const detail = { summary, playlist: { ...summary, items: LOOK.map(([uri]) => ({ uri })) }, tracks: LOOK.map(() => null), entries: LOOK.map(([uri]) => ({ kind: 'track', uri })), local_tracks: [] };
+        const pf = { order: { order: ['tidal'], services: [] }, own_order: false, items: LOOK.map(([uri, site], index) => ({ index, uri, title: null, artist: 'Sefa', ...(site ? { site } : {}), image: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', plays_from: null, sources: [] })) };
+        const { page, context, state } = await fx.create(browser, w, { collections: [summary], fixtures: { '/playlists/c2': { body: detail }, '/playlists/c2/play-from': { body: pf } }, ...(w < 600 ? { mobile: true } : {}) });
+        try {
+          await fx.go(page, '/playlist/c2');
+          const names = await until(() => page.evaluate((n) => { const r = [...document.querySelectorAll('main .list-row .name')].map((x) => x.textContent.trim()).filter((x) => /^Untitled/.test(x)); return r.length >= n ? r : null; }, LOOK.length));
+          const want = LOOK.map((x) => x[2]);
+          check(JSON.stringify(names) === JSON.stringify(want), `${w}: lookalike hosts are not named as the service, its own subdomains are (${JSON.stringify(names)})`);
+          await page.screenshot({ path: path.join(SHOTS, `collection-lookalike-${w}.png`), fullPage: true });
+          check(!state.errors.length, `${w} lookalikes: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+      // The player takes the colour of where the song plays from: open.spotify.com is Spotify's,
+      // a lookalike host (spotify-1.com, spotify.xyz) gets none (before: Spotify's green)
+      for (const [uri, want] of [['https://open.spotify.com/track/abc', 'spotify'], ['https://spotify-1.com/track/a', null], ['https://spotify.xyz/track/b', null]]) {
+        const it = song(uri); const Zc = { ...Z, now_playing: { item: it, index: 0, position_ms: 30000, duration_ms: 60000 }, queue: [it] };
+        const { page, context, state } = await fx.create(browser, w, { fixtures: { ...fixtures, '/zones': { body: [Zc] }, '/zones/z1': { body: Zc } }, ...(w < 600 ? { mobile: true } : {}) });
+        await context.addInitScript(() => localStorage.setItem('pm.zone', 'z1'));
+        await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Zc] })); });
+        await page.route(/\/v1\/zones\/z1\/queue(\?|$)/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify([it]) }));
+        try {
+          await fx.go(page, '/');
+          const shown = await until(() => page.evaluate(() => { const t = document.querySelector('#np .np-title'); return t && /^Untitled/.test(t.textContent.trim()) ? t.textContent.trim() : null; }));
+          await sleep(300);
+          const src = await page.evaluate(() => document.documentElement.dataset.src || null);
+          check(!!shown && src === want, `${w}: playing ${new URL(uri).hostname}, the player's colour is ${want || 'the app\'s own'} (${shown}; data-src ${src})`);
+          check(!state.errors.length, `${w} colour ${new URL(uri).hostname}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
