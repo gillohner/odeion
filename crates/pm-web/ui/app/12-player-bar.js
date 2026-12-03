@@ -218,7 +218,7 @@
   };
   const colourOn = (k) => { try { return localStorage.getItem(k) !== 'off'; } catch { return true; } };
   const svcOfItem = (it) => {
-    const u = String((it && it.uri) || ''); const m = /^([a-z]+)[:-]/.exec(u);
+    const u = String((it && it.uri) || ''); const m = /^([a-z]+)(?::|-[^./:]+$)/.exec(u); // 'tidal:…' or an id 'tidal-41', not a host 'spotify-1.com/x'
     if (m && SRC_ACCENT[m[1]]) return m[1];
     if (/^https?:/.test(u)) { try { const k = srcSvc(new URL(u).hostname); return SRC_ACCENT[k] ? k : null; } catch { return null; } }
     return null;
