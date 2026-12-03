@@ -78,7 +78,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     // took (a CI run once read the dialog 3 s after the jump and found none). A loaded CI runner was
     // later seen drawing it only after that too (the next case then read it as its own). The limit
     // itself is checked apart (cuts), so the dialog is then waited for up to 10 s more of real time
-    // (the page's timers run with it too), and the check says how long that took in all; when it never
+    // (the page's timers run with it too, but in case 5, where the clock is paused, the dialog
+    // waits on no page timer), and the check says how long that took in all; when it never
     // comes, whether Log out was still waiting (its loader)
     const askedLate = async () => {
       const t0 = Date.now(); const real = () => Date.now() - t0;
@@ -214,6 +215,12 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         const mark = () => page.$eval('#logout', (b) => { b.dataset.fxOld = '1'; });
         const fresh = () => page.evaluate(() => { const b = document.querySelector('#logout'); return !!b && !b.dataset.fxOld; });
         await open();
+        // (the page's clock is paused from here, so only fastForward moves it: page.clock.install lets
+        // it run in real time too, and on a very slow runner the 15 s limit could pass in real time
+        // mid-case, the "Couldn't log out" dialog up before waitBoth's jumps, so they no longer
+        // measured the limit; a moment ahead, as the clock runs on meanwhile, read again if that
+        // moment had passed before the pause: pauseAt refuses a time behind the clock)
+        for (let i = 0; ; i++) { try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000); break; } catch (e) { if (i === 2) throw e; } }
         const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
         await page.click('#logout'); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: drawn again: Settings' Log out shows its loader while it waits`);
@@ -235,11 +242,15 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await open(); await page.waitForTimeout(100);
         await page.screenshot({ path: path.join(SHOTS, `${at}-settings-drawn-again.png`) });
         // a press on the new one is dropped, as a second press on the one pressed: the node is asked once
-        await open(); await page.click('#logout', { force: true }); await page.waitForTimeout(100);
+        // (still waiting here: the limit is passed by waitBoth's jumps alone, not by the case's real time)
+        check(await cuts() === cut0 && !(await dlg.count()), `${at}: drawn again: before the jump past the limit it still waits for the node (${await cuts() - cut0} stopped, ${await dlg.count()} dialogs)`);
+        // (not while a dialog is up: the forced click would land on it, on Try again too)
+        if (!(await dlg.count())) { await open(); await page.click('#logout', { force: true }); await page.waitForTimeout(100); }
         await waitBoth('Settings drawn again, then its new Log out', r0, d0, cut0);
         check(await page.evaluate(() => { const b = document.querySelector('#logout'); return !!b && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy') && !b.classList.contains('is-spinning'); }), `${at}: drawn again: once Log out has ended, Log out is idle again`);
       }
       delete state.fixtures['/info'];
+      await page.clock.resume(); // (the next case as before: its clock runs in real time too)
     }
 
     // 3. The renewal question is never answered: after 5 s Log out goes on, and ends the session
