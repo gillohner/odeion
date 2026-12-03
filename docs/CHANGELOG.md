@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-03
+
+- **Search's Artists and Albums filters always list what they found.** With the Kind filter on Artists (or Albums) and one artist found, the page showed that artist as the Top result and no Artists row under the pressed "Artists 1" chip, so the filter looked like it had emptied the page. The row now stays under its pressed filter, as Songs does. Without a filter the row is still left out when its one cover is the Top result.
+
 ### 2026-12-02
 
 - **A list of one song has no Select.** A one-song album, an artist with one top song or a collection of one showed Select above its song, though picking from one song can only do what the song's ⋯ already does. Now Select shows from two songs up, and on a phone a long press on a lone song opens its ⋯. A selection that is on while a collection goes down to one song keeps its Select, so you can end it.
