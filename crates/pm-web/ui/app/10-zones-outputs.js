@@ -284,10 +284,18 @@
     state.zone = to; try { localStorage.setItem('pm.zone', to); } catch { /* storage unavailable */ }
     renderZoneName(); renderBar(); refreshQueue();
   };
-  const refreshAlong = async () => {
-    if (!state.me || isOffline() || !offers('along') || document.hidden) return;
+  // (each read numbered: an older answer landing after a newer one, or after Leave was answered, is
+  // dropped, so it can't bring Leave back until the next read; one dropped for a newer read is done
+  // once that one is, so a caller that waits for it sees the newer answer applied)
+  let alongReads = 0; let alongNewest = null;
+  const refreshAlong = () => {
+    if (!state.me || isOffline() || !offers('along') || document.hidden) return Promise.resolve();
+    const n = ++alongReads; alongNewest = { n, p: readAlong(n) }; return alongNewest.p;
+  };
+  const readAlong = async (n) => {
     try {
       const ls = await api('GET', '/presence');
+      if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
       if (state.presenceVisible == null) state.presenceVisible = (await api('GET', '/me/presence')).visible;
     } catch { return; }
@@ -356,17 +364,27 @@
     // chip if leaving failed. Only a leave that goes ahead marks it, so none is left waiting.
     // A node that takes the request but never answers would keep them waiting for good: it is given
     // up after LEAVE_ALONG_MS, as Log out is, and presence is read again at once: a node that left
-    // late takes Leave away (the read every 20 s would too, later)
+    // late takes Leave away (the read every 20 s would too, later). The 15 s count from the send: a
+    // press while the connection is down first waits for it (or is refused: whenConnected), and that
+    // wait isn't the node's time. Logged out meanwhile (the Log in screen, or the page on its way
+    // there): no toast, no read
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
     state.leavingAlong = true; b.disabled = true; npLeaveBusy(true);
     const ac = new AbortController(); ac.signal.why = new Error(LEAVE_ALONG_LATE);
-    const cut = setTimeout(() => ac.abort(ac.signal.why), LEAVE_ALONG_MS);
+    let cut = null; const gone = () => signedOut() || accountForgotten;
     try {
+      await whenConnected();
+      cut = setTimeout(() => ac.abort(ac.signal.why), LEAVE_ALONG_MS);
       const zs = await api('DELETE', '/presence/along', undefined, { signal: ac.signal }); state.zones[zs.id] = zs;
+      // (a presence read on its way since is older than this answer: dropped. Home's "Listening now"
+      // no longer marks the one you left)
+      alongReads++; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
+      if (gone()) return; // (the zone kept for the next log in is not this account's)
       if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
-      state.along = null; renderAlong(); renderZoneName(); renderBar(); refreshQueue();
+      renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`);
-    } catch (e) { toast(e.message, 'error'); if (ac.signal.aborted) refreshAlong(); } finally { clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
+    } catch (e) { if (!gone()) toast(e.message, 'error'); } finally { clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
+    if (ac.signal.aborted && !gone()) refreshAlong();
   };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);
