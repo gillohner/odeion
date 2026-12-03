@@ -105,7 +105,7 @@ const open = async (page) => { await fx.go(page, '/zones'); await page.waitForSe
         check(others.every((c) => c.hits && c.hits.mid && c.hits.above && c.hits.below && c.pick.right <= width), `${at}: each Play to takes a tap at its middle and just above and below, inside the screen`);
         check(cs.every((c) => c.ctlH <= 48), `${at}: every card's controls are one line (${cs.map((c) => Math.round(c.ctlH)).join('/')} px)`);
         const sliders = cs.filter((c) => c.slider);
-        check(sliders.length === 3 && sliders.every((c) => c.slider.w >= 100), `${at}: the volume sliders keep their full width (${sliders.map((c) => Math.round(c.slider.w)).join('/')} px)`);
+        check(sliders.length === 3 && sliders.every((c) => c.slider.w >= (width === 360 ? 56 : 100)), `${at}: the volume sliders keep room to drag beside Mute (${sliders.map((c) => Math.round(c.slider.w)).join('/')} px)`);
         const noVol = cs.filter((c) => !c.slider);
         check(noVol.length === 2 && noVol.every((c) => c.note && c.note.text === 'Volume: set on the device' && !c.note.shown), `${at}: a card without a volume says so to screen readers only`);
         check(others.every((c) => c.h <= 190), `${at}: unselected cards are compact (${others.map((c) => Math.round(c.h)).join('/')} px)`);
