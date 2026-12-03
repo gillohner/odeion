@@ -18,6 +18,8 @@
 //     when a late source brings an exact match (it comes second; the keyboard's row stays; a
 //     library album without keys too), the Source filter hiding it for a while doesn't change that,
 //     and the filter pressed again once all answered starts from the Top result;
+//   * the same with the row already full (13 tiles) and a lower-ranked late source (Spotify)
+//     bringing the exact match: it is the second tile, not left out past the row's 12;
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
@@ -254,6 +256,35 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         check(!!c[kind] && c[kind].tiles.join() === `${late.title},${first.title}`, `${at} Kind ${label} pressed again once all answered: the Top result leads the row (${c[kind] ? c[kind].tiles.join(', ') : 'none'})`);
         check(c.over <= 0, `${at} Kind ${label}, a late exact match: no sideways scroll (${c.over})`);
         await done(run, `Kind ${label}, a late exact match`);
+      }
+      // A row already full (13 tiles from the library) when a lower-ranked late source (Spotify)
+      // brings the exact match: it is the second tile, not past the 12 drawn (where it was left
+      // out, with no Top result card either)
+      for (const kind of ['artist', 'album']) {
+        const label = kind === 'artist' ? 'Artists' : 'Albums';
+        const many = Array.from({ length: 13 }, (_, i) => (kind === 'artist'
+          ? { kind, id: `lib-a${i + 1}`, title: `Band ${String.fromCharCode(65 + i)}`, subtitle: '', keys: [`artist:a${i + 1}`] }
+          : { kind, id: `lib-b${i + 1}`, title: `Record ${String.fromCharCode(65 + i)}`, subtitle: 'Band A', keys: [] }));
+        const late = kind === 'artist' ? { ...sefa, id: 'sp-artist-9', keys: ['artist:sp9'] } : { ...album, id: 'sp-album-9', title: 'Journey', keys: ['album:sp9'], exact: true };
+        const q = kind === 'artist' ? 'sefa' : 'journey';
+        const run = await open(q, 'library,spotify', [line('library', [...many, ...songs])]);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const fb = run.page.locator('#sbar > [data-sfilters]');
+        if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+        await run.page.locator(`#sresults [data-facet="kind:${kind}"]`).click();
+        await run.page.waitForTimeout(300);
+        const a = await read(run.page);
+        check(!!a[kind] && a[kind].tiles[0] === many[0].title && a[kind].tiles.length >= 12, `${at} Kind ${label}, a full row while a source answers: ${many[0].title} first, ${a[kind] ? a[kind].tiles.length : 0} tiles`);
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('spotify', [late]));
+        await run.page.waitForFunction(([k, t]) => { const s = document.querySelector(`#sresults [data-skind="${k}"]`); return !!s && [...s.querySelectorAll('.tile:not(.sk-tile) .t')].some((e) => e.textContent.trim() === t); }, [kind, late.title], { timeout: 4000 }).catch(() => {});
+        await run.page.waitForTimeout(300);
+        const b = await read(run.page);
+        await run.page.screenshot({ path: path.join(SHOTS, `kind-${kind}-late-full-${tag}.png`) });
+        check(!!b[kind] && b[kind].tiles[0] === many[0].title && b[kind].tiles[1] === late.title, `${at} Kind ${label}, a full row, Spotify's late exact match: the first tile stays and the match is the second (${b[kind] ? b[kind].tiles.slice(0, 3).join(', ') : 'none'}${b[kind] && b[kind].tiles.length > 3 ? ', ...' : ''})`);
+        check(!!b[kind] && b[kind].tiles.filter((t) => t === late.title).length === 1 && b[kind].tiles.length === 12, `${at} Kind ${label}, a full row, a late exact match: listed once, the row still 12 tiles (${b[kind] ? b[kind].tiles.length : 0})`);
+        check(b.top === null, `${at} Kind ${label}, a full row, a late exact match: no Top result card (${b.top})`);
+        check(b.over <= 0, `${at} Kind ${label}, a full row, a late exact match: no sideways scroll (${b.over})`);
+        await done(run, `Kind ${label}, a full row, a late exact match`);
       }
       // A source still answering: the row keeps its place, then goes or fills
       for (const late of [[], [ensemble]]) {

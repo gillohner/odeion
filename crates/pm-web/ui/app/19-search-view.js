@@ -198,7 +198,8 @@
     // it leads the row instead. Under Songs the Top result stays, as before.
     const topInRow = top && (top.kind === 'artist' || top.kind === 'album') && run.facets.kind === top.kind;
     // That row's first tile, once drawn, stays first while the filter stays on: a late source's
-    // better match (a new Top result) comes next to it instead of pushing the tile under the pointer
+    // better match (a new Top result) comes second, right next to it (not where its source's rank
+    // would put it, maybe past the row's 12 tiles), instead of pushing the tile under the pointer
     // aside. The filter pressed again starts from the Top result. (The same one across redraws: a
     // later merge can rebuild it under another source's keys, so it is followed by every key and id
     // it had, an artist also by name; a library album often has no key. Hidden for a while by the
@@ -221,7 +222,7 @@
     // is (its place kept while sources still answer). Not when Pubky has more of them to say ("1 of
     // 5"), and not Songs: a song's row has its ⋯ and Select, which the Top result hasn't. Nor when
     // the Kind filter is on that kind: "Artists 1" pressed lists that artist, as "Songs 1" its song.
-    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) && run.facets.kind !== k ? [] : rowLead && k === rowKind ? [rowLead, ...byKind[k].filter((x) => x !== rowLead)] : byKind[k]]));
+    const shown = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, (k === 'artist' || k === 'album') && top && byKind[k].length === 1 && byKind[k][0] === top && !(counts[k] > 1) && run.facets.kind !== k ? [] : rowLead && k === rowKind ? [rowLead, ...(topInRow && top !== rowLead ? [top] : []), ...byKind[k].filter((x) => x !== rowLead && x !== top)] : byKind[k]]));
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;
