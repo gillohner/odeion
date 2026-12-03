@@ -451,7 +451,8 @@
   const qPanel = $('#qpanel');
   let qPanelKey = null;
   let qOpener = '#quality'; // the button that opened the Sound panel gets the focus back
-  const closeQPanel = (fromBack) => { if (qPanel.hidden) return; const had = focusWasIn(qPanel); qPanel.hidden = true; $('#scrim').hidden = true; $('#quality').setAttribute('aria-expanded', 'false'); $('#volbtn').setAttribute('aria-expanded', 'false'); const op = $(qOpener); if (op && op.hasAttribute('aria-expanded')) op.setAttribute('aria-expanded', 'false'); focusBack(had, op); qOpener = '#quality'; if (fromBack !== true) popTransient(); };
+  let qFromNp = false; // the bar's Sound pill holds a panel Now playing opened (see npSoundOpener)
+  const closeQPanel = (fromBack) => { if (qPanel.hidden) return; const had = focusWasIn(qPanel); qPanel.hidden = true; $('#scrim').hidden = true; $('#quality').setAttribute('aria-expanded', 'false'); $('#volbtn').setAttribute('aria-expanded', 'false'); const op = $(qOpener); if (op && op.hasAttribute('aria-expanded')) op.setAttribute('aria-expanded', 'false'); focusBack(had, op); qOpener = '#quality'; qFromNp = false; if (fromBack !== true) popTransient(); };
   const qpKey = () => { const z = currentZone(); const np = z && z.now_playing; const cfg = state.dspCfg && state.dspCfg[state.zone]; return `${state.zone}|${z ? z.transport : ''}|${z && z.error ? z.error : ''}|${np ? np.item.id : ''}|${np && np.signal_path ? np.signal_path.stages.length : ''}|${cfg ? JSON.stringify(cfg) : ''}|${state.outputs ? 1 : 0}|${z ? dacLine(z) : ''}`; };
   // Re-render the open panel only when what it says changed (renderBar runs often while playing)
   const syncQPanel = () => { if (qPanel.hidden) return; const k = qpKey(); if (k !== qPanelKey) renderQPanel(); };
@@ -517,10 +518,10 @@
     const qd = $('#qpdsp', qPanel); if (qd) qd.onclick = () => { closeQPanel(); state.dspOpen = state.zone; setView('settings', 'playback'); };
     if (had) { const back = $(had, qPanel); if (back) back.focus(); }
   };
-  // Opened from `opener` (the pill or the volume button): only that one says it is expanded, and
+  // Opened from `opener` (the pill, the volume button, or Now playing's Sound or ⋯): only that one says it is expanded, and
   // the focus goes back to it on close
   const openQPanel = (opener) => {
-    closePop(); closeJobPop();
+    closePop(); closeJobPop(); qFromNp = false;
     renderQPanel();
     qPanel.hidden = false; $('#scrim').hidden = false; qOpener = opener; { const op = $(opener); if (op) op.setAttribute('aria-expanded', 'true'); } pushTransient();
     loadDsp();
@@ -528,6 +529,7 @@
     // Its first control; with none (the in-page player: no DSP, no volume here) the panel itself,
     // so Escape and the arrows work and a screen reader lands in it
     const first = $('[data-dsp]:not(:disabled), button', qPanel) || qPanel; first.focus();
+    npSoundOpener(); // (Sound from Now playing's ⋯ opens a moment after its menu: the view may have been drawn again since)
   };
   $('#quality').onclick = () => {
     if (!qPanel.hidden) { closeQPanel(); return; }

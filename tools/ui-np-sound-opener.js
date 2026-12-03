@@ -5,6 +5,9 @@
 // drew the other view, and closing the panel looked for the gone button, so the focus fell to the
 // page. Now the panel's opener moves to the view's own Sound control (⋯ for a song, Sound for
 // nothing playing; Close where the view has neither), which also says it is expanded.
+// Under 900 px on a computer "Nothing playing" brings the bar back: its Sound pill holds the panel then
+// (main: Close did, while the pill showed with aria-expanded=false), and gives it back to ⋯ when a song
+// starts. Sound from ⋯ opens a moment after its menu closes: a draw in that gap moves the opener too.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-np-sound-opener.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -82,14 +85,14 @@ const soundFromMore = async (page) => {
 
   // 2. A song on a node zone, Sound opened from ⋯ More by keyboard; then the queue ends: the panel
   //    stays, Now playing's Sound button holds it, and Escape puts the focus there. Under 900 px on a
-  //    computer "Nothing playing" has no Sound button: the focus goes to Close
+  //    computer "Nothing playing" has no Sound button but the bar is back: its Sound pill holds it
   {
     const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
     const queue = [{ id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa' }];
     const np = { item: { id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt };
     const zone = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'playing', queue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np };
     const fixtures = { '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue } };
-    for (const [w, opts, want] of [[412, { mobile: true }, 'npsound'], [360, { mobile: true }, 'npsound'], [800, {}, 'npclose']]) {
+    for (const [w, opts, want] of [[412, { mobile: true }, 'npsound'], [360, { mobile: true }, 'npsound'], [800, {}, 'quality']]) {
       const tag = `${w}${opts.mobile ? ' phone' : ''}`;
       const { context, page, state } = await fx.create(browser, w, { fixtures, ...opts });
       let seq = 0; let ws = null;
@@ -114,12 +117,42 @@ const soundFromMore = async (page) => {
       const after = await look(page);
       check(after.idle && after.panel && after.focusInPanel, `${tag}: the queue ends: the Sound panel stays open, the focus in it ${say(after)}`);
       if (want === 'npsound') check(after.expanded.includes('npsound') && !after.expanded.includes('npmore'), `${tag}: Now playing's Sound button (which holds Sound now) says the panel is open ${say(after.expanded)}`);
+      if (want === 'quality') check(after.expanded.length === 1 && after.expanded[0] === 'quality', `${tag}: the bar is back: its Sound pill (which holds Sound now) says the panel is open, nothing else does ${say(after.expanded)}`);
       await page.screenshot({ path: path.join(shots, `song-to-idle-sound-${w}${opts.mobile ? '-phone' : ''}.png`) });
       await page.keyboard.press('Escape');
       const back = await until(async () => { const v = await look(page); return !v.panel && v.focus === want ? v : null; }, 2000) || await look(page);
-      check(!back.panel && back.focus === want && back.focusSeen && back.focusInNp, `${tag}: Escape closes Sound, the focus on ${want} in Now playing ${say(back)}`);
-      check(!back.expanded.includes('npsound') && !back.expanded.includes('npmore'), `${tag}: nothing says it is expanded after ${say(back.expanded)}`);
-      if (want === 'npclose') { const ax = await page.evaluate(() => document.querySelector('#npclose').getAttribute('aria-expanded')); check(ax === null, `${tag}: Close is not marked as a button that expands (${ax})`); }
+      check(!back.panel && back.focus === want && back.focusSeen && back.focusInNp === (want !== 'quality'), `${tag}: Escape closes Sound, the focus on ${want}${want === 'quality' ? ' in the bar' : ' in Now playing'} ${say(back)}`);
+      check(!back.expanded.length, `${tag}: nothing says it is expanded after ${say(back.expanded)}`);
+      { const ax = await page.evaluate(() => document.querySelector('#npclose').getAttribute('aria-expanded')); check(ax === null, `${tag}: Close is not marked as a button that expands (${ax})`); }
+      if (want === 'quality') {
+        // (the queue ends again with Sound open, then a song starts: the bar goes, ⋯ holds the panel,
+        // which stays; Escape puts the focus on ⋯)
+        ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, queue_version: 3 } }));
+        await until(async () => { const v = await look(page); return v.song ? v : null; }, 3000); await sleep(250);
+        const opened2 = await soundFromMore(page);
+        ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 4, now_playing: null } }));
+        await until(async () => { const v = await look(page); return v.idle ? v : null; }, 3000); await sleep(250);
+        const idle2 = await look(page);
+        ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, queue_version: 5 } }));
+        await until(async () => { const v = await look(page); return v.song ? v : null; }, 3000); await sleep(300);
+        const song2 = await look(page);
+        const pillAx = await page.evaluate(() => document.querySelector('#quality').getAttribute('aria-expanded'));
+        check(opened2 && idle2.expanded.includes('quality') && song2.song && song2.panel && song2.focusInPanel, `${tag}: queue ends, then a song starts: the Sound panel stays open, the focus in it ${say({ idle: idle2.expanded, ...song2 })}`);
+        check(song2.expanded.length === 1 && song2.expanded[0] === 'npmore' && pillAx === 'false', `${tag}: ⋯ holds it again, the hidden bar's Sound pill no longer says it is open ${say({ expanded: song2.expanded, pillAx })}`);
+        await page.keyboard.press('Escape');
+        const back2 = await until(async () => { const v = await look(page); return !v.panel && v.focus === 'npmore' ? v : null; }, 2000) || await look(page);
+        check(!back2.panel && back2.focus === 'npmore' && back2.focusInNp, `${tag}: Escape: the focus on ⋯ in Now playing ${say(back2)}`);
+        // (unchanged: Sound opened from the bar's own pill with nothing playing goes with the bar when a
+        // song starts; the pill having held one for Now playing before does not keep this one)
+        ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 6, now_playing: null } }));
+        await until(async () => { const v = await look(page); return v.idle ? v : null; }, 3000); await sleep(250);
+        await page.evaluate(() => document.querySelector('#quality').focus()); await page.keyboard.press('Enter');
+        const barOpen = await until(async () => { const v = await look(page); return v.panel ? v : null; }, 2000) || await look(page);
+        ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, queue_version: 7 } }));
+        await until(async () => { const v = await look(page); return v.song ? v : null; }, 3000); await sleep(300);
+        const gone = await look(page);
+        check(barOpen.panel && barOpen.expanded.includes('quality') && !gone.panel && gone.focus === 'npmore', `${tag}: Sound from the bar's pill, then a song starts: it goes with the bar, the focus on ⋯ ${say({ barOpen: barOpen.expanded, ...gone })}`);
+      }
       check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
@@ -140,6 +173,52 @@ const soundFromMore = async (page) => {
     check(opened && !back.panel && back.focus === 'npmore' && back.focusSeen, `412 same song: Sound from ⋯, Escape: the focus back on ⋯ ${say(back)}`);
     check(!state.errors.length, `412 same song: no page errors ${state.errors.join(' | ')}`);
     await context.close();
+  }
+
+  // 4. Sound from ⋯ More opens a moment after the menu closes; the queue ends in that moment (the
+  //    0 ms timer is held here until "Nothing playing" is drawn): the panel's opener is the control that
+  //    holds Sound in the view it opens over, not the gone ⋯ (main: Escape dropped the focus on the page)
+  {
+    const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+    const queue = [{ id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa' }];
+    const np = { item: { id: 1, uri: 'track:1', title: 'Come On', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt };
+    const zone = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'playing', queue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np };
+    const fixtures = { '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue } };
+    for (const [w, opts, want] of [[412, { mobile: true }, 'npsound'], [360, { mobile: true, android: true }, 'npsound'], [800, {}, 'quality']]) {
+      const tag = `${w}${opts.mobile ? ' phone' : ''}${opts.android ? ' Android app' : ''} gap`;
+      const { context, page, state } = await fx.create(browser, w, { fixtures, ...opts });
+      if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
+      let seq = 0; let ws = null;
+      await context.routeWebSocket(/\/v1\/events/, (s) => { ws = s; s.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); }); s.send(JSON.stringify({ type: 'snapshot', seq: seq++, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
+      await fx.go(page, '/albums'); await page.waitForSelector('#np');
+      await until(() => page.evaluate(() => /Come On/.test(document.querySelector('#np').textContent)));
+      await page.click(w < 600 ? '#np' : '#npart'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek'); await sleep(250);
+      await page.evaluate(() => document.querySelector('#npmore').focus());
+      await page.keyboard.press('Enter');
+      const menu = await until(() => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].some((b) => /^Sound/.test(b.textContent.trim()) && b.getClientRects().length)), 2000);
+      // (the menu item pressed with 0 ms timers held, so the panel opens only when released)
+      const held = await page.evaluate(() => {
+        const b = [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].find((x) => /^Sound/.test(x.textContent.trim()) && x.getClientRects().length);
+        const st = window.setTimeout; const q = [];
+        window.setTimeout = (f, ms, ...a) => { if (!ms && typeof f === 'function') { q.push(() => f(...a)); return 0; } return st(f, ms, ...a); };
+        try { b.focus(); b.click(); } finally { window.setTimeout = st; }
+        window.__heldTimers = q; return q.length;
+      });
+      const shut = await look(page);
+      ws.send(JSON.stringify({ type: 'zone', seq: seq++, state: { ...zone, transport: 'stopped', queue_index: null, queue_version: 2, now_playing: null } })); // (the queue ends)
+      const idle = await until(async () => { const v = await look(page); return v.idle ? v : null; }, 3000);
+      await page.evaluate(() => { for (const f of window.__heldTimers.splice(0)) f(); });
+      const after = await until(async () => { const v = await look(page); return v.panel && v.focusInPanel ? v : null; }, 2000) || await look(page);
+      check(menu && held > 0 && !shut.panel && idle && after.idle && after.panel && after.focusInPanel, `${tag}: Sound from ⋯, the queue ends before it opens: the panel opens over "Nothing playing", the focus in it ${say({ held, ...after })}`);
+      check(after.expanded.length === 1 && after.expanded[0] === want, `${tag}: ${want} (which holds Sound in this view) says the panel is open ${say(after.expanded)}`);
+      await page.keyboard.press('Escape');
+      const back = await until(async () => { const v = await look(page); return !v.panel && v.focus === want ? v : null; }, 2000) || await look(page);
+      check(!back.panel && back.focus === want && back.focusSeen, `${tag}: Escape closes Sound, the focus on ${want} ${say(back)}`);
+      check(!back.expanded.length, `${tag}: nothing says it is expanded after ${say(back.expanded)}`);
+      check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
   }
 
   await browser.close();
