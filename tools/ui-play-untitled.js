@@ -77,7 +77,7 @@ const SAVED = JSON.stringify([{ id: 2, uri: 'track:2', track_id: 2, title: '', a
           await until(() => page.evaluate(() => document.querySelector('#zonename').textContent === 'Kitchen'));
           const rows = await until(async () => { const n = await queueNames(page); return n.length ? n : null; });
           const name = rows && rows[0];
-          check(name === 'Untitled on another service', `${w}: Kitchen's Queue row names the song (${JSON.stringify(rows)})`);
+          check(name === 'Untitled on Spotify', `${w}: Kitchen's Queue row names the song (${JSON.stringify(rows)})`);
           await said(page);
           let msg;
           // (a desktop's way: the zone menu's Move here, which says it in the menu; a phone's: the
