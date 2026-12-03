@@ -203,13 +203,15 @@
     // aside. The filter pressed again starts from the Top result. (The same one across redraws: a
     // later merge can rebuild it under another source's keys, so it is followed by every key and id
     // it had, an artist also by name; a library album often has no key. Hidden for a while by the
-    // Source filter, it is still the one that comes back first.)
+    // Source filter, it is still the one that comes back first. A name with no a-z or 0-9 once
+    // accents come off (Кино, Ø, "!!!") is empty here, no name to follow it by: it would match every
+    // other such artist.)
     const rowKind = run.facets.kind === 'artist' || run.facets.kind === 'album' ? run.facets.kind : null;
     if (!rowKind || (run.rowLead && run.rowLead.kind !== rowKind)) run.rowLead = null;
     let rowLead = null;
     if (rowKind) {
       const was = run.rowLead;
-      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (x.id != null && was.ids.has(x.id)) || (rowKind === 'artist' && searchWords(x.title).join(' ') === was.name));
+      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (x.id != null && was.ids.has(x.id)) || (rowKind === 'artist' && !!was.name && searchWords(x.title).join(' ') === was.name));
       const held = byKind[rowKind].find(same);
       rowLead = held || (topInRow ? top : byKind[rowKind][0]) || null;
       if (rowLead && (held || !allKinds[rowKind].some(same))) run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set([...(held ? was.ids : []), ...(rowLead.id != null ? [rowLead.id] : [])]), name: searchWords(rowLead.title).join(' ') };
