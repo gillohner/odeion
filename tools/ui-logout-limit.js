@@ -150,9 +150,18 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       check(await until(() => deletes.length === d0 + 1), `${at}: ${what}: one session end asked (${deletes.length - d0})`);
       await page.waitForTimeout(300);
       check(renewals.length === r0 + 1 && deletes.length === d0 + 1, `${at}: ${what}: the node is asked once (${renewals.length - r0} renewal asks, ${deletes.length - d0} session ends)`);
-      await page.clock.fastForward(10000);
-      let cut = 0; for (let i = 0; i < 30 && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
-      check(cut === 1, `${at}: ${what}: it stops waiting for the node, once (${cut} stopped)`);
+      // The jump past its limit (15 s after the first press) in steps, with a real wait between: a
+      // loaded CI runner once ran the page's stop timer only after one 10 s jump and its 3 s look
+      // ("0 stopped", the dialog came later). 11 s more, then 1 s at a time, at most 13 s; that it
+      // stops at 15 s itself is case 1's check
+      let cut = 0; let jumped = 0;
+      for (const step of [5500, 5500, 1000, 1000]) {
+        await page.clock.fastForward(step); jumped += step;
+        if (jumped < 11000) { await page.waitForTimeout(100); continue; }
+        for (let i = 0; i < 20 && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
+        if (cut) break;
+      }
+      check(cut === 1, `${at}: ${what}: it stops waiting for the node, once (${cut} stopped${jumped > 11000 ? `, after ${jumped / 1000} s on the clock` : ''})`);
       const waited = await askedLate(); const late = waited.more >= 0;
       check(late && await dlg.count() === 1, `${at}: ${what}: it asks in the page's dialog (${await dlg.count()}${later(waited)})`);
       if (late) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
@@ -163,6 +172,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     const spins = (sel) => page.evaluate((q) => { const b = document.querySelector(q); return !!b && b.getAttribute('aria-busy') === 'true' && b.classList.contains('is-spinning'); }, sel);
     mode = 'hang';
     {
+      await noneLeft('menu twice');
       const r0 = renewals.length; const d0 = deletes.length;
       await logOut(); await page.clock.fastForward(300); await page.waitForTimeout(100);
       check(await spins('#me'), `${at}: menu twice: the account button shows its loader while Log out waits`);
