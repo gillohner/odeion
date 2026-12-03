@@ -49,6 +49,7 @@ ui-offline-play.js offline-play-shots
 ui-downloads-rows.js downloads-rows-shots
 ui-android-media.js android-media-shots
 ui-phone-library-targets.js phone-library-targets-shots
+ui-phone-azbar-ring.js phone-azbar-ring-shots
 ui-drive-return.js drive-return-shots
 ui-unknown-address.js unknown-address-shots
 ui-drive-folders.js drive-folders-shots
