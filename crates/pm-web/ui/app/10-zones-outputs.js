@@ -348,19 +348,25 @@
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
     }
   };
+  const LEAVE_ALONG_MS = 15000; const LEAVE_ALONG_LATE = 'The node didn’t answer, so you may still be listening along. Try again in a moment.';
   const npLeaveBusy = (on) => { const nl = $('#npleave'); if (!nl) return; nl.disabled = on; nl.classList.toggle('is-busy', on); nl.classList.toggle('is-spinning', on); if (on) nl.setAttribute('aria-busy', 'true'); else nl.removeAttribute('aria-busy'); };
   const leaveAlong = async () => {
     // One leave at a time, from any of its buttons: Now playing's Leave shows it waits (disabled, a
     // spinner; drawn so again while this waits: state.leavingAlong), and is given back with the bar's
-    // chip if leaving failed. Only a leave that goes ahead marks it, so none is left waiting
+    // chip if leaving failed. Only a leave that goes ahead marks it, so none is left waiting.
+    // A node that takes the request but never answers would keep them waiting for good: it is given
+    // up after LEAVE_ALONG_MS, as Log out is, and presence is read again at once: a node that left
+    // late takes Leave away (the read every 20 s would too, later)
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
     state.leavingAlong = true; b.disabled = true; npLeaveBusy(true);
+    const ac = new AbortController(); ac.signal.why = new Error(LEAVE_ALONG_LATE);
+    const cut = setTimeout(() => ac.abort(ac.signal.why), LEAVE_ALONG_MS);
     try {
-      const zs = await api('DELETE', '/presence/along'); state.zones[zs.id] = zs;
+      const zs = await api('DELETE', '/presence/along', undefined, { signal: ac.signal }); state.zones[zs.id] = zs;
       if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
       state.along = null; renderAlong(); renderZoneName(); renderBar(); refreshQueue();
       toast(`You left ${personName(a)}'s music`);
-    } catch (e) { toast(e.message, 'error'); } finally { state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
+    } catch (e) { toast(e.message, 'error'); if (ac.signal.aborted) refreshAlong(); } finally { clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
   };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);
