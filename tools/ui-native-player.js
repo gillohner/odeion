@@ -193,6 +193,15 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
         mutes = { one, two, sent: await p.evaluate(() => window.__media.filter((m) => m.t === 'volume' && 'mute' in m).map((m) => m.mute)) };
       }
       check(!!mutes && mutes.one === 'true' && mutes.two === 'false' && JSON.stringify(mutes.sent) === '[true,false]', `${at}: native Mute shows at once, a quick second tap unmutes (${JSON.stringify(mutes)})`);
+      // The app's answer wins: a tap shows Mute pressed, then the app says it didn't mute (its read-back
+      // of the DAC, `pmdesktop:mediavolume`): the button is let go again
+      let back = null;
+      if (mutes) {
+        await p.click(muteSel); const one = await pressed();
+        await p.evaluate(() => { window.pmDesktop.phoneVolume = { ...window.pmDesktop.phoneVolume, muted: false }; window.dispatchEvent(new Event('pmdesktop:mediavolume')); });
+        back = { one, answered: (await waitFor(async () => (await pressed()) === 'false', 3000)) ? 'false' : await pressed() };
+      }
+      check(!!back && back.one === 'true' && back.answered === 'false', `${at}: native Mute follows the app's answer when it didn't mute (${JSON.stringify(back)})`);
       if (w < 600) { await p.click('#npclose'); await sleep(300); }
       await p.evaluate(() => { const s = document.querySelector('#vol'); s.value = '-30'; s.dispatchEvent(new Event('change', { bubbles: true })); });
       check(await p.evaluate(() => window.__media.some((m) => m.t === 'volume' && m.native && m.db === -30) && document.querySelector('#browser').volume === 1), `${at}: native slider sends actual DAC volume, with no PCM gain`);
