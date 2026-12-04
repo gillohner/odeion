@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-04
+
+- **A phone's Now playing menu no longer offers a second copy of itself.** On a phone, Now playing's ⋯ had Dashboard, "Full screen, for a TV or tablet". A phone's Now playing already fills the screen, so Dashboard only opened the same view again (in a phone's browser, in a second tab). On a phone the ⋯ is one line shorter; Sound, Sleep timer and the rest stay. A tablet, computer or TV keeps Dashboard (unless the phone layout is chosen in Settings), and the full screen still opens at /now-playing.
+
 ### 2026-12-03
 
 - **Leaving someone's music no longer waits for good on a node that doesn't answer.** If the node took the request to stop listening along but never answered, Leave in Now playing and the Leave chip in the player bar (the mini player on a phone) stayed disabled until the page was reloaded. After 15 seconds the page now stops waiting: both buttons work again and a message says the node didn't answer, so you may still be listening along. The page then asks the node again whether you left, so if the node did leave late, Leave goes away. The browser check also confirms that a second Leave pressed while the first one waits is turned away at once.
