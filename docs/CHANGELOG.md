@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-04
+
+- **A ⋯ menu no longer covers the song it is for.** On a computer or tablet, the ⋯ menu of a song near the bottom of the window was pushed up over its own ⋯ and the songs above it, so it was hard to tell which row it was for. It now opens just above the ⋯ when there is no room below, and leaves the ⋯ in view. The same goes for the other small menus, such as an album's ⋯ and Play on. In a very short window the menu still stays wholly inside the window. On a phone the menu is still a sheet from the bottom. A new check (tools/ui-menu-place.js) covers this at 1280, 1024, 768 and 360 px, and after a narrow window is widened.
+
 ### 2026-12-03
 
 - **Leaving someone's music no longer waits for good on a node that doesn't answer.** If the node took the request to stop listening along but never answered, Leave in Now playing and the Leave chip in the player bar (the mini player on a phone) stayed disabled until the page was reloaded. After 15 seconds the page now stops waiting: both buttons work again and a message says the node didn't answer, so you may still be listening along. The page then asks the node again whether you left, so if the node did leave late, Leave goes away. The browser check also confirms that a second Leave pressed while the first one waits is turned away at once.
