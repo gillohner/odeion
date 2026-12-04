@@ -301,6 +301,7 @@ ui-search-top-once.js search-top-once-shots
 ui-phone-connbar-reach.js phone-connbar-reach-shots
 ui-np-along-leave.js np-along-leave-shots
 ui-np-more-name.js np-more-name-shots
+ui-np-more-dashboard.js np-more-dashboard-shots
 ui-np-sound-opener.js np-sound-opener-shots
 ui-untitled-service.js untitled-service-shots
 ui-sound-pill-idle.js sound-pill-idle-shots

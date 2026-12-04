@@ -82,7 +82,9 @@ const nameMatches = async (page, where) => {
   const sound = lines.some((l) => l.startsWith('Sound')); const leave = lines.some((l) => l.startsWith(LINE));
   check(lines.length > 0 && /\bsound\b/.test(name) === sound, `${where}: the ⋯'s name has "sound" ${sound ? '' : 'not '}as its menu has${sound ? '' : ' no'} Sound ("${name}" / ${lines.join(' | ')})`);
   check(/leave listening along/.test(name) === leave, `${where}: the ⋯'s name has "leave listening along" ${leave ? '' : 'not '}as its menu has${leave ? '' : ' no'} "${LINE}" ("${name}")`);
-  check(/\bdashboard\b/.test(name) && /sleep timer/.test(name), `${where}: the ⋯'s name still has dashboard and sleep timer ("${name}")`);
+  // (Dashboard: off a phone only, tools/ui-np-more-dashboard.js)
+  const dash = lines.some((l) => l.startsWith('Dashboard'));
+  check(/\bdashboard\b/.test(name) === dash && /sleep timer/.test(name), `${where}: the ⋯'s name has dashboard ${dash ? '' : 'not '}as its menu has${dash ? '' : ' no'} Dashboard, and sleep timer ("${name}")`);
   return { name, sound, leave };
 };
 

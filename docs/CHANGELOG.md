@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-04
 
+- **A phone's Now playing menu no longer offers a second copy of itself.** On a phone, Now playing's ⋯ had Dashboard, "Full screen, for a TV or tablet". A phone's Now playing already fills the screen, so Dashboard only opened the same view again (in a phone's browser, in a second tab). On a phone the ⋯ is one line shorter; Sound, Sleep timer and the rest stay. A tablet, computer or TV keeps Dashboard (unless the phone layout is chosen in Settings), and the full screen still opens at /now-playing.
 - **A song known only by its service id is named after it, and a server on your network named like a service no longer shows that service's logo.** A song whose address is only its service's id (tidal-41) gave the player TIDAL's colour, but had no TIDAL badge on its cover and read "Untitled on another service" in the player and the Queue; it now has the badge and reads "Untitled on TIDAL". A source named by a server's name and port is the self-hosted service of that name (jellyfin:8096 is your Jellyfin, as before); any other such name (spotify:8080, tidal2:80) is no longer taken for Spotify or TIDAL, so it shows the plain note instead of their logo and is not sorted with that service's working sources. New browser checks: a song's source line and Versions show TIDAL's logo for listen.tidal.com, and a server named jellyfin:8096 or spotify:8080 sits where it should on the source line.
 
 ### 2026-12-03
