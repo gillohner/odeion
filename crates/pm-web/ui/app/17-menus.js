@@ -156,12 +156,18 @@
     $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); Promise.resolve(busy(anchor, () => items[Number(b.dataset.mi)].run())).catch(() => {}).finally(popTransient); });
     menuEl.hidden = false; menuSaid(true); pushTransient();
     const r = anchor.getBoundingClientRect(); const mw = 280;
-    menuEl.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw)) + 'px';
-    menuEl.style.top = Math.min(window.innerHeight - menuEl.offsetHeight - 8, r.bottom + 6) + 'px';
-    menuEl.style.bottom = 'auto'; menuEl.style.right = 'auto'; menuEl.style.width = mw + 'px';
     // Phones: a sheet from the bottom, not a dropdown that runs off the screen (UX review #3)
     menuEl.classList.toggle('sheet', shellMode() === 'phone');
-    if (menuEl.classList.contains('sheet')) { menuEl.style.left = '0px'; menuEl.style.right = '0px'; menuEl.style.top = 'auto'; menuEl.style.bottom = '0px'; menuEl.style.width = 'auto'; }
+    if (menuEl.classList.contains('sheet')) { menuEl.style.left = '0px'; menuEl.style.right = '0px'; menuEl.style.top = 'auto'; menuEl.style.bottom = '0px'; menuEl.style.width = 'auto'; } else {
+      menuEl.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw)) + 'px';
+      menuEl.style.bottom = 'auto'; menuEl.style.right = 'auto'; menuEl.style.width = mw + 'px';
+      // Below its ⋯; with no room there, above it, so the menu doesn't cover the ⋯ and the row it is
+      // for; always inside the window, and with room on neither side as low as it fits (measured at
+      // its own width, not as a sheet)
+      const h = menuEl.offsetHeight; const below = r.bottom + 6; const above = r.top - 6 - h;
+      const top = below + h <= window.innerHeight - 8 ? below : above >= 8 ? above : window.innerHeight - h - 8;
+      menuEl.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, top)) + 'px';
+    }
     if (keyed) { const first = $('.pop-item:not([disabled])', menuEl); if (first) first.focus({ preventScroll: true }); }
     // A click outside only closes the menu (it does not also press what is under it).
     setTimeout(() => { const outside = (e) => { if (menuEl.hidden) { document.removeEventListener('click', outside, true); return; } if (!menuEl.contains(e.target)) { e.stopPropagation(); e.preventDefault(); document.removeEventListener('click', outside, true); closeMenu(); } }; document.addEventListener('click', outside, true); }, 0);
