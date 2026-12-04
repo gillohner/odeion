@@ -2313,6 +2313,9 @@ body.kiosk .main { padding: 0; }
 .dash-bg .art { width: 100%; height: 100%; border-radius: 0; aspect-ratio: auto; }
 .dash-inner { position: relative; display: grid; grid-template-columns: minmax(200px, 42vh) minmax(0, 1fr); gap: 5vw; align-items: center; width: min(1400px, 90vw); }
 .dash-inner.empty { grid-template-columns: 1fr; text-align: center; }
+/* (the empty screen's Search music: a phone only, which has no bars here; spacing and height as .empty .btn) */
+.dash-find { display: none; }
+html[data-shell="phone"] .dash-find { display: inline-flex; }
 .dash-art { width: 100%; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45); border-radius: var(--r-lg); font-size: var(--fs-art); }
 .dash-text h1 { font-size: clamp(32px, 5vw, 72px); line-height: 1.05; margin: var(--sp-2) 0 var(--sp-3); }
 .dash-artist { font-size: clamp(20px, 2.6vw, 36px); margin: 0 0 var(--sp-1h); }

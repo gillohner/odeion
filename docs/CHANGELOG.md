@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-04
+
+- **Search music from an empty full-screen Now playing on a phone.** The full-screen Now playing (⋯ → Dashboard) with nothing playing showed only "Nothing playing" and the small "‹ Odeion" link, so on a phone finding something to play took two taps: back to Home, then Search. A phone now has a **Search music** button under the words that opens Search, ready to type (or with the results for what is still in the search box) (in the Android app the keyboard waits until you tap the box, as with the Search tab). A computer, tablet or TV keeps the calm screen without it, and a playing screen is unchanged.
+
 ### 2026-12-03
 
 - **Leaving someone's music no longer waits for good on a node that doesn't answer.** If the node took the request to stop listening along but never answered, Leave in Now playing and the Leave chip in the player bar (the mini player on a phone) stayed disabled until the page was reloaded. After 15 seconds the page now stops waiting: both buttons work again and a message says the node didn't answer, so you may still be listening along. The page then asks the node again whether you left, so if the node did leave late, Leave goes away. The browser check also confirms that a second Leave pressed while the first one waits is turned away at once.
