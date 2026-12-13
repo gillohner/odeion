@@ -59,6 +59,13 @@ const open = async (browser, width, on, { android = false, empty = false, name =
   const fxs = fixtures(on, zone); if (name) fxs['/presence'] = { body: on ? [{ ...along, name }] : [] };
   const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fxs, ...(token === undefined ? {} : { token }) });
   state.seq = 0;
+  // (as the node: a leave it answers ends your listening along, so a presence read after it says so;
+  // leaving reads presence again once left. Run as the fixture's per-request hook, before it answers)
+  state.delay = (v, m) => {
+    const ok = !((state.fixtures['/presence/along'] || {}).status >= 400); const pr = state.fixtures['/presence'];
+    if (v === '/presence/along' && m === 'DELETE' && ok && pr && Array.isArray(pr.body)) state.fixtures['/presence'] = { ...pr, body: pr.body.map((l) => (l.mine ? { ...l, mine: false } : l)) };
+    return 0;
+  };
   // (each GET /v1/presence the page sends, with the call stack it was sent from: which code asked)
   await context.addInitScript(() => { window.presenceReads = []; const f = window.fetch; window.fetch = function (u, o) { if (/\/v1\/presence$/.test(String(u)) && !(o && o.method && o.method !== 'GET')) { const k = Error.stackTraceLimit; Error.stackTraceLimit = 50; window.presenceReads.push(new Error().stack || ''); Error.stackTraceLimit = k; } return f.apply(this, arguments); }; });
   // (state.wsDown: the node's events socket closes at once, as a node that is down)
@@ -380,7 +387,14 @@ const nameMatches = async (page, where) => {
       await page.evaluate(() => localStorage.setItem('pm.zone', 'kitchen'));
       // the node answers the leave now, within its 15 s
       await page.clock.fastForward(2000);
+      // (the page got the answer: the request finished, not cancelled by the log out, so the checks
+      // below are about what leaving did with it)
+      let fin = null; const answered = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = 'finished'; };
+      const cancelled = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = `failed: ${r.failure()?.errorText}`; };
+      page.on('requestfinished', answered); page.on('requestfailed', cancelled);
       await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
+      check(await until(() => !!fin, 3000) && fin === 'finished', `${where}: the page receives the leave's answer (${fin})`);
+      page.off('requestfinished', answered); page.off('requestfailed', cancelled);
       for (let i = 0; i < 6; i++) { await page.clock.fastForward(250); await sleep(50); }
       await sleep(300);
       check(await toasts(page, 'You left') === 0, `${where}: no "You left" toast on the Log in screen (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
@@ -388,6 +402,71 @@ const nameMatches = async (page, where) => {
       check(after === 'kitchen', `${where}: the old account's zone is not written back for the next log in (${after})`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', hold).catch(() => {}); await context.close(); }
+  }
+  // 5f. Pressed while the connection to the node is down, then the session ends (the Log in screen)
+  // and someone logs in again before the node is back: the old session's leave is not sent with the
+  // new log in (it waited for the connection; the new session is not the one that pressed it), no toast
+  {
+    const where = 'empty Now playing, 360 px, Leave pressed while the node is unreachable, logged out and in again meanwhile';
+    const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true, token: '' });
+    let held = 0;
+    const hang = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held += 1; }; // never answered
+    await page.route('**/v1/presence/along', hang);
+    try {
+      await pauseSoon(page);
+      // (just after the page's own presence read, so the next one, every 20 s, comes ~2 s after the press)
+      const reads = () => state.hits.filter((h) => h.m === 'GET' && h.v === '/presence').length;
+      const r0 = reads(); let polled = false;
+      for (let i = 0; i < 22 && !polled; i++) { await page.clock.fastForward(1000); polled = await until(() => reads() > r0, 300); }
+      check(polled, `${where}: the page's own presence read seen before the press`);
+      state.wsDown = true; state.ws.close();
+      const down = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => /Reconnecting|offline/i.test(document.querySelector('#conn')?.textContent || '')); }, 3000);
+      check(down, `${where}: the page sees the node gone`);
+      await page.clock.fastForward(16000); await sleep(100);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      const t0 = await page.evaluate(() => Date.now()); // (the paused clock at the press: the wait for the connection gives up 8 s on)
+      // the next presence read is refused (the session ended): the Log in screen
+      state.fixtures['/presence'] = { status: 401, body: { error: 'missing or wrong bearer token' } };
+      const out = await until(async () => { await page.clock.fastForward(250); return page.evaluate(() => document.body.classList.contains('signedout') && !document.querySelector('#loginpage').hidden); }, 3000);
+      check(out, `${where}: the Log in screen shows while Leave waits for the connection`);
+      check(held === 0, `${where}: nothing sent yet (${held})`);
+      // logged in again (a pasted token), and the node is back: the page connects, within the 8 s
+      state.fixtures['/presence'] = { body: [] }; state.wsDown = false;
+      await page.evaluate(() => { document.querySelector('#logintoken').open = true; });
+      await page.fill('#tok', 'another-session'); await page.press('#tok', 'Enter');
+      const back = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => !document.body.classList.contains('signedout')); }, 3000);
+      check(back, `${where}: logged in again`);
+      const up = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => !/Reconnecting|offline/i.test(document.querySelector('#conn')?.textContent || '')); }, 3000);
+      check(up, `${where}: connected again (${await page.evaluate(() => document.querySelector('#conn')?.textContent.trim())})`);
+      // (within the 8 s Leave waits for the connection: so it is the leave's own check that keeps it from being sent, not the wait giving up)
+      const waited = await page.evaluate((t) => Date.now() - t, t0);
+      check(waited < 7500, `${where}: connected again while Leave still waited for it (${waited} ms after the press)`);
+      for (let i = 0; i < 10; i++) { await page.clock.fastForward(1000); await sleep(50); }
+      check(held === 0 && leaves(state) === 0, `${where}: the old session's leave is not sent with the new log in (${held})`);
+      check(await toasts(page, 'You left|didn’t answer|Not connected') === 0, `${where}: no toast of it (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
+  }
+  // 5g. Home's "Listening now", desktop: while you listen along the node offers no Listen along for
+  // that person (can_join false); once you leave from the bar, presence is read at once and her row
+  // gets its Listen along button, not only at the next read every 20 s
+  {
+    const where = '1280 px, Home, Leave from the bar';
+    const { context, page, state } = await open(browser, 1280, true);
+    await page.locator('#npclose').click().catch(() => {});
+    await until(() => page.evaluate(() => document.querySelector('#nowplaying').hidden));
+    const joinBtn = () => page.evaluate(() => !!document.querySelector('#h-listening [data-alongjoin]'));
+    check(await until(() => page.evaluate(() => !!document.querySelector('#h-listening .pill.ok'))) && !await joinBtn(), `${where}: Anna's row says "Listening along", no Listen along button`);
+    await page.screenshot({ path: path.join(SHOTS, 'home-listening-along-1280.png') });
+    // (once the node answers the leave: Anna can be joined. Set then, so a timed read before the press still says you listen along)
+    state.delay = (v, m) => { if (v === '/presence/along' && m === 'DELETE') state.fixtures['/presence'] = { body: [{ ...along, mine: false, can_join: true }] }; return 0; };
+    await page.locator('#alongleave').click();
+    check(await until(async () => await toasts(page, 'You left Anna') === 1), `${where}: "You left Anna's music"`);
+    check(await until(joinBtn, 3000), `${where}: Anna's row gets its Listen along button at once`);
+    check(await cutReads(page) === 1, `${where}: from the one presence read leaving asks for (${await cutReads(page)})`);
+    await page.screenshot({ path: path.join(SHOTS, 'home-left-along-1280.png') });
+    check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    await context.close();
   }
   // 6. Listening along starts, then ends, while the empty Now playing is open: the read a zone coming
   // or going asks for (the 20 s poll reads the same)
