@@ -11,7 +11,8 @@
 // (spotify:8080/track/x) doesn't. A song's source line: listen.tidal.com has TIDAL's logo; a server
 // named by name and port is the self-hosted service of that name (jellyfin:8096 is Jellyfin, a
 // Navidrome server is the node's Subsonic source), any other (spotify:8080, spotify.:8080) gets the
-// plain note, as a name with digits (tidal2) does. music.apple.com is Apple Music's.
+// plain note, as a name with digits (tidal2) does. music.apple.com is Apple Music's. A host whose
+// only dot is at its end or after www. (spotify., www.tidal) is not the service.
 // Real UI assets, isolated API fixtures; no node or network.
 //   node tools/ui-untitled-service.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -124,6 +125,13 @@ const fixtures = {
           ['https://example.net/l', 'tidal2', 'Untitled on tidal2'],
           ['https://example.net/m', 'spotify-1', 'Untitled on spotify-1'],
           ['https://example.net/n', 'youtube-music', 'Untitled on YouTube'],
+          // a dot only at the end or after www. makes no domain: not the service (before: Spotify, TIDAL);
+          // a self-hosted name with its dot (jellyfin.) is still that server
+          ['https://spotify./track/p', null, 'Untitled on another service'],
+          ['https://www.tidal/track/q', null, 'Untitled on another service'],
+          ['https://example.net/r', 'spotify.', 'Untitled on spotify.'],
+          ['https://example.net/s', 'www.tidal', 'Untitled on www.tidal'],
+          ['http://jellyfin./x', null, 'Untitled on Jellyfin'],
           ['https://open.spotify.com/track/j', null, 'Untitled on Spotify'],
           ['data:audio/mpeg;base64,AAAA', null, 'Untitled on another service'],
           ['pubky://8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty/pub/music/x.mp3', null, 'Untitled on Pubky'],
@@ -182,6 +190,7 @@ const fixtures = {
           { source: 'spotify:8080', label: 'Home server · song', page: 'hs-4', url: 'http://spotify:8080/x' },
           { source: 'spotify.:8080', label: 'Dotted server · song', page: 'hs-5', url: 'http://spotify.:8080/x' },
           { source: 'tidal2', label: 'Second TIDAL · song', page: 'tt-7', url: 'https://example.net/t/7' },
+          { source: 'www.tidal', label: 'Bare TIDAL · song', page: 'tt-8', url: 'https://example.net/t/8' },
           { source: 'qobuz', label: 'Qobuz · song', page: 'qobuz-3', url: 'https://open.qobuz.com/track/3' },
         ];
         const pg = { ...base, kind: 'song', id: 'lib-t2', title: 'Journey part 2', source: 'Your library', source_id: 'library', section: 'tracks', artist: { id: 'lib-11', name: 'Sefa' }, album: { id: 'lib-7', name: 'Journey' }, songs: [{ no: 2, title: 'Journey part 2', artist: 'Sefa', track_id: 2, uri: 'track:2', duration_ms: 60000, id: 'lib-t2' }], also_on: ALSO, versions: [] };
@@ -200,13 +209,13 @@ const fixtures = {
             const note = (el) => !!el && ((el.querySelector('svg') || {}).innerHTML || '').includes('M9 3v12.3');
             const d = (el) => (el ? [...el.querySelectorAll('svg path')].map((x) => x.getAttribute('d')).join('|') : null);
             const one = (name) => { const x = all.find((e) => e.textContent.trim() === name); return x ? { shown: x.getClientRects().length > 0, note: note(x) } : null; };
-            return { names: src.map((x) => x.textContent.trim()), tidal: d(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: one('Home server'), dotted: one('Dotted server'), tidal2: one('Second TIDAL'), more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
+            return { names: src.map((x) => x.textContent.trim()), tidal: d(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: one('Home server'), dotted: one('Dotted server'), tidal2: one('Second TIDAL'), bare: one('Bare TIDAL'), more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
           }), 5000);
           check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks', 'Home Navidrome']), `${w}: a song's source line shows the working sources, jellyfin:8096, audiobookshelf:13378 and navidrome:4533 as theirs among them (${JSON.stringify(line)})`);
           // the TIDAL entry is there and has TIDAL's own logo (not just "not the plain note")
           check(!!line && line.tidal === glyph('tidal'), `${w}: listen.tidal.com on the source line has TIDAL's logo (${line && line.tidal})`);
-          for (const [k, what] of [['lan', 'spotify:8080 is not Spotify'], ['dotted', 'spotify.:8080 is not Spotify'], ['tidal2', 'tidal2 is not TIDAL']]) check(!!line && !!line[k] && line[k].shown === false && line[k].note === true, `${w}: ${what}: behind "more", with the plain note (${JSON.stringify(line && line[k])})`);
-          check(!!line && /^Show 4 more sources/.test(line.more), `${w}: spotify:8080, spotify.:8080, tidal2 and Qobuz, not working, are behind "more" (${line && line.more})`);
+          for (const [k, what] of [['lan', 'spotify:8080 is not Spotify'], ['dotted', 'spotify.:8080 is not Spotify'], ['tidal2', 'tidal2 is not TIDAL'], ['bare', 'www.tidal is not TIDAL']]) check(!!line && !!line[k] && line[k].shown === false && line[k].note === true, `${w}: ${what}: behind "more", with the plain note (${JSON.stringify(line && line[k])})`);
+          check(!!line && /^Show 5 more sources/.test(line.more), `${w}: spotify:8080, spotify.:8080, tidal2, www.tidal and Qobuz, not working, are behind "more" (${line && line.more})`);
           await page.screenshot({ path: path.join(SHOTS, `song-source-line-${w}.png`) });
           check(!state.errors.length, `${w} song source line: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
@@ -218,7 +227,7 @@ const fixtures = {
       // (spotify:8080/track/x: before, Spotify's green, badge and name; http://spotify:8080/track/y too)
       const hostOf = (u) => { try { return new URL(u).host || u; } catch { return u; } };
       // The bar's cover badge follows the same rule: Spotify's on open.spotify.com, none on a lookalike
-      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['spotify:8080/track/x', null, null], ['http://spotify:8080/track/y', null, null], ['tidal-41', 'tidal', 'From TIDAL']]) {
+      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['spotify:8080/track/x', null, null], ['http://spotify:8080/track/y', null, null], ['http://spotify./track/z', null, null], ['https://www.tidal/track/z', null, null], ['tidal-41', 'tidal', 'From TIDAL']]) {
         const it = song(uri); const Zc = { ...Z, now_playing: { item: it, index: 0, position_ms: 30000, duration_ms: 60000 }, queue: [it] };
         const { page, context, state } = await fx.create(browser, w, { fixtures: { ...fixtures, '/zones': { body: [Zc] }, '/zones/z1': { body: Zc } }, ...(w < 600 ? { mobile: true } : {}) });
         await context.addInitScript(() => localStorage.setItem('pm.zone', 'z1'));
@@ -233,7 +242,7 @@ const fixtures = {
           const got = await page.evaluate(() => { const b = document.querySelector('#npart .src-badge.cover'); return b ? b.title : null; });
           if (badge !== undefined) check(got === badge, `${w}: playing ${hostOf(uri)}, the player's cover badge is ${badge || 'none'} (${got})`);
           // a server's name and port is not a scheme: not "Untitled on Spotify" (before: Spotify's name, colour and badge)
-          if (/spotify:8080\/track/.test(uri)) check(shown === 'Untitled on another service', `${w}: playing ${uri}, the player bar says "Untitled on another service" (${shown})`);
+          if (/spotify:8080\/track|spotify\.\/track|www\.tidal\//.test(uri)) check(shown === 'Untitled on another service', `${w}: playing ${uri}, the player bar says "Untitled on another service" (${shown})`);
           // the id form names the song by its service, as its colour and badge do (before: "another service")
           if (uri === 'tidal-41') {
             check(shown === 'Untitled on TIDAL', `${w}: playing tidal-41, the player bar says "Untitled on TIDAL" (${shown})`);
