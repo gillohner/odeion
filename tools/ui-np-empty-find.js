@@ -30,6 +30,13 @@ const fixtures = (along) => ({
 // Opened as a person does: Home, then a press on the bar (the mini player on a phone) with nothing playing
 const open = async (browser, width, { android = false, along = false, word = '' } = {}) => {
   const { context, page, state } = await fx.create(browser, width, { ...(width < 600 ? { mobile: true, touch: true } : {}), fixtures: fixtures(along) });
+  // (as the node: a leave it answers ends your listening along, so the presence read leaving asks for
+  // (#1163) says so. Run as the fixture's per-request hook, before it answers; as in ui-np-along-leave.js)
+  state.delay = (v, m) => {
+    const ok = !((state.fixtures['/presence/along'] || {}).status >= 400); const pr = state.fixtures['/presence'];
+    if (v === '/presence/along' && m === 'DELETE' && ok && pr && Array.isArray(pr.body)) state.fixtures['/presence'] = { ...pr, body: pr.body.map((l) => (l.mine ? { ...l, mine: false } : l)) };
+    return 0;
+  };
   await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [idle] })); });
   await context.addInitScript((a) => { localStorage.setItem('pm.zone', 'linn'); if (a) window.pmDesktop = { platform: 'android', version: '0.0.0' }; }, android);
   await fx.go(page, '/');
@@ -172,6 +179,10 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
         await page.locator('#nowplaying #npleave').tap();
         const redrawn = await until(() => page.evaluate(() => !document.querySelector('#nowplaying #npleave') && !!document.querySelector('#nowplaying #npfind')), 5000);
         check(!!redrawn, `${at}: Leave goes and Search music stays`);
+        // (the presence read that leaving asks for has come back by now: Leave stays gone, the button stays)
+        await sleep(1500);
+        const settled = await page.evaluate(() => !document.querySelector('#nowplaying #npleave') && !!document.querySelector('#nowplaying #npfind'));
+        check(settled, `${at}: 1.5 s later Leave is still gone and Search music still there`);
         if (redrawn && (await press(page, at))) {
           const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
           check(!!there, `${at}: a press on the button drawn again opens Search (${JSON.stringify(await where(page))})`);
