@@ -1,4 +1,4 @@
-// Full-screen Now playing (/now-playing, opened from Now playing's ⋯ → Dashboard, for a TV or tablet):
+// Full-screen Now playing (/now-playing: a TV or tablet opens it from Now playing's ⋯ → Dashboard, a phone only by that address):
 // on a touch screen its "‹ Odeion" link back to the app was 35 px tall (small text, 8 px padding), under
 // the 44 px every other small control reaches. It now reaches 6 px up and down and 4 px to the sides
 // (47 px tall) without changing what is drawn, and that reach covers no other control. A mouse keeps

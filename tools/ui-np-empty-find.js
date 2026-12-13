@@ -1,0 +1,185 @@
+// A phone's own Now playing with nothing playing (the mini player tapped): it covers the bottom tabs, so its
+// only way to music was Close, then the Search tab (2 presses). It now has one "Search music" button under
+// "Pick an album or a song and press play.", the same as the full-screen Now playing (ui-dash-empty-find.js),
+// and the press is the Search tab's own: Now playing closes, Search opens with the box focused (in the
+// Android app the box is not focused, so no keyboard opens), or with the results for a word still in the box.
+// Listening along, Leave stays under it on its own line. A computer or tablet (its side menu and bar stay
+// beside Now playing) has no such button, and a change of shell with Now playing open follows.
+// Real candidate assets, isolated responses: node tools/ui-np-empty-find.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'np-empty-find-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+let passed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 7000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(50); } };
+
+// An idle Linn zone; `along`: listening along with Anna there (presence.rs's GET /v1/presence)
+const idle = { id: 'linn', name: 'Linn Klimax DS3', output: 'upnp:linn', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: null };
+const anna = { key: 'k-anna', name: 'Anna', mine: true, you: false, hosting: false, zone: { id: 'linn', name: 'Linn Klimax DS3' }, your_zone: 'linn' };
+const fixtures = (along) => ({
+  '/zones': { body: [idle] }, '/zones/linn/queue': { body: [] },
+  '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+  '/pubky/files/jobs': { body: { current: null, queued: [], last: null } },
+  '/presence': { body: along ? [anna] : [] }, '/me/presence': { body: { visible: 'hidden' } }, '/presence/along': { body: idle },
+});
+// Opened as a person does: Home, then a press on the bar (the mini player on a phone) with nothing playing
+const open = async (browser, width, { android = false, along = false, word = '' } = {}) => {
+  const { context, page, state } = await fx.create(browser, width, { ...(width < 600 ? { mobile: true, touch: true } : {}), fixtures: fixtures(along) });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [idle] })); });
+  await context.addInitScript((a) => { localStorage.setItem('pm.zone', 'linn'); if (a) window.pmDesktop = { platform: 'android', version: '0.0.0' }; }, android);
+  await fx.go(page, '/');
+  await page.waitForSelector('#np', { timeout: 8000 });
+  if (along) await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+  // (a word left in the search box, as after a search and Back)
+  if (word) await page.evaluate((w) => { document.querySelector('#search').value = w; }, word);
+  await page.locator('#np').click();
+  const idleOpen = await until(() => page.evaluate(() => !document.querySelector('#nowplaying').hidden && document.querySelector('#nowplaying').dataset.npidle === '1'));
+  check(!!idleOpen, `${width}${android ? ' android' : ''}: the bar opens Now playing with nothing playing`);
+  await sleep(300);
+  return { context, page, state };
+};
+
+// The button as drawn: shown or not, its box, words, and where it sits (no overflow, under the words, Leave under it)
+const look = (page) => page.evaluate(() => {
+  const b = document.querySelector('#nowplaying #npfind');
+  const shown = !!b && b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden';
+  const r = b ? b.getBoundingClientRect() : null;
+  const p = document.querySelector('#nowplaying .empty p');
+  const l = document.querySelector('#nowplaying #npleave'); const lr = l ? l.getBoundingClientRect() : null;
+  return { exists: !!b, shown, text: b ? b.textContent.trim() : '', primary: !!b && b.classList.contains('primary'), w: r ? r.width : 0, h: r ? r.height : 0,
+    inside: !!r && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, under: !!r && !!p && r.top >= p.getBoundingClientRect().bottom,
+    centred: !!r && Math.abs((r.left + r.right) / 2 - innerWidth / 2) <= 2,
+    leave: lr && r ? { below: lr.top >= r.bottom, gap: lr.top - r.bottom, inside: lr.left >= 0 && lr.right <= innerWidth } : null,
+    sw: document.documentElement.scrollWidth, iw: innerWidth };
+});
+const press = async (page, at) => { if (await page.locator('#nowplaying #npfind').count()) { await page.locator('#nowplaying #npfind').tap(); return true; } check(false, `${at}: there is a Search music button to press`); return false; };
+const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new URLSearchParams(location.search).get('q'), npOpen: !document.querySelector('#nowplaying').hidden,
+  focus: document.activeElement && (document.activeElement.id || document.activeElement.tagName), tab: (document.querySelector('.bnav[aria-current=page]') || {}).dataset || null,
+  inert: [...document.querySelectorAll('.shell > .content, .shell > .bottomnav')].some((el) => el.inert) }));
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    // 1. A phone with nothing playing: one press to Search, the box focused for typing; Back goes home
+    for (const width of [360, 412]) {
+      const at = `phone ${width}, nothing playing`;
+      const { context, page, state } = await open(browser, width);
+      try {
+        const l = await look(page);
+        check(l.shown && l.text === 'Search music' && l.primary, `${at}: "Search music" shows (${JSON.stringify({ shown: l.shown, text: l.text, primary: l.primary })})`);
+        check(l.h >= 44 && l.w >= 44, `${at}: it is at least 44 × 44 px (${l.w.toFixed(0)} × ${l.h.toFixed(1)})`);
+        check(l.inside && l.under && l.centred, `${at}: it sits on the screen under the words, centred (inside ${l.inside}, under ${l.under}, centred ${l.centred})`);
+        check(l.sw <= l.iw, `${at}: nothing wider than the screen (${l.sw} <= ${l.iw})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-empty-find-${width}.png`) });
+        if (!(await press(page, at))) continue;
+        const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden && document.activeElement === document.querySelector('#search')), 3000);
+        const w = await where(page);
+        check(!!there, `${at}: a press closes Now playing and opens Search with the box focused (${JSON.stringify(w)})`);
+        check(!!w.tab && w.tab.bnav === 'search' && !w.inert, `${at}: the Search tab is the current one and the page is not left inert (${JSON.stringify(w.tab)}, inert ${w.inert})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-empty-find-${width}-search.png`) });
+        // (the same history as the Search tab: Now playing's own entry is gone, so Back is Home, not a closed layer)
+        await page.goBack();
+        const back = await until(() => page.evaluate(() => location.pathname === '/' && document.querySelector('#nowplaying').hidden), 3000);
+        check(!!back, `${at}: Back from Search returns to Home (${JSON.stringify(await where(page))})`);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 2. A word still in the search box: the press shows its results, as the Search tab
+    {
+      const at = 'phone 360, a word in the box';
+      const { context, page, state } = await open(browser, 360, { word: 'Sefa' });
+      try {
+        if (await press(page, at)) {
+          const there = await until(() => page.evaluate(() => location.pathname === '/search' && new URLSearchParams(location.search).get('q') === 'Sefa'), 3000);
+          check(!!there, `${at}: a press opens the results for "Sefa" (${JSON.stringify(await where(page))})`);
+        }
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 3. The Android app: Search opens, but the box is not focused (its WebView opens no keyboard for a script's focus)
+    {
+      const at = 'phone 412, Android app';
+      const { context, page, state } = await open(browser, 412, { android: true });
+      try {
+        const l = await look(page);
+        check(l.shown && l.text === 'Search music', `${at}: "Search music" shows`);
+        await page.screenshot({ path: path.join(SHOTS, 'np-empty-find-412-android.png') });
+        if (await press(page, at)) {
+          const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
+          const w = await where(page);
+          check(!!there && w.focus !== 'search', `${at}: a press opens Search without focusing the box (${JSON.stringify(w)})`);
+        }
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 4. Listening along: Search music first, Leave under it on its own line, both on the screen
+    for (const width of [360, 412]) {
+      const at = `phone ${width}, listening along`;
+      const { context, page, state } = await open(browser, width, { along: true });
+      try {
+        const leaveShown = await until(() => page.isVisible('#nowplaying #npleave'), 3000);
+        const l = await look(page);
+        check(!!leaveShown && l.shown, `${at}: Search music and Leave both show (find ${l.shown}, leave ${!!leaveShown})`);
+        check(!!l.leave && l.leave.below && l.leave.gap >= 8 && l.leave.inside, `${at}: Leave sits under Search music, apart, on the screen (${JSON.stringify(l.leave)})`);
+        check(l.sw <= l.iw, `${at}: nothing wider than the screen (${l.sw} <= ${l.iw})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-empty-find-${width}-along.png`) });
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 5. A computer or tablet: no button (its side menu and bar are beside Now playing)
+    for (const width of [768, 1280]) {
+      const at = `${width} px, nothing playing`;
+      const { context, page, state } = await open(browser, width);
+      try {
+        const l = await look(page);
+        check(!l.exists, `${at}: no Search music button (${JSON.stringify({ exists: l.exists })})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-empty-find-${width}.png`) });
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 6. The shell changing with it open (a phone turned, a window resized): the button follows
+    {
+      const at = '412 → 800 → 412 px, Now playing open';
+      const { context, page, state } = await open(browser, 412);
+      try {
+        const a = (await look(page)).shown;
+        await page.setViewportSize({ width: 800, height: 900 });
+        const gone = await until(() => page.evaluate(() => document.documentElement.dataset.shell !== 'phone' && !document.querySelector('#nowplaying #npfind')), 3000);
+        await page.setViewportSize({ width: 412, height: 900 });
+        const back = await until(() => page.evaluate(() => document.documentElement.dataset.shell === 'phone' && !!document.querySelector('#nowplaying #npfind')), 3000);
+        check(a && !!gone && !!back, `${at}: shown on the phone, gone at 800, shown again at 412 (${a}, ${!!gone}, ${!!back})`);
+        // (the button drawn again works, here by keyboard: focused, then Enter)
+        if (back) {
+          await page.locator('#nowplaying #npfind').focus();
+          await page.keyboard.press('Enter');
+          const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden && document.activeElement === document.querySelector('#search')), 3000);
+          check(!!there, `${at}: Enter on the button drawn again opens Search with the box focused (${JSON.stringify(await where(page))})`);
+        }
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 7. Listening along ending with it open (Leave goes, the view is drawn again): the button drawn again works
+    {
+      const at = 'phone 360, listening along, Leave pressed';
+      const { context, page, state } = await open(browser, 360, { along: true });
+      try {
+        await until(() => page.isVisible('#nowplaying #npleave'), 3000);
+        await page.locator('#nowplaying #npleave').tap();
+        const redrawn = await until(() => page.evaluate(() => !document.querySelector('#nowplaying #npleave') && !!document.querySelector('#nowplaying #npfind')), 5000);
+        check(!!redrawn, `${at}: Leave goes and Search music stays`);
+        if (redrawn && (await press(page, at))) {
+          const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
+          check(!!there, `${at}: a press on the button drawn again opens Search (${JSON.stringify(await where(page))})`);
+        }
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+  console.log(`${passed} ok, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
