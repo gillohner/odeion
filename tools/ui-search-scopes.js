@@ -307,6 +307,66 @@ const noOwnerReads = run => {
         assert.deepEqual(run.requests.filter(r => r.q === 'Another').map(r => r.scope), ['library'], `the typed search stayed in Library: ${JSON.stringify(run.requests)}`);
       } finally { run.tags.release(); run.sources.release(); await context.close(); }
     });
+    // A link naming a service the phone can't search (in=youtube, not in its sources): no YouTube
+    // chip is pressed, and the empty text says it isn't searched here rather than "Nothing on YouTube"
+    for (const width of [1280, 1024, 768]) {
+      await check(`${width} phone mode: in=youtube shows no youtube chip`, async () => {
+        const run = await fixture(browser, width, 'owner', false, true), { page, context } = run;
+        try {
+          await fx.go(page, '/search?q=Review&in=youtube');
+          await page.waitForFunction(() => window.pmLastSearch?.scope === 'youtube');
+          await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-in-youtube-${width}.png`) });
+          const chips = await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn));
+          assert.deepEqual(chips, ['everywhere', 'tidal', 'qobuz', 'spotify', 'deezer'], `chips: ${chips}`);
+          assert.equal(await page.locator('#scopechips [aria-pressed="true"]').count(), 0, 'no chip is pressed before Everywhere');
+          const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+          assert.ok(why.includes('YouTube isn’t searched here. Try Everywhere.') && !why.includes('Nothing on YouTube'), `empty text says why: ${why}`);
+          await page.locator('[data-scope-in="everywhere"]').click();
+          await settled(page, 'everywhere');
+          await selected(page, 'everywhere');
+          assert.deepEqual(await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn)), chips, 'the chip does not come back after another choice');
+          assert.deepEqual(run.state.errors, []);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
+    // One the phone's search went to keeps its chip, though its sources don't list it; so does a
+    // service in its sources, even one signed out that the search skipped (qobuz), and an empty
+    // answer from any says only that nothing matched there
+    for (const scope of ['youtube', 'tidal', 'qobuz']) {
+      await check(`1024 phone mode: in=${scope} the search went to keeps its chip`, async () => {
+        const run = await fixture(browser, 1024, 'owner', false, true), { page, context } = run;
+        try {
+          if (scope === 'youtube') await context.route(url => url.pathname === '/v1/search', route => route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'youtube' },
+            body: JSON.stringify({ source: 'youtube', status: 'ok', hits: [], counts: [], ms: 1 }) + '\n' }));
+          if (scope === 'qobuz') {
+            run.services.find(x => x.id === 'qobuz').status = 'needs sign-in';
+            await context.route(url => url.pathname === '/v1/search', route => route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': '' }, body: '' }));
+          }
+          await fx.go(page, `/search?q=Nomatch&in=${scope}`);
+          await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
+          await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+          await selected(page, scope);
+          const name = { youtube: 'YouTube', tidal: 'TIDAL', qobuz: 'Qobuz' }[scope];
+          const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+          assert.ok(why.includes(`Nothing on ${name}. Try Everywhere.`) && !why.includes('isn’t searched here'), `empty text: ${why}`);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
+    // On a node a link naming a service keeps its chip (a listener can't read the owner's sources),
+    // even when the node's search didn't go there, and its empty text stays "Nothing on …"
+    await check('1280 node: in=youtube keeps its chip', async () => {
+      const run = await fixture(browser, 1280, 'owner'), { page, context } = run;
+      try {
+        await context.route(url => url.pathname === '/v1/search', route => route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': '' }, body: '' }));
+        await fx.go(page, '/search?q=Nomatch&in=youtube');
+        await page.waitForFunction(() => window.pmLastSearch?.scope === 'youtube');
+        await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+        await selected(page, 'youtube');
+        const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+        assert.ok(why.includes('Nothing on YouTube. Try Everywhere.') && !why.includes('isn’t searched here'), `a node keeps its words: ${why}`);
+      } finally { run.tags.release(); run.sources.release(); await context.close(); }
+    });
     // A node offers both, so a link naming them keeps its chip pressed
     for (const scope of ['pubky', 'library']) {
       await check(`1280 node: in=${scope} keeps its chip`, async () => {
