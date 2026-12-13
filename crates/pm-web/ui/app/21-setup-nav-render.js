@@ -135,8 +135,8 @@
   const pageHeading = () => [...main.querySelectorAll(':scope h1, :scope .page-head h2')].find(shown) || [...main.querySelectorAll(':scope h2')].find(shown) || null;
   // (its words without the count beside them: "Artists", not "Artists2")
   const headingName = (h) => (h ? [...h.childNodes].filter((n) => n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.count, [aria-hidden="true"]'))).map((n) => n.textContent).join('').trim() : '');
-  const focusPage = () => {
-    const h = pageHeading();
+  // (`h`: another heading, for a page whose own isn't one pageHeading finds: Search's empty page)
+  const focusPage = (h = pageHeading()) => {
     if (!h) { main.focus({ preventScroll: true }); return document.activeElement === main ? main : null; }
     // (only for this: a click on the heading later doesn't take the focus; no ring on a heading that
     // can't be pressed)
