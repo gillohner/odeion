@@ -12,7 +12,9 @@
 // transport a press just under Previous is Previous's, not Mute's (the split checked by the half
 // pixel: 4 / 4.5 px on this browser's card, 5.5 / 6.5 px on a node's). Three quick presses while the zone
 // answers: busy at once, one request. With another zone in use, only the card's own zone changes.
-// Phones (a browser and the Android app) have Mute too, one tap, on the cards' one line.
+// Phones (a browser and the Android app) have Mute too, one tap, on the cards' one line. With larger
+// text (115-200 %) the text grows, a level going unknown moves nothing, and on a 360 px phone the volume
+// goes under the transport, Mute keeping its 44 px touch under Previous's.
 //   node tools/ui-zone-card-mute.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -232,8 +234,12 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         const info = await page.$eval(mute('linn'), (b) => ({ label: b.getAttribute('aria-label'), next: b.nextElementSibling && b.nextElementSibling.dataset.zvol, w: Math.round(b.getBoundingClientRect().width), h: Math.round(b.getBoundingClientRect().height) }));
         check(info.label === 'Mute Linn Klimax DS3' && info.next === 'linn' && info.w === 36 && info.h === 36, `${at}: Mute names its zone, sits before the slider, drawn 36 px (${JSON.stringify(info)})`);
         for (const id of ['browser', 'linn', 'kitchen', 'frame']) { const l = await lineOf(page, id); check(l.lines === 1 || l.spread <= 8, `${at}: ${id}'s controls stay on one line (${JSON.stringify(l)})`); }
+        // (57 px: the room the 360 px line leaves the slider; 56 would be only its CSS minimum)
         const sw = await page.$$eval('#main [data-zvol]', (rs) => rs.map((r) => Math.round(r.getBoundingClientRect().width)));
-        check(sw.length === 4 && sw.every((w) => w >= (width === 360 ? 56 : 100)), `${at}: the sliders keep room to drag (${sw.join('/')} px)`);
+        // A level's words ("20 %", "Muted") are drawn level with its slider, not at the top of the level's box
+        const off = await page.$$eval('#main [data-zcard]', (cs) => cs.filter((c) => c.querySelector('[data-volmute]')).map((c) => { const v = c.querySelector('[data-zvol]').getBoundingClientRect(); const rg = document.createRange(); rg.selectNodeContents(c.querySelector('.vol-level')); const ls = [...rg.getClientRects()]; return Math.round(Math.abs((Math.min(...ls.map((q) => q.top)) + Math.max(...ls.map((q) => q.bottom))) / 2 - (v.top + v.height / 2)) * 10) / 10; }));
+        check(off.length === 4 && off.every((d) => d <= 2), `${at}: each level's words are level with its slider (${off.join('/')} px off)`);
+        check(sw.length === 4 && sw.every((w) => w >= (width === 360 ? 57 : 100)), `${at}: the sliders keep room to drag (${sw.join('/')} px)`);
         const reach = await page.$eval(card('linn'), (c) => {
           const n = c.querySelector('[data-zt="next"]'); const m = c.querySelector('[data-volmute]');
           m.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -270,14 +276,44 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
     }
     // A larger font size (Android's reaches the page as text zoom: words and ch grow, px boxes don't):
     // a tap on Mute ("20 %" -> "Muted") never moves the card's volume between beside and under the
-    // transport, so a second tap still lands on Mute
+    // transport, so a second tap still lands on Mute; a level not read yet ("Level unknown") moves
+    // nothing either. From Android's Large (115 %) a 360 px card has no room for the volume beside the
+    // transport: Mute, the slider and the level go under it together (the slider takes the line),
+    // and Mute there keeps its 44 px touch without taking Previous's, just above it. 412 px keeps them beside
     const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
     try {
-      for (const width of [360, 412]) for (const pct of [130, 200]) {
+      for (const width of [360, 412]) for (const pct of [115, 130, 200]) {
         const at = `${width} ${pct} %`;
-        const { context, page, state } = await setup(zoomed, width, true, undefined, true);
+        const { context, page, state, sock } = await setup(zoomed, width, true, undefined, true);
+        const font = () => page.$eval(`${card('linn')} .vol-level`, (e) => parseFloat(getComputedStyle(e).fontSize));
+        const base = await font();
         await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${pct}%; text-size-adjust: ${pct}%; }` });
         await page.waitForTimeout(300);
+        const grown = await font();
+        check(Math.abs(grown / base - pct / 100) < 0.05, `${at}: the larger text took (level font ${base} -> ${grown} px)`);
+        const layout = () => page.$$eval('#main [data-zcard]', (cs) => cs.filter((c) => c.querySelector('[data-volmute]')).map((c) => {
+          const r = (s) => c.querySelector(s).getBoundingClientRect(); const p = r('[data-zt="previous"]'); const m = r('[data-volmute]'); const v = r('[data-zvol]'); const l = r('.vol-level');
+          const mid = (b) => b.top + b.height / 2;
+          // (where the level's words are drawn, not its box: their lines' middle is the slider's)
+          const rg = document.createRange(); rg.selectNodeContents(c.querySelector('.vol-level')); const lines = [...rg.getClientRects()];
+          const words = lines.length ? (Math.min(...lines.map((q) => q.top)) + Math.max(...lines.map((q) => q.bottom))) / 2 : NaN;
+          return { id: c.dataset.zcard, under: m.top >= p.bottom, oneLine: Math.max(mid(m), mid(v), mid(l)) - Math.min(mid(m), mid(v), mid(l)) <= 8, wordsOff: Math.round(Math.abs(words - mid(v)) * 10) / 10, slider: Math.round(v.width), level: Math.round(l.width), font: Math.round(parseFloat(getComputedStyle(c.querySelector('.vol-level')).fontSize) * 10) / 10, mute: Math.round(m.width), muteX: Math.round(m.left), muteY: Math.round(m.top - c.getBoundingClientRect().top), cardH: Math.round(c.getBoundingClientRect().height) };
+        }));
+        const lay = await layout();
+        check(lay.length === 4 && lay.every((c) => c.under === lay[0].under && c.oneLine && c.mute === 36), `${at}: every card's Mute, slider and level stay together on one line, each card laid out alike (${JSON.stringify(lay.map((c) => [c.id, c.under, c.oneLine, c.mute]))})`);
+        check(lay.every((c) => c.wordsOff <= 2), `${at}: each level's words are level with its slider (${lay.map((c) => c.wordsOff).join('/')} px off)`);
+        if (pct === 115) check(lay[0].under === (width === 360), `${at}: the volume is ${width === 360 ? 'under' : 'beside'} the transport (${lay.map((c) => c.under).join('/')}; level ${lay[0].level} px at ${lay[0].font} px text)`);
+        if (lay[0].under) {
+          check(lay.every((c) => c.slider >= 100), `${at}: under the transport the slider takes the rest of the line (${lay.map((c) => c.slider).join('/')} px)`);
+          const reach = await page.$eval(card('linn'), (c) => {
+            const p = c.querySelector('[data-zt="previous"]'); const m = c.querySelector('[data-volmute]');
+            m.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const span = (el) => { const b = el.getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const on = (yy) => { const h = document.elementFromPoint(x, yy); return !!h && el.contains(h); }; let u = 0, d = 0; while (u < 40 && on(y - u - 1)) u++; while (d < 40 && on(y + d + 1)) d++; return { tall: u + d + 1, top: Math.round(y - u), bottom: Math.round(y + d) }; };
+            const pb = p.getBoundingClientRect(); const mb = m.getBoundingClientRect();
+            return { prev: span(p), mute: span(m), gap: Math.round(mb.top - pb.bottom), sameColumn: mb.left < pb.right && mb.right > pb.left };
+          });
+          check(reach.sameColumn && reach.mute.tall >= 44 && reach.prev.tall >= 44 && reach.mute.top > reach.prev.bottom, `${at}: Mute, under Previous, takes a 44 px tall touch and leaves Previous its own 44 px (${JSON.stringify(reach)})`);
+        }
         const where = () => page.$eval(mute('linn'), (b) => { b.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = b.getBoundingClientRect(); const c = b.closest('[data-zcard]').getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top - c.top), w: Math.round(r.width) }; });
         const a = await where();
         await press(page, mute('linn'), true);
@@ -286,8 +322,17 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         check(a.x === b.x && a.y === b.y && b.w === 36, `${at}: muting doesn't move Mute (${JSON.stringify(a)} -> ${JSON.stringify(b)})`);
         await press(page, mute('linn'), true);
         check(JSON.stringify(posts(state, 'linn')) === '[{"mute":true},{"mute":false}]', `${at}: a second tap in the same place unmutes`);
+        // A level not read yet ("Level unknown", two short lines) keeps the level's width at this text size too
+        const before = (await layout()).find((c) => c.id === 'frame');
+        sock.ws.send(JSON.stringify({ type: 'zone', state: { ...zones[2], volume: { percent: null, muted: false } } }));
+        const unknown = await page.waitForFunction(() => /unknown/.test(document.querySelector('[data-zcard="frame"] .vol-level')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
+        await page.waitForTimeout(100);
+        const after = (await layout()).find((c) => c.id === 'frame');
+        const keys = ['under', 'oneLine', 'slider', 'level', 'mute', 'muteX', 'muteY', 'cardH'];
+        check(unknown && keys.every((k) => before[k] === after[k]) && after.wordsOff <= 2, `${at}: "Level unknown" moves nothing on its card, its two lines level with the slider (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
-        if (pct === 200) await page.screenshot({ path: path.join(SHOTS, `zones-muted-${width}-zoom${pct}.png`) });
+        if (pct !== 130) await page.screenshot({ path: path.join(SHOTS, `zones-unknown-${width}-zoom${pct}.png`) });
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
         await context.close();
       }
     } finally { await zoomed.close(); }
