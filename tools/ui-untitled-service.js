@@ -176,10 +176,12 @@ const fixtures = {
       // its name and port (a Docker container, jellyfin:8096, audiobookshelf:13378) is the self-hosted
       // service of that name, so with the node's source (id "jellyfin", "audiobookshelf", as the node
       // sends them) working it sits on the line; a Navidrome server (navidrome:4533) is the node's
-      // Subsonic source (before: behind "more"). Another name with a port (spotify:8080, also written
-      // spotify.:8080) is not Spotify, and a name with digits (tidal2) is not TIDAL: they go behind
-      // "more" with the plain note (before: Spotify's and TIDAL's logos, tidal2 on the line), as a
-      // service that isn't working (Qobuz) does.
+      // Subsonic source (before: behind "more"), as one written with a dot at its end and no port
+      // (gonic.; before: behind "more"). A self-hosted name after www. (www.jellyfin) is not that
+      // server, as www.tidal is not TIDAL (before: on the line as Jellyfin). Another name with a port
+      // (spotify:8080, also written spotify.:8080) is not Spotify, and a name with digits (tidal2) is
+      // not TIDAL: they go behind "more" with the plain note (before: Spotify's and TIDAL's logos,
+      // tidal2 on the line), as a service that isn't working (Qobuz) does.
       {
         const base = { uri: null, target: { track_id: 2 }, year: 2021, image: null, plays_from: null, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], releases: [], open_on: [], links: [], tags: [], opened_as: null, plays_note: null, song_uri: null, link: null, about: [] };
         const ALSO = [
@@ -187,6 +189,8 @@ const fixtures = {
           { source: 'jellyfin:8096', label: 'Home Jellyfin · song', page: 'jf-9', url: 'http://jellyfin:8096/x' },
           { source: 'audiobookshelf:13378', label: 'Audiobooks · song', page: 'abs-5', url: 'http://audiobookshelf:13378/x' },
           { source: 'navidrome:4533', label: 'Home Navidrome · song', page: 'nd-6', url: 'http://navidrome:4533/x' },
+          { source: 'gonic.', label: 'Dotted Gonic · song', page: 'gn-7', url: 'http://gonic./x' },
+          { source: 'www.jellyfin', label: 'Web Jellyfin · song', page: 'jf-10', url: 'https://example.net/jf/10' },
           { source: 'spotify:8080', label: 'Home server · song', page: 'hs-4', url: 'http://spotify:8080/x' },
           { source: 'spotify.:8080', label: 'Dotted server · song', page: 'hs-5', url: 'http://spotify.:8080/x' },
           { source: 'tidal2', label: 'Second TIDAL · song', page: 'tt-7', url: 'https://example.net/t/7' },
@@ -209,13 +213,13 @@ const fixtures = {
             const note = (el) => !!el && ((el.querySelector('svg') || {}).innerHTML || '').includes('M9 3v12.3');
             const d = (el) => (el ? [...el.querySelectorAll('svg path')].map((x) => x.getAttribute('d')).join('|') : null);
             const one = (name) => { const x = all.find((e) => e.textContent.trim() === name); return x ? { shown: x.getClientRects().length > 0, note: note(x) } : null; };
-            return { names: src.map((x) => x.textContent.trim()), tidal: d(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: one('Home server'), dotted: one('Dotted server'), tidal2: one('Second TIDAL'), bare: one('Bare TIDAL'), more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
+            return { names: src.map((x) => x.textContent.trim()), tidal: d(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: one('Home server'), dotted: one('Dotted server'), tidal2: one('Second TIDAL'), bare: one('Bare TIDAL'), wwwjf: one('Web Jellyfin'), more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
           }), 5000);
-          check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks', 'Home Navidrome']), `${w}: a song's source line shows the working sources, jellyfin:8096, audiobookshelf:13378 and navidrome:4533 as theirs among them (${JSON.stringify(line)})`);
+          check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks', 'Home Navidrome', 'Dotted Gonic']), `${w}: a song's source line shows the working sources, jellyfin:8096, audiobookshelf:13378, navidrome:4533 and gonic. as theirs among them (${JSON.stringify(line)})`);
           // the TIDAL entry is there and has TIDAL's own logo (not just "not the plain note")
           check(!!line && line.tidal === glyph('tidal'), `${w}: listen.tidal.com on the source line has TIDAL's logo (${line && line.tidal})`);
-          for (const [k, what] of [['lan', 'spotify:8080 is not Spotify'], ['dotted', 'spotify.:8080 is not Spotify'], ['tidal2', 'tidal2 is not TIDAL'], ['bare', 'www.tidal is not TIDAL']]) check(!!line && !!line[k] && line[k].shown === false && line[k].note === true, `${w}: ${what}: behind "more", with the plain note (${JSON.stringify(line && line[k])})`);
-          check(!!line && /^Show 5 more sources/.test(line.more), `${w}: spotify:8080, spotify.:8080, tidal2, www.tidal and Qobuz, not working, are behind "more" (${line && line.more})`);
+          for (const [k, what] of [['lan', 'spotify:8080 is not Spotify'], ['dotted', 'spotify.:8080 is not Spotify'], ['tidal2', 'tidal2 is not TIDAL'], ['bare', 'www.tidal is not TIDAL'], ['wwwjf', 'www.jellyfin is not Jellyfin']]) check(!!line && !!line[k] && line[k].shown === false && line[k].note === true, `${w}: ${what}: behind "more", with the plain note (${JSON.stringify(line && line[k])})`);
+          check(!!line && /^Show 6 more sources/.test(line.more), `${w}: spotify:8080, spotify.:8080, tidal2, www.tidal, www.jellyfin and Qobuz, not working, are behind "more" (${line && line.more})`);
           await page.screenshot({ path: path.join(SHOTS, `song-source-line-${w}.png`) });
           check(!state.errors.length, `${w} song source line: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
