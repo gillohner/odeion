@@ -12,9 +12,13 @@ const sources = ['tidal', 'qobuz', 'spotify', 'deezer'].map((id, i) => ({
   id, name: ['TIDAL', 'Qobuz', 'Spotify', 'Deezer'][i], enabled: true, status: 'signed in', features: ['search'],
 }));
 const wait = () => { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; };
-async function fixture(browser, width, role, delayedSources = false) {
+// The app with no node (phone mode) searches its services only: no Library, no Pubky
+const PHONE_INFO = { mode: 'phone', capabilities: ['search', 'items', 'sources'], name: 'This phone', api: 'v1', offline: false,
+  library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 }, zones: 0, outputs: 0 };
+// (phone: 'songs' for a phone with its own songs, which it searches as Library)
+async function fixture(browser, width, role, delayedSources = false, phone = false) {
   const services = sources.map(s => ({ ...s }));
-  const run = await fx.create(browser, width, { role, token: `fixture-${role}`, mobile: width < 600, fixtures: { '/sources': { body: services } } });
+  const run = await fx.create(browser, width, { role, token: `fixture-${role}`, mobile: width < 600, fixtures: { '/sources': { body: services }, ...(phone ? { '/info': { body: PHONE_INFO } } : {}) } });
   run.services = services;
   run.requests = [];
   run.tags = wait(); run.sources = wait();
@@ -33,9 +37,12 @@ async function fixture(browser, width, role, delayedSources = false) {
     const q = url.searchParams.get('q'), scope = url.searchParams.get('in');
     run.requests.push({ q, scope, token: request.headers().authorization });
     // The real endpoint routes #tags to Library and Pubky, even with a service in the URL.
-    const answers = q.startsWith('#') ? ['library', 'pubky'] : [scope === 'everywhere' ? 'library' : scope];
+    // (phone mode: its own services for Everywhere, and none for a scope it doesn't offer, as
+    // pm-offline's sources_for)
+    const answers = phone ? (scope === 'everywhere' ? ['tidal'] : sources.some(x => x.id === scope) || (scope === 'library' && phone === 'songs') ? [scope] : [])
+      : q.startsWith('#') ? ['library', 'pubky'] : [scope === 'everywhere' ? 'library' : scope];
     await route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': answers.join(',') },
-      body: answers.map(source => JSON.stringify({ source, status: 'ok', hits: [{ kind: 'song', id: 'lib-1', title: q, subtitle: 'Fixture artist', keys: ['track:1'], track_id: 1 }], counts: [], ms: 1 })).join('\n') + '\n' });
+      body: answers.map(source => JSON.stringify({ source, status: 'ok', hits: q === 'Nomatch' ? [] : [{ kind: 'song', id: 'lib-1', title: q, subtitle: 'Fixture artist', keys: ['track:1'], track_id: 1 }], counts: [], ms: 1 })).join('\n') + '\n' });
   });
   return run;
 }
@@ -235,6 +242,55 @@ const noOwnerReads = run => {
         noOwnerReads(run);
       } finally { run.tags.release(); run.sources.release(); await context.close(); }
     });
+    // A search link naming Pubky or your library, opened in the app with no node (which offers
+    // neither): no chip for them, so none stays pressed for a source that can't search here
+    for (const width of [1280, 1024, 768]) for (const scope of ['pubky', 'library']) {
+      await check(`${width} phone mode: in=${scope} shows no ${scope} chip`, async () => {
+        const run = await fixture(browser, width, 'owner', false, true), { page, context } = run;
+        try {
+          await fx.go(page, `/search?q=Review&in=${scope}`);
+          await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
+          await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-in-${scope}-${width}.png`) });
+          const chips = await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn));
+          assert.deepEqual(chips, ['everywhere', 'tidal', 'qobuz', 'spotify', 'deezer'], `chips: ${chips}`);
+          const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+          const name = scope === 'pubky' ? 'Pubky' : 'Library';
+          assert.ok(why.includes(`${name} isn’t searched here. Try Everywhere.`) && !why.includes(`Nothing on ${name}`), `empty text says why: ${why}`);
+          // Everywhere is one press away and searches the phone's services
+          await page.locator('[data-scope-in="everywhere"]').click();
+          await settled(page, 'everywhere');
+          await selected(page, 'everywhere');
+          assert.deepEqual(await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn)), chips, 'the chip does not come back after another choice');
+          assert.deepEqual(run.state.errors, []);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
+    // A phone with its own songs searches them as Library: its chip stays pressed, and an empty
+    // answer says only that nothing matched there
+    await check('1024 phone mode with songs: in=library keeps its chip', async () => {
+      const run = await fixture(browser, 1024, 'owner', false, 'songs'), { page, context } = run;
+      try {
+        await fx.go(page, '/search?q=Nomatch&in=library');
+        await page.waitForFunction(() => window.pmLastSearch?.scope === 'library');
+        await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+        await selected(page, 'library');
+        const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+        assert.ok(why.includes('Nothing on Library. Try Everywhere.') && !why.includes('isn’t searched here'), `empty text: ${why}`);
+      } finally { run.tags.release(); run.sources.release(); await context.close(); }
+    });
+    // A node offers both, so a link naming them keeps its chip pressed
+    for (const scope of ['pubky', 'library']) {
+      await check(`1280 node: in=${scope} keeps its chip`, async () => {
+        const run = await fixture(browser, 1280, 'owner'), { page, context } = run;
+        try {
+          await fx.go(page, `/search?q=Review&in=${scope}`);
+          await settled(page, scope);
+          await selected(page, scope);
+          assert.equal(await page.locator('#sresults').innerText().then(t => t.includes('isn’t searched here')), false, 'a node never says its own source isn’t searched');
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
     assert.equal(failures, 0, `${failures} source-control cases failed`);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
