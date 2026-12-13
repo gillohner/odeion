@@ -19,7 +19,7 @@ let ok = 0; let fail = 0;
 const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
 
 const tracks = Array.from({ length: 30 }, (_, k) => ({ ...fx.track, id: k + 1, title: k ? `Song ${k + 1}` : fx.track.title, track_no: k + 1 }));
-const FIXTURES = Object.fromEntries(tracks.map((t) => [`/library/tracks/${t.id}`, { body: t }]));
+const FIXTURES = { ...Object.fromEntries(tracks.map((t) => [`/library/tracks/${t.id}`, { body: t }])), '/playlists/c1': fx.twoSongs['/playlists/c1'], '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'] }; // (a collection of two songs: Shuffle shows from two)
 // Android's font size as the app's WebView applies it (text zoom)
 const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });

@@ -23,7 +23,7 @@ const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } e
 const tracks = Array.from({ length: 30 }, (_, k) => ({ ...fx.track, id: k + 1, title: k ? `Song ${k + 1}` : fx.track.title, track_no: k + 1 }));
 const station = { id: 'st1', name: 'Fixture FM', url: 'https://radio.example/stream', country: 'CH', tags: ['jazz'] };
 const searchHits = [{ kind: 'song', id: 'lib-1', track_id: 1, title: fx.track.title, subtitle: 'Sefa, Dr. Peacock', album: 'Journey', sources: ['library'], exact: true }];
-const FIXTURES = { '/radio/stations': { body: { stations: [station] } }, ...Object.fromEntries(tracks.map((t) => [`/library/tracks/${t.id}`, { body: t }])) };
+const FIXTURES = { '/radio/stations': { body: { stations: [station] } }, ...Object.fromEntries(tracks.map((t) => [`/library/tracks/${t.id}`, { body: t }])), '/playlists/c1': fx.twoSongs['/playlists/c1'], '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'] }; // (a collection of two songs: Shuffle shows from two)
 
 // [what, route, selector, and 'sticky': the page scrolled down first, so its sticky bar shows]
 const CASES = [
