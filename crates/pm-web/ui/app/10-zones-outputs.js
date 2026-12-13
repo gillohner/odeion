@@ -367,24 +367,30 @@
     // late takes Leave away (the read every 20 s would too, later). The 15 s count from the send: a
     // press while the connection is down first waits for it (or is refused: whenConnected), and that
     // wait isn't the node's time. Logged out meanwhile (the Log in screen, or the page on its way
-    // there): no toast, no read
+    // there, or logged in again since: the session is another one): nothing sent if it isn't yet,
+    // no toast, no read. Once left, presence is read again: Home's "Listening now" gives the one you
+    // left a Listen along button (the node offers none while you listen along) without waiting for
+    // the read every 20 s, and what an older read dropped for this leave (hosting) comes back with it
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
     state.leavingAlong = true; b.disabled = true; npLeaveBusy(true);
     const ac = new AbortController(); ac.signal.why = new Error(LEAVE_ALONG_LATE);
-    let cut = null; const gone = () => signedOut() || accountForgotten;
+    // (lg.gen: the Log in screen moves it on, so a log in since is seen; a new app password keeps the session)
+    const gen = lg.gen; let cut = null; let left = false; const gone = () => signedOut() || accountForgotten || lg.gen !== gen;
     try {
       await whenConnected();
+      if (gone()) return;
       cut = setTimeout(() => ac.abort(ac.signal.why), LEAVE_ALONG_MS);
-      const zs = await api('DELETE', '/presence/along', undefined, { signal: ac.signal }); state.zones[zs.id] = zs;
+      const zs = await api('DELETE', '/presence/along', undefined, { signal: ac.signal });
+      if (gone()) return; // (the zone kept for the next log in, and a later session's state, are not this one's)
+      state.zones[zs.id] = zs;
       // (a presence read on its way since is older than this answer: dropped. Home's "Listening now"
       // no longer marks the one you left)
       alongReads++; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
-      if (gone()) return; // (the zone kept for the next log in is not this account's)
       if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
-      toast(`You left ${personName(a)}'s music`);
+      toast(`You left ${personName(a)}'s music`); left = true;
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally { clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
-    if (ac.signal.aborted && !gone()) refreshAlong();
+    if ((left || ac.signal.aborted) && !gone()) refreshAlong();
   };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);

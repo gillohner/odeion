@@ -42,6 +42,13 @@ const LINE = "Leave Anna's music";
 const open = async (browser, width, on, android, home) => {
   const mobile = width < 600;
   const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: fixtures(on, home) });
+  // (as the node: a leave it answers ends your listening along, so the presence read leaving asks
+  // for once left says so. Run as the fixture's per-request hook, before it answers)
+  state.delay = (v, m) => {
+    const ok = !((state.fixtures['/presence/along'] || {}).status >= 400); const pr = state.fixtures['/presence'];
+    if (v === '/presence/along' && m === 'DELETE' && ok && pr && Array.isArray(pr.body)) state.fixtures['/presence'] = { ...pr, body: pr.body.map((l) => (l.mine ? { ...l, mine: false } : l)) };
+    return 0;
+  };
   await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesOf(home) })); });
   await context.addInitScript((a) => { localStorage.setItem('pm.zone', 'linn'); if (a) window.pmDesktop = { platform: 'android', version: '0.0.0' }; }, android);
   await fx.go(page, '/');
