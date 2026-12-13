@@ -19,9 +19,14 @@
 //     comes back enabled with the keyboard focus on it (not Close), one error toast; failing with no
 //     drawing again, the pressed Leave itself comes back with no busy mark left on it; a node that
 //     never answers the leave: after 15 s Leave and the bar's chip come back, one toast says so, and
-//     Leave works again;
+//     Leave works again; the presence read after it is the one leaving asks for (its call stack), and
+//     a node that left all the same takes Leave away with the keyboard focus going to Close;
+//   * the 15 s count from the send: a press while the connection to the node is down waits for it,
+//     and the node still gets its 15 s once it is back;
+//   * logged out while Leave waits (the Log in screen): no "didn't answer" toast on it, no read;
 //   * listening along starting or ending while the empty Now playing is open (the presence read a
-//     zone coming or going asks for) brings the button or takes it away;
+//     zone coming or going asks for) brings the button or takes it away; an older presence answer
+//     landing after a newer one (or after Leave was answered) doesn't bring it back;
 //   * a long name (two words, or one long word) at 360 px wraps inside the button, nothing cut.
 //   node tools/ui-np-more-name.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -48,12 +53,15 @@ const fixtures = (on, zone) => ({
   '/presence': { body: on ? [along] : [] }, '/me/presence': { body: { visible: 'hidden' } }, '/presence/along': { body: zone },
 });
 const LINE = "Leave Anna's music";
-const open = async (browser, width, on, { android = false, empty = false, name = null, clock = false } = {}) => {
+const open = async (browser, width, on, { android = false, empty = false, name = null, clock = false, token } = {}) => {
   const zone = empty ? idle : playing;
   const fxs = fixtures(on, zone); if (name) fxs['/presence'] = { body: on ? [{ ...along, name }] : [] };
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fxs });
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fxs, ...(token === undefined ? {} : { token }) });
   state.seq = 0;
-  await context.routeWebSocket(/\/v1\/events/, (ws) => { state.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+  // (each GET /v1/presence the page sends, with the call stack it was sent from: which code asked)
+  await context.addInitScript(() => { window.presenceReads = []; const f = window.fetch; window.fetch = function (u, o) { if (/\/v1\/presence$/.test(String(u)) && !(o && o.method && o.method !== 'GET')) { const k = Error.stackTraceLimit; Error.stackTraceLimit = 50; window.presenceReads.push(new Error().stack || ''); Error.stackTraceLimit = k; } return f.apply(this, arguments); }; });
+  // (state.wsDown: the node's events socket closes at once, as a node that is down)
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { if (state.wsDown) { ws.close(); return; } state.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
   await context.addInitScript((a) => { localStorage.setItem('pm.zone', 'linn'); if (a) window.pmDesktop = { platform: 'android', version: '0.0.0' }; }, android);
   if (clock) await page.clock.install();
   await fx.go(page, '/');
@@ -229,64 +237,123 @@ const nameMatches = async (page, where) => {
   // Leave and the bar's chip come back (they stayed disabled for good before), one toast says the
   // node didn't answer. The page's clock is paused (page.clock.pauseAt), so only fastForward moves it
   // (late: the node did leave, just too late to answer: the presence read after the cut takes Leave away)
+  // The page's clock paused a moment ahead, as the clock runs on meanwhile; read again if that moment
+  // had passed before the pause (pauseAt refuses a time behind the clock)
+  const pauseSoon = async (page) => { for (let i = 0; ; i++) { try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000); return; } catch (e) { if (i === 2) throw e; } } };
+  // The presence reads leaving asked for (sent from leaveAlong: its call stack), not a timed one or an event's
+  const cutReads = (page) => page.evaluate(() => window.presenceReads.filter((st) => /\bleaveAlong\b/.test(st)).length);
   for (const [redraw, late] of [[false, false], [true, false], [false, true]]) {
     const where = `empty Now playing, 360 px, the node never answers the leave${redraw ? ', drawn again while it waits' : ''}${late ? ', it left all the same' : ''}`;
     const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true });
     let held = 0;
     const hang = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held += 1; }; // never answered
     await page.route('**/v1/presence/along', hang);
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000); // (a moment ahead: the clock runs on meanwhile)
-    // The press goes just after the page's own presence read (every 20 s from the load), so the next is
-    // ~19 s away: a read after the cut (15 s) is then the one leaving asks for, not the timed one
-    const reads = () => state.hits.filter((h) => h.m === 'GET' && h.v === '/presence').length;
-    const r0 = reads(); let polled = false;
-    for (let i = 0; i < 22 && !polled; i++) { await page.clock.fastForward(1000); polled = await until(() => reads() > r0, 300); }
-    check(polled, `${where}: the page's own presence read seen before the press`);
-    await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
-    check(await until(() => held === 1), `${where}: pressing it asks the node to leave (${held})`);
-    const t0 = await page.evaluate(() => Date.now()); // (the paused clock at the press: the cut counts from here)
-    const waiting = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b.disabled && b.getAttribute('aria-busy') === 'true' && document.querySelector('#alongleave').disabled; });
-    if (redraw) {
-      await page.evaluate(() => { window.firstLeave = document.querySelector('#npleave'); });
-      send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
-      const redrawn = await until(async () => { await page.clock.fastForward(50); return page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b !== window.firstLeave; }); }, 3000);
-      check(redrawn, `${where}: Now playing is drawn again with a new Leave button while the node is asked`);
-    }
-    // (to 14 s after the press, less what the redraw's steps already moved the clock)
-    await page.clock.fastForward(Math.max(0, t0 + 14000 - await page.evaluate(() => Date.now()))); await sleep(300);
-    check(await waiting(), `${where}: 14 s on, Leave and the bar's chip still wait (disabled, aria-busy)`);
-    if (late) state.fixtures['/presence'] = { body: [] };
-    const cutAt = Date.now();
-    await page.clock.fastForward(1500);
-    const back = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && !b.disabled && !b.hasAttribute('aria-busy') && !b.classList.contains('is-spinning') && !document.querySelector('#alongleave').disabled; });
-    const gaveBack = late ? await until(() => page.evaluate(() => !document.querySelector('#alongleave').disabled), 3000) : await until(back, 3000);
-    check(await until(() => state.hits.some((h) => h.at >= cutAt && h.m === 'GET' && h.v === '/presence'), 3000), `${where}: once it stops waiting, it asks the node again whether you listen along`);
-    if (late) {
-      check(gaveBack, `${where}: 15 s on, it stops waiting: the bar's chip is given back`);
-      check(await until(() => page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), 3000), `${where}: the node says you left: Leave goes from Now playing and the bar`);
-      check(await toasts(page, 'didn’t answer, so you may still be listening along') === 1, `${where}: one toast says the node didn't answer`);
+    try {
+      await pauseSoon(page);
+      // The press goes just after the page's own presence read (every 20 s from the load), so the next is
+      // ~19 s away: a read after the cut (15 s) is then the one leaving asks for, not the timed one
+      const reads = () => state.hits.filter((h) => h.m === 'GET' && h.v === '/presence').length;
+      const r0 = reads(); let polled = false;
+      for (let i = 0; i < 22 && !polled; i++) { await page.clock.fastForward(1000); polled = await until(() => reads() > r0, 300); }
+      check(polled, `${where}: the page's own presence read seen before the press`);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      check(await until(() => held === 1), `${where}: pressing it asks the node to leave (${held})`);
+      const t0 = await page.evaluate(() => Date.now()); // (the paused clock at the press: the cut counts from here)
+      const waiting = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b.disabled && b.getAttribute('aria-busy') === 'true' && document.querySelector('#alongleave').disabled; });
+      if (redraw) {
+        await page.evaluate(() => { window.firstLeave = document.querySelector('#npleave'); });
+        send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+        const redrawn = await until(async () => { await page.clock.fastForward(50); return page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b !== window.firstLeave; }); }, 3000);
+        check(redrawn, `${where}: Now playing is drawn again with a new Leave button while the node is asked`);
+      }
+      // (to 14 s after the press, less what the redraw's steps already moved the clock)
+      await page.clock.fastForward(Math.max(0, t0 + 14000 - await page.evaluate(() => Date.now()))); await sleep(300);
+      check(await waiting(), `${where}: 14 s on, Leave and the bar's chip still wait (disabled, aria-busy)`);
+      check(await cutReads(page) === 0, `${where}: no presence read from leaving while it waits (${await cutReads(page)})`);
+      if (late) state.fixtures['/presence'] = { body: [] };
+      await page.clock.fastForward(1500);
+      const back = () => page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && !b.disabled && !b.hasAttribute('aria-busy') && !b.classList.contains('is-spinning') && !document.querySelector('#alongleave').disabled; });
+      const gaveBack = late ? await until(() => page.evaluate(() => !document.querySelector('#alongleave').disabled), 3000) : await until(back, 3000);
+      check(await until(async () => await cutReads(page) === 1, 3000), `${where}: once it stops waiting, it asks the node again whether you listen along (one read sent from leaving: ${await cutReads(page)})`);
+      if (late) {
+        check(gaveBack, `${where}: 15 s on, it stops waiting: the bar's chip is given back`);
+        check(await until(() => page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), 3000), `${where}: the node says you left: Leave goes from Now playing and the bar`);
+        check(await toasts(page, 'didn’t answer, so you may still be listening along') === 1, `${where}: one toast says the node didn't answer`);
+        await sleep(300);
+        const f = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(f === 'npclose', `${where}: the keyboard focus goes to Close once Leave goes (${f})`);
+        check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+        continue;
+      }
+      check(gaveBack, `${where}: 15 s on, it stops waiting: Leave and the bar's chip are given back (${await page.evaluate(() => document.querySelector('#npleave')?.outerHTML.slice(0, 120))})`);
+      check(await until(async () => await toasts(page, 'didn’t answer, so you may still be listening along') === 1, 2000), `${where}: one toast says the node didn't answer (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
+      check(await page.evaluate(() => !!document.querySelector('#npleave')) && await page.isVisible('#nowplaying'), `${where}: still listening along as far as the page knows: Leave stays in the open Now playing`);
+      const f = await page.evaluate(() => document.activeElement?.id || '');
+      check(f === 'npleave', `${where}: the keyboard focus is on the Leave shown (${f})`);
+      if (!redraw) await page.screenshot({ path: path.join(SHOTS, 'np-empty-leave-no-answer-360.png') });
+      // and Leave works again: pressed once more, the node answers this time
       await page.unroute('**/v1/presence/along', hang);
+      if (gaveBack) {
+        await page.locator('#npleave').click();
+        await page.clock.fastForward(500);
+        // (the held one never reached the fixture's route, which counts leaves)
+        check(await until(() => leaves(state) === 1) && held === 1, `${where}: pressed again, it asks the node again (${held} held, then ${leaves(state)} answered)`);
+        check(await until(() => page.evaluate(() => !document.querySelector('#npleave'))), `${where}: and this time it leaves (the button goes)`);
+      }
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
-      await context.close();
-      continue;
-    }
-    check(gaveBack, `${where}: 15 s on, it stops waiting: Leave and the bar's chip are given back (${await page.evaluate(() => document.querySelector('#npleave')?.outerHTML.slice(0, 120))})`);
-    check(await until(async () => await toasts(page, 'didn’t answer, so you may still be listening along') === 1, 2000), `${where}: one toast says the node didn't answer (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
-    check(await page.evaluate(() => !!document.querySelector('#npleave')) && await page.isVisible('#nowplaying'), `${where}: still listening along as far as the page knows: Leave stays in the open Now playing`);
-    const f = await page.evaluate(() => document.activeElement?.id || '');
-    check(f === 'npleave', `${where}: the keyboard focus is on the Leave shown (${f})`);
-    if (!redraw) await page.screenshot({ path: path.join(SHOTS, 'np-empty-leave-no-answer-360.png') });
-    // and Leave works again: pressed once more, the node answers this time
-    await page.unroute('**/v1/presence/along', hang);
-    if (gaveBack) {
-      await page.locator('#npleave').click();
-      await page.clock.fastForward(500);
-      // (the held one never reached the fixture's route, which counts leaves)
-      check(await until(() => leaves(state) === 1) && held === 1, `${where}: pressed again, it asks the node again (${held} held, then ${leaves(state)} answered)`);
-      check(await until(() => page.evaluate(() => !document.querySelector('#npleave'))), `${where}: and this time it leaves (the button goes)`);
-    }
-    check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
-    await context.close();
+    } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
+  }
+  // 5c. Pressed while the connection to the node is down: the leave waits for it (nothing sent), and
+  // the node gets its whole 15 s once it is back and the leave is sent (the count started at the
+  // press before, so the wait for the connection was taken off the node's time)
+  {
+    const where = 'empty Now playing, 360 px, Leave pressed while the node is unreachable';
+    const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true });
+    let held = 0;
+    const hang = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held += 1; }; // never answered
+    await page.route('**/v1/presence/along', hang);
+    try {
+      await pauseSoon(page);
+      state.wsDown = true; state.ws.close();
+      const down = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => /Reconnecting|offline/i.test(document.querySelector('#conn')?.textContent || '')); }, 3000);
+      check(down, `${where}: the page sees the node gone (${await page.evaluate(() => document.querySelector('#conn')?.textContent.trim())})`);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      // (4 s: the wait for the connection gives up 8 s after the press, whenConnected)
+      for (let i = 0; i < 4; i++) { await page.clock.fastForward(1000); await sleep(50); }
+      check(held === 0 && await page.evaluate(() => document.querySelector('#npleave')?.getAttribute('aria-busy') === 'true'), `${where}: 4 s on, Leave waits for the connection, nothing sent yet (${held})`);
+      state.wsDown = false;
+      const sent = await until(async () => { await page.clock.fastForward(250); return held === 1; }, 5000);
+      check(sent, `${where}: once the node is back, the leave is sent (${held})`);
+      const t1 = await page.evaluate(() => Date.now());
+      await page.clock.fastForward(14000); await sleep(300);
+      check(await page.evaluate(() => { const b = document.querySelector('#npleave'); return !!b && b.disabled && b.getAttribute('aria-busy') === 'true'; }) && await toasts(page, 'didn’t answer') === 0, `${where}: 14 s after it was sent, Leave still waits for the node's answer (no toast yet)`);
+      await page.clock.fastForward(Math.max(0, t1 + 15500 - await page.evaluate(() => Date.now())));
+      check(await until(async () => await toasts(page, 'didn’t answer, so you may still be listening along') === 1, 3000), `${where}: 15 s after it was sent, it stops waiting and says so`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
+  }
+  // 5d. Logged out while Leave waits (the node refuses the page: the Log in screen): when the 15 s
+  // pass, no "didn't answer" toast on the Log in screen, and no presence read
+  {
+    const where = 'empty Now playing, 360 px, logged out while Leave waits';
+    const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true, token: '' });
+    let held = 0;
+    const hang = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held += 1; }; // never answered
+    await page.route('**/v1/presence/along', hang);
+    try {
+      await pauseSoon(page);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      check(await until(() => held === 1), `${where}: pressing it asks the node to leave (${held})`);
+      // a queue change: the queue read the node refuses ends the session (05-login sessionEnded)
+      state.fixtures['/zones/linn/queue'] = { status: 401, body: { error: 'missing or wrong bearer token' } };
+      send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+      const out = await until(async () => { await page.clock.fastForward(50); return page.evaluate(() => document.body.classList.contains('signedout') && !document.querySelector('#loginpage').hidden); }, 3000);
+      check(out, `${where}: the Log in screen shows`);
+      await page.clock.fastForward(16000); await sleep(400);
+      check(await toasts(page, 'didn’t answer') === 0, `${where}: 15 s on, no "didn't answer" toast on the Log in screen (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
+      check(await cutReads(page) === 0, `${where}: and no presence read from leaving (${await cutReads(page)})`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
   }
   // 6. Listening along starts, then ends, while the empty Now playing is open: the read a zone coming
   // or going asks for (the 20 s poll reads the same)
@@ -304,6 +371,31 @@ const nameMatches = async (page, where) => {
     check(leaves(state) === 0, `${where}: nothing asked to leave (${leaves(state)})`);
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
+  }
+  // 6b. An older presence answer landing last can't bring Leave back: one read held while a newer
+  // read says you don't listen along (or Leave is answered), then let go with the old "listening along"
+  for (const by of ['read', 'leave']) {
+    const where = `empty Now playing, 360 px, an older presence answer lands after ${by === 'read' ? 'a newer read' : 'Leave was answered'}`;
+    const { context, page, state } = await open(browser, 360, true, { empty: true });
+    let heldRead = null;
+    const holdOne = (route) => { if (heldRead || route.request().method() !== 'GET') return route.fallback(); heldRead = route; };
+    await page.route('**/v1/presence', holdOne);
+    try {
+      // a zone coming asks for a presence read (28-connection: refreshAlong): this one is held
+      send(state, { type: 'zone', state: { ...idle, id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen' } });
+      check(await until(() => !!heldRead), `${where}: a presence read is on its way`);
+      const marked = () => page.evaluate(() => !!document.querySelector('#h-listening .pill.ok'));
+      if (by === 'leave') check(await marked(), `${where}: Home's "Listening now" (behind Now playing) marks Anna as the one you listen along with`);
+      state.fixtures['/presence'] = { body: [] };
+      if (by === 'read') send(state, { type: 'zone', state: { ...idle, id: 'den', name: 'Den', output: 'upnp:den' } });
+      else await page.locator('#npleave').click();
+      check(await until(() => page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden)), `${where}: ${by === 'read' ? 'the newer read says you don\'t listen along' : 'Leave is answered'}: Leave goes`);
+      if (by === 'leave') check(await until(async () => !await marked(), 2000), `${where}: once left, Home's "Listening now" no longer marks her`);
+      await heldRead.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([along]) });
+      await sleep(600);
+      check(await page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), `${where}: the older answer, let go after it, doesn't bring Leave back`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence', holdOne).catch(() => {}); await context.close(); }
   }
   // 7. A long name: the button's text wraps inside it, nothing cut
   for (const [name, shot] of [['Maximiliane Rosenzweig-Abendroth', 'long'], ['Wolfeschlegelsteinhausenbergerdorff', 'word']]) {
