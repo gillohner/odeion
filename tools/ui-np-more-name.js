@@ -23,7 +23,8 @@
 //     a node that left all the same takes Leave away with the keyboard focus going to Close;
 //   * the 15 s count from the send: a press while the connection to the node is down waits for it,
 //     and the node still gets its 15 s once it is back;
-//   * logged out while Leave waits (the Log in screen): no "didn't answer" toast on it, no read;
+//   * logged out while Leave waits (the Log in screen): no "didn't answer" toast on it, no read; a
+//     leave the node answers after that writes nothing back (no "You left" toast, no saved zone);
 //   * listening along starting or ending while the empty Now playing is open (the presence read a
 //     zone coming or going asks for) brings the button or takes it away; an older presence answer
 //     landing after a newer one (or after Leave was answered) doesn't bring it back;
@@ -356,6 +357,37 @@ const nameMatches = async (page, where) => {
       check(await cutReads(page) === 0, `${where}: and no presence read from leaving (${await cutReads(page)})`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
+  }
+  // 5e. Logged out while Leave waits, and the node answers the leave after the Log in screen shows:
+  // nothing of the old account is written back (no "You left" toast on the Log in screen, the old
+  // account's zone not saved over the one this browser keeps for the next log in)
+  {
+    const where = 'empty Now playing, 360 px, logged out while Leave waits, answered after';
+    const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true, token: '' });
+    let held = null;
+    const hold = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held = route; }; // answered by hand below
+    await page.route('**/v1/presence/along', hold);
+    try {
+      await pauseSoon(page);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      check(await until(() => !!held), `${where}: pressing it asks the node to leave`);
+      state.fixtures['/zones/linn/queue'] = { status: 401, body: { error: 'missing or wrong bearer token' } };
+      send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+      const out = await until(async () => { await page.clock.fastForward(50); return page.evaluate(() => document.body.classList.contains('signedout') && !document.querySelector('#loginpage').hidden); }, 3000);
+      check(out, `${where}: the Log in screen shows`);
+      // (a zone saved on this browser meanwhile, not the old account's: the leave's answer must not
+      // put the old account's zone back over it)
+      await page.evaluate(() => localStorage.setItem('pm.zone', 'kitchen'));
+      // the node answers the leave now, within its 15 s
+      await page.clock.fastForward(2000);
+      await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
+      for (let i = 0; i < 6; i++) { await page.clock.fastForward(250); await sleep(50); }
+      await sleep(300);
+      check(await toasts(page, 'You left') === 0, `${where}: no "You left" toast on the Log in screen (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
+      const after = await page.evaluate(() => localStorage.getItem('pm.zone'));
+      check(after === 'kitchen', `${where}: the old account's zone is not written back for the next log in (${after})`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', hold).catch(() => {}); await context.close(); }
   }
   // 6. Listening along starts, then ends, while the empty Now playing is open: the read a zone coming
   // or going asks for (the 20 s poll reads the same)
