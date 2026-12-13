@@ -49,7 +49,8 @@
   // Navidrome or Gonic server is the node's Subsonic source; any other (spotify:8080, tidal2:80)
   // keeps its name and port, so it isn't taken for the service. A name without a dot is the
   // service only when it is just the service's words ("youtube-music", "Apple Music"); one
-  // with digits or other marks (tidal2, spotify-1) keeps its name.
+  // with digits or other marks (tidal2, spotify-1) keeps its name, as one whose only dot is at
+  // its end or after www. (spotify., www.tidal) does.
   const SELF_HOSTED = ['jellyfin', 'plex', 'subsonic', 'audiobookshelf'];
   const SUBSONIC_SERVERS = ['navidrome', 'gonic'];
   const SVC_DOMAINS = { 'spotify.com': 'spotify', 'tidal.com': 'tidal', 'qobuz.com': 'qobuz', 'deezer.com': 'deezer', 'bandcamp.com': 'bandcamp', 'soundcloud.com': 'soundcloud', 'youtube.com': 'youtube', 'youtu.be': 'youtube', 'jamendo.com': 'jamendo', 'audius.co': 'audius', 'archive.org': 'archive', 'plex.tv': 'plex', 'plex.direct': 'plex', 'spotify.link': 'spotify', 'musicbrainz.org': 'musicbrainz' };
@@ -57,7 +58,10 @@
     const v = String(src || '').toLowerCase(); if (v === 'library') return 'library';
     const lan = /^([a-z0-9-]+)\.?:(\d+)$/.exec(v); if (lan) return SELF_HOSTED.includes(lan[1]) ? lan[1] : SUBSONIC_SERVERS.includes(lan[1]) ? 'subsonic' : `${lan[1]}:${lan[2]}`;
     if (!v.includes('.')) return v.replace(/[\s_-]/g, '') === v.replace(/[^a-z]/g, '') ? serviceKey(v) : v;
-    const host = v.replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, ''); const main = host.split('.').slice(-2).join('.');
+    // (a dot only at the end or after www. is no domain: spotify., www.tidal keep their names; a
+    // self-hosted name stays that server's, jellyfin. as jellyfin.:8096)
+    const host = v.replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, ''); if (!host.includes('.')) return SELF_HOSTED.includes(host) ? host : v;
+    const main = host.split('.').slice(-2).join('.');
     if (host === 'music.apple.com' || host.endsWith('.music.apple.com')) return 'applemusic';
     return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;
   };
