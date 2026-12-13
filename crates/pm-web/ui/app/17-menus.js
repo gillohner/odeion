@@ -325,8 +325,8 @@
   const serviceKey = (site) => String(site || '').toLowerCase().replace(/[^a-z]/g, '').replace(/^youtubemusic$/, 'youtube').replace(/^internetarchive$/, 'archive');
   // An address is a service's only when srcSvc says so: a dotted host it doesn't name (sound.cloud,
   // you.tube) keeps the plain note, not the look-alike service's glyph; so does a name with a port
-  // srcSvc doesn't give to a service (spotify:8080, tidal2:80)
-  const svcIcon = (site) => { const v = String(site || ''); const k = /[.:]/.test(v) ? srcSvc(v) : v; const g = !/[.:]/.test(k) && SERVICE_GLYPHS[serviceKey(k)]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
+  // srcSvc doesn't give to a service (spotify:8080, tidal2:80), and a name with digits (tidal2)
+  const svcIcon = (site) => { const k = srcSvc(site); const g = Object.prototype.hasOwnProperty.call(SERVICE_GLYPHS, k) && SERVICE_GLYPHS[k]; return `<svg viewBox="0 0 24 24" aria-hidden="true">${g || '<path d="M9 3v12.3A3.5 3.5 0 1 0 11 18.5V7h6V3z"/>'}</svg>`; };
   const svcBadge = (site, extra = '') => site ? `<span class="src-badge ico${extra ? ' ' + extra : ''}" title="${esc(site)}">${svcIcon(site)}</span>` : '';
   // A service we can name on a cover: the library, or one with an accent or a glyph. Not a
   // MusicBrainz or Pubky page (nothing plays from those) and not a plain link.
@@ -353,9 +353,10 @@
     const id = String(x.id || ''); if (/^lib-/.test(id)) return 'library';
     let m = /^([a-z]+)-/.exec(id); if (m && knownSvc(m[1])) return m[1];
     const u = String(x.uri || x.page || ''); if (/^track:\d+$/.test(u)) return 'library';
-    // 'tidal:…' or an id 'tidal-41' (as svcOfItem), not a host 'spotify-1.com/x'
-    m = /^([a-z]+)(?::|-[^./:]+$)/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
-    if (/^https?:/.test(u)) { try { return knownSvc(srcSvc(new URL(u).hostname)); } catch { return null; } }
+    // 'tidal:…' or an id 'tidal-41' (as svcOfItem), not a host 'spotify-1.com/x' or a server's
+    // name and port 'spotify:8080/x'
+    m = /^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
+    if (/^https?:/.test(u)) { try { return knownSvc(srcSvc(new URL(u).host)); } catch { return null; } } // (with its port: http://spotify:8080/x is that server)
     return null;
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
@@ -365,7 +366,7 @@
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.
   // A site the node gives as a bare host ("soundcloud.com") reads as the service's name too.
-  const untitledOn = (it) => { const k = coverSvc(it) || (/^([a-z]+)(?::|-[^./:]+$)/.exec(String(it.uri || '')) || [])[1]; return k === 'library' ? '' : (k && k !== 'musicbrainz' && SERVICE_NAMES[k]) || null; };
+  const untitledOn = (it) => { const k = coverSvc(it) || (/^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(String(it.uri || '')) || [])[1]; return k === 'library' ? '' : (k && k !== 'musicbrainz' && SERVICE_NAMES[k]) || null; };
   const siteName = (site) => { const k = knownSvc(srcSvc(site)); return (k && k !== 'library' && SERVICE_NAMES[k]) || site; };
   const itemName = (it) => {
     if (it.title) return it.title;
@@ -395,7 +396,7 @@
     if (state.searchScope && off.has(state.searchScope)) state.searchScope = 'everywhere';
   };
   const FEATURE_WORDS = { search: 'Search', play: 'Plays on your zones', connect: 'Plays on its own devices', artists: 'Artist pages', library: 'Your library', playlists: 'Your playlists', downloads: 'Downloads what you bought', lyrics: 'Lyrics', scrobble: 'Reports your plays' };
-  const SERVICE_NAMES = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', deezer: 'Deezer', spotify: 'Spotify', jamendo: 'Jamendo', subsonic: 'your server', jellyfin: 'Jellyfin', plex: 'Plex', podcasts: 'Podcasts', radio: 'Internet radio', audiobookshelf: 'Audiobookshelf', youtube: 'YouTube', library: 'your library', audius: 'Audius', archive: 'Internet Archive', musicbrainz: 'MusicBrainz', pubky: 'Pubky' };
+  const SERVICE_NAMES = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', deezer: 'Deezer', spotify: 'Spotify', jamendo: 'Jamendo', subsonic: 'your server', jellyfin: 'Jellyfin', plex: 'Plex', podcasts: 'Podcasts', radio: 'Internet radio', audiobookshelf: 'Audiobookshelf', youtube: 'YouTube', library: 'your library', audius: 'Audius', archive: 'Internet Archive', musicbrainz: 'MusicBrainz', pubky: 'Pubky', applemusic: 'Apple Music' };
   // "Connect TIDAL" for music none of your services has: with one service named it opens that
   // service's tab in Sources, with more ("TIDAL or Spotify") the Sources page
   const connectArg = (list) => (list && list.length === 1 ? { source: list[0] } : undefined);

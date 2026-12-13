@@ -42,17 +42,23 @@
   };
   // A source row's service id: Pinakes names sites by slug or host ("youtube-music", "listen.tidal.com").
   // A host is a service's only when its main domain is that service's own (open.spotify.com,
-  // artist.bandcamp.com, a server's *.plex.direct); a lookalike (spotify-1.com, spotify.xyz,
+  // artist.bandcamp.com, a server's *.plex.direct), or for Apple Music its own site under apple.com
+  // (music.apple.com, not podcasts.apple.com); a lookalike (spotify-1.com, spotify.xyz,
   // tidal2.net) keeps its host. A name with a port and no dot is a server on your network: a
-  // self-hosted service's name (jellyfin:8096, a Docker container) is that service, any other
-  // (spotify:8080, tidal2:80) keeps its name and port, so it isn't taken for the service.
+  // self-hosted service's name (jellyfin:8096, a Docker container) is that service, and a
+  // Navidrome or Gonic server is the node's Subsonic source; any other (spotify:8080, tidal2:80)
+  // keeps its name and port, so it isn't taken for the service. A name without a dot is the
+  // service only when it is just the service's words ("youtube-music", "Apple Music"); one
+  // with digits or other marks (tidal2, spotify-1) keeps its name.
   const SELF_HOSTED = ['jellyfin', 'plex', 'subsonic', 'audiobookshelf'];
+  const SUBSONIC_SERVERS = ['navidrome', 'gonic'];
   const SVC_DOMAINS = { 'spotify.com': 'spotify', 'tidal.com': 'tidal', 'qobuz.com': 'qobuz', 'deezer.com': 'deezer', 'bandcamp.com': 'bandcamp', 'soundcloud.com': 'soundcloud', 'youtube.com': 'youtube', 'youtu.be': 'youtube', 'jamendo.com': 'jamendo', 'audius.co': 'audius', 'archive.org': 'archive', 'plex.tv': 'plex', 'plex.direct': 'plex', 'spotify.link': 'spotify', 'musicbrainz.org': 'musicbrainz' };
   const srcSvc = (src) => {
     const v = String(src || '').toLowerCase(); if (v === 'library') return 'library';
-    const lan = /^([a-z0-9-]+)\.?:(\d+)$/.exec(v); if (lan) return SELF_HOSTED.includes(lan[1]) ? lan[1] : `${lan[1]}:${lan[2]}`;
-    if (!v.includes('.')) return serviceKey(v);
+    const lan = /^([a-z0-9-]+)\.?:(\d+)$/.exec(v); if (lan) return SELF_HOSTED.includes(lan[1]) ? lan[1] : SUBSONIC_SERVERS.includes(lan[1]) ? 'subsonic' : `${lan[1]}:${lan[2]}`;
+    if (!v.includes('.')) return v.replace(/[\s_-]/g, '') === v.replace(/[^a-z]/g, '') ? serviceKey(v) : v;
     const host = v.replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, ''); const main = host.split('.').slice(-2).join('.');
+    if (host === 'music.apple.com' || host.endsWith('.music.apple.com')) return 'applemusic';
     return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;
   };
   // Sort anything that names a service (`svc(x)` gives its id): healthy first, then by play order
