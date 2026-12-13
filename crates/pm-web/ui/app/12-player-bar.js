@@ -198,7 +198,10 @@
     if (key !== state.dashKey) {
       state.dashKey = key;
       box.innerHTML = it ? `${it.image || albumIdOf(it) ? `<div class="dash-bg" aria-hidden="true">${itemArt(it)}</div>` : ''}<div class="dash-inner">${itemArt(it, 'dash-art')}<div class="dash-text"><div class="eyebrow">Now playing on ${esc(z.name)}</div><h1>${esc(np.stream_title || itemName(it))}</h1><p class="dash-artist">${esc(it.artist || '')}</p>${it.album ? `<p class="muted">${esc(it.album)}</p>` : ''}<div class="dash-progress"><span id="dashbar"></span></div><div class="dash-times muted"><span id="dashpos"></span><span id="dashdur"></span></div></div></div><div class="dash-brand muted small">Odeion</div>`
-        : `<div class="dash-inner empty"><div class="dash-text"><div class="eyebrow">${esc(z ? z.name : '')}</div><h1>Nothing playing</h1><p class="muted">Start something on this zone and it shows here.</p></div></div><div class="dash-brand muted small">Odeion</div>`;
+        : `<div class="dash-inner empty"><div class="dash-text"><div class="eyebrow">${esc(z ? z.name : '')}</div><h1>Nothing playing</h1><p class="muted">Start something on this zone and it shows here.</p><button class="btn primary dash-find" type="button" id="dashfind">Search music</button></div></div><div class="dash-brand muted small">Odeion</div>`;
+      // (a phone has no bars here, only "‹ Odeion": its way to music is one press, as the Search tab: a query
+      // still in the box shows its results; the box takes the focus once Search has shown it. Wider: CSS hides it)
+      const find = $('#dashfind', box); if (find) find.onclick = () => { const q = search.value.trim(); setView('search', q ? { q } : undefined); if (appPlatform() !== 'android') search.focus(); };
     }
     if (it) {
       const pos = np.position_ms || 0; const dur = np.duration_ms || 0;
