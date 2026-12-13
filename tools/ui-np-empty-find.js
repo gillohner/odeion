@@ -2,7 +2,8 @@
 // only way to music was Close, then the Search tab (2 presses). It now has one "Search music" button under
 // "Pick an album or a song and press play.", the same as the full-screen Now playing (ui-dash-empty-find.js),
 // and the press is the Search tab's own: Now playing closes, Search opens with the box focused (in the
-// Android app the box is not focused, so no keyboard opens), or with the results for a word still in the box.
+// Android app the box is not focused, so no keyboard opens: the focus goes to the Search page's heading, not
+// back to the mini player under it), or with the results for a word still in the box.
 // Listening along, Leave stays under it on its own line. A computer or tablet (its side menu and bar stay
 // beside Now playing) has no such button, and a change of shell with Now playing open follows.
 // Real candidate assets, isolated responses: node tools/ui-np-empty-find.js [repo] [shots]
@@ -108,19 +109,45 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
       } finally { await context.close(); }
     }
-    // 3. The Android app: Search opens, but the box is not focused (its WebView opens no keyboard for a script's focus)
-    {
-      const at = 'phone 412, Android app';
-      const { context, page, state } = await open(browser, 412, { android: true });
+    // 3. The Android app: Search opens, but the box is not focused (its WebView opens no keyboard for a script's
+    // focus). The focus goes to the Search page's heading ("Search", or the results' "Results for …" for a word
+    // in the box), not back to the mini player Now playing was opened from (it is under the page, out of the way)
+    for (const word of ['', 'Sefa']) {
+      const at = `phone 412, Android app${word ? ', a word in the box' : ''}`;
+      const { context, page, state } = await open(browser, 412, { android: true, word });
       try {
         const l = await look(page);
         check(l.shown && l.text === 'Search music', `${at}: "Search music" shows`);
-        await page.screenshot({ path: path.join(SHOTS, 'np-empty-find-412-android.png') });
+        if (!word) await page.screenshot({ path: path.join(SHOTS, 'np-empty-find-412-android.png') });
         if (await press(page, at)) {
           const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
           const w = await where(page);
           check(!!there && w.focus !== 'search', `${at}: a press opens Search without focusing the box (${JSON.stringify(w)})`);
+          const want = word ? `Results for “${word}”` : 'Search';
+          const head = await until(() => page.evaluate((t) => { const a = document.activeElement; return !!a && a.matches('#main h2, #main h3') && a.textContent.trim() === t; }, want), 3000);
+          const f = await page.evaluate(() => { const a = document.activeElement; return { tag: a && a.tagName, id: a && a.id, text: a && a.textContent.trim().slice(0, 40), inNp: !!(a && a.closest('#np')) }; });
+          check(!!head && !f.inNp, `${at}: the focus is on the Search page's heading "${want}", not on the mini player (${JSON.stringify(f)})`);
+          await page.screenshot({ path: path.join(SHOTS, `np-empty-find-412-android-search${word ? '-word' : ''}.png`) });
+          // (the heading took the focus only for this: it loses its tabindex once the focus moves on)
+          await page.evaluate(() => document.activeElement.blur());
+          const clean = await page.evaluate(() => [...document.querySelectorAll('#main h2, #main h3')].every((h) => !h.hasAttribute('tabindex')));
+          check(clean, `${at}: once the focus moves on, the heading can't be focused by Tab or a click again`);
         }
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 3b. Not after another press: the Search tab pressed with Now playing closed keeps the focus on the tab
+    {
+      const at = 'phone 412, Android app, the Search tab';
+      const { context, page, state } = await open(browser, 412, { android: true });
+      try {
+        await page.locator('#nowplaying #npclose').tap();
+        await until(() => page.evaluate(() => document.querySelector('#nowplaying').hidden), 3000);
+        await page.locator('.bnav[data-bnav=search]').tap();
+        await until(() => page.evaluate(() => location.pathname === '/search'), 3000);
+        await sleep(300);
+        const f = await page.evaluate(() => { const a = document.activeElement; return { bnav: a && a.dataset ? a.dataset.bnav || null : null, tag: a && a.tagName }; });
+        check(f.bnav === 'search' && f.tag !== 'INPUT', `${at}: the focus stays on the tab, the box not focused (${JSON.stringify(f)})`);
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
       } finally { await context.close(); }
     }
@@ -176,13 +203,23 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
       const { context, page, state } = await open(browser, 360, { along: true });
       try {
         await until(() => page.isVisible('#nowplaying #npleave'), 3000);
+        // (the presence read that leaving asks for (#1163), answered: a GET /presence once the DELETE was sent)
+        const left = () => state.hits.find((h) => h.v === '/presence/along' && h.m === 'DELETE');
+        const readBack = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/v1/presence' && !!left(), { timeout: 8000 }).then(() => true, () => false);
+        // (Home's Listening now under Now playing: its "Listening along" mark is drawn from that read alone)
+        const marked = () => page.evaluate(() => !!document.querySelector('#h-listening .pill.ok'));
+        const markBefore = await until(marked, 3000);
         await page.locator('#nowplaying #npleave').tap();
         const redrawn = await until(() => page.evaluate(() => !document.querySelector('#nowplaying #npleave') && !!document.querySelector('#nowplaying #npfind')), 5000);
         check(!!redrawn, `${at}: Leave goes and Search music stays`);
-        // (the presence read that leaving asks for has come back by now: Leave stays gone, the button stays)
-        await sleep(1500);
+        // (once that read has come back, Leave stays gone and the button stays)
+        const answered = await readBack;
+        const d = left(); const after = !!d && state.hits.some((h) => h.v === '/presence' && h.m === 'GET' && h.at >= d.at);
+        check(answered && after, `${at}: the presence is read again after the leave, and answered (DELETE ${!!d}, GET /presence after it ${after}, answered ${answered})`);
+        const applied = await until(async () => !(await marked()), 3000);
+        check(!!markBefore && !!applied, `${at}: that read is applied: Home's "Listening along" mark goes (there before ${!!markBefore}, gone ${!!applied})`);
         const settled = await page.evaluate(() => !document.querySelector('#nowplaying #npleave') && !!document.querySelector('#nowplaying #npfind'));
-        check(settled, `${at}: 1.5 s later Leave is still gone and Search music still there`);
+        check(settled, `${at}: after that read Leave is still gone and Search music still there`);
         if (redrawn && (await press(page, at))) {
           const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
           check(!!there, `${at}: a press on the button drawn again opens Search (${JSON.stringify(await where(page))})`);

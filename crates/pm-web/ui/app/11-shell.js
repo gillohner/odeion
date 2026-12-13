@@ -2,8 +2,16 @@
   // the Android app: its WebView doesn't open the keyboard for a focus set by script, so the field
   // showed focused with no keyboard (owner's recording); there a tap on the field opens it.
   const libHome = () => state.lastLib || (phoneMode() ? 'tracks' : 'library');
-  // (also the empty Now playing's Search music on a phone, which covers the tabs: the same press)
-  const searchTab = () => { if (!overlay.hidden) toggleNowPlaying(false); if (appPlatform() !== 'android') search.focus(); const q = search.value.trim(); setView('search', q ? { q } : undefined); };
+  // (also the empty Now playing's Search music on a phone, which covers the tabs: the same press. In the
+  // Android app closing Now playing gave the focus back to the mini player under the page: it goes to the
+  // Search page's heading instead, still not into the box)
+  const searchTab = () => {
+    const fromNp = !overlay.hidden; const android = appPlatform() === 'android';
+    if (fromNp) toggleNowPlaying(false);
+    if (!android) search.focus();
+    const q = search.value.trim(); const drawn = setView('search', q ? { q } : undefined);
+    if (android && fromNp) Promise.resolve(drawn).then(() => { const a = document.activeElement; if (state.view === 'search' && (!a || a === document.body || a === $('#np'))) focusPage(pageHeading() || $('.empty h3', main)); });
+  };
   $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { searchTab(); return; } setView(k === 'library' ? (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : libHome()) : k); });
   // The account menu: who you are here, Settings and Log out (on every shell). A node that needs
   // no token has nothing to log out of.
