@@ -2,7 +2,9 @@
   // the Android app: its WebView doesn't open the keyboard for a focus set by script, so the field
   // showed focused with no keyboard (owner's recording); there a tap on the field opens it.
   const libHome = () => state.lastLib || (phoneMode() ? 'tracks' : 'library');
-  $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { if (!overlay.hidden) toggleNowPlaying(false); if (appPlatform() !== 'android') search.focus(); const q = search.value.trim(); setView('search', q ? { q } : undefined); return; } setView(k === 'library' ? (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : libHome()) : k); });
+  // (also the empty Now playing's Search music on a phone, which covers the tabs: the same press)
+  const searchTab = () => { if (!overlay.hidden) toggleNowPlaying(false); if (appPlatform() !== 'android') search.focus(); const q = search.value.trim(); setView('search', q ? { q } : undefined); };
+  $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { searchTab(); return; } setView(k === 'library' ? (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : libHome()) : k); });
   // The account menu: who you are here, Settings and Log out (on every shell). A node that needs
   // no token has nothing to log out of.
   $('#me').onclick = async () => {
