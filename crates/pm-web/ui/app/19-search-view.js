@@ -59,8 +59,10 @@
     const lan = /^([a-z0-9-]+)\.?:(\d+)$/.exec(v); if (lan) return SELF_HOSTED.includes(lan[1]) ? lan[1] : SUBSONIC_SERVERS.includes(lan[1]) ? 'subsonic' : `${lan[1]}:${lan[2]}`;
     if (!v.includes('.')) return v.replace(/[\s_-]/g, '') === v.replace(/[^a-z]/g, '') ? serviceKey(v) : v;
     // (a dot only at the end or after www. is no domain: spotify., www.tidal keep their names; a
-    // self-hosted name stays that server's, jellyfin. as jellyfin.:8096)
-    const host = v.replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, ''); if (!host.includes('.')) return SELF_HOSTED.includes(host) ? host : v;
+    // server's name with that dot is that server, jellyfin. as jellyfin.:8096, navidrome. and gonic.
+    // the node's Subsonic source as navidrome.:4533; one after www. isn't: www.jellyfin as www.tidal)
+    const bare = v.replace(/:\d+$/, '').replace(/\.$/, ''), host = bare.replace(/^www\./, '');
+    if (!host.includes('.')) return host !== bare ? v : SELF_HOSTED.includes(host) ? host : SUBSONIC_SERVERS.includes(host) ? 'subsonic' : v;
     const main = host.split('.').slice(-2).join('.');
     if (host === 'music.apple.com' || host.endsWith('.music.apple.com')) return 'applemusic';
     return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;

@@ -257,6 +257,7 @@ const noOwnerReads = run => {
           const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
           const name = scope === 'pubky' ? 'Pubky' : 'Library';
           assert.ok(why.includes(`${name} isn’t searched here. Try Everywhere.`) && !why.includes(`Nothing on ${name}`), `empty text says why: ${why}`);
+          assert.deepEqual(await page.locator('#scopechips button[aria-pressed="true"]').count(), 0, 'no chip is pressed');
           // Everywhere is one press away and searches the phone's services
           await page.locator('[data-scope-in="everywhere"]').click();
           await settled(page, 'everywhere');
@@ -266,8 +267,29 @@ const noOwnerReads = run => {
         } finally { run.tags.release(); run.sources.release(); await context.close(); }
       });
     }
+    // A new search typed there searches Everywhere (before: it stayed in that source, with no chip
+    // pressed and "...isn't searched here" for every search typed)
+    for (const scope of ['pubky', 'library']) {
+      await check(`1024 phone mode: a search typed after in=${scope} searches Everywhere`, async () => {
+        const run = await fixture(browser, 1024, 'owner', false, true), { page, context } = run;
+        try {
+          await fx.go(page, `/search?q=Review&in=${scope}`);
+          await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
+          await page.locator('#search').fill('Another');
+          await page.locator('#search').press('Enter');
+          await page.waitForFunction(() => window.pmLastSearch?.q === 'Another');
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-typed-after-in-${scope}-1024.png`) });
+          await settled(page, 'everywhere');
+          await selected(page, 'everywhere');
+          assert.ok([null, 'everywhere'].includes(new URL(page.url()).searchParams.get('in')), `the address names no source: ${page.url()}`);
+          assert.deepEqual(run.requests.filter(r => r.q === 'Another').map(r => r.scope), ['everywhere'], `the typed search went Everywhere: ${JSON.stringify(run.requests)}`);
+          assert.equal(await page.locator('#sresults').innerText().then(t => t.includes('isn’t searched here')), false, 'no "isn’t searched here" for the typed search');
+          assert.deepEqual(run.state.errors, []);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
     // A phone with its own songs searches them as Library: its chip stays pressed, and an empty
-    // answer says only that nothing matched there
+    // answer says only that nothing matched there; a new search typed there stays in Library
     await check('1024 phone mode with songs: in=library keeps its chip', async () => {
       const run = await fixture(browser, 1024, 'owner', false, 'songs'), { page, context } = run;
       try {
@@ -277,6 +299,12 @@ const noOwnerReads = run => {
         await selected(page, 'library');
         const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
         assert.ok(why.includes('Nothing on Library. Try Everywhere.') && !why.includes('isn’t searched here'), `empty text: ${why}`);
+        await page.locator('#search').fill('Another');
+        await page.locator('#search').press('Enter');
+        await page.waitForFunction(() => window.pmLastSearch?.q === 'Another');
+        await settled(page, 'library');
+        await selected(page, 'library');
+        assert.deepEqual(run.requests.filter(r => r.q === 'Another').map(r => r.scope), ['library'], `the typed search stayed in Library: ${JSON.stringify(run.requests)}`);
       } finally { run.tags.release(); run.sources.release(); await context.close(); }
     });
     // A node offers both, so a link naming them keeps its chip pressed

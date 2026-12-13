@@ -223,7 +223,12 @@
     // A pasted Pubky key (with or without pubky:// or the pubky prefix) opens that person
     const pk = /^(?:pubky:\/\/|pubky)?([a-z0-9]{52})\/?$/.exec(q);
     if (pk && offers('pubky')) { setView('person', pk[1], how === 'replace' ? 'replace' : 'push'); return; }
-    const scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
+    let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
+    // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
+    // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
+    // Everywhere. One a search went to (the phone's own songs, as Library) stays; a link, Back or a
+    // reload keeps its in=
+    if (!savedScope && ['library', 'pubky'].includes(scope) && !offers(scope) && ![...searchRuns.values()].some((r) => r.sources.includes(scope))) scope = 'everywhere';
     // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>)
     // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
     // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
