@@ -1283,6 +1283,14 @@ html[data-shell="phone"] .popover:not([hidden]):not(.menu), .popover.menu.sheet:
 .toprow .art.round { border-radius: 50%; }
 .toprow .art img { width: 100%; height: 100%; object-fit: cover; }
 .toprow .name.big { font-size: var(--fs-xl); font-weight: var(--fw-bold); }
+/* A phone: the Top result's Play goes under its words, as on an item page's top, so the title has the
+   card's width beside the cover (beside Play it had 100-120 px at 360 px: a three-word song took
+   three lines); one long word breaks rather than run past the card */
+html[data-shell="phone"] .toprow { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: var(--sp-4); row-gap: var(--sp-2); align-content: center; }
+html[data-shell="phone"] .toprow > .art { grid-row: 1 / span 2; align-self: center; }
+html[data-shell="phone"] .toprow > .grow { grid-column: 2; align-self: end; }
+html[data-shell="phone"] .toprow .name.big { overflow-wrap: anywhere; }
+html[data-shell="phone"] .toprow > [data-splaytop] { grid-column: 2; justify-self: start; align-self: start; }
 .list-row .src-badges { margin-right: var(--sp-1h); }
 /* Search facets: one row of small chips under the scope chips; the row or tile the keyboard is on */
 .facets { margin: var(--sp-0h) 0 var(--sp-3h); gap: var(--sp-1h) var(--sp-3h); align-items: center; }
