@@ -25,6 +25,10 @@
 //     and the node still gets its 15 s once it is back;
 //   * logged out while Leave waits (the Log in screen): no "didn't answer" toast on it, no read; a
 //     leave the node answers after that writes nothing back (no "You left" toast, no saved zone);
+//   * logged out while Leave waits and logged in again before the node answers it: the old session's
+//     answer changes nothing in the new one (its own Leave chip stays, no toast, no saved zone, no read);
+//   * what a presence read dropped by the leave carried (a group you host, made while the node
+//     answered) comes with the read leaving asks for: the bar follows your music into it at once;
 //   * listening along starting or ending while the empty Now playing is open (the presence read a
 //     zone coming or going asks for) brings the button or takes it away; an older presence answer
 //     landing after a newer one (or after Leave was answered) doesn't bring it back;
@@ -468,6 +472,59 @@ const nameMatches = async (page, where) => {
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
   }
+  // 5h. Logged out while Leave waits, logged in again, and only then the node answers the old
+  // session's leave: the answer belongs to the session that ended, so the new one is left as it is
+  // (its own "Along with Anna" stays, no "You left" toast, no zone saved, no presence read from it)
+  {
+    const where = 'empty Now playing, 360 px, logged out while Leave waits, logged in again, answered after';
+    const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true, token: '' });
+    let held = null;
+    const hold = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); held = route; }; // answered by hand below
+    await page.route('**/v1/presence/along', hold);
+    try {
+      await pauseSoon(page);
+      await page.locator('#npleave').focus(); await page.keyboard.press('Enter');
+      check(await until(() => !!held), `${where}: pressing it asks the node to leave`);
+      const t0 = await page.evaluate(() => Date.now());
+      state.fixtures['/zones/linn/queue'] = { status: 401, body: { error: 'missing or wrong bearer token' } };
+      send(state, { type: 'zone', state: { ...idle, queue_version: 2 } });
+      const out = await until(async () => { await page.clock.fastForward(50); return page.evaluate(() => document.body.classList.contains('signedout') && !document.querySelector('#loginpage').hidden); }, 3000);
+      check(out, `${where}: the Log in screen shows`);
+      // logged in again (a pasted token): the node says this session listens along with Anna too
+      state.fixtures['/zones/linn/queue'] = { body: idle.queue };
+      const gets = () => state.hits.filter((h) => h.m === 'GET' && h.v === '/presence').length; const g0 = gets();
+      await page.evaluate(() => { document.querySelector('#logintoken').open = true; });
+      await page.fill('#tok', 'another-session'); await page.press('#tok', 'Enter');
+      const back = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => !document.body.classList.contains('signedout')); }, 3000);
+      check(back, `${where}: logged in again`);
+      const chip = () => page.evaluate(() => !document.querySelector('#along').hidden);
+      // (the new session's own presence read, answered: so the old leave's answer lands after it, and
+      // nothing read later can put the chip back over what that answer did)
+      check(await until(async () => { await page.clock.fastForward(100); return gets() > g0; }, 3000), `${where}: the new session reads presence (${gets() - g0})`);
+      for (let i = 0; i < 4; i++) { await page.clock.fastForward(100); await sleep(50); }
+      check(await chip(), `${where}: the new session shows "Along with Anna"`);
+      const reads0 = await cutReads(page);
+      // (a zone saved on this browser meanwhile: the old session's answer must not put its zone over it)
+      await page.evaluate(() => localStorage.setItem('pm.zone', 'kitchen'));
+      // the node answers the old leave now, within its 15 s
+      const waited = await page.evaluate((t) => Date.now() - t, t0);
+      check(waited < 12000, `${where}: answered while the old leave still waits for it (${waited} ms after the press)`);
+      let fin = null; const answered = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = 'finished'; };
+      const cancelled = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = `failed: ${r.failure()?.errorText}`; };
+      page.on('requestfinished', answered); page.on('requestfailed', cancelled);
+      await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
+      check(await until(() => !!fin, 3000) && fin === 'finished', `${where}: the page receives the old leave's answer (${fin})`);
+      page.off('requestfinished', answered); page.off('requestfailed', cancelled);
+      for (let i = 0; i < 6; i++) { await page.clock.fastForward(250); await sleep(50); }
+      await sleep(300);
+      check(await toasts(page, 'You left') === 0, `${where}: no "You left" toast in the new session (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
+      check(await chip(), `${where}: the new session's "Along with Anna" stays`);
+      const after = await page.evaluate(() => localStorage.getItem('pm.zone'));
+      check(after === 'kitchen', `${where}: the old session's zone is not saved over this browser's (${after})`);
+      check(await cutReads(page) === reads0, `${where}: no presence read from the old leave (${reads0} → ${await cutReads(page)})`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', hold).catch(() => {}); await context.close(); }
+  }
   // 6. Listening along starts, then ends, while the empty Now playing is open: the read a zone coming
   // or going asks for (the 20 s poll reads the same)
   {
@@ -509,6 +566,49 @@ const nameMatches = async (page, where) => {
       check(await page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), `${where}: the older answer, let go after it, doesn't bring Leave back`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence', holdOne).catch(() => {}); await context.close(); }
+  }
+  // 6c. What a read dropped by the leave carried comes with the read leaving asks for: while the node
+  // answers the leave, a group you host appears (Linn + Den, made from your Linn: you: true,
+  // hosting: true) and the presence read it asks for is held; the leave's answer drops that read,
+  // and the read after the leave, saying the same, is applied: the page follows your music into the
+  // group (the bar names it, it is saved for the next visit) at once, not only at the read every 20 s
+  {
+    const where = 'empty Now playing, 360 px, a read saying you host a group is dropped by the leave';
+    const { context, page, state } = await open(browser, 360, true, { empty: true });
+    const group = { ...idle, id: 'group:linn', name: 'Linn + Den', output: 'group:linn' };
+    const host = { key: 'k-me', name: 'Me', mine: false, you: true, hosting: true, zone: { id: group.id, name: group.name }, your_zone: 'linn' };
+    const after = [host, { ...along, mine: false }];
+    let heldLeave = null; let heldRead = null;
+    const holdLeave = (route) => { if (route.request().method() !== 'DELETE') return route.fallback(); heldLeave = route; };
+    const holdOne = (route) => { if (heldRead || route.request().method() !== 'GET') return route.fallback(); heldRead = route; };
+    await page.route('**/v1/presence/along', holdLeave);
+    try {
+      const bar = () => page.evaluate(() => document.querySelector('#zonename')?.textContent.trim());
+      check(await bar() === 'Linn Klimax DS3', `${where}: the bar plays to your Linn before (${await bar()})`);
+      await page.locator('#npleave').click();
+      check(await until(() => !!heldLeave), `${where}: pressing it asks the node to leave`);
+      // (what the node says from now on: you left Anna, you host the group)
+      state.fixtures['/presence'] = { body: after };
+      await page.route('**/v1/presence', holdOne);
+      // the group zone coming asks for a presence read (28-connection: refreshAlong): this one is held
+      send(state, { type: 'zone', state: group });
+      check(await until(() => !!heldRead), `${where}: a presence read is on its way`);
+      await heldLeave.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
+      check(await until(async () => await toasts(page, 'You left Anna') === 1), `${where}: "You left Anna's music"`);
+      check(await until(async () => await bar() === group.name, 3000), `${where}: the bar follows your music into the group you host (${await bar()})`);
+      check(await page.evaluate(() => localStorage.getItem('pm.zone')) === group.id, `${where}: the group is saved for the next visit (${await page.evaluate(() => localStorage.getItem('pm.zone'))})`);
+      check(await cutReads(page) === 1, `${where}: from the one presence read leaving asks for (${await cutReads(page)})`);
+      // the held read, let go now: dropped; Leave stays gone and the bar keeps the group
+      let fin = null; const done = (r) => { if (r.method() === 'GET' && /\/v1\/presence$/.test(r.url())) fin = fin || 'finished'; };
+      page.on('requestfinished', done);
+      await heldRead.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(after) });
+      check(await until(() => !!fin, 3000), `${where}: the page receives the held read's answer (${fin})`);
+      page.off('requestfinished', done);
+      await sleep(300);
+      check(await page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), `${where}: Leave stays gone`);
+      check(await bar() === group.name, `${where}: and the bar still names the group (${await bar()})`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await page.unroute('**/v1/presence/along', holdLeave).catch(() => {}); await page.unroute('**/v1/presence', holdOne).catch(() => {}); await context.close(); }
   }
   // 7. A long name: the button's text wraps inside it, nothing cut
   for (const [name, shot] of [['Maximiliane Rosenzweig-Abendroth', 'long'], ['Wolfeschlegelsteinhausenbergerdorff', 'word']]) {
