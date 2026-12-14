@@ -126,6 +126,17 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(await shown(p, '[data-svclib="tidal"]'), `${at} node owner: My music has "Your TIDAL"`);
     check(await tilesHaveCovers(p), `${at} node owner: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `node-library-${w}.png`), fullPage: true });
+    // Opening the page again in the app (not a redraw of it) reads the services afresh: a sign-in
+    // made on another page shows at once
+    if (w >= 600) {
+      const reads = () => r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length;
+      const before = reads();
+      await p.click('.nav-item[data-view="queue"]').catch(() => {});
+      await sleep(300);
+      await p.click('.nav-item[data-view="library"]').catch(() => {});
+      await sleep(800);
+      check(reads() > before, `${at} node owner: opening My music again reads TIDAL afresh (${before} -> ${reads()})`);
+    }
     check(!r.state.errors.length, `${at} node owner: no page errors (${r.state.errors.join(' | ')})`);
     await r.context.close();
     // ---- node, a listener: the node's service pages are the owner's; nothing asked ----

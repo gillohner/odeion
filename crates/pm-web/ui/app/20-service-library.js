@@ -59,10 +59,12 @@
       });
     }
   };
-  // When each service was last read here: a page drawn again soon after (My music redraws while it
-  // saves) draws what was kept, and asks the service again only after a minute
+  // When each service was last read here: the same page drawn again soon after (My music redraws
+  // while it saves) draws what was kept, and asks the service again only after a minute
   const SVC_LIB_FRESH_MS = 60000;
   const svcLibReadAt = {};
+  // Every page opened (not a redraw of the same one) reads afresh
+  const svcLibNav = () => { for (const k of Object.keys(svcLibReadAt)) delete svcLibReadAt[k]; };
   // Read each connected service afresh (the four kinds at once) and redraw its section; `view`:
   // the page it is drawn on (a page left meanwhile is not touched). `onDone(any)`: whether some
   // service has music now.

@@ -207,6 +207,7 @@
     if (how !== 'pop') popTransient(true); // a page opened from a sheet takes Now playing's entry, not the sheet's
     if (popPending && how !== 'pop') return popPending.then(() => setView(v, arg, how)); // a menu's entry is still being popped
     cancelArtistReads(); // the page being left reads no more credits
+    svcLibNav(); // (a page opened reads your services afresh: a sign-in made elsewhere shows at once)
     // (a page opened while a post's Back to the search under it is landing: that page stays, nothing decides there)
     if (searchOver && how !== 'pop') { searchOver = null; overDone(); }
     if (how !== 'pop') overUndo = null; // (an undo's Forward still to land goes nowhere now: no later pop is a step of it)
