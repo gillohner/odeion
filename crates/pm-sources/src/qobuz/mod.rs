@@ -683,6 +683,31 @@ pub fn session_from_user(token: &str, user: &Value) -> Result<Session, SourceErr
     })
 }
 
+/// The account gate's name for `sess`'s Qobuz account (crate::readahead): its user id, or a
+/// hash of its sign-in, never the token itself.
+pub fn gate_account(sess: &Session) -> String {
+    let id = match &sess.user_id {
+        Some(u) if !u.is_empty() => u.clone(),
+        _ => blake3::hash(sess.token.as_bytes()).to_hex()[..16].to_string(),
+    };
+    crate::readahead::account(SOURCE_ID, &id)
+}
+
+/// The track at a signed file URL, read ahead of playback holding `hold` (the account's turn)
+/// until it is all in. The error never carries the URL.
+pub fn open_file_blocking(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    hold: crate::readahead::Hold,
+) -> Result<crate::readahead::ReadAhead, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("the Qobuz stream did not open: {}", e.without_url()))?;
+    Ok(crate::readahead::ReadAhead::new(Box::new(resp), Some(hold)))
+}
+
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

@@ -5,13 +5,17 @@
 //!   in order) is written once to the app's cache and served from there with byte ranges, so the
 //!   player seeks in it like a file. A few recent tracks are kept; the rest are removed. Nothing
 //!   encrypted is ever opened, and nothing is kept past the cache: streams are not downloads.
-//! - **Qobuz:** the signed file URL, relayed as it comes (as the node relays it).
+//! - **Qobuz:** the same: the signed file's track written once to the cache and served from there.
+//!
+//! One track of an account is fetched at a time (`pm_sources::readahead`): the next song (the
+//! app's player asks for it early) is asked of the service only once the one before it is whole,
+//! so the service never sees two plays at once.
 
 use super::{err, qobuz, tidal, Phone};
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -35,9 +39,10 @@ pub(crate) fn blocking_client() -> &'static reqwest::blocking::Client {
     })
 }
 
-/// How long a first ask waits for the whole track before it is sent as it arrives (the app's
-/// player gives up on an answer after 30 s; a whole track answers with ranges, so it seeks).
-const WHOLE_WITHIN_MS: u64 = 12_000;
+/// How long a first ask waits for the whole track before it is sent as it arrives (a whole track
+/// answers with ranges, so it seeks; a big hi-res one on a slow link is not waited for: the first
+/// sound comes first).
+const WHOLE_WITHIN_MS: u64 = 3_000;
 
 /// Where one track's fetch is.
 #[derive(Clone, Debug)]
@@ -62,6 +67,8 @@ pub struct Streams {
 
 impl Streams {
     pub fn open(dir: &FsPath) -> std::io::Result<Self> {
+        // A phone reads ahead less than a node (it writes each track to the cache as it comes)
+        pm_sources::readahead::configure(pm_sources::readahead::Config::PHONE);
         if dir.is_dir() {
             for e in std::fs::read_dir(dir)?.flatten() {
                 let _ = std::fs::remove_file(e.path());
@@ -295,9 +302,12 @@ pub(crate) async fn tidal(
     }
     let p2 = p.clone();
     let id2 = id.clone();
-    let mut rx = p.streams.fetch(&name.clone(), move |tx, stop| {
-        let r = pm_sources::tidal::full::open_as(blocking_client(), &tidal::endpoints(&p2), &sess, quality, &id2)
-            .map(Some);
+    let rx = p.streams.fetch(&name.clone(), move |tx, stop| {
+        // Waits for the account's track before it to be whole, until nobody wants this one
+        let r = pm_sources::readahead::with_context(Some(stop.clone()), true, || {
+            pm_sources::tidal::full::open_as(blocking_client(), &tidal::endpoints(&p2), &sess, quality, &id2)
+        })
+        .map(Some);
         pm_sources::tidal::full::record(p2.store.as_ref(), &r);
         let end = match r {
             Ok(Some(mut full)) => {
@@ -328,7 +338,12 @@ pub(crate) async fn tidal(
         };
         let _ = tx.send(end);
     });
-    // Whole within a few seconds (most tracks): with ranges; else as it arrives
+    serve(&p, rx, &headers).await
+}
+
+/// The answer to an ask for a track being fetched: whole within a few seconds (most tracks), with
+/// ranges; else as it arrives.
+async fn serve(p: &Phone, mut rx: tokio::sync::watch::Receiver<Fetch>, headers: &HeaderMap) -> Response {
     let deadline = tokio::time::sleep(std::time::Duration::from_millis(
         p.streams
             .whole_within_ms
@@ -338,7 +353,7 @@ pub(crate) async fn tidal(
     loop {
         let state = rx.borrow_and_update().clone();
         match state {
-            Fetch::Done(path) => return crate::server::send_file(&path, &headers).await,
+            Fetch::Done(path) => return crate::server::send_file(&path, headers).await,
             Fetch::Failed(status, m) => return err(status, &m),
             Fetch::Running(part, n, mime) if n > 0 && deadline.is_elapsed() => {
                 // Only a read from the start follows a fetch; a range waits for the whole track
@@ -356,16 +371,49 @@ pub(crate) async fn tidal(
         }
         tokio::select! {
             changed = rx.changed() => if changed.is_err() {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, "the TIDAL fetch stopped");
+                return err(StatusCode::INTERNAL_SERVER_ERROR, "the fetch stopped");
             },
             _ = &mut deadline, if !deadline.is_elapsed() => {}
         }
     }
 }
 
-/// `GET /v1/sources/qobuz/stream/{id}`: the track, relayed so the session and the app values never
-/// reach the page.
-pub(crate) async fn qobuz(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
+/// The cache's name for Qobuz track `id` fetched in `format` for the Qobuz account `user`.
+fn qobuz_name(id: &str, format: u32, user: Option<&str>) -> String {
+    let only = |x: &str| x.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    format!("qobuz-{id}-{format}-{}", only(user.unwrap_or("")))
+}
+
+/// How long Qobuz's file host may take to take the connection.
+const QOBUZ_CONNECT_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long it may take to answer, and each wait for more of the track while it is fetched.
+const QOBUZ_ANSWER_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The blocking client Qobuz tracks are fetched with: a host that doesn't answer, or stops
+/// sending, ends the fetch (the player then asks again) instead of holding the page.
+fn qobuz_client_within(
+    connect: std::time::Duration,
+    answer: std::time::Duration,
+) -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(connect)
+        .timeout(answer)
+        .build()
+        .expect("an HTTP client")
+}
+
+fn qobuz_client() -> &'static reqwest::blocking::Client {
+    static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    C.get_or_init(|| qobuz_client_within(QOBUZ_CONNECT_FOR, QOBUZ_ANSWER_FOR))
+}
+
+/// `GET /v1/sources/qobuz/stream/{id}`: the track, fetched by the phone (so the session and the
+/// app values never reach the page) into the cache and served from there, as TIDAL's.
+pub(crate) async fn qobuz(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     if !numeric(&id) {
         return err(StatusCode::BAD_REQUEST, "bad Qobuz id");
     }
@@ -375,98 +423,51 @@ pub(crate) async fn qobuz(State(p): State<Arc<Phone>>, Path(id): Path<String>) -
     };
     let st = qobuz::state(&p);
     let format = pm_sources::qobuz::format_id(&st);
-    let r = pm_sources::qobuz::file_url(&p.http, p.store.as_ref(), app, &sess.token, &id, format).await;
-    let url = match r {
-        Ok(u) => u,
-        Err(pm_sources::qobuz::StreamError::Mode(m)) => {
-            qobuz::mark_down(&p, &m);
-            return err(StatusCode::BAD_GATEWAY, &m);
-        }
-        Err(pm_sources::qobuz::StreamError::Track(m)) => return err(StatusCode::NOT_FOUND, &m),
-        Err(pm_sources::qobuz::StreamError::Unavailable(m)) => {
-            return err(StatusCode::SERVICE_UNAVAILABLE, &m)
-        }
-    };
-    relay(
-        &p.qobuz_http,
-        &url,
-        QOBUZ_ANSWER_FOR,
-        QOBUZ_STALL_FOR,
-        pm_sources::qobuz::content_type_for(format),
-    )
-    .await
-}
-
-/// How long Qobuz's file host may take to take the connection.
-const QOBUZ_CONNECT_FOR: std::time::Duration = std::time::Duration::from_secs(10);
-/// How long it may take to start answering.
-const QOBUZ_ANSWER_FOR: std::time::Duration = std::time::Duration::from_secs(30);
-/// How long the relay waits for more of the track before it ends (the player then asks again).
-const QOBUZ_STALL_FOR: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The client Qobuz tracks are relayed with: a time limit on the connection (the answer and each
-/// wait for more of the track are limited in [`relay`]; none on the whole track).
-pub(crate) fn qobuz_client() -> reqwest::Result<reqwest::Client> {
-    client_within(QOBUZ_CONNECT_FOR)
-}
-
-fn client_within(connect: std::time::Duration) -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder().connect_timeout(connect).build()
-}
-
-/// The track at `url`, relayed as it comes: an error answer when the host doesn't start answering
-/// within `answer_for`, and the relay ends when more of the track doesn't come within `stall_for`
-/// of being asked for. (Only while it waits on the host: a player that pauses, or has enough for
-/// now, reads on later with no limit. reqwest's own `read_timeout` would count that time too.)
-async fn relay(
-    client: &reqwest::Client,
-    url: &str,
-    answer_for: std::time::Duration,
-    stall_for: std::time::Duration,
-    mime: &str,
-) -> Response {
-    let resp = match tokio::time::timeout(answer_for, client.get(url).send()).await {
-        Ok(Ok(r)) if r.status().is_success() => r,
-        Ok(Ok(r)) => {
-            return err(
-                StatusCode::BAD_GATEWAY,
-                &format!("Qobuz: the stream answered {}", r.status()),
-            )
-        }
-        Ok(Err(e)) if !e.is_timeout() => {
-            return err(StatusCode::BAD_GATEWAY, &format!("Qobuz: {}", e.without_url()))
-        }
-        Ok(Err(_)) | Err(_) => {
-            return err(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Qobuz: the stream didn't answer in time",
-            )
-        }
-    };
-    let len = resp.content_length();
-    let mut out = Response::builder()
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "private, max-age=600");
-    if let Some(n) = len {
-        out = out.header(header::CONTENT_LENGTH, n);
+    let name = qobuz_name(&id, format, sess.user_id.as_deref());
+    if let Some(f) = p.streams.kept(&name) {
+        return crate::server::send_file(&f, &headers).await;
     }
-    // Each wait for more starts when the player asks for more
-    let track = futures_util::stream::unfold(Some(resp.bytes_stream()), move |rest| async move {
-        use futures_util::StreamExt;
-        let mut rest = rest?;
-        match tokio::time::timeout(stall_for, rest.next()).await {
-            Ok(Some(Ok(b))) => Some((Ok(b), Some(rest))),
-            Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e.without_url())), None)),
-            Ok(None) => None,
-            Err(_) => Some((
-                Err(std::io::Error::other("Qobuz: the stream stopped coming")),
-                None,
-            )),
-        }
+    let (p2, id2, n2) = (p.clone(), id.clone(), name.clone());
+    let rx = p.streams.fetch(&name, move |tx, stop| {
+        let (ext, mime) = match pm_sources::qobuz::content_type_for(format) {
+            "audio/mpeg" => ("mp3", "audio/mpeg"),
+            _ => ("flac", "audio/flac"),
+        };
+        let end = pm_sources::readahead::with_context(Some(stop.clone()), true, || {
+            // The account's turn first: its track before this one is whole
+            let hold = pm_sources::readahead::acquire(&pm_sources::qobuz::gate_account(&sess))
+                .map_err(|e| Fetch::Failed(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+            let url = pm_sources::qobuz::file_url_blocking(p2.store.as_ref(), qobuz_client(), app, &sess.token, &id2, format)
+                .map_err(|e| match e {
+                    pm_sources::qobuz::StreamError::Mode(m) => {
+                        qobuz::mark_down(&p2, &m);
+                        Fetch::Failed(StatusCode::BAD_GATEWAY, m)
+                    }
+                    pm_sources::qobuz::StreamError::Track(m) => Fetch::Failed(StatusCode::NOT_FOUND, m),
+                    pm_sources::qobuz::StreamError::Unavailable(m) => {
+                        Fetch::Failed(StatusCode::SERVICE_UNAVAILABLE, m)
+                    }
+                })?;
+            let mut reader = pm_sources::qobuz::open_file_blocking(qobuz_client(), &url, hold)
+                .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))?;
+            let progress = |part: &FsPath, n: u64| {
+                let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+            };
+            let keep_on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+            write_track(&p2.streams.dir, &n2, ext, &mut reader, &progress, &keep_on)
+                .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("Qobuz: {e}")))
+        });
+        let end = match end {
+            Ok(path) => {
+                tracing::info!(track = %id2, bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "phone mode: Qobuz track fetched");
+                p2.streams.trim();
+                Fetch::Done(path)
+            }
+            Err(f) => f,
+        };
+        let _ = tx.send(end);
     });
-    out.body(Body::from_stream(track))
-        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "the stream can't be sent"))
-        .into_response()
+    serve(&p, rx, &headers).await
 }
 
 #[cfg(test)]
@@ -516,39 +517,34 @@ mod tests {
 
     #[tokio::test]
     async fn a_qobuz_host_that_never_answers_never_holds_the_page() {
-        use futures_util::StreamExt;
         let short = std::time::Duration::from_millis(300);
-        let c = client_within(short).unwrap();
+        let hold = |n: &str| {
+            pm_sources::readahead::acquire(&pm_sources::readahead::account("qobuz-test", n)).unwrap()
+        };
         // Takes the connection, never answers
         let url = host(b"").await;
-        let r = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            relay(&c, &url, short, short, "audio/flac"),
-        )
-        .await
-        .expect("the request ends by itself");
-        assert_eq!(r.status(), StatusCode::GATEWAY_TIMEOUT);
-        // Answers, sends a little of the track, then stops: the relay ends (the player asks again)
+        let r = tokio::task::spawn_blocking(move || {
+            let c = qobuz_client_within(short, short);
+            pm_sources::qobuz::open_file_blocking(&c, &url, hold("never")).map(|_| ())
+        });
+        let r = tokio::time::timeout(std::time::Duration::from_secs(10), r)
+            .await
+            .expect("the fetch ends by itself")
+            .unwrap();
+        assert!(r.is_err());
+        // Answers, sends a little of the track, then stops: the fetch fails (the player asks again)
         let url = host(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nfLaC").await;
-        let r = relay(&c, &url, short, short, "audio/flac").await;
-        assert_eq!(r.status(), StatusCode::OK);
-        let body = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            axum::body::to_bytes(r.into_body(), usize::MAX),
-        )
-        .await
-        .expect("the relay ends by itself");
-        assert!(body.is_err(), "cut short, not whole");
-        // The whole track sent, the player pausing longer than the limit between reads: whole
-        let url = host(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nfLaC....").await;
-        let r = relay(&c, &url, short, short, "audio/flac").await;
-        let mut track = r.into_body().into_data_stream();
-        let mut got = Vec::new();
-        while let Some(b) = track.next().await {
-            got.extend_from_slice(&b.expect("not cut while the player paused"));
-            tokio::time::sleep(short * 3).await;
-        }
-        assert_eq!(got, b"fLaC....");
+        let r = tokio::task::spawn_blocking(move || {
+            let c = qobuz_client_within(short, short);
+            let mut reader = pm_sources::qobuz::open_file_blocking(&c, &url, hold("stops")).unwrap();
+            let mut out = Vec::new();
+            reader.read_to_end(&mut out)
+        });
+        let r = tokio::time::timeout(std::time::Duration::from_secs(10), r)
+            .await
+            .expect("the fetch ends by itself")
+            .unwrap();
+        assert!(r.is_err(), "cut short, not whole");
     }
 
     #[test]

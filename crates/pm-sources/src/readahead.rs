@@ -1,0 +1,693 @@
+//! Streams read ahead of playback, one download per account at a time.
+//!
+//! * [`ReadAhead`]: a stream's bytes fetched on a thread of its own as fast as the network gives
+//!   them, up to [`Config::ahead_max`] ahead of where playback reads, so a network pause shorter
+//!   than that buffer never reaches the speaker. Playback waits for [`Config::start_bytes`] before
+//!   its first read (or the whole track, when it is shorter).
+//! * The account gate ([`acquire`]): at most one stream of one TIDAL or Qobuz account downloads
+//!   at a time in this process. The next song asks for its stream (playback info, file URL) only
+//!   once the current one is wholly downloaded (its [`Hold`] goes when its download ends or its
+//!   reader is dropped), so the service never sees two plays at once. Of several opens waiting,
+//!   the newest goes first (it is what the person asked for last); an open given up meanwhile
+//!   ([`set_cancel`]) leaves its wait quietly.
+//!
+//! An open ahead of time ([`set_ahead`]: the next song while one plays) waits as long as it takes.
+//! Any other open (a song started by hand, a browser's request) waits at most [`URGENT_WAIT`] for
+//! a download of the same account still under way elsewhere (the same person playing in two
+//! places at once), then goes on.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How far a stream is read ahead and how long playback waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// The most bytes kept ahead of playback (a 24/192 FLAC is about 0.7 MB a second).
+    pub ahead_max: usize,
+    /// Bytes fetched before the first read is answered (a short track: all of it), waiting at
+    /// most `start_within` (then what has come is played).
+    pub start_bytes: usize,
+    pub start_within: Duration,
+    /// How long a read waits for more before the stream fails (a stream that stopped coming).
+    pub stall: Duration,
+}
+
+impl Config {
+    /// The node: about a minute of 24/192 FLAC, six of CD-quality FLAC.
+    pub const NODE: Config = Config {
+        ahead_max: 48 << 20,
+        start_bytes: 1 << 20,
+        start_within: Duration::from_secs(2),
+        stall: Duration::from_secs(30),
+    };
+    /// A phone (less memory; it writes each stream to a file as it comes, and its player
+    /// buffers from there: no start buffer).
+    pub const PHONE: Config = Config {
+        ahead_max: 8 << 20,
+        start_bytes: 1,
+        start_within: Duration::ZERO,
+        stall: Duration::from_secs(30),
+    };
+}
+
+static DEFAULT: Mutex<Config> = Mutex::new(Config::NODE);
+
+/// Set the read-ahead every stream opened from now on uses (the phone sets [`Config::PHONE`]).
+pub fn configure(cfg: Config) {
+    *DEFAULT.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+}
+
+/// The read-ahead streams are opened with.
+pub fn config() -> Config {
+    *DEFAULT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- the account gate ------------------------------------------------------------------------
+
+/// How long an open that is not ahead of time waits for another download of its account.
+pub const URGENT_WAIT: Duration = Duration::from_secs(15);
+
+/// [`URGENT_WAIT`] in ms for tests (0: the real one).
+static URGENT_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Shorten [`URGENT_WAIT`] (tests).
+pub fn set_urgent_wait_for_tests(d: Duration) {
+    URGENT_WAIT_MS.store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+}
+
+fn urgent_wait() -> Duration {
+    match URGENT_WAIT_MS.load(Ordering::Relaxed) {
+        0 => URGENT_WAIT,
+        ms => Duration::from_millis(ms),
+    }
+}
+
+#[derive(Default)]
+struct GateState {
+    /// Accounts with a download under way.
+    held: HashSet<String>,
+    /// Tickets waiting, per account (higher = newer).
+    waiting: HashMap<String, Vec<u64>>,
+    next: u64,
+}
+
+fn gate() -> &'static (Mutex<GateState>, Condvar) {
+    static G: OnceLock<(Mutex<GateState>, Condvar)> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
+thread_local! {
+    static CANCEL: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Opens on this thread are given up once `flag` is set (a zone's open ahead it no longer
+/// wants): a wait for the gate then ends at once.
+pub fn set_cancel(flag: Option<Arc<AtomicBool>>) {
+    CANCEL.with(|c| *c.borrow_mut() = flag);
+}
+
+/// Opens on this thread are ahead of time (the next song): they wait for the gate as long as it
+/// takes, never pushing past a download under way.
+pub fn set_ahead(ahead: bool) {
+    AHEAD.with(|a| a.set(ahead));
+}
+
+/// Run `f` with this thread's open context set ([`set_cancel`], [`set_ahead`]), then clear it
+/// (a pooled thread runs other work next).
+pub fn with_context<T>(cancel: Option<Arc<AtomicBool>>, ahead: bool, f: impl FnOnce() -> T) -> T {
+    set_cancel(cancel);
+    set_ahead(ahead);
+    let out = f();
+    set_cancel(None);
+    set_ahead(false);
+    out
+}
+
+fn cancelled() -> bool {
+    CANCEL.with(|c| c.borrow().as_ref().is_some_and(|f| f.load(Ordering::SeqCst)))
+}
+
+/// The gate's name for one account of one service (`tidal`, `qobuz`): the account's id, never a
+/// token.
+pub fn account(service: &str, id: &str) -> String {
+    format!("{service}:{id}")
+}
+
+/// One account's turn to download: the gate opens for the next when this is dropped.
+pub struct Hold {
+    account: String,
+    /// Taken past another download (an urgent open that waited [`URGENT_WAIT`]).
+    shared: bool,
+}
+
+impl std::fmt::Debug for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hold").field("account", &self.account).finish()
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let (m, cv) = gate();
+        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.shared {
+            g.held.remove(&self.account);
+        }
+        cv.notify_all();
+    }
+}
+
+/// The wait for the gate was given up (the open is no longer wanted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the play was given up while it waited for the song before it")
+    }
+}
+
+/// Wait for `account`'s turn to download (see the module notes).
+pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
+    let (m, cv) = gate();
+    let ahead = AHEAD.with(|a| a.get());
+    let started = Instant::now();
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+    g.next += 1;
+    let ticket = g.next;
+    g.waiting.entry(account.to_string()).or_default().push(ticket);
+    let leave = |g: &mut GateState| {
+        if let Some(w) = g.waiting.get_mut(account) {
+            w.retain(|t| *t != ticket);
+            if w.is_empty() {
+                g.waiting.remove(account);
+            }
+        }
+    };
+    loop {
+        if cancelled() {
+            leave(&mut g);
+            cv.notify_all();
+            return Err(Cancelled);
+        }
+        let newest = g.waiting.get(account).and_then(|w| w.iter().max().copied()) == Some(ticket);
+        if newest && !g.held.contains(account) {
+            leave(&mut g);
+            g.held.insert(account.to_string());
+            return Ok(Hold {
+                account: account.to_string(),
+                shared: false,
+            });
+        }
+        if !ahead && started.elapsed() >= urgent_wait() {
+            leave(&mut g);
+            cv.notify_all();
+            tracing::info!(
+                "another play of this {} account was still downloading; this one goes on beside it",
+                account.split(':').next().unwrap_or("")
+            );
+            return Ok(Hold {
+                account: account.to_string(),
+                shared: true,
+            });
+        }
+        g = cv
+            .wait_timeout(g, Duration::from_millis(50))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+// ---- the read-ahead buffer -------------------------------------------------------------------
+
+struct State {
+    buf: VecDeque<u8>,
+    /// `None` while the download runs; then how it ended.
+    end: Option<Result<(), String>>,
+    /// The reader went away: the download stops at its next chunk.
+    gone: bool,
+    /// Stop downloading (a seek takes the account's turn over to a new download).
+    stop: bool,
+    hold: Option<Hold>,
+    /// Bytes downloaded so far.
+    fetched: u64,
+}
+
+struct Shared {
+    st: Mutex<State>,
+    cv: Condvar,
+    cfg: Config,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A stream read ahead of playback (see the module notes). Dropping it stops the download and
+/// lets the account's next download go.
+pub struct ReadAhead {
+    shared: Arc<Shared>,
+    started: bool,
+}
+
+/// A handle on a [`ReadAhead`]'s download, kept beside it (a seek takes its turn over).
+#[derive(Clone)]
+pub struct Control(Arc<Shared>);
+
+impl Control {
+    /// Stop the download where it is (what it has fetched is still read) and hand over the
+    /// account's turn, for a new download of the same play.
+    pub fn stop_and_take_hold(&self) -> Option<Hold> {
+        let mut st = self.0.lock();
+        st.stop = true;
+        let h = st.hold.take();
+        self.0.cv.notify_all();
+        h
+    }
+
+    /// Bytes downloaded so far, and whether the download has ended well (the whole stream).
+    pub fn fetched(&self) -> (u64, bool) {
+        let st = self.0.lock();
+        (st.fetched, matches!(st.end, Some(Ok(()))))
+    }
+}
+
+/// A read error with no URL in it (a signed stream URL is a credential).
+fn plain(e: &std::io::Error) -> String {
+    format!("the stream broke off ({:?})", e.kind())
+}
+
+impl ReadAhead {
+    /// Read `src` ahead on a thread of its own with `cfg`; `hold` (the account's turn) goes when
+    /// the download ends or this is dropped.
+    pub fn spawn(mut src: Box<dyn Read + Send>, hold: Option<Hold>, cfg: Config) -> Self {
+        let shared = Arc::new(Shared {
+            st: Mutex::new(State {
+                buf: VecDeque::new(),
+                end: None,
+                gone: false,
+                stop: false,
+                hold,
+                fetched: 0,
+            }),
+            cv: Condvar::new(),
+            cfg,
+        });
+        let sh = shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("read-ahead".into())
+            .spawn(move || {
+                let mut chunk = vec![0u8; 64 << 10];
+                let end = loop {
+                    {
+                        let mut st = sh.lock();
+                        while st.buf.len() >= sh.cfg.ahead_max && !st.gone && !st.stop {
+                            st = sh.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if st.gone || st.stop {
+                            break Err("stopped".to_string());
+                        }
+                    }
+                    match src.read(&mut chunk) {
+                        Ok(0) => break Ok(()),
+                        Ok(n) => {
+                            let mut st = sh.lock();
+                            st.buf.extend(&chunk[..n]);
+                            st.fetched += n as u64;
+                            sh.cv.notify_all();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => break Err(plain(&e)),
+                    }
+                };
+                drop(src);
+                let hold = {
+                    let mut st = sh.lock();
+                    if st.end.is_none() {
+                        st.end = Some(end);
+                    }
+                    sh.cv.notify_all();
+                    st.hold.take()
+                };
+                drop(hold);
+            });
+        if spawned.is_err() {
+            let mut st = shared.lock();
+            st.end = Some(Err("no thread for the stream".into()));
+            st.hold = None;
+        }
+        Self {
+            shared,
+            started: false,
+        }
+    }
+
+    /// [`ReadAhead::spawn`] with the configured read-ahead ([`configure`]).
+    pub fn new(src: Box<dyn Read + Send>, hold: Option<Hold>) -> Self {
+        Self::spawn(src, hold, config())
+    }
+
+    pub fn control(&self) -> Control {
+        Control(self.shared.clone())
+    }
+}
+
+impl Read for ReadAhead {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let sh = &self.shared;
+        let need = if self.started {
+            1
+        } else {
+            sh.cfg.start_bytes.max(1)
+        };
+        let now = Instant::now();
+        let deadline = now + sh.cfg.stall;
+        // The start buffer waits only so long: then what has come plays
+        let start_by = now + sh.cfg.start_within;
+        let mut st = sh.lock();
+        while st.buf.len() < need && st.end.is_none() && !st.stop {
+            let now = Instant::now();
+            if !st.buf.is_empty() && now >= start_by {
+                break;
+            }
+            let left = deadline.saturating_duration_since(now);
+            if left.is_zero() {
+                if !st.buf.is_empty() {
+                    break;
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("the stream sent nothing for {} s", sh.cfg.stall.as_secs()),
+                ));
+            }
+            let wait = if st.buf.is_empty() {
+                left
+            } else {
+                left.min(start_by.saturating_duration_since(now))
+            };
+            st = sh.cv.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        self.started = true;
+        if st.buf.is_empty() {
+            return match &st.end {
+                Some(Err(e)) if e != "stopped" => Err(std::io::Error::other(e.clone())),
+                _ => Ok(0),
+            };
+        }
+        let n = out.len().min(st.buf.len());
+        let (a, b) = st.buf.as_slices();
+        let from_a = n.min(a.len());
+        out[..from_a].copy_from_slice(&a[..from_a]);
+        if n > from_a {
+            out[from_a..n].copy_from_slice(&b[..n - from_a]);
+        }
+        st.buf.drain(..n);
+        sh.cv.notify_all();
+        Ok(n)
+    }
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        let hold = {
+            let mut st = self.shared.lock();
+            st.gone = true;
+            st.buf = VecDeque::new();
+            self.shared.cv.notify_all();
+            st.hold.take()
+        };
+        drop(hold);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source that gives `burst` bytes at once, then nothing for `gap`, `bursts` times: on
+    /// average faster than playback reads it, but with pauses longer than a small buffer lasts.
+    struct Bursty {
+        burst: usize,
+        gap: Duration,
+        left: usize,
+        in_burst: usize,
+    }
+
+    impl Read for Bursty {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                return Ok(0);
+            }
+            if self.in_burst == 0 {
+                std::thread::sleep(self.gap);
+                self.in_burst = self.burst;
+            }
+            let n = buf.len().min(self.in_burst).min(self.left);
+            buf[..n].fill(7);
+            self.in_burst -= n;
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    /// Reads like playback: `rate` bytes a second in 10 ms steps. Answers the longest a read
+    /// waited past its turn (a stall the speaker would hear) after the first.
+    fn play(mut r: impl Read, rate: usize, total: usize) -> Duration {
+        let step = rate / 100;
+        let mut buf = vec![0u8; step];
+        let mut got = 0;
+        let mut worst = Duration::ZERO;
+        let mut first = true;
+        let mut due = Instant::now();
+        while got < total {
+            let mut have = 0;
+            while have < step && got + have < total {
+                let n = r.read(&mut buf[have..]).unwrap();
+                if n == 0 {
+                    break;
+                }
+                have += n;
+            }
+            got += have;
+            let now = Instant::now();
+            if first {
+                first = false;
+                due = now;
+            } else if now > due {
+                worst = worst.max(now - due);
+            }
+            due += Duration::from_millis(10);
+            if let Some(w) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(w);
+            }
+            if have == 0 {
+                break;
+            }
+        }
+        worst
+    }
+
+    fn bursty() -> Bursty {
+        // 3 MB every 1.2 s = 2.5 MB/s on average, read at 2 MB/s (about a 24/192 FLAC's rate
+        // three times over); each pause outlasts what 1 MiB plays for
+        Bursty {
+            burst: 3_000_000,
+            gap: Duration::from_millis(1200),
+            left: 9_000_000,
+            in_burst: 0,
+        }
+    }
+
+    #[test]
+    fn a_stream_with_pauses_longer_than_a_small_buffer_plays_without_a_stall() {
+        let cfg = Config {
+            ahead_max: 16 << 20,
+            start_bytes: 256 << 10,
+            start_within: Duration::from_secs(2),
+            stall: Duration::from_secs(5),
+        };
+        let worst = play(
+            ReadAhead::spawn(Box::new(bursty()), None, cfg),
+            2_000_000,
+            9_000_000,
+        );
+        assert!(worst < Duration::from_millis(150), "a read waited {worst:?}");
+    }
+
+    #[test]
+    fn the_same_stream_through_the_old_one_mib_buffer_stalls() {
+        // The node's old reader kept 64 chunks of 16 KiB: the cause the bigger buffer removes
+        let cfg = Config {
+            ahead_max: 1 << 20,
+            start_bytes: 1,
+            start_within: Duration::ZERO,
+            stall: Duration::from_secs(5),
+        };
+        let worst = play(
+            ReadAhead::spawn(Box::new(bursty()), None, cfg),
+            2_000_000,
+            9_000_000,
+        );
+        assert!(worst > Duration::from_millis(300), "a read waited only {worst:?}");
+    }
+
+    #[test]
+    fn a_short_track_plays_before_the_start_buffer_would_be_full() {
+        let cfg = Config {
+            ahead_max: 1 << 20,
+            start_bytes: 10 << 20,
+            start_within: Duration::from_secs(2),
+            stall: Duration::from_secs(5),
+        };
+        let mut r = ReadAhead::spawn(Box::new(std::io::Cursor::new(vec![1u8; 1000])), None, cfg);
+        let mut out = Vec::new();
+        r.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 1000);
+    }
+
+    #[test]
+    fn a_broken_stream_says_so_without_its_url() {
+        struct Breaks;
+        impl Read for Breaks {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other(
+                    "error for url (https://cdn.example/t.flac?token=secret)",
+                ))
+            }
+        }
+        let mut r = ReadAhead::spawn(Box::new(Breaks), None, Config::NODE);
+        let e = r.read(&mut [0u8; 16]).unwrap_err().to_string();
+        assert!(!e.contains("secret") && !e.contains("https"), "{e}");
+    }
+
+    fn account_for(test: &str) -> String {
+        account("test", test)
+    }
+
+    #[test]
+    fn the_next_download_of_an_account_waits_for_the_one_under_way() {
+        let acc = account_for("next-waits");
+        let first = acquire(&acc).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let acc2 = acc.clone();
+        std::thread::spawn(move || {
+            set_ahead(true);
+            let h = acquire(&acc2);
+            tx.send(h.is_ok()).unwrap();
+            drop(h);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "it went past the first"
+        );
+        drop(first);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+        // Another account never waits for this one
+        let _a = acquire(&acc).unwrap();
+        let _b = acquire(&account_for("next-waits-other")).unwrap();
+    }
+
+    #[test]
+    fn a_reader_dropped_lets_the_next_download_go_at_once() {
+        let acc = account_for("dropped");
+        // A download that would take a minute
+        let slow = Bursty {
+            burst: 1000,
+            gap: Duration::from_secs(60),
+            left: 10_000,
+            in_burst: 1000,
+        };
+        let r = ReadAhead::spawn(Box::new(slow), Some(acquire(&acc).unwrap()), Config::NODE);
+        let started = Instant::now();
+        drop(r);
+        set_ahead(true);
+        let h = acquire(&acc).unwrap();
+        set_ahead(false);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(h);
+    }
+
+    #[test]
+    fn a_wait_given_up_ends_quietly_and_the_newest_goes_first() {
+        let acc = account_for("newest");
+        let held = acquire(&acc).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let (f2, a2) = (flag.clone(), acc.clone());
+        let old = std::thread::spawn(move || {
+            set_ahead(true);
+            set_cancel(Some(f2));
+            acquire(&a2).map(|_| ())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a3 = acc.clone();
+        std::thread::spawn(move || {
+            set_ahead(true);
+            let h = acquire(&a3).unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            drop(h);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("the newer open went first");
+        flag.store(true, Ordering::SeqCst);
+        assert_eq!(old.join().unwrap(), Err(Cancelled));
+    }
+
+    #[test]
+    fn an_urgent_open_goes_on_after_its_wait() {
+        let acc = account_for("urgent");
+        let _held = acquire(&acc).unwrap();
+        set_urgent_wait_for_tests(Duration::from_millis(200));
+        let started = Instant::now();
+        let h = acquire(&acc).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        drop(h);
+        // The shared one going does not open the gate under the first
+        set_ahead(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a2 = acc.clone();
+        std::thread::spawn(move || {
+            set_ahead(true);
+            tx.send(acquire(&a2).is_ok()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        set_ahead(false);
+    }
+
+    #[test]
+    fn the_start_buffer_waits_only_so_long_for_a_slow_stream() {
+        let cfg = Config {
+            ahead_max: 1 << 20,
+            start_bytes: 1 << 20,
+            start_within: Duration::from_millis(200),
+            stall: Duration::from_secs(5),
+        };
+        // 1000 bytes now, the rest only after 3 s
+        let slow = Bursty {
+            burst: 1000,
+            gap: Duration::from_secs(3),
+            left: 2000,
+            in_burst: 1000,
+        };
+        let mut r = ReadAhead::spawn(Box::new(slow), None, cfg);
+        let started = Instant::now();
+        assert_eq!(r.read(&mut [0u8; 4096]).unwrap(), 1000);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}

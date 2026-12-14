@@ -91,6 +91,23 @@ struct PatternSource {
     seek: SeekKind,
     /// A broken seek happened: the next read fails.
     broken: bool,
+    /// Counted in [`FLAKY_LIVE`] while it exists (a `flaky-` item).
+    flaky: bool,
+}
+
+/// `flaky-` sources alive now, opens of `flaky-b` so far, and how many `flaky-` sources were
+/// alive when it opened the second time (a first open of it fails: a stream that waited too
+/// long, ahead of its turn, for the one before it to download).
+static FLAKY_LIVE: AtomicU64 = AtomicU64::new(0);
+static FLAKY_B_OPENS: AtomicU64 = AtomicU64::new(0);
+static FLAKY_LIVE_AT_REOPEN: AtomicU64 = AtomicU64::new(u64::MAX);
+
+impl Drop for PatternSource {
+    fn drop(&mut self) {
+        if self.flaky {
+            FLAKY_LIVE.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -198,6 +215,21 @@ impl SourceFactory for Factory {
                 reason: "no answer".into(),
             });
         }
+        if item.uri == "flaky-b" {
+            match FLAKY_B_OPENS.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    return Err(SourceError::Open {
+                        uri: item.uri.clone(),
+                        reason: "waited too long for the song before it".into(),
+                    })
+                }
+                _ => FLAKY_LIVE_AT_REOPEN.store(FLAKY_LIVE.load(Ordering::SeqCst), Ordering::SeqCst),
+            }
+        }
+        let flaky = item.uri.starts_with("flaky-");
+        if flaky {
+            FLAKY_LIVE.fetch_add(1, Ordering::SeqCst);
+        }
         let (fmt, total) = self.tracks.get(&item.uri).ok_or_else(|| SourceError::Open {
             uri: item.uri.clone(),
             reason: "no such track".into(),
@@ -218,6 +250,7 @@ impl SourceFactory for Factory {
             },
             // (`baddecode`: opens, and its first block does not decode)
             broken: item.uri.contains("baddecode"),
+            flaky,
         }))
     }
 
@@ -850,8 +883,8 @@ async fn queue_changes_keep_one_open_ahead_in_flight() {
 }
 
 /// An item opened ahead is kept while the queue changes elsewhere (a song added at the end):
-/// it is opened once, and it is what the track's end goes to (here it fails, so it is skipped
-/// and the added song plays).
+/// it is opened ahead once, and it is what the track's end goes to (here it fails, and fails
+/// again when tried once more at its turn, so it is skipped and the added song plays).
 #[tokio::test]
 async fn an_open_ahead_still_next_is_kept_when_the_queue_changes() {
     let mut r = rig(&[("a", RATE, 300), ("b", RATE, 300)]);
@@ -864,8 +897,9 @@ async fn an_open_ahead_still_next_is_kept_when_the_queue_changes() {
     r.zone.enqueue(vec![QueueItem::new("b")], Insert::End);
     r.gate.allow(1);
     wait_for(|| r.rec.samples.lock().unwrap().len() >= 200).await;
-    // The open ahead ends (it fails); the track then ends into it and on to "b"
-    r.hang.allow(1);
+    // The open ahead ends (it fails); the track then ends into it, tries it once more (which
+    // fails too) and goes on to "b"
+    r.hang.allow(2);
     wait_for(|| r.hang.waiting.load(Ordering::SeqCst) == 0).await;
     // One permit: the last block of "a". "b" then starts and waits at its first block, so it is
     // still playing when the test looks (with blocks flowing, its three blocks play out at once
@@ -882,8 +916,8 @@ async fn an_open_ahead_still_next_is_kept_when_the_queue_changes() {
     r.gate.allow(1_000);
     assert_eq!(
         r.hang.taken.load(Ordering::SeqCst),
-        1,
-        "the item opened ahead was kept, not opened again"
+        2,
+        "the item opened ahead was kept (not opened ahead again), then tried once more at its turn"
     );
     let evs = kinds(&drain_events(&mut r.events));
     assert_eq!(
@@ -3212,4 +3246,40 @@ async fn stopped_says_whether_the_queue_ran_out() {
     r.gate.allow(1000);
     r.zone.wait_stopped().await;
     assert_eq!(stops(drain_events(&mut r.events)), [true]);
+}
+
+/// The next song, opened ahead while the one before played, failed (a stream that waited too long
+/// for the one before it to download): at its turn it is opened again, with the song before
+/// already let go, and plays instead of being skipped.
+#[tokio::test]
+async fn a_next_song_that_failed_ahead_is_opened_again_at_its_turn() {
+    let mut r = rig(&[("flaky-a", RATE, 250), ("flaky-b", RATE, 150)]);
+    r.gate.allow(1000);
+    r.zone.enqueue(
+        vec![QueueItem::new("flaky-a"), QueueItem::new("flaky-b")],
+        Insert::End,
+    );
+    r.zone.play();
+    let st = r.zone.wait_stopped().await;
+    assert_eq!(st.error, None);
+    assert_eq!(
+        kinds(&drain_events(&mut r.events)),
+        [
+            "start:flaky-a:false",
+            "end:flaky-a",
+            "start:flaky-b:true",
+            "end:flaky-b",
+            "stopped"
+        ]
+    );
+    assert_eq!(
+        FLAKY_B_OPENS.load(Ordering::SeqCst),
+        2,
+        "opened ahead, then again at its turn"
+    );
+    assert_eq!(
+        FLAKY_LIVE_AT_REOPEN.load(Ordering::SeqCst),
+        0,
+        "the song before still held its stream when the next opened"
+    );
 }

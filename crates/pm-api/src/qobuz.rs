@@ -493,12 +493,31 @@ pub(crate) fn open_track_blocking(
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(fail("bad Qobuz track id".into()));
     }
+    // This account's turn first: the next song asks Qobuz for its file only once the one before
+    // it is wholly downloaded (pm_sources::readahead), so Qobuz never sees two plays at once
+    let (format, hold) = {
+        let lib = library.lock().map_err(|_| fail("library".into()))?;
+        let st = load(&lib, who);
+        let sess = st.session.clone().filter(|_| st.enabled);
+        (format_id(&st), sess.map(|s| pm_sources::qobuz::gate_account(&s)))
+    };
+    let hold = match hold {
+        Some(account) => pm_sources::readahead::acquire(&account).map_err(|e| fail(e.to_string()))?,
+        None => return Err(fail(not_connected(who))),
+    };
     let r = file_url_blocking(library, id, who);
     record(library, who, &r);
     let url = r.map_err(|e| match e {
         StreamError::Mode(m) | StreamError::Track(m) | StreamError::Unavailable(m) => fail(m),
     })?;
-    crate::sources::open_http_stream(&url).map_err(|_| fail("the Qobuz stream did not open".into()))
+    let reader =
+        pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(fail)?;
+    let ext = if content_type_for(format) == "audio/mpeg" {
+        "mp3"
+    } else {
+        "flac"
+    };
+    crate::sources::frame_source_from_read_ahead(Box::new(reader), Some(ext), &track_uri(id))
 }
 
 /// `GET /v1/sources/qobuz/stream/{id}`: the track for browsers, relayed by the node so the

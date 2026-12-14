@@ -55,6 +55,7 @@ pub mod first_run;
 pub mod first_steps;
 pub mod gpodder;
 pub mod groups;
+pub mod growing;
 pub mod health;
 pub use pm_sources::hls;
 pub mod home;
