@@ -86,14 +86,20 @@ pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<Str
     if source != "tidal" {
         return source_err(SourceError::not_found("Discover reads TIDAL"));
     }
-    let key = format!("{}|{}", p.dir.display(), pm_sources::library::week());
-    if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
-        return Json(picks.clone()).into_response();
-    }
+    // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
     let sess = match tidal::session(&p).await {
         Ok(s) => s,
         Err(e) => return source_err(e),
     };
+    let key = format!(
+        "{}|{}|{}",
+        p.dir.display(),
+        sess.user_id.as_deref().unwrap_or(""),
+        pm_sources::library::week()
+    );
+    if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Json(picks.clone()).into_response();
+    }
     match pm_sources::tidal::library::discover(&p.http, &p.tidal.v1_base, &sess).await {
         Ok(picks) => {
             if !picks.items.is_empty() {

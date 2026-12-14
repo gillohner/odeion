@@ -74,6 +74,8 @@ pub struct Picks {
 /// How many saved songs Discover starts from, and how many songs it gives.
 pub const DISCOVER_SEEDS: usize = 5;
 pub const DISCOVER_PICKS: usize = 20;
+/// How many saved songs Discover reads to leave them out.
+pub const DISCOVER_KNOWN: usize = 1000;
 
 /// This week (days since 1970 / 7): Discover is the same all week for a person.
 pub fn week() -> i64 {

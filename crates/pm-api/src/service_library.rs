@@ -496,22 +496,37 @@ pub(crate) async fn discover(
         return Err(ApiError::not_found("Discover reads TIDAL"));
     }
     let who = asking();
-    let key = format!("{source}|{}|{}", who.tag(), pm_sources::library::week());
-    if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
-        return Ok(Json(p.clone()));
+    // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
+    enum Way {
+        Official(Option<String>),
+        Full(pm_sources::tidal::full::Session),
     }
-    let picks = if tidal::load_user(&s, &who).is_some() {
-        official_discover(&s).await?
+    let way = if let Some(u) = tidal::load_user(&s, &who) {
+        Way::Official(u.user_id)
     } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
-        let v1 = tidal::endpoints(&s).v1_base;
-        pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
-            .await
-            .map_err(ApiError::from)?
+        Way::Full(sess)
     } else {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
             "sign in to TIDAL on the Sources page first",
         ));
+    };
+    let account = match &way {
+        Way::Official(u) => u.clone().unwrap_or_default(),
+        Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
+    };
+    let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
+    if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Ok(Json(p.clone()));
+    }
+    let picks = match way {
+        Way::Official(_) => official_discover(&s).await?,
+        Way::Full(sess) => {
+            let v1 = tidal::endpoints(&s).v1_base;
+            pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
+                .await
+                .map_err(ApiError::from)?
+        }
     };
     if !picks.items.is_empty() {
         let mut kept = discover_kept().lock().expect("discover kept");

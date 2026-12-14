@@ -208,7 +208,8 @@ pub async fn discover(
     v1_base: &str,
     sess: &Session,
 ) -> Result<crate::library::Picks, SourceError> {
-    let saved = page(
+    // Every saved song (up to DISCOVER_KNOWN) is left out; the newest are the seeds
+    let mut saved = page(
         http,
         v1_base,
         sess,
@@ -217,9 +218,26 @@ pub async fn discover(
         Some(crate::library::PAGE),
     )
     .await?;
-    let known: std::collections::HashSet<String> = saved.items.iter().filter_map(|h| h.uri.clone()).collect();
+    let seeds_from = saved.items.clone();
+    let mut known: std::collections::HashSet<String> =
+        saved.items.iter().filter_map(|h| h.uri.clone()).collect();
+    while let Some(next) = saved
+        .next
+        .filter(|n| (*n as usize) < crate::library::DISCOVER_KNOWN)
+    {
+        saved = page(
+            http,
+            v1_base,
+            sess,
+            Kind::Tracks,
+            Some(next),
+            Some(crate::library::PAGE),
+        )
+        .await?;
+        known.extend(saved.items.iter().filter_map(|h| h.uri.clone()));
+    }
     let mut seeds = Vec::new();
-    for h in saved.items.iter().take(crate::library::DISCOVER_SEEDS) {
+    for h in seeds_from.iter().take(crate::library::DISCOVER_SEEDS) {
         let Some(id) = h.id.strip_prefix("track:") else {
             continue;
         };
