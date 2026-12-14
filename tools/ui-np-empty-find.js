@@ -3,7 +3,8 @@
 // "Pick an album or a song and press play.", the same as the full-screen Now playing (ui-dash-empty-find.js),
 // and the press is the Search tab's own: Now playing closes, Search opens with the box focused (in the
 // Android app the box is not focused, so no keyboard opens: the focus goes to the Search page's heading, not
-// back to the mini player under it), or with the results for a word still in the box.
+// back to the mini player under it, nor to a bottom tab focused before a swipe up opened it), or with the
+// results for a word still in the box.
 // Listening along, Leave stays under it on its own line. A computer or tablet (its side menu and bar stay
 // beside Now playing) has no such button, and a change of shell with Now playing open follows.
 // Real candidate assets, isolated responses: node tools/ui-np-empty-find.js [repo] [shots]
@@ -148,6 +149,44 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
         await sleep(300);
         const f = await page.evaluate(() => { const a = document.activeElement; return { bnav: a && a.dataset ? a.dataset.bnav || null : null, tag: a && a.tagName }; });
         check(f.bnav === 'search' && f.tag !== 'INPUT', `${at}: the focus stays on the tab, the box not focused (${JSON.stringify(f)})`);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
+      } finally { await context.close(); }
+    }
+    // 3c. Now playing opened by a swipe up on the mini player (a swipe moves no focus) while a bottom tab had
+    // the focus: closing gives the focus back to that tab, and Search music still moves it to the Search page's
+    // heading, not leaving it on Home's tab under the Search page
+    {
+      const at = 'phone 412, Android app, opened by a swipe up with the Home tab focused';
+      const { context, page, state } = await open(browser, 412, { android: true });
+      try {
+        await page.locator('#nowplaying #npclose').tap();
+        await until(() => page.evaluate(() => document.querySelector('#nowplaying').hidden), 3000);
+        const focusedTab = () => page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.bnav || null : null));
+        const swipeUp = () => page.evaluate(() => {
+          const b = document.querySelector('#np'); const r = b.getBoundingClientRect(); const x = r.left + r.width / 2; const y0 = r.top + r.height / 2;
+          const el = document.elementFromPoint(x, y0) || b;
+          const ev = (type, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y }));
+          ev('pointerdown', y0); for (let i = 1; i <= 6; i++) ev('pointermove', y0 - (120 * i) / 6); ev('pointerup', y0 - 120);
+        });
+        const opened = () => until(() => page.evaluate(() => !document.querySelector('#nowplaying').hidden && document.querySelector('#nowplaying').dataset.npidle === '1'), 3000);
+        await page.evaluate(() => document.querySelector('.bnav[data-bnav=home]').focus());
+        const before = await focusedTab();
+        await swipeUp();
+        check(!!(await opened()) && before === 'home', `${at}: with the Home tab focused, the swipe opens Now playing (focus was on tab ${before})`);
+        // (closing it gives the focus back to the Home tab: the case Search music has to move it from)
+        await page.locator('#nowplaying #npclose').tap();
+        await until(() => page.evaluate(() => document.querySelector('#nowplaying').hidden), 3000);
+        const closedOn = await focusedTab();
+        check(closedOn === 'home', `${at}: Close gives the focus back to the Home tab (${closedOn})`);
+        await swipeUp();
+        check(!!(await opened()), `${at}: a second swipe opens Now playing again`);
+        await sleep(300);
+        if (await press(page, at)) {
+          const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
+          const head = await until(() => page.evaluate(() => { const a = document.activeElement; return !!a && a.matches('#main h2, #main h3') && a.textContent.trim() === 'Search'; }), 3000);
+          const f = await page.evaluate(() => { const a = document.activeElement; return { tag: a && a.tagName, bnav: a && a.dataset ? a.dataset.bnav || null : null, text: a && a.textContent.trim().slice(0, 40) }; });
+          check(!!there && !!head && f.bnav !== 'home', `${at}: a press opens Search with the focus on its heading "Search", not on the Home tab (${JSON.stringify(f)})`);
+        }
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
       } finally { await context.close(); }
     }

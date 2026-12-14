@@ -4,13 +4,15 @@
   const libHome = () => state.lastLib || (phoneMode() ? 'tracks' : 'library');
   // (also the empty Now playing's Search music on a phone, which covers the tabs: the same press. In the
   // Android app closing Now playing gave the focus back to the mini player under the page: it goes to the
-  // Search page's heading instead, still not into the box)
+  // Search page's heading instead, still not into the box; also when it went back to a tab that had the
+  // focus before a swipe up opened Now playing: whatever closing gave it to, unless something took it since)
   const searchTab = () => {
     const fromNp = !overlay.hidden; const android = appPlatform() === 'android';
     if (fromNp) toggleNowPlaying(false);
+    const back = document.activeElement;
     if (!android) search.focus();
     const q = search.value.trim(); const drawn = setView('search', q ? { q } : undefined);
-    if (android && fromNp) Promise.resolve(drawn).then(() => { const a = document.activeElement; if (state.view === 'search' && (!a || a === document.body || a === $('#np'))) focusPage(pageHeading() || $('.empty h3', main)); });
+    if (android && fromNp) Promise.resolve(drawn).then(() => { const a = document.activeElement; if (state.view === 'search' && (!a || a === document.body || a === back || a === $('#np'))) focusPage(pageHeading() || $('.empty h3', main)); });
   };
   $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { searchTab(); return; } setView(k === 'library' ? (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : libHome()) : k); });
   // The account menu: who you are here, Settings and Log out (on every shell). A node that needs
