@@ -44,6 +44,9 @@ pub(crate) struct Fetch {
     /// The whole track's length, when the service says (then an ask answered as it comes has a
     /// length and ranges: the player seeks, and starts where a song was, on its first play).
     total: Mutex<Option<u64>>,
+    /// Asked ahead of time (the app player's next song): it may wait for the account's download
+    /// under way however long that takes, so no first-byte limit.
+    ahead: bool,
 }
 
 /// How long a fetch nobody waits for goes on (a skip lets the account's next fetch go soon).
@@ -146,6 +149,7 @@ pub(crate) fn join_or_start(
         mime: Mutex::new(mime.to_string()),
         cancel: Mutex::new(None),
         total: Mutex::new(None),
+        ahead,
     });
     map.insert(key.to_string(), f.clone());
     // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
@@ -219,7 +223,7 @@ pub(crate) async fn answer(
     loop {
         let p = rx.borrow_and_update().clone();
         match p {
-            Progress::Running(0) if first.is_elapsed() => {
+            Progress::Running(0) if first.is_elapsed() && !f.ahead => {
                 return Answer::Failed("the service did not start sending the track".into());
             }
             Progress::Done => match f.whole() {

@@ -167,8 +167,8 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// The download or its reader moved: not idle.
-    fn touch(&self) {
+    /// The download or its reader moved: not idle (a relay that sends what it reads says so too).
+    pub fn touch(&self) {
         self.active.store(now_ms(), Ordering::Relaxed);
     }
 }

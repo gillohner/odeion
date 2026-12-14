@@ -2650,9 +2650,13 @@ pub(crate) async fn stream(
         match crate::growing::answer(fetch, rx, &headers).await {
             crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
             crate::growing::Answer::Now(resp) => return Ok(resp),
-            crate::growing::Answer::Failed(e) => {
+            crate::growing::Answer::Failed(e) if e == "off" || e == "not available" => {
                 tracing::info!(track = %id, "TIDAL full track for a browser: {e}; the official stream plays");
                 None
+            }
+            // A wait or a fetch that broke off: said, never a preview kept in the track's place
+            crate::growing::Answer::Failed(e) => {
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")));
             }
         }
     } else {
@@ -2887,6 +2891,10 @@ pub(crate) fn open_track_blocking(
         Ok(None) => {}
         // Given up while it waited its turn (the zone moved on): nothing else is opened
         Err(_) if pm_sources::readahead::is_cancelled() => return Err(err("the play was given up".into())),
+        // (it opens again at its turn, with a fresh sign-in: never the preview in its place)
+        Err(pm_sources::tidal::full::FullError::Track(m)) if m.contains("ran out while the song waited") => {
+            return Err(err(m));
+        }
         Err(e) => tracing::warn!(
             track = id,
             "TIDAL full track not available, playing the official stream: {e:?}"

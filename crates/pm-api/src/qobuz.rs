@@ -572,7 +572,10 @@ pub(crate) async fn stream(
     use futures_util::StreamExt;
     // (the turn goes with the relay: when the track has been sent, or the browser went away)
     let track = resp.bytes_stream().map(move |chunk| {
-        let _turn = &hold;
+        // (each part sent: the download is moving, not idle)
+        if let Some(h) = &hold {
+            h.touch();
+        }
         chunk
     });
     out.body(axum::body::Body::from_stream(track))
