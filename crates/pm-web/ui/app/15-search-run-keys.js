@@ -216,8 +216,10 @@
   // The services a search can go to, as the source chips show them: switched on, searching, set up
   const searchServices = () => (state.sources || []).filter((x) => x.enabled !== false && (!x.features || x.features.includes('search')) && !/^not configured/.test(x.status) && x.status !== 'needs_config' && x.status !== 'browser');
   // A source a search can't go to here: Library or Pubky where not offered; in the app with no node,
-  // a service not among its chips (none is, until its sources are read: then nothing is said yet)
-  const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && !!state.sources && !searchServices().some((x) => x.id === scope));
+  // a service not among its chips. Until its sources are read (or when that read fails), one that
+  // isn't among the services the app can have at all (TIDAL and Qobuz, pm-offline's /v1/sources)
+  const PHONE_SERVICES = ['tidal', 'qobuz'];
+  const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && (state.sources ? !searchServices().some((x) => x.id === scope) : !PHONE_SERVICES.includes(scope)));
   const runSearch = async (how, savedScope) => {
     // (a post's Back to the search under it not landed yet: the box's text then decides, there, overDecide)
     if (searchOver && state.view === 'shared') return;
