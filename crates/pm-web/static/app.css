@@ -3089,16 +3089,17 @@ html[data-shell="phone"] #main > .hero.item-hero .actions > #ifav { order: 1; ma
 html[data-shell="phone"] #main > .hero.item-hero .actions > #izone { order: 2; }
 html[data-shell="phone"] #main > .hero.item-hero .actions > #imore { order: 3; }
 html[data-shell="phone"] #main > .hero.item-hero .actions > #ifav.on { color: var(--accent-strong); }
-/* A service's own album (Sources › an album): Play, Shuffle, then ♡ and ⋯ on the right, as on a library album */
-html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > :is(#aheart, #amenu) { width: 48px; height: 48px; min-width: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
-html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > :is(#aheart, #amenu) .ic { width: 24px; height: 24px; }
-html[data-shell="phone"] #main .artist-hero .page-head > .actions:has(> #ashuffle) { flex: 1 0 100%; }
-html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > :is(#aplay, #ashuffle) { min-height: 48px; }
-html[data-shell="phone"] #main .artist-hero .actions > #ashuffle + * { margin-left: auto; }
+/* A service's own album (Sources › an album): Play, Shuffle (from two songs), then ♡ and ⋯ on the right, as on a library album */
+html[data-shell="phone"] #main .artist-hero .actions:has(> #aplay) > :is(#aheart, #amenu) { width: 48px; height: 48px; min-width: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main .artist-hero .actions:has(> #aplay) > :is(#aheart, #amenu) .ic { width: 24px; height: 24px; }
+html[data-shell="phone"] #main .artist-hero .page-head > .actions:has(> #aplay) { flex: 1 0 100%; }
+html[data-shell="phone"] #main .artist-hero .actions:has(> #aplay) > :is(#aplay, #ashuffle) { min-height: 48px; }
+html[data-shell="phone"] #main .artist-hero .actions > :is(#aplay, #ashuffle) + :is(#aheart, #amenu) { margin-left: auto; }
 html[data-shell="phone"] #main .artist-hero .actions > #aheart.on { color: var(--accent-strong); }
 /* (with a larger font size, as on a library album: Shuffle drops its icon, then Play, then the gaps tighten and
    ♡ and ⋯ go 48 → 44 px, so ⋯ stays on the row; two icons here, so each step is 56 px below the library's.
-   The row is Play + Shuffle + ♡ + ⋯ ≈ 232px + 9.2ch with both icons; 9.2ch follows Android's text zoom) */
+   The row is Play + Shuffle + ♡ + ⋯ ≈ 232px + 9.2ch with both icons; 9.2ch follows Android's text zoom.
+   Without Shuffle (one song) Play + ♡ + ⋯ fit as they are: no steps) */
 html[data-shell="phone"] #main .artist-hero:has(> .grow > .page-head > .actions > #ashuffle) { container: ahero / inline-size; }
 @container ahero (width < calc(232px + 9.2ch)) { html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #ashuffle > .ic { display: none; } html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #ashuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #ashuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 @container ahero (width < calc(206px + 9.2ch)) { html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #aplay > .ic { display: none; } html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #aplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main .artist-hero .actions:has(> #ashuffle) > #aplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
