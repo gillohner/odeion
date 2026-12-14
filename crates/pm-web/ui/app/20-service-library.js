@@ -274,10 +274,8 @@
         if (j.state === 'done') toast(`Downloaded “${j.title}”: ${countOf(j.done, 'songs')}${j.failed ? `, ${j.failed} could not be` : ''}`);
         else if (j.state === 'failed') toast(`“${j.title}” could not be downloaded${j.error ? `: ${j.error}` : ''}`, 'error');
       }
-      // (redrawn only when it changed: a focused Cancel keeps the focus)
       const box = $('#svcdl');
-      const html = svcDlListHtml(jobs);
-      if (box && box.dataset.drawn !== html) { box.innerHTML = html; box.dataset.drawn = html; bindSvcDlList(box); }
+      if (box) updateSvcDl(box, jobs);
       if (!jobs.some((j) => j.state === 'running' || j.state === 'queued')) { clearInterval(svcDlWatch); svcDlWatch = null; if (phoneMode() && state.view === 'downloads') render(); }
     }, 2000);
   };
@@ -295,13 +293,27 @@
   const svcDlListHtml = (jobs) => {
     const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
     if (!live.length) return '';
-    return `<section class="section"><div class="section-head"><h3>Downloading</h3></div><div class="list">${live.map((j) => `<div class="list-row"><div class="grow"><div class="name">${esc(j.title)}</div><div class="sub">${esc(j.state === 'queued' ? 'Waiting' : `${j.done} of ${countOf(j.total, 'songs')}${j.current ? ` · ${j.current}` : ''}`)}</div></div><button class="btn sm ghost" data-svcdlcancel="${esc(j.id)}">Cancel</button></div>`).join('')}</div></section>`;
+    return `<section class="section"><div class="section-head"><h3>Downloading</h3></div><div class="list">${live.map((j) => `<div class="list-row" data-svcdljob="${esc(j.id)}"><div class="grow"><div class="name">${esc(j.title)}</div><div class="sub" aria-live="polite">${esc(svcDlLine(j))}</div></div><button class="btn sm ghost" data-svcdlcancel="${esc(j.id)}" aria-label="Cancel the download of “${esc(j.title)}”">Cancel</button></div>`).join('')}</div></section>`;
+  };
+  const svcDlLine = (j) => (j.state === 'queued' ? 'Waiting' : `${j.done} of ${countOf(j.total, 'songs')}${j.current ? ` · ${j.current}` : ''}`);
+  // The list as it is now: rows that stay keep their element (a focused Cancel keeps the focus,
+  // only their progress line changes); a row that comes or goes redraws the list
+  const updateSvcDl = (box, jobs) => {
+    const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
+    const ids = live.map((j) => j.id).join(',');
+    if (box.dataset.ids === ids && ids) {
+      for (const j of live) { const row = $(`[data-svcdljob="${CSS.escape(j.id)}"] .sub`, box); if (row && row.textContent !== svcDlLine(j)) row.textContent = svcDlLine(j); }
+      return;
+    }
+    box.dataset.ids = ids;
+    box.innerHTML = svcDlListHtml(jobs);
+    bindSvcDlList(box);
   };
   const bindSvcDlList = (box) => $$('[data-svcdlcancel]', box).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/sources/downloads/${encodeURIComponent(b.dataset.svcdlcancel)}`); toast('Download cancelled'); } catch (e) { toast(e.message, 'error'); } });
   const svcDlBox = () => (svcDlOk() ? '<div id="svcdl"></div>' : '');
   const showSvcDl = (main) => {
     const box = $('#svcdl', main);
     if (!box) return;
-    api('GET', '/sources/downloads').then((jobs) => { const html = svcDlListHtml(jobs); box.innerHTML = html; box.dataset.drawn = html; bindSvcDlList(box); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
+    api('GET', '/sources/downloads').then((jobs) => { updateSvcDl(box, jobs); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
   };
 
