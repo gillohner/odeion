@@ -78,8 +78,8 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   client's records and `synced.json`, hashes of what the last sync saw), `music/` (added songs,
   `songs.json`, `covers/`), `port` (the port phone mode serves the page on, kept so the page keeps its
   origin) and `files.json` (which added songs were copied to the homeserver, by content
-  hash, and which it refused). TIDAL songs being played are cached in the app's cache folder,
-  `phone/<pubky>-streams/`, the last three.
+  hash, and which it refused). TIDAL and Qobuz songs being played are cached in the app's cache folder,
+  `phone/<pubky>-streams/`, the last three (at most 1 GiB each).
 - **This node** (admin): node settings in the node's database, backed up to `settings.json` above (service
   apps: `GET /v1/node/apps`).
 - **This homeserver** (admin, only with a bundled one): the bundled homeserver's own config, through

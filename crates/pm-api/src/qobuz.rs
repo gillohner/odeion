@@ -526,7 +526,11 @@ pub(crate) async fn stream(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
+    // The app's player asking for the next song while one plays: an early open (it waits for the
+    // account's download under way, however long, never going on beside it)
+    let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
     let id = numeric(&id)?.to_string();
     // With the account the caller plays with (their own, or the node's under its source policy)
     let who = Who::of(&caller).resolved(&s.library.lock().expect("library poisoned"));
@@ -539,7 +543,7 @@ pub(crate) async fn stream(
         .map(|(_, sess)| pm_sources::qobuz::gate_account(&sess))
     {
         Some(account) => tokio::task::spawn_blocking(move || {
-            pm_sources::readahead::with_context(None, false, || pm_sources::readahead::acquire(&account).ok())
+            pm_sources::readahead::with_context(None, ahead, || pm_sources::readahead::acquire(&account).ok())
         })
         .await
         .ok()
