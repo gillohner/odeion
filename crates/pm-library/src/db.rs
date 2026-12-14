@@ -2782,6 +2782,19 @@ impl Library {
         Ok(out)
     }
 
+    /// When each track that ever played last started (unix seconds), in one read.
+    pub fn last_played_all(&self) -> Result<std::collections::HashMap<i64, i64>> {
+        let conn = self.lock();
+        let mut q = conn.prepare("SELECT track_id, MAX(played_at) FROM plays GROUP BY track_id")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for r in rows {
+            let (t, at) = r?;
+            out.insert(t, at);
+        }
+        Ok(out)
+    }
+
     /// When a track last started (unix seconds), if ever.
     pub fn last_played(&self, track: TrackId) -> Result<Option<i64>> {
         Ok(self.lock().query_row(

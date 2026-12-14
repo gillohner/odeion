@@ -155,6 +155,9 @@ pub enum ZoneEvent {
 
 /// Handle to a running zone. Cloneable through `Arc`; dropping the last
 /// handle stops the audio thread.
+/// How many of a queue's items shuffle weighs (play history, skips).
+const HINTED: usize = 5_000;
+
 pub struct Zone {
     id: ZoneId,
     name: String,
@@ -398,7 +401,11 @@ impl Zone {
     /// Ask the sources what shuffle weighs for the queue's items (play history, skips), outside
     /// the queue's lock (the sources read their own store), and hand it to the queue.
     fn hints_for_shuffle(&self) {
-        let items: Vec<crate::queue::QueueItem> = self.queue.lock().expect("queue poisoned").items().to_vec();
+        // (a long queue: the first HINTED items are weighed, the rest shuffle on their own)
+        let items: Vec<crate::queue::QueueItem> = {
+            let q = self.queue.lock().expect("queue poisoned");
+            q.items().iter().take(HINTED).cloned().collect()
+        };
         if items.len() < 2 {
             return;
         }
@@ -431,7 +438,10 @@ impl Zone {
     /// reshuffling share one guard, so a concurrent shuffle-off cannot be undone.
     pub fn shuffle_replacement(&self) {
         let seed = seed();
-        self.hints_for_shuffle();
+        // (weighed only when it will shuffle: a replacement with shuffle off asks nothing)
+        if self.shuffle() {
+            self.hints_for_shuffle();
+        }
         self.with_queue(|q| {
             if q.shuffle() {
                 // Clear already removed the old cursor. Preserve a Play completed since then.

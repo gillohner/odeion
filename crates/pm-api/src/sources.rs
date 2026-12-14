@@ -1075,6 +1075,8 @@ impl SourceFactory for NodeSources {
         };
         let uris: Vec<&str> = items.iter().map(|i| i.uri.as_str()).collect();
         let skips = lib.skip_counts(&uris).unwrap_or_default();
+        // (one read of every song's last play, not one per item)
+        let last = lib.last_played_all().unwrap_or_default();
         let now = pm_sources::now_unix();
         items
             .iter()
@@ -1083,7 +1085,7 @@ impl SourceFactory for NodeSources {
                     .uri
                     .strip_prefix(TRACK_SCHEME)
                     .and_then(|id| id.parse::<i64>().ok())
-                    .and_then(|id| lib.last_played(pm_model::TrackId(id)).ok().flatten())
+                    .and_then(|id| last.get(&id).copied())
                     .map(|at| ((now - at).max(0) / 86_400).min(u32::MAX as i64) as u32),
                 skips: skips.get(&it.uri).copied().unwrap_or(0),
             })

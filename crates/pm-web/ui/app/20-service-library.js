@@ -213,15 +213,26 @@
   const shuffleMineBtn = () => `<button class="btn sm" id="hshufmine">${icon('shuffle')} Shuffle my music</button>`;
   const SHUFFLE_OWN = 300;
   const SHUFFLE_SAVED = 50;
-  const shuffleAllMine = async () => {
-    const own = await (phoneMode() ? api('GET', '/offline').then((d) => d.tracks || []) : api('GET', `/library/tracks?limit=${SHUFFLE_OWN}`).then((r) => r.tracks || [])).catch(() => []);
-    const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`).then((p) => p.items || [], () => []) : [])));
+  // (a library bigger than what one shuffle takes: a different stretch of it each time)
+  const libraryPick = async (sig) => {
+    const count = (state.info && state.info.library && state.info.library.tracks) || 0;
+    const after = count > SHUFFLE_OWN * 3 ? Math.floor(Math.random() * (count - SHUFFLE_OWN * 3)) : 0;
+    const r = await api('GET', `/library/tracks?limit=${SHUFFLE_OWN * 3}${after ? `&after=${after}` : ''}`, undefined, sig);
+    const all = r.tracks || [];
+    return shuffleFrom([...all]).slice(0, SHUFFLE_OWN);
+  };
+  // In the zone's turn, as every Play (a second press while it gathers is taken once)
+  const shuffleAllMine = async (o = {}) => {
+    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => shuffleAllMine(o2));
+    const sig = { signal: o.turn && o.turn.signal };
+    const own = await (phoneMode() ? api('GET', '/offline', undefined, sig).then((d) => d.tracks || []) : libraryPick(sig)).catch(() => []);
+    const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`, undefined, sig).then((p) => p.items || [], () => []) : [])));
     const q = [
       ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', duration_ms: t.duration_ms, image: null })),
       ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: '', duration_ms: h.duration_ms, image: h.image || null })),
     ];
     if (!q.length) return toast('Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error');
-    return playSourceItems(q, true, 'end', { shuffle: true });
+    return playSourceItems(q, true, 'end', { ...o, shuffle: true });
   };
   const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleAllMine(); };
 
