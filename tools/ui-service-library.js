@@ -197,6 +197,15 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(await p.evaluate(() => { const a = document.activeElement; return !!a && a.isConnected && !!a.closest('#h-svc-new'); }), `${at} phone Home: a focused tile keeps the focus when the same answer comes`);
     r.slow = 0;
     check(!r.state.errors.length, `${at} phone Home: no page errors (${r.state.errors.join(' | ')})`);
+    // Shuffle my music: your songs and the songs you saved on your services, shuffled
+    await fx.go(p, '/');
+    await p.waitForSelector('#hshufmine', { timeout: 5000 }).catch(() => {});
+    await p.evaluate(() => { window.__audioPlays = []; });
+    await p.click('#hshufmine').catch(() => {});
+    await sleep(800);
+    check(r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')), `${at} phone Home: Shuffle my music reads your saved songs`);
+    const shufPlays = await p.evaluate(() => window.__audioPlays);
+    check(shufPlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: and plays them (${shufPlays.join(', ')})`);
     // No service signed in: one line says how to fill Home, never an empty page
     r.tidal = 'off';
     await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/');

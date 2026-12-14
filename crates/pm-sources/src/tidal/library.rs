@@ -202,6 +202,39 @@ pub fn dated_albums(v: &Value) -> Vec<(SourceHit, i64)> {
         .collect()
 }
 
+/// TIDAL's radio for a track (python-tidal's `Track.get_track_radio`): songs in its vein.
+pub async fn track_radio(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    id: &str,
+    limit: u32,
+) -> Result<Vec<SourceHit>, SourceError> {
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(SourceError::bad_request("bad TIDAL track id"));
+    }
+    let v = get(
+        http,
+        v1_base,
+        sess,
+        &format!("/tracks/{id}/radio"),
+        &[("limit", limit.clamp(1, 100).to_string()), ("offset", "0".into())],
+    )
+    .await?;
+    Ok(radio_hits(&v))
+}
+
+/// The songs of a `/tracks/{id}/radio` answer that TIDAL streams.
+pub fn radio_hits(v: &Value) -> Vec<SourceHit> {
+    v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["streamReady"].as_bool() != Some(false) && t["allowStreaming"].as_bool() != Some(false))
+        .filter_map(track_hit)
+        .collect()
+}
+
 /// A playlist's songs as an item (`playlist:<uuid>`).
 pub async fn playlist(
     http: &reqwest::Client,
@@ -318,6 +351,14 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0.id, "album:7");
         assert_eq!(Some(got[0].1), crate::library::day_of("2026-12-01"));
+    }
+
+    #[test]
+    fn a_tracks_radio_reads_as_playable_songs() {
+        let v = json!({"items": [track(5, "Near"), {"id": 6, "title": "Gone", "streamReady": false}]});
+        let got = radio_hits(&v);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].uri.as_deref(), Some("tidal:track:5"));
     }
 
     #[test]

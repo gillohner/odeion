@@ -888,6 +888,7 @@ pub(crate) fn local_queue_item(t: &Track) -> pm_zones::QueueItem {
         image: None,
         limit: None,
         by: None,
+        reason: None,
     }
 }
 

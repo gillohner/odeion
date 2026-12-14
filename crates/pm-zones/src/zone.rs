@@ -168,6 +168,8 @@ pub struct Zone {
     state: watch::Receiver<ZoneState>,
     events: broadcast::Sender<ZoneEvent>,
     crossfade: Arc<AtomicU64>,
+    /// What shuffle weighs (play history, skips): asked of the zone's sources.
+    factory: Arc<dyn SourceFactory>,
     /// A set and its read-back, or a poll's read, one at a time (the device's I/O): a poll that
     /// started before a set can't publish after it.
     volume_io: Arc<tokio::sync::Mutex<()>>,
@@ -251,7 +253,7 @@ impl Zone {
         engine::spawn(
             id.clone(),
             output.clone(),
-            factory,
+            factory.clone(),
             queue.clone(),
             cmd_rx,
             state_tx,
@@ -269,6 +271,7 @@ impl Zone {
             state,
             events,
             crossfade,
+            factory,
             volume_io: Default::default(),
             unmute_safety: Default::default(),
             volume_published: Default::default(),
@@ -366,6 +369,7 @@ impl Zone {
     /// it is on, the upcoming items are shuffled again (`POST …/shuffle`, Subsonic's `shuffle`).
     pub fn shuffle_upcoming(&self) -> bool {
         let seed = seed();
+        self.hints_for_shuffle();
         self.with_queue(|q| {
             if q.shuffle() {
                 q.shuffle_upcoming(seed)
@@ -378,13 +382,29 @@ impl Zone {
     /// Shuffle mode on or off ([`Queue::set_shuffle`]); whether it changed.
     pub fn set_shuffle(&self, on: bool) -> bool {
         let seed = seed();
+        if on {
+            self.hints_for_shuffle();
+        }
         self.with_queue(|q| q.set_shuffle(on, seed))
     }
 
     /// The current item first, every other item shuffled after it ([`Queue::reshuffle`]).
     pub fn reshuffle(&self) {
         let seed = seed();
+        self.hints_for_shuffle();
         self.with_queue(|q| q.reshuffle(seed))
+    }
+
+    /// Ask the sources what shuffle weighs for the queue's items (play history, skips), outside
+    /// the queue's lock (the sources read their own store), and hand it to the queue.
+    fn hints_for_shuffle(&self) {
+        let items: Vec<crate::queue::QueueItem> = self.queue.lock().expect("queue poisoned").items().to_vec();
+        if items.len() < 2 {
+            return;
+        }
+        let hints = self.factory.shuffle_hints(&items);
+        let map = items.iter().map(|i| i.id).zip(hints).collect();
+        self.queue.lock().expect("queue poisoned").set_shuffle_hints(map);
     }
 
     pub fn shuffle(&self) -> bool {
@@ -395,6 +415,7 @@ impl Zone {
     /// item is shuffled after it; with no index everything is shuffled and nothing is current.
     pub fn shuffle_from(&self, index: Option<usize>) {
         let seed = seed();
+        self.hints_for_shuffle();
         self.with_queue(|q| {
             q.set_current(index);
             q.reshuffle(seed);
@@ -410,6 +431,7 @@ impl Zone {
     /// reshuffling share one guard, so a concurrent shuffle-off cannot be undone.
     pub fn shuffle_replacement(&self) {
         let seed = seed();
+        self.hints_for_shuffle();
         self.with_queue(|q| {
             if q.shuffle() {
                 // Clear already removed the old cursor. Preserve a Play completed since then.

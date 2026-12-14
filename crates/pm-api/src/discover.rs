@@ -1607,6 +1607,7 @@ async fn expand_link(
             image: it.image.clone(),
             limit: None,
             by: None,
+            reason: None,
         }]);
     }
     if l.kind == "artist" {
@@ -1628,6 +1629,7 @@ async fn expand_link(
                     image: h.image,
                     limit: None,
                     by: None,
+                    reason: None,
                 })
             })
             .collect());
@@ -1646,6 +1648,7 @@ async fn expand_link(
             image: album.image.clone().or_else(|| it.image.clone()),
             limit: None,
             by: None,
+            reason: None,
         })
         .collect())
 }

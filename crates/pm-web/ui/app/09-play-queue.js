@@ -522,7 +522,21 @@
   const setBrowserShuffle = (on) => { try { if (on) localStorage.setItem('pm.shuffle', 'on'); else localStorage.removeItem('pm.shuffle'); } catch { /* no storage */ } };
   const zoneShuffle = () => (isBrowser() ? browserShuffle() : !!(state.zones[state.zone] || {}).shuffle);
   // Fisher-Yates on a[from…]
-  const shuffleFrom = (a, from = 0) => { for (let k = a.length - 1; k > from; k--) { const j = from + Math.floor(Math.random() * (k - from + 1)); [a[k], a[j]] = [a[j], a[k]]; } return a; };
+  const shuffleFrom = (a, from = 0) => { for (let k = a.length - 1; k > from; k--) { const j = from + Math.floor(Math.random() * (k - from + 1)); [a[k], a[j]] = [a[j], a[k]]; } return spreadFrom(a, from); };
+  // After the random pass: no artist or album twice in a row where another one is near (the
+  // node's own shuffle does the same, and weighs plays and skips too)
+  const spreadFrom = (a, from = 0) => {
+    const same = (x, y) => !!x && x === y;
+    const rest = a.slice(from); const out = [];
+    while (rest.length) {
+      const last = out[out.length - 1];
+      let k = last ? rest.slice(0, 8).findIndex((c) => !same(c.artist, last.artist) && !same(c.album, last.album)) : 0;
+      if (k < 0) k = 0;
+      out.push(rest.splice(k, 1)[0]);
+    }
+    a.splice(from, a.length - from, ...out);
+    return a;
+  };
   // This browser's original order while shuffled: each item's `ord`. One added with "Add to queue"
   // ends it (browserAppend); one with no `ord` ("Play next", or put in by hand) follows the item
   // before it in the play order, so "Play next" is next in both orders. Returns the queue in that

@@ -177,8 +177,9 @@
     // With nothing to show (no service signed in here yet), one line says how to fill it, never
     // an empty page
     const none = '<div class="empty" id="h-none" hidden>' + icon('disc') + '<h3>Your music shows here</h3><p>Sign in to TIDAL or Qobuz in Settings to see your music and what people play.</p><button class="btn primary" id="h-none-go">Settings</button></div>';
-    main.innerHTML = pageHead('Home', null) + none + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
+    main.innerHTML = pageHead('Home', null, shuffleMineBtn()) + none + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
     const go = $('#h-none-go', main); if (go) go.onclick = () => setView('settings');
+    bindShuffleMine(main);
     const anyShown = () => !!$('main section.section:not([hidden])', document);
     const settle = () => { const n = $('#h-none', main); if (n && state.view === 'home') n.hidden = anyShown(); };
     loadSvcHome(main, 'home', undefined, settle);
@@ -208,3 +209,19 @@
       return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image });
     } catch (e) { return toast(e.message, 'error'); }
   };
+  // ---- Shuffle my music (Home): your own songs and the songs you saved on your services ----
+  const shuffleMineBtn = () => `<button class="btn sm" id="hshufmine">${icon('shuffle')} Shuffle my music</button>`;
+  const SHUFFLE_OWN = 300;
+  const SHUFFLE_SAVED = 50;
+  const shuffleAllMine = async () => {
+    const own = await (phoneMode() ? api('GET', '/offline').then((d) => d.tracks || []) : api('GET', `/library/tracks?limit=${SHUFFLE_OWN}`).then((r) => r.tracks || [])).catch(() => []);
+    const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`).then((p) => p.items || [], () => []) : [])));
+    const q = [
+      ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', duration_ms: t.duration_ms, image: null })),
+      ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: '', duration_ms: h.duration_ms, image: h.image || null })),
+    ];
+    if (!q.length) return toast('Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error');
+    return playSourceItems(q, true, 'end', { shuffle: true });
+  };
+  const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleAllMine(); };
+

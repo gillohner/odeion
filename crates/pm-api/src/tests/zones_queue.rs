@@ -1377,6 +1377,13 @@ async fn library_radio_continues_after_the_last_track() {
     }
     assert!(grew, "radio did not add tracks");
     assert!(zone.queue().len() <= 2, "only the one other track exists");
+    // Each radio pick says why it is there, under its title
+    let pick = zone.queue()[1].clone();
+    assert!(
+        pick.reason.as_deref().is_some_and(|r| r.starts_with("Like “")),
+        "{:?}",
+        pick.reason
+    );
     zone.set_radio(false);
     assert_eq!(zone.wait_stopped().await.error, None);
 }
@@ -2434,4 +2441,70 @@ async fn a_zone_named_another_way_is_still_that_zone() {
     );
     let hands = s.zones_in_listeners_hands.lock().unwrap().clone();
     assert_eq!(hands.len(), 1, "and under no other name: {hands:?}");
+}
+
+/// A song left early for another (Next) is a skip; one played to its end, or stopped, is not.
+#[test]
+fn a_song_left_early_is_a_skip() {
+    use std::time::{Duration, Instant};
+    let item = |id: u64, uri: &str| {
+        let mut it = pm_zones::QueueItem::new(uri);
+        it.id = id;
+        it.duration_ms = Some(240_000);
+        it
+    };
+    let started = |it: &pm_zones::QueueItem| pm_zones::ZoneEvent::TrackStarted {
+        item: it.clone(),
+        index: 0,
+        source_format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+        output_format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+        signal_path: Default::default(),
+        gapless: false,
+    };
+    let (a, b, c) = (item(1, "track:1"), item(2, "tidal:track:2"), item(3, "track:3"));
+    let mut w = crate::state::SkipWatch::default();
+    let t0 = Instant::now();
+    assert_eq!(w.seen(&started(&a), t0), None);
+    // Left after 20 s of 4 min for the next: a skip
+    assert_eq!(
+        w.seen(&started(&b), t0 + Duration::from_secs(20)),
+        Some("track:1".into())
+    );
+    // Played to its end: not one
+    assert_eq!(
+        w.seen(
+            &pm_zones::ZoneEvent::TrackEnded {
+                item: b.clone(),
+                verify_ok: None
+            },
+            t0 + Duration::from_secs(30)
+        ),
+        None
+    );
+    assert_eq!(w.seen(&started(&c), t0 + Duration::from_secs(31)), None);
+    // Stopped, then something else started: not one
+    assert_eq!(
+        w.seen(
+            &pm_zones::ZoneEvent::Stopped { queue_ended: false },
+            t0 + Duration::from_secs(35)
+        ),
+        None
+    );
+    assert_eq!(w.seen(&started(&a), t0 + Duration::from_secs(36)), None);
+}
+
+#[test]
+fn a_skip_is_a_song_left_before_its_half() {
+    use std::time::Duration;
+    assert!(crate::state::was_skipped(Some(240_000), Duration::from_secs(20)));
+    assert!(
+        !crate::state::was_skipped(Some(240_000), Duration::from_secs(130)),
+        "past half"
+    );
+    assert!(
+        !crate::state::was_skipped(Some(40_000), Duration::from_secs(15)),
+        "in its last 30 s"
+    );
+    assert!(crate::state::was_skipped(None, Duration::from_secs(10)));
+    assert!(!crate::state::was_skipped(None, Duration::from_secs(40)));
 }

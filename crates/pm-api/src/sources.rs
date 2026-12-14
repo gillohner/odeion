@@ -1067,6 +1067,29 @@ impl SourceFactory for NodeSources {
         }))
     }
 
+    /// Play history and skips (the library's): days since a library song last played, and how
+    /// often any song (library or service) was skipped by hand.
+    fn shuffle_hints(&self, items: &[QueueItem]) -> Vec<pm_zones::ShuffleHint> {
+        let Ok(lib) = self.library.lock() else {
+            return vec![Default::default(); items.len()];
+        };
+        let uris: Vec<&str> = items.iter().map(|i| i.uri.as_str()).collect();
+        let skips = lib.skip_counts(&uris).unwrap_or_default();
+        let now = pm_sources::now_unix();
+        items
+            .iter()
+            .map(|it| pm_zones::ShuffleHint {
+                days_unplayed: it
+                    .uri
+                    .strip_prefix(TRACK_SCHEME)
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .and_then(|id| lib.last_played(pm_model::TrackId(id)).ok().flatten())
+                    .map(|at| ((now - at).max(0) / 86_400).min(u32::MAX as i64) as u32),
+                skips: skips.get(&it.uri).copied().unwrap_or(0),
+            })
+            .collect()
+    }
+
     fn plan(
         &self,
         src: &dyn FrameSource,

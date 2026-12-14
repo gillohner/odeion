@@ -34,6 +34,10 @@ pub struct QueueItem {
     /// restored and taken into a listen-along group with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// Why it is there, in a few words, when the node chose it (a radio pick: "TIDAL radio after
+    /// “Says”"); shown under its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Where the node may connect to fetch an item for someone other than the owner: addresses that
@@ -229,6 +233,7 @@ impl QueueItem {
             image: None,
             limit: None,
             by: None,
+            reason: None,
         }
     }
 
@@ -295,6 +300,70 @@ pub struct Queue {
     shuffle: bool,
     order: Vec<u64>,
     version: u64,
+    /// What is known about the items for the next shuffle ([`Queue::set_shuffle_hints`]), by id.
+    hints: std::collections::HashMap<u64, ShuffleHint>,
+}
+
+/// What shuffle weighs for one item (the node's play history; nothing known: the default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShuffleHint {
+    /// Days since it last played here; `None`: never (or not known), as long unplayed.
+    pub days_unplayed: Option<u32>,
+    /// How many times it was skipped by hand.
+    pub skips: u32,
+}
+
+/// How far a song that hasn't played for a long time (180 days or never) moves forward, and one
+/// skipped often (5 times or more) back, as a share of the queue's length.
+const FRESH_PULL: f64 = 0.3;
+const SKIP_PUSH: f64 = 0.6;
+/// How far ahead the spreading pass looks for a song of another artist and album.
+const SPREAD_LOOK: usize = 8;
+
+/// The good shuffle: a random pass (Fisher-Yates driven by `seed`), then long-unplayed songs
+/// earlier and often-skipped ones later (`hints` by item id), then no artist or album twice in a
+/// row where another one is near. Deterministic for one seed and one set of hints.
+fn smart_shuffle(part: &mut [QueueItem], seed: u64, hints: &std::collections::HashMap<u64, ShuffleHint>) {
+    let mut x = seed | 1;
+    for i in (1..part.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let j = (x % (i as u64 + 1)) as usize;
+        part.swap(i, j);
+    }
+    let n = part.len().max(1) as f64;
+    let mut scored: Vec<(f64, QueueItem)> = part
+        .iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let h = hints.get(&it.id).copied().unwrap_or_default();
+            let fresh = h.days_unplayed.map_or(1.0, |d| f64::from(d.min(180)) / 180.0);
+            let skipped = f64::from(h.skips.min(5)) / 5.0;
+            (
+                i as f64 / n - FRESH_PULL * fresh + SKIP_PUSH * skipped,
+                it.clone(),
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut rest: std::collections::VecDeque<QueueItem> = scored.into_iter().map(|(_, it)| it).collect();
+    let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+    let mut out: Vec<QueueItem> = Vec::with_capacity(rest.len());
+    while !rest.is_empty() {
+        let pick = out
+            .last()
+            .and_then(|last: &QueueItem| {
+                rest.iter()
+                    .take(SPREAD_LOOK)
+                    .position(|c| !same(&c.artist, &last.artist) && !same(&c.album, &last.album))
+            })
+            .unwrap_or(0);
+        if let Some(it) = rest.remove(pick) {
+            out.push(it);
+        }
+    }
+    part.clone_from_slice(&out);
 }
 
 impl Queue {
@@ -471,22 +540,22 @@ impl Queue {
         true
     }
 
-    /// A Fisher–Yates pass over `items[start..]`, driven by `seed`; whether the order could
-    /// change at all (at least two items there). The version is the caller's to bump.
+    /// What is known about the items for the next shuffle (by item id): play history and skips
+    /// weigh in ([`smart_shuffle`]). Kept until it is set again.
+    pub fn set_shuffle_hints(&mut self, hints: std::collections::HashMap<u64, ShuffleHint>) {
+        self.hints = hints;
+    }
+
+    /// The good shuffle over `items[start..]` ([`smart_shuffle`]), driven by `seed`; whether the
+    /// order could change at all (at least two items there). The version is the caller's to bump.
     fn fisher_yates(&mut self, start: usize, seed: u64) -> bool {
         let start = start.min(self.items.len());
-        let part = &mut self.items[start..];
-        if part.len() < 2 {
+        if self.items.len() - start < 2 {
             return false;
         }
-        let mut x = seed | 1;
-        for i in (1..part.len()).rev() {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let j = (x % (i as u64 + 1)) as usize;
-            part.swap(i, j);
-        }
+        let hints = std::mem::take(&mut self.hints);
+        smart_shuffle(&mut self.items[start..], seed, &hints);
+        self.hints = hints;
         true
     }
 
@@ -871,6 +940,65 @@ mod tests {
 
     /// Shuffle on keeps the current item and shuffles what comes after; off puts every item
     /// back in its original order, the current item following its id.
+    #[test]
+    fn the_good_shuffle_spreads_artists_and_weighs_plays_and_skips() {
+        let mut q = Queue::default();
+        let mut items = Vec::new();
+        for a in ["A", "B", "C"] {
+            for k in 0..4 {
+                let mut it = QueueItem::new(format!("{a}{k}"));
+                it.artist = Some(a.into());
+                it.album = Some(format!("{a} album"));
+                items.push(it);
+            }
+        }
+        q.add(items, Insert::End);
+        let id_of = |q: &Queue, uri: &str| q.items().iter().find(|i| i.uri == uri).unwrap().id;
+        let mut hints = std::collections::HashMap::new();
+        // Skipped often: later. Played yesterday: later than the rest
+        hints.insert(
+            id_of(&q, "A0"),
+            ShuffleHint {
+                days_unplayed: Some(400),
+                skips: 9,
+            },
+        );
+        for uri in ["B1", "B2", "C3"] {
+            hints.insert(
+                id_of(&q, uri),
+                ShuffleHint {
+                    days_unplayed: Some(1),
+                    skips: 0,
+                },
+            );
+        }
+        q.set_shuffle_hints(hints);
+        let mut late_skip = 0;
+        for seed in 1..=40u64 {
+            assert!(q.set_shuffle(true, seed * 7919));
+            let order: Vec<&QueueItem> = q.items().iter().collect();
+            // Never the same artist twice in a row while another one is left
+            for k in 1..order.len() {
+                if order[k].artist == order[k - 1].artist {
+                    assert!(
+                        order[k..].iter().all(|i| i.artist == order[k].artist),
+                        "seed {seed}: {:?}",
+                        order.iter().map(|i| &i.uri).collect::<Vec<_>>()
+                    );
+                }
+            }
+            let at = order.iter().position(|i| i.uri == "A0").unwrap();
+            if at >= 8 {
+                late_skip += 1;
+            }
+            assert!(q.set_shuffle(false, 0));
+        }
+        assert!(
+            late_skip >= 30,
+            "the often-skipped song came late {late_skip} times of 40"
+        );
+    }
+
     #[test]
     fn shuffle_off_restores_the_order_around_the_current_item() {
         let mut q8 = q(8);
