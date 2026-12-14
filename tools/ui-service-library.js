@@ -50,7 +50,7 @@ const run = async (browser, w, info, role) => {
     if (v === '/sources') return json([]);
     if (v === '/play-order') return json({ order: [], services: [] });
     if (v === '/offline') return json(EMPTY);
-    if (v === '/home/trending-songs') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/2', page: 'https://tidal.com/browse/track/2', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:2', image: IMG(5), also_on: [] }] });
+    if (v === '/home/trending-songs' && r.tidal === 'ok') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/2', page: 'https://tidal.com/browse/track/2', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:2', image: IMG(5), also_on: [] }] });
     if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
     const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists|new)$/);
     if (lib) {
@@ -171,6 +171,12 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     const plays = await p.evaluate(() => window.__audioPlays);
     check(plays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: a trending song plays from TIDAL (${plays.join(', ')})`);
     check(!r.state.errors.length, `${at} phone Home: no page errors (${r.state.errors.join(' | ')})`);
+    // No service signed in: one line says how to fill Home, never an empty page
+    r.tidal = 'off';
+    await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/');
+    await p.waitForFunction(() => { const n = document.querySelector('#h-none'); return n && !n.hidden; }, null, { timeout: 5000 }).catch(() => {});
+    check(await shown(p, '#h-none'), `${at} phone Home: with no service, it says how to fill it`);
+    check(!(await shown(p, 'main section.section')), `${at} phone Home: and shows no empty row`);
     await r.context.close();
     r = await run(browser, w, NODE_INFO, 'owner'); p = r.page;
     await fx.go(p, '/home');
