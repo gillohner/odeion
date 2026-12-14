@@ -449,6 +449,38 @@ pub fn share_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// A Passport link in a Custom Tab (`CustomTab.open`, tools/release/android/CustomTab.kt), from
+/// the app's main thread; `Err` when the window is gone (the caller opens it as any link then).
+/// A Custom Tab that can't open (the class missing, a JNI failure) opens it as any link, through
+/// the opener on a blocking worker (never on the main thread, see `open_external`).
+pub fn open_custom_tab(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+    let window = app.get_webview_window(crate::MAIN).ok_or("no window")?;
+    let app = app.clone();
+    window
+        .with_webview(move |wv| {
+            wv.jni_handle().exec(move |env, activity, _webview| {
+                let r = crate::crash::guarded("opening Pubky Passport", || {
+                    call_static(env, activity, "CustomTab", "open", &url)
+                });
+                if !matches!(r, Some(Ok(()))) {
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_describe();
+                        let _ = env.exception_clear();
+                    }
+                    tracing::warn!("no Custom Tab for Pubky Passport: opening it in the browser");
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(e) = app.opener().open_url(&url, None::<&str>) {
+                            tracing::warn!("cannot open Pubky Passport: {e}");
+                        }
+                    });
+                }
+            });
+        })
+        .map_err(|e| e.to_string())
+}
+
 /// `<package>.<class>.<method>(Activity, String)`, loaded through the app's class loader.
 fn call_static(
     env: &mut jni021::JNIEnv,

@@ -3633,6 +3633,7 @@ async fn controller_login_start(
         node_name: s.name.clone(),
         renews,
         qr_svg,
+        passport: s.pubky.passport_origin(),
     }))
 }
 

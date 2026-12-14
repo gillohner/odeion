@@ -799,6 +799,8 @@ async fn the_owner_logs_in_and_out_and_a_wrong_identity_is_named() {
     s.sync_handle().unwrap().note_refusal();
     let (_, started) = call(&app, "POST", "/v1/auth/pubky/start").await;
     assert_eq!(started["renews"], false, "{started}");
+    // Pubky Passport approves the same request: the page opens it at this origin's /authorize
+    assert_eq!(started["passport"], "https://passport.pubky.app", "{started}");
     let caps = param(started["url"].as_str().unwrap(), "caps").unwrap();
     assert!(!caps.contains(":rw"), "{caps}");
     let v = approve_and_poll(&app, &owner, &started).await;

@@ -2,7 +2,10 @@
   // Signed out, the page is one Log in screen instead of the app: Pubky Ring for the owner and
   // listeners alike (the node tells them apart), the node's API token as the small alternative.
   // Phones and tablets get "Open in Pubky Ring" first, desktops the QR code. The node's answer
-  // names who approved when it refuses, so a wrong identity is said plainly.
+  // names who approved when it refuses, so a wrong identity is said plainly. Under Ring, "Log in
+  // with Pubky Passport" (owner, 2026-12-14): Passport approves the same request in a browser
+  // (Google sign-in, no app) and posts its approval to the relay the node waits on, so the page
+  // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
   const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar'];
@@ -30,8 +33,38 @@
   // `renewal`: the owner logged out while the node needs new folders, with a code from the node
   // (good until a renewal), so this log in asks for them too, also after Try again or an expired
   // QR code. Only then: anyone scanning a plain QR code is asked to read, nothing more
-  const lg = { flow: null, timer: null, asking: false, showQr: false, gen: 0, renewal: null };
+  const lg = { flow: null, timer: null, asking: false, showQr: false, gen: 0, renewal: null, passport: null, passportAt: '', passportTs: 0 };
   const loginStop = () => { clearTimeout(lg.timer); lg.timer = null; lg.gen += 1; };
+  // `<Passport's origin>/authorize#d=<the request, encoded once>`: the origin is the node's
+  // (`passport`, its `[pubky] passport_base`), https only; no Passport without one
+  const passportUrl = (f) => {
+    let o; try { o = new URL(String((f && f.passport) || '')); } catch { return ''; }
+    return o.protocol === 'https:' && f.url ? `${o.origin}/authorize#d=${encodeURIComponent(f.url)}` : '';
+  };
+  // From the click. In the browser a popup of its own for each request (a second press shows the
+  // same one again; a press after a new request, which closed the old one, opens the new one),
+  // opened as Passport asks: with this page as its opener, so the page can close it once logged
+  // in. With no callbacks Passport sends this page nothing, and only the node's answer logs in.
+  // The apps open another origin's address outside their window: the system browser on a
+  // computer, a Custom Tab on Android (Chrome keeps Passport's identity there between log ins;
+  // pm-desktop's open_external); the app stays on this page. A second press there within a few
+  // seconds is the same press (it opens once).
+  const openPassport = () => {
+    const u = passportUrl(lg.flow); const out = $('#loginpassportout'); if (!u) return;
+    if (out) out.textContent = '';
+    if (appPlatform()) {
+      if (lg.passportAt === u && Date.now() - lg.passportTs < 3000) return;
+      lg.passportAt = u; lg.passportTs = Date.now(); window.open(u, '_blank'); return;
+    }
+    // (only the fragment differs between requests: the same window would not load the new one)
+    if (lg.passport && (lg.passport.closed || lg.passportAt !== u)) closePassport();
+    const w = lg.passport || window.open(u, `pm-passport-${lg.flow.id || Date.now()}`, 'popup');
+    if (!w) { if (out) out.textContent = 'Your browser blocked Passport’s window. Allow pop-ups for this page, or use Pubky Ring.'; return; }
+    lg.passport = w; lg.passportAt = u;
+    try { w.focus(); } catch { /* focus is up to the system */ }
+  };
+  // The request it shows ended (logged in, refused, a new one started): Passport's window goes
+  const closePassport = () => { const w = lg.passport; lg.passport = null; lg.passportAt = ''; try { if (w && !w.closed) w.close(); } catch { /* best effort */ } };
   const drawLoginFlow = () => {
     const f = lg.flow; if (!f) return;
     const owner = f.owner_face || { id: f.owner, name: '' };
@@ -39,12 +72,14 @@
     $('#loginh').textContent = f.node_name ? `Log in to ${f.node_name}` : 'Log in';
     const qr = f.qr_svg ? `<div class="loginqr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : '';
     const open = (cls) => `<a class="btn ${cls}" id="loginring" href="${esc(ringUrl(f.url))}">Open in Pubky Ring</a>`;
-    const wait = '<p class="loginwait" id="loginwait"><span class="spin" aria-hidden="true"></span>Waiting for Pubky Ring… this page continues by itself.</p>';
-    const renew = f.renews ? `<p class="muted small">Pubky Ring also asks you to approve the new folders this node needs.</p>` : '';
+    const wait = '<p class="loginwait" id="loginwait"><span class="spin" aria-hidden="true"></span>Waiting for your approval… this page continues by itself.</p>';
+    const renew = f.renews ? `<p class="muted small">Pubky Ring or Pubky Passport also asks you to approve the new folders this node needs.</p>` : '';
+    const passport = (cls) => (passportUrl(f) ? `<div class="loginpassport"><button class="btn ${cls}" type="button" id="loginpassport" aria-describedby="loginpassporthint">Log in with Pubky Passport</button><p class="muted small" id="loginpassporthint">Sign in with Google, no app needed.</p><p class="warn-text small" id="loginpassportout" role="alert"></p></div>` : '');
     $('#loginbody').innerHTML = ringFirst()
-      ? `${open('primary loginmain')}${lg.showQr ? qr : ''}<button class="btn ghost sm" type="button" id="loginqrbtn" aria-expanded="${lg.showQr}">${lg.showQr ? 'Hide QR code' : 'Show QR code'}</button>${wait}${renew}`
-      : `${qr}<p class="muted">Scan with Pubky Ring on your phone.</p>${open('ghost sm')}${wait}${renew}`;
+      ? `${open('primary loginmain')}${lg.showQr ? qr : ''}<button class="btn ghost sm" type="button" id="loginqrbtn" aria-expanded="${lg.showQr}">${lg.showQr ? 'Hide QR code' : 'Show QR code'}</button>${passport('loginmain')}${wait}${renew}`
+      : `${qr}<p class="muted">Scan with Pubky Ring on your phone.</p>${open('ghost sm')}${passport('')}${wait}${renew}`;
     const qb = $('#loginqrbtn'); if (qb) qb.onclick = () => { lg.showQr = !lg.showQr; drawLoginFlow(); };
+    const pb = $('#loginpassport'); if (pb) pb.onclick = openPassport;
   };
   const drawRefused = (p) => {
     const owner = p.owner_face || (lg.flow && lg.flow.owner_face) || { name: 'its owner' };
@@ -71,12 +106,12 @@
         loginStop(); lg.renewal = null; state.token = p.token; try { localStorage.setItem('pm.token', p.token); } catch { /* this tab keeps it */ }
         hideLogin(); connect(); return;
       }
-      if (p.status === 'denied') { loginStop(); drawRefused(p); return; }
+      if (p.status === 'denied') { loginStop(); closePassport(); drawRefused(p); return; }
       loginStart(); // the sign-in expired (ten minutes): a fresh one, quietly
     }, wait);
   };
   const loginStart = async () => {
-    loginStop(); const gen = lg.gen;
+    loginStop(); closePassport(); const gen = lg.gen;
     $('#loginbody').innerHTML = '<p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p>';
     try {
       const r = await fetch('/v1/auth/pubky/start', lg.renewal ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ renewal: lg.renewal }) } : { method: 'POST' }); const j = await r.json();
@@ -108,7 +143,7 @@
     $('#loginh').focus();
     loginStart();
   };
-  const hideLogin = () => { loginStop(); document.body.classList.remove('signedout'); $('#loginpage').hidden = true; };
+  const hideLogin = () => { loginStop(); closePassport(); document.body.classList.remove('signedout'); $('#loginpage').hidden = true; };
   // The node refused this browser's token (401): the session ended (or there was none). Start
   // over from a fresh page, so nothing of the old session lingers; it says why.
   const signedOut = () => document.body.classList.contains('signedout');

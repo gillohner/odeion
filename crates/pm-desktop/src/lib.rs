@@ -196,7 +196,7 @@ fn allow_navigation(
     offline_origin: &Arc<Mutex<Option<String>>>,
     u: &url::Url,
 ) -> bool {
-    tracing::debug!(url = %u, "navigation");
+    tracing::debug!(to = %link_for_log(u), "navigation");
     if is_app_page(u) {
         return true;
     }
@@ -218,16 +218,47 @@ fn allow_navigation(
     false
 }
 
+/// A link as the log names it: its scheme and host. Never the whole link: a sign-in request
+/// (Pubky Ring's, Passport's) carries its relay secret in it.
+fn link_for_log(u: &url::Url) -> String {
+    format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""))
+}
+
+/// A Log in screen's "Log in with Pubky Passport": a node's sign-in request opened at a web
+/// authenticator (`https://<Passport>/authorize#d=pubkyauth%3A…`, built by the page from the
+/// node's `passport` origin). Told by its shape, so the app needs no copy of the node's setting.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_passport_link(u: &url::Url) -> bool {
+    u.scheme() == "https"
+        && u.path() == "/authorize"
+        && u.query().is_none()
+        && u.fragment()
+            .and_then(|f| f.get(..14))
+            .is_some_and(|h| h.eq_ignore_ascii_case("d=pubkyauth%3a"))
+}
+
 /// Open a link in the system browser or the app that handles it (Pubky Ring for `pubkyauth://`).
 /// The opener is a mobile plugin on Android: its call runs on the main thread and waits there for
 /// the answer, so it is never called from a main-thread callback (navigation, new-window, sync
 /// commands) but from a blocking worker, and the caller returns at once.
+/// On Android a Passport link opens in a Custom Tab instead (`CustomTab.open`,
+/// tools/release/android/CustomTab.kt): over the app, in Chrome's storage, which keeps Passport's
+/// identity between log ins; closing it comes back to the waiting Log in screen.
 fn open_external(app: &AppHandle, url: &str) {
+    #[cfg(target_os = "android")]
+    if url::Url::parse(url).is_ok_and(|u| is_passport_link(&u))
+        && android::open_custom_tab(app, url.to_string()).is_ok()
+    {
+        return;
+    }
     let app = app.clone();
     let url = url.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = app.opener().open_url(&url, None::<&str>) {
-            tracing::warn!(%url, "cannot open externally: {e}");
+            let to = url::Url::parse(&url)
+                .map(|u| link_for_log(&u))
+                .unwrap_or_default();
+            tracing::warn!(%to, "cannot open externally: {e}");
         }
     });
 }
@@ -1048,7 +1079,7 @@ pub fn run() {
                 // which the navigation guard above handles.
                 let handle = app.handle().clone();
                 builder = builder.on_new_window(move |u, _features| {
-                    tracing::debug!(url = %u, "new window requested");
+                    tracing::debug!(to = %link_for_log(&u), "new window requested");
                     if matches!(u.scheme(), "http" | "https" | "mailto") {
                         open_external(&handle, u.as_str());
                     }
@@ -1147,6 +1178,54 @@ fn page_event(app: &tauri::AppHandle, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Log in screen's Passport link goes to a Custom Tab on Android; every other link (a
+    /// streaming service's sign-in, an "Open on …" link, Pubky Ring's) opens as before.
+    #[test]
+    fn only_a_passport_sign_in_request_is_a_passport_link() {
+        let is = |s: &str| is_passport_link(&url::Url::parse(s).unwrap());
+        let req =
+            "pubkyauth://signin?caps=/pub/pubky.app/:r&relay=https://httprelay.pubky.app/inbox/x&secret=c2Vj";
+        let enc: String = url::form_urlencoded::byte_serialize(req.as_bytes()).collect();
+        // encodeURIComponent's form (%20, not +; the request has no spaces)
+        assert!(is(&format!("https://passport.pubky.app/authorize#d={enc}")));
+        assert!(is(&format!(
+            "https://passport.staging.pubky.app/authorize#d={enc}"
+        )));
+        assert!(is(
+            "https://passport.pubky.app/authorize#d=pubkyauth%3a%2f%2fsignin"
+        ));
+        assert!(
+            !is(&format!("http://passport.pubky.app/authorize#d={enc}")),
+            "https only"
+        );
+        assert!(
+            !is(&format!("https://passport.pubky.app/authorize?x=1#d={enc}")),
+            "Passport refuses a query"
+        );
+        assert!(!is(&format!("https://passport.pubky.app/#d={enc}")));
+        assert!(!is(
+            "https://passport.pubky.app/authorize#d=https%3A%2F%2Fexample.com"
+        ));
+        assert!(!is("https://passport.pubky.app/authorize"));
+        assert!(!is("https://login.tidal.com/authorize?client_id=x"));
+        assert!(!is(req));
+    }
+
+    /// The log names a link by its scheme and host only: a sign-in request's secret never
+    /// reaches it.
+    #[test]
+    fn a_logged_link_has_no_secret() {
+        let at = |s: &str| link_for_log(&url::Url::parse(s).unwrap());
+        assert_eq!(
+            at("https://passport.pubky.app/authorize#d=pubkyauth%3A%2F%2Fsignin%3Fsecret%3Dc2Vj"),
+            "https://passport.pubky.app"
+        );
+        assert_eq!(
+            at("pubkyauth://signin?caps=/pub/x/:r&secret=c2Vj&relay=https://r.example/"),
+            "pubkyauth://signin"
+        );
+    }
 
     /// Connecting saves and sets the settings under the settings lock: while it is held, nothing
     /// is written (a late registration's store can't land between this save and this set).
