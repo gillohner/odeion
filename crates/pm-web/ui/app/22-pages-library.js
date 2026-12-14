@@ -1,5 +1,6 @@
         case 'home': {
-          if (!state.sources) { try { state.sources = await api('GET', '/sources'); } catch { state.sources = []; } }
+          // (a failed read leaves them unread, not "no services": the next page that needs them asks again)
+          if (!state.sources) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
           const win = state.homeWindow || '7d';
           // (a Pubky row that waited hidden behind another's "did not answer" last time is drawn hidden
           // again, so Home doesn't move when it fails again; it shows as soon as it answers)
