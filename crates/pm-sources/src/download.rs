@@ -27,8 +27,12 @@ pub struct Meta {
     pub cover: Option<String>,
 }
 
+/// The most bytes a name part keeps (file systems take 255; a name is two parts and a number).
+const NAME_BYTES: usize = 100;
+
 /// A name part with nothing a file system or a path could take another way: no separators, no
-/// control or reserved characters, no leading dots, at most 80 characters.
+/// control or reserved characters, no leading or trailing dots, at most [`NAME_BYTES`] bytes (cut
+/// at a character's boundary).
 pub fn safe_name(t: &str) -> String {
     let c: String = t
         .chars()
@@ -39,9 +43,16 @@ pub fn safe_name(t: &str) -> String {
                 c
             }
         })
-        .take(80)
         .collect();
-    let c = c.trim().trim_start_matches('.').trim_end_matches('.').trim();
+    let mut c = c.trim().trim_start_matches('.').to_string();
+    if c.len() > NAME_BYTES {
+        let mut end = NAME_BYTES;
+        while !c.is_char_boundary(end) {
+            end -= 1;
+        }
+        c.truncate(end);
+    }
+    let c = c.trim().trim_end_matches('.').trim();
     if c.is_empty() {
         "Unknown".into()
     } else {
@@ -49,14 +60,40 @@ pub fn safe_name(t: &str) -> String {
     }
 }
 
-/// `NN Title.ext` (with its number) or `Artist - Title.ext`.
+/// `NN Title.ext` (with its number) or `Artist - Title.ext`; `copy` > 1 adds ` (copy)` after the
+/// title, which is cut first so the number always stays.
 pub fn file_name(meta: &Meta, ext: &str) -> String {
-    let title = safe_name(&meta.title);
+    file_name_copy(meta, ext, 1)
+}
+
+pub fn file_name_copy(meta: &Meta, ext: &str, copy: u32) -> String {
+    let mut title = safe_name(&meta.title);
+    if copy > 1 {
+        title = format!("{title} ({copy})");
+    }
     match (meta.track_no, meta.artist.as_deref()) {
         (Some(n), _) => format!("{n:02} {title}.{ext}"),
         (None, Some(a)) => format!("{} - {title}.{ext}", safe_name(a)),
         (None, None) => format!("{title}.{ext}"),
     }
+}
+
+/// Keep the whole file `part` as a new file in `dir` named for `meta`, never over a file that is
+/// there (` (2)`, ` (3)`… when one is): its final path.
+pub fn keep_new(part: &Path, dir: &Path, meta: &Meta, ext: &str) -> Result<std::path::PathBuf, String> {
+    for copy in 1..1000 {
+        let dest = dir.join(file_name_copy(meta, ext, copy));
+        // (a hard link is made only where nothing is: no file is ever replaced)
+        match std::fs::hard_link(part, &dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("the file can't be kept: {e}")),
+        }
+    }
+    Err("too many songs of this name".into())
 }
 
 /// `Artist/Album` folders under a downloads folder, both made safe.
@@ -144,7 +181,34 @@ pub fn fetch_cover_blocking(url: &str) -> Option<(Vec<u8>, String)> {
     (out.len() <= MAX_COVER_BYTES && !out.is_empty()).then_some((out, mime))
 }
 
-/// Tag a FLAC file: Vorbis comments for `meta` and the front cover.
+/// Where a FLAC file's metadata ends (after its last block), from its start.
+fn flac_metadata_end(f: &mut std::fs::File) -> Result<u64, String> {
+    use std::io::Seek;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    f.seek(std::io::SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut mark = [0u8; 4];
+    f.read_exact(&mut mark).map_err(|e| e.to_string())?;
+    if &mark != b"fLaC" {
+        return Err("not a FLAC file".into());
+    }
+    let mut end = 4u64;
+    loop {
+        let mut h = [0u8; 4];
+        f.read_exact(&mut h).map_err(|e| e.to_string())?;
+        end += 4 + ((u64::from(h[1]) << 16) | (u64::from(h[2]) << 8) | u64::from(h[3]));
+        if end > len {
+            return Err("a metadata block runs past the end of the file".into());
+        }
+        if h[0] & 0x80 != 0 {
+            return Ok(end);
+        }
+        f.seek(std::io::SeekFrom::Start(end)).map_err(|e| e.to_string())?;
+    }
+}
+
+/// Tag a FLAC file: Vorbis comments for `meta` and the front cover. The new tags go in front of
+/// the audio in a new file, the audio copied across as it is read (never all of a song in
+/// memory); the new file takes the old one's place only when it is whole.
 pub fn tag_flac(path: &Path, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> Result<(), String> {
     let mut tag =
         metaflac::Tag::read_from_path(path).map_err(|e| format!("the file's tags can't be read: {e}"))?;
@@ -168,8 +232,74 @@ pub fn tag_flac(path: &Path, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> 
             data.clone(),
         );
     }
-    tag.save()
+    tag.remove_blocks(metaflac::BlockType::Padding);
+    tag.push_block(metaflac::Block::Padding(8192));
+    let mut head = Vec::new();
+    tag.write_to(&mut head)
+        .map_err(|e| format!("the file's tags can't be written: {e}"))?;
+    let mut src = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let end = flac_metadata_end(&mut src)?;
+    let tmp = path.with_extension("tagging");
+    let made = (|| -> Result<(), String> {
+        use std::io::Seek;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        dst.write_all(&head).map_err(|e| e.to_string())?;
+        src.seek(std::io::SeekFrom::Start(end))
+            .map_err(|e| e.to_string())?;
+        std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+        dst.sync_all().map_err(|e| e.to_string())?;
+        drop(src);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    made.map_err(|e| format!("the file's tags can't be written: {e}"))
+}
+
+/// Tag an MP3 file (ID3v2.4): `meta` and the front cover.
+pub fn tag_mp3(path: &Path, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> Result<(), String> {
+    use id3::TagLike;
+    let mut tag = id3::Tag::new();
+    tag.set_title(meta.title.clone());
+    if let Some(a) = &meta.artist {
+        tag.set_artist(a.clone());
+    }
+    if let Some(a) = &meta.album {
+        tag.set_album(a.clone());
+    }
+    if let Some(a) = &meta.album_artist {
+        tag.set_album_artist(a.clone());
+    }
+    if let Some(n) = meta.track_no {
+        tag.set_track(n);
+    }
+    if let Some(y) = meta.year {
+        tag.set_year(y);
+    }
+    if let Some((data, mime)) = cover {
+        tag.add_frame(id3::frame::Picture {
+            mime_type: mime.clone(),
+            picture_type: id3::frame::PictureType::CoverFront,
+            description: String::new(),
+            data: data.clone(),
+        });
+    }
+    tag.write_to_path(path, id3::Version::Id3v24)
         .map_err(|e| format!("the file's tags can't be written: {e}"))
+}
+
+/// Tag a downloaded song by its kind (FLAC, MP3); other kinds stay as the service sent them.
+pub fn tag(path: &Path, ext: &str, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> Result<(), String> {
+    match ext {
+        "flac" => tag_flac(path, meta, cover),
+        "mp3" => tag_mp3(path, meta, cover),
+        _ => Ok(()),
+    }
 }
 
 /// Whether a file's name ends in `.flac` (the files tagged here).
@@ -186,7 +316,10 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(safe_name("..."), "Unknown");
         assert_eq!(safe_name("AC/DC: Back\\in*Black?"), "AC_DC_ Back_in_Black_");
-        assert_eq!(safe_name(&"x".repeat(300)).len(), 80);
+        assert_eq!(safe_name(&"x".repeat(300)).len(), 100);
+        // Cut by bytes at a character's boundary (CJK is 3 bytes a character)
+        let cjk = safe_name(&"音".repeat(100));
+        assert!(cjk.len() <= 100 && cjk.chars().all(|c| c == '音'), "{cjk}");
         let m = Meta {
             title: "Says".into(),
             artist: Some("Nils Frahm".into()),
@@ -238,6 +371,69 @@ mod tests {
         let mut src = std::io::repeat(1).take(10);
         assert!(write_new(&mut src, &dest, &|| true, &|_| {}).is_err());
         assert_eq!(std::fs::metadata(&dest).unwrap().len(), 1000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_title_kept_twice_never_replaces_the_first() {
+        let dir = std::env::temp_dir().join(format!("pm-dl-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = Meta {
+            title: format!("Piano Concerto No. 2 {}", "x".repeat(200)),
+            artist: Some("Someone".into()),
+            ..Default::default()
+        };
+        let mut kept = Vec::new();
+        for k in 0..3u8 {
+            let part = dir.join(format!("p{k}.part"));
+            std::fs::write(&part, [k; 4]).unwrap();
+            kept.push(keep_new(&part, &dir, &m, "m4a").unwrap());
+            assert!(!part.exists());
+        }
+        assert_eq!(
+            kept.iter().collect::<std::collections::HashSet<_>>().len(),
+            3,
+            "{kept:?}"
+        );
+        for (k, p) in kept.iter().enumerate() {
+            assert_eq!(std::fs::read(p).unwrap(), [k as u8; 4], "{p:?} kept its own song");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flac_tags_are_written_in_front_of_the_audio() {
+        let src = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+        );
+        let dir = std::env::temp_dir().join(format!("pm-dl-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.flac");
+        std::fs::copy(src, &path).unwrap();
+        let audio_len = |p: &Path| {
+            let mut f = std::fs::File::open(p).unwrap();
+            let end = flac_metadata_end(&mut f).unwrap();
+            std::fs::metadata(p).unwrap().len() - end
+        };
+        let before = audio_len(&path);
+        let m = Meta {
+            title: "Says".into(),
+            artist: Some("Nils Frahm".into()),
+            album: Some("Spaces".into()),
+            track_no: Some(3),
+            ..Default::default()
+        };
+        let cover = (vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3], "image/jpeg".to_string());
+        tag(&path, "flac", &m, Some(&cover)).unwrap();
+        let t = metaflac::Tag::read_from_path(&path).unwrap();
+        assert_eq!(t.get_vorbis("TITLE").unwrap().next(), Some("Says"));
+        assert_eq!(t.get_vorbis("TRACKNUMBER").unwrap().next(), Some("3"));
+        assert_eq!(t.pictures().count(), 1);
+        assert_eq!(audio_len(&path), before, "the audio is all there, as it was");
+        assert!(!path.with_extension("tagging").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

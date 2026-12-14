@@ -4308,6 +4308,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "futures-util",
+ "id3",
  "md-5",
  "metaflac",
  "pm-appdata",

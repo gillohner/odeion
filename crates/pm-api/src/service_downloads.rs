@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const KEEP_DONE: usize = 20;
+/// The most downloads waiting or running at once.
+const MAX_WAITING: usize = 20;
 
 /// A cover picture: its bytes and media type.
 type Cover = (Vec<u8>, String);
@@ -88,19 +90,35 @@ fn new_id() -> String {
 /// The songs of an item, each with its tags.
 pub(crate) fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
     let collection = it.id.starts_with("playlist:");
+    let single = it.id.starts_with("track:");
+    // A song's album: its album's page, or for one song the album its page names ("From …"); a
+    // collection's songs keep their own albums, which its page doesn't say (nor their covers)
+    let album = if collection {
+        None
+    } else if single {
+        it.description
+            .as_deref()
+            .and_then(|d| d.strip_prefix("From "))
+            .map(str::to_string)
+    } else {
+        Some(it.title.clone())
+    };
     it.tracks
         .iter()
         .filter(|t| !t.url.is_empty())
         .map(|t| {
             let meta = Meta {
                 title: t.title.clone(),
-                artist: t.artist.clone().or_else(|| it.creator.clone()),
-                album: (!collection).then(|| it.title.clone()),
-                album_artist: (!collection).then(|| it.creator.clone()).flatten(),
-                track_no: (!collection).then_some(t.track_no).flatten(),
-                year: it.year,
+                artist: t
+                    .artist
+                    .clone()
+                    .or_else(|| (!collection).then(|| it.creator.clone()).flatten()),
+                album: album.clone(),
+                album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
+                track_no: (!collection && !single).then_some(t.track_no).flatten(),
+                year: (!collection).then_some(it.year).flatten(),
                 isrc: None,
-                cover: it.image.clone(),
+                cover: (!collection).then(|| it.image.clone()).flatten(),
             };
             (t.clone(), meta)
         })
@@ -128,6 +146,18 @@ pub(crate) async fn start(
     let songs = songs_of(&it);
     if songs.is_empty() {
         return Err(ApiError::not_found("nothing here can be downloaded"));
+    }
+    let waiting = {
+        let l = jobs().list.lock().unwrap_or_else(|e| e.into_inner());
+        l.iter()
+            .filter(|(j, _)| j.state == "queued" || j.state == "running")
+            .count()
+    };
+    if waiting >= MAX_WAITING {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "wait for the downloads under way to end",
+        ));
     }
     let job = Job {
         id: new_id(),
@@ -197,6 +227,8 @@ async fn run(s: Arc<NodeState>, who: Who, id: String, source: String, songs: Vec
     }
     update(&id, |j| j.state = "running".into());
     let root = downloads_dir(&s);
+    // What a download stopped by a restart left half-written (only one job runs at a time)
+    clear_parts(&root);
     let mut cover: Option<(String, Option<Cover>)> = None;
     for (t, meta) in songs {
         if cancelled(&id) {
@@ -227,6 +259,8 @@ async fn run(s: Arc<NodeState>, who: Who, id: String, source: String, songs: Vec
             .and_then(|r| r);
         update(&id, |j| match &r {
             Ok(()) => j.done += 1,
+            // (a song left by a Cancel is not one that failed)
+            Err(e) if e == "cancelled" => {}
             Err(e) => {
                 j.failed += 1;
                 j.error = Some(e.clone());
@@ -235,11 +269,17 @@ async fn run(s: Arc<NodeState>, who: Who, id: String, source: String, songs: Vec
     }
     // The downloads are a library folder of their own, scanned now
     add_to_library(&s).await;
+    let stopped = cancelled(&id);
     update(&id, |j| {
         j.current = None;
-        if j.state != "cancelled" {
-            j.state = if j.done == 0 { "failed" } else { "done" }.into();
+        j.state = if stopped {
+            "cancelled"
+        } else if j.done == 0 {
+            "failed"
+        } else {
+            "done"
         }
+        .into();
     });
 }
 
@@ -262,7 +302,16 @@ fn one(
         .to_string();
     let (mut reader, ext): (Box<dyn std::io::Read + Send>, &'static str) = if source == "tidal" {
         let ep = crate::tidal::endpoints(s);
-        match crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who) {
+        // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC file
+        let first = crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who);
+        let again = matches!(&first, Ok(Some(f)) if f.segments.is_some());
+        let got = if again {
+            drop(first);
+            crate::tidal_unofficial::open_blocking_at(&s.library, &ep, &tid, who, Some("LOSSLESS"))
+        } else {
+            first
+        };
+        match got {
             Ok(Some(f)) => (f.reader, f.ext),
             Ok(None) => {
                 return Err(
@@ -302,7 +351,7 @@ fn one(
         return Err("the node's disk is too full for more downloads".into());
     }
     // (a song without its number in its tags keeps "Artist - Title" as its name)
-    let named = if ext == "flac" {
+    let named = if ext == "flac" || ext == "mp3" {
         meta.clone()
     } else {
         Meta {
@@ -310,32 +359,40 @@ fn one(
             ..meta.clone()
         }
     };
-    let mut dest = dir.join(download::file_name(&named, ext));
-    for k in 2..100 {
-        if !dest.exists() {
-            break;
-        }
-        dest = dir.join(download::file_name(
-            &Meta {
-                title: format!("{} ({k})", named.title),
-                ..named.clone()
-            },
-            ext,
-        ));
-    }
     let part = dir.join(format!(".dl-{}.part", new_id()));
     download::write_new(&mut reader, &part, &|| !cancelled(job), &|_| {})?;
-    if ext == "flac" {
-        if let Err(e) = download::tag_flac(&part, meta, cover.as_ref()) {
-            tracing::info!("a downloaded song kept untagged: {e}");
-        }
-    }
-    std::fs::rename(&part, &dest).map_err(|e| {
+    // A song whose tags can't be written is not kept (a damaged file never joins the library)
+    if let Err(e) = download::tag(&part, ext, meta, cover.as_ref()) {
         let _ = std::fs::remove_file(&part);
-        format!("the file can't be kept: {e}")
-    })?;
+        return Err(e);
+    }
+    // Never over a file that is there (a song of the same name gets " (2)")
+    download::keep_new(&part, &dir, &named, ext)?;
     tracing::info!(source, "a song downloaded into the library");
     Ok(())
+}
+
+/// Half-written downloads (`.dl-*.part`) under `root`'s Artist/Album folders.
+fn clear_parts(root: &std::path::Path) {
+    let dirs = |p: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    for artist in dirs(root) {
+        for album in dirs(&artist) {
+            for e in std::fs::read_dir(&album).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(".dl-") && n.ends_with(".part") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
 }
 
 async fn add_to_library(s: &Arc<NodeState>) {
@@ -401,6 +458,21 @@ mod tests {
         };
         let songs = songs_of(&collection);
         assert_eq!(songs[0].1.album, None, "a collection's song keeps its own album");
+        assert_eq!(songs[0].1.track_no, None);
+        assert_eq!(
+            songs[0].1.cover, None,
+            "nor the collection's picture as its cover"
+        );
+        assert_eq!(songs[0].1.artist, None, "nor its maker as its artist");
+        // One song: its album is the one its page names, never its own title
+        let single = SourceItem {
+            id: "track:1".into(),
+            title: "Song 1".into(),
+            description: Some("From Spaces".into()),
+            ..collection
+        };
+        let songs = songs_of(&single);
+        assert_eq!(songs[0].1.album.as_deref(), Some("Spaces"));
         assert_eq!(songs[0].1.track_no, None);
     }
 }

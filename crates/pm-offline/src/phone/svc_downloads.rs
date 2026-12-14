@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 
 /// How many finished jobs are kept for the list.
 const KEEP_DONE: usize = 20;
+/// The most downloads waiting or running at once.
+const MAX_WAITING: usize = 20;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Job {
@@ -91,20 +93,35 @@ fn new_id() -> String {
 /// The songs of an item, each with its tags (an album's: its title, artist and cover).
 fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
     let collection = it.id.starts_with("playlist:");
+    let single = it.id.starts_with("track:");
+    // A song's album: its album's page, or for one song the album its page names ("From …"); a
+    // collection's songs keep their own albums, which its page doesn't say (nor their covers)
+    let album = if collection {
+        None
+    } else if single {
+        it.description
+            .as_deref()
+            .and_then(|d| d.strip_prefix("From "))
+            .map(str::to_string)
+    } else {
+        Some(it.title.clone())
+    };
     it.tracks
         .iter()
         .filter(|t| !t.url.is_empty())
         .map(|t| {
             let meta = Meta {
                 title: t.title.clone(),
-                artist: t.artist.clone().or_else(|| it.creator.clone()),
-                // (a collection's songs keep their own albums, which its page doesn't say)
-                album: (!collection).then(|| it.title.clone()),
-                album_artist: (!collection).then(|| it.creator.clone()).flatten(),
-                track_no: (!collection).then_some(t.track_no).flatten(),
-                year: it.year,
+                artist: t
+                    .artist
+                    .clone()
+                    .or_else(|| (!collection).then(|| it.creator.clone()).flatten()),
+                album: album.clone(),
+                album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
+                track_no: (!collection && !single).then_some(t.track_no).flatten(),
+                year: (!collection).then_some(it.year).flatten(),
                 isrc: None,
-                cover: it.image.clone(),
+                cover: (!collection).then(|| it.image.clone()).flatten(),
             };
             (t.clone(), meta)
         })
@@ -126,6 +143,18 @@ pub(crate) async fn start(
     let songs = songs_of(&it);
     if songs.is_empty() {
         return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+    }
+    let waiting = {
+        let jobs = p.downloads.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.iter()
+            .filter(|(j, _)| j.state == "queued" || j.state == "running")
+            .count()
+    };
+    if waiting >= MAX_WAITING {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "wait for the downloads under way to end",
+        );
     }
     let job = Job {
         id: new_id(),
@@ -195,11 +224,7 @@ async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack,
     let mut cover: Option<(String, Option<Cover>)> = None;
     for (t, meta) in songs {
         if p.downloads.cancelled(&id) {
-            p.downloads.update(&id, |j| {
-                j.state = "cancelled".into();
-                j.current = None;
-            });
-            return;
+            break;
         }
         p.downloads.update(&id, |j| j.current = Some(t.title.clone()));
         // The cover once per album (each song of a collection has its own)
@@ -219,16 +244,27 @@ async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack,
         let r = one(&p, &source, &t, &meta, pic, &id).await;
         p.downloads.update(&id, |j| match &r {
             Ok(()) => j.done += 1,
+            // (a song left by a Cancel is not one that failed)
+            Err(e) if e == "cancelled" => {}
             Err(e) => {
                 j.failed += 1;
                 j.error = Some(e.clone());
             }
         });
     }
+    // (what was downloaded before a Cancel stays, and is copied as songs added are)
     super::files::copy_soon(&p);
+    let stopped = p.downloads.cancelled(&id);
     p.downloads.update(&id, |j| {
         j.current = None;
-        j.state = if j.done == 0 { "failed" } else { "done" }.into();
+        j.state = if stopped {
+            "cancelled"
+        } else if j.done == 0 {
+            "failed"
+        } else {
+            "done"
+        }
+        .into();
     });
 }
 
@@ -259,17 +295,20 @@ async fn one(
         let sess = tidal::session(p).await.map_err(|e| e.message)?;
         let quality = pm_sources::tidal::full::quality_of(&tidal::state(p));
         Box::new(move || {
-            let f = pm_sources::tidal::full::open_as(
-                tidal_client(),
-                &tidal::endpoints(&p2),
-                &sess,
-                quality,
-                &tid,
-            )
-            .map_err(|e| match e {
-                pm_sources::tidal::full::FullError::Mode(m)
-                | pm_sources::tidal::full::FullError::Track(m) => m,
-            })?;
+            let open = |q: &str| {
+                pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
+                    .map_err(|e| match e {
+                        pm_sources::tidal::full::FullError::Mode(m)
+                        | pm_sources::tidal::full::FullError::Track(m) => m,
+                    })
+            };
+            let mut f = open(quality)?;
+            // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC
+            // file (tagged; what a file kept with the songs needs)
+            if f.segments.is_some() && quality != "LOSSLESS" {
+                drop(f);
+                f = open("LOSSLESS")?;
+            }
             Ok((f.reader, f.ext))
         })
     } else {
@@ -312,7 +351,7 @@ async fn one(
             return Err("there isn't room on this phone for more songs".into());
         }
         // (a song without its number in its tags keeps "Artist - Title" as its name)
-        let named = if download::is_flac(std::path::Path::new(&format!("x.{ext}"))) {
+        let named = if ext == "flac" || ext == "mp3" {
             meta.clone()
         } else {
             Meta {
@@ -324,10 +363,10 @@ async fn one(
         let part = dir.join(format!("dl-{}.part", new_id()));
         let keep_on = || !p3.downloads.cancelled(&job);
         download::write_new(&mut reader, &part, &keep_on, &|_| {})?;
-        if ext == "flac" {
-            if let Err(e) = download::tag_flac(&part, &meta, cover.as_ref()) {
-                tracing::info!("phone mode: a downloaded song kept untagged: {e}");
-            }
+        // A song whose tags can't be written is not kept (a damaged file never joins the songs)
+        if let Err(e) = download::tag(&part, ext, &meta, cover.as_ref()) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
         }
         let r = p3.songs().store(&part, &name).map(|_| ());
         let _ = std::fs::remove_file(&part);
