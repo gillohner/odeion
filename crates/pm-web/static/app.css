@@ -681,6 +681,11 @@ html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is
 /* A click on a library song row (or a service album's) plays from there, as on a playlist's (.list-row.clickable) */
 :is([data-list], .src-tracks) > .track { cursor: pointer; }
 .track.cur .title { color: var(--accent-strong); }
+/* A service's song it gives no address for can't play: no ▶ or + on its row, its number stays on hover,
+   no pointer, a quieter title (GrayText in forced colours); a tap on it says why */
+.src-tracks > .track.noaddr { cursor: default; }
+.src-tracks > .track.noaddr:is(:hover, :focus-within) .num { opacity: 1; }
+.src-tracks > .track.noaddr .title { color: var(--muted); }
 .track.compact { grid-template-columns: 40px minmax(0, 1fr) 92px 64px 112px; grid-template-columns: max(40px, 1.5lh) minmax(0, 1fr) max(92px, 3.3lh) max(64px, 2.3lh) 112px; }
 .track .no { position: relative; display: flex; align-items: center; justify-content: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
 .track .no .num { transition: opacity var(--dur-fast); }
@@ -3329,6 +3334,7 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
    those (sliders, switches, the chosen item's fill, progress bars) gets a shape that stays */
 @media (forced-colors: active) {
   input[type="range"], .switch { appearance: auto; -webkit-appearance: auto; }
+  .src-tracks > .track.noaddr .title { color: GrayText; }
   .switch::after { display: none; }
   .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { outline: 2px solid Highlight; outline-offset: -2px; }
   /* (and its words are underlined: the keyboard ring below takes the single line's place while it has the
