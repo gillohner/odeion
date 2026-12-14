@@ -151,10 +151,12 @@
         // (an answer after a logout, or another person's login, is not kept for them)
         if (key !== svcHomeKey(k)) return;
         const items = interleave(lists.filter(Boolean)).slice(0, 12);
+        // The same as the kept row, already drawn and bound: left as it is (focus stays)
+        const same = JSON.stringify(items) === JSON.stringify(svcHomeKept(k) || []);
         try { if (items.length) localStorage.setItem(key, JSON.stringify(items)); else localStorage.removeItem(key); } catch { /* blocked store */ }
         if (state.view !== view) return;
         const box = $(`#h-${k}`, main);
-        if (!box) return;
+        if (!box || (same && items.length && !box.hidden)) return;
         box.hidden = !items.length;
         if (!items.length) return;
         $('h3', box).textContent = svcHomeTitle(k, items);

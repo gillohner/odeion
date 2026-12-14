@@ -51,7 +51,10 @@ const run = async (browser, w, info, role) => {
     if (v === '/play-order') return json({ order: [], services: [] });
     if (v === '/offline') return json(EMPTY);
     if (v === '/home/trending-songs' && r.tidal === 'ok') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/2', page: 'https://tidal.com/browse/track/2', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:2', image: IMG(5), also_on: [] }] });
+    if (v === '/home/trending-albums' && r.tidal === 'ok') return json({ section: 'trending-albums', items: [{ uri: 'https://tidal.com/browse/album/9', page: 'https://tidal.com/browse/album/9', title: 'Trend Album', artist: 'Someone', kind: 'album', image: IMG(6), also_on: [] }] });
+    if (v === '/home/trending-artists' && r.tidal === 'ok') return json({ section: 'trending-artists', items: [{ uri: 'https://tidal.com/browse/artist/8', page: 'https://tidal.com/browse/artist/8', title: 'Trend Artist', kind: 'artist', image: IMG(7), also_on: [] }] });
     if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
+    if (v.startsWith('/item/album/')) return json({ kind: 'album', title: 'Trend Album', image: IMG(6), songs: [{ title: 'Album Song', artist: 'Someone', uri: 'tidal:track:3', duration_ms: 61000 }], plays_from: { service: 'tidal', label: 'TIDAL' } });
     const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists|new)$/);
     if (lib) {
       if (lib[1] === 'qobuz') return json({ error: 'Sign in to Qobuz first' }, 412);
@@ -163,13 +166,26 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(order[0] === 'New from artists you like' && order[1] === 'Your collections on TIDAL', `${at} phone Home: your services' rows on top (${order.join(' | ')})`);
     await p.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-trending-songs'), `${at} phone Home: Trending songs from Pinakes`);
-    check(!(await shown(p, '#h-trending-albums')), `${at} phone Home: a row with nothing is not shown`);
+    check(!(await shown(p, '#h-new')), `${at} phone Home: a row with nothing is not shown`);
     check(await p.evaluate(() => [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')].every((t) => t.querySelector('img[src]'))), `${at} phone Home: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `phone-home-${w}.png`), fullPage: true });
     await p.click('#h-trending-songs [data-srow]').catch(() => {});
     await sleep(600);
     const plays = await p.evaluate(() => window.__audioPlays);
     check(plays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: a trending song plays from TIDAL (${plays.join(', ')})`);
+    // An album tile's Play plays it from its page (the phone has no /discover/play)
+    await fx.go(p, '/');
+    await p.waitForSelector('#h-trending-albums:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await p.evaluate(() => { window.__audioPlays = []; });
+    await p.click('#h-trending-albums [data-tileplay]').catch(() => {});
+    await sleep(800);
+    const albumPlays = await p.evaluate(() => window.__audioPlays);
+    check(albumPlays.some((x) => x.includes('/v1/sources/tidal/stream/3')), `${at} phone Home: an album tile's Play plays its songs (${albumPlays.join(', ')})`);
+    // An artist tile's Play opens the artist (an artist has no one list to play)
+    await p.waitForSelector('#h-trending-artists:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await p.click('#h-trending-artists [data-tileplay]').catch(() => {});
+    await sleep(600);
+    check(r.reqs.some((x) => x.startsWith('GET /item/artist/')) || (await p.evaluate(() => location.pathname)).startsWith('/artist/'), `${at} phone Home: an artist tile's Play opens the artist`);
     check(!r.state.errors.length, `${at} phone Home: no page errors (${r.state.errors.join(' | ')})`);
     // No service signed in: one line says how to fill Home, never an empty page
     r.tidal = 'off';
