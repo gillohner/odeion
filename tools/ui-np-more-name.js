@@ -26,9 +26,12 @@
 //   * logged out while Leave waits (the Log in screen): no "didn't answer" toast on it, no read; a
 //     leave the node answers after that writes nothing back (no "You left" toast, no saved zone);
 //   * logged out while Leave waits and logged in again before the node answers it: the old session's
-//     answer changes nothing in the new one (its own Leave chip stays, no toast, no saved zone, no read);
+//     answer writes nothing into the new one (no toast, no saved zone), but the new session reads
+//     presence once, so its "Along with Anna" goes when the node ended it (before: until the read
+//     every 20 s); a leave that was never sent (it waited for the connection) asks for no read;
 //   * what a presence read dropped by the leave carried (a group you host, made while the node
-//     answered) comes with the read leaving asks for: the bar follows your music into it at once;
+//     answered; who sees what you play, when it wasn't read yet) comes with the read leaving asks
+//     for: the bar follows your music into it at once; the dropped read's own answer is ignored;
 //   * listening along starting or ending while the empty Now playing is open (the presence read a
 //     zone coming or going asks for) brings the button or takes it away; an older presence answer
 //     landing after a newer one (or after Leave was answered) doesn't bring it back;
@@ -58,9 +61,12 @@ const fixtures = (on, zone) => ({
   '/presence': { body: on ? [along] : [] }, '/me/presence': { body: { visible: 'hidden' } }, '/presence/along': { body: zone },
 });
 const LINE = "Leave Anna's music";
-const open = async (browser, width, on, { android = false, empty = false, name = null, clock = false, token } = {}) => {
+const open = async (browser, width, on, { android = false, empty = false, name = null, clock = false, token, unseen = false } = {}) => {
   const zone = empty ? idle : playing;
   const fxs = fixtures(on, zone); if (name) fxs['/presence'] = { body: on ? [{ ...along, name }] : [] };
+  // (unseen: who sees what you play can't be read yet, so the page has no answer for it; the first
+  // presence read stops there and draws nothing, the bar's chip stays hidden)
+  if (unseen) fxs['/me/presence'] = { status: 500, body: { error: 'not now' } };
   const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: fxs, ...(token === undefined ? {} : { token }) });
   state.seq = 0;
   // (as the node: a leave it answers ends your listening along, so a presence read after it says so;
@@ -79,7 +85,8 @@ const open = async (browser, width, on, { android = false, empty = false, name =
   await fx.go(page, '/');
   if (empty) await page.waitForSelector('#np', { timeout: 8000 });
   else await page.waitForFunction(() => /Wonderful Tonight/.test(document.querySelector('#np .np-title')?.textContent || ''));
-  if (on) await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+  if (on && !unseen) await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+  if (unseen) await until(() => state.hits.some((h) => h.v === '/me/presence'));
   // Now playing, opened from the bar (the mini player on a phone)
   await page.locator(empty ? '#np' : '#np .np-art').click();
   await until(() => page.evaluate((e) => !document.querySelector('#nowplaying').hidden && (e ? document.querySelector('#nowplaying').dataset.npidle === '1' : !!document.querySelector('#npmore')), empty));
@@ -404,6 +411,7 @@ const nameMatches = async (page, where) => {
       check(await toasts(page, 'You left') === 0, `${where}: no "You left" toast on the Log in screen (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
       const after = await page.evaluate(() => localStorage.getItem('pm.zone'));
       check(after === 'kitchen', `${where}: the old account's zone is not written back for the next log in (${after})`);
+      check(await cutReads(page) === 0, `${where}: no presence read from the leave on the Log in screen (${await cutReads(page)})`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', hold).catch(() => {}); await context.close(); }
   }
@@ -447,6 +455,7 @@ const nameMatches = async (page, where) => {
       check(waited < 7500, `${where}: connected again while Leave still waited for it (${waited} ms after the press)`);
       for (let i = 0; i < 10; i++) { await page.clock.fastForward(1000); await sleep(50); }
       check(held === 0 && leaves(state) === 0, `${where}: the old session's leave is not sent with the new log in (${held})`);
+      check(await cutReads(page) === 0, `${where}: no presence read from the leave that was never sent (${await cutReads(page)})`);
       check(await toasts(page, 'You left|didn’t answer|Not connected') === 0, `${where}: no toast of it (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', hang).catch(() => {}); await context.close(); }
@@ -473,8 +482,10 @@ const nameMatches = async (page, where) => {
     await context.close();
   }
   // 5h. Logged out while Leave waits, logged in again, and only then the node answers the old
-  // session's leave: the answer belongs to the session that ended, so the new one is left as it is
-  // (its own "Along with Anna" stays, no "You left" toast, no zone saved, no presence read from it)
+  // session's leave: the answer belongs to the session that ended, so nothing of it is written into
+  // the new one (no "You left" toast, no zone saved). The node did leave, though: the new session
+  // read presence at its log in, before that, so it reads it once more and its "Along with Anna"
+  // goes at once (before: it stayed until the read every 20 s)
   {
     const where = 'empty Now playing, 360 px, logged out while Leave waits, logged in again, answered after';
     const { context, page, state } = await open(browser, 360, true, { empty: true, clock: true, token: '' });
@@ -498,12 +509,11 @@ const nameMatches = async (page, where) => {
       const back = await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => !document.body.classList.contains('signedout')); }, 3000);
       check(back, `${where}: logged in again`);
       const chip = () => page.evaluate(() => !document.querySelector('#along').hidden);
-      // (the new session's own presence read, answered: so the old leave's answer lands after it, and
-      // nothing read later can put the chip back over what that answer did)
+      // (the new session's own presence read, answered: so the old leave's answer lands after it)
       check(await until(async () => { await page.clock.fastForward(100); return gets() > g0; }, 3000), `${where}: the new session reads presence (${gets() - g0})`);
       for (let i = 0; i < 4; i++) { await page.clock.fastForward(100); await sleep(50); }
       check(await chip(), `${where}: the new session shows "Along with Anna"`);
-      const reads0 = await cutReads(page);
+      const reads0 = await cutReads(page); const gets1 = gets();
       // (a zone saved on this browser meanwhile: the old session's answer must not put its zone over it)
       await page.evaluate(() => localStorage.setItem('pm.zone', 'kitchen'));
       // the node answers the old leave now, within its 15 s
@@ -511,17 +521,23 @@ const nameMatches = async (page, where) => {
       check(waited < 12000, `${where}: answered while the old leave still waits for it (${waited} ms after the press)`);
       let fin = null; const answered = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = 'finished'; };
       const cancelled = (r) => { if (r.method() === 'DELETE' && /\/v1\/presence\/along$/.test(r.url())) fin = `failed: ${r.failure()?.errorText}`; };
+      // (as the node, which has left now: a presence read from here on says so. The held answer
+      // passes by the fixture's per-request hook, so it is set here)
+      state.fixtures['/presence'] = { body: [{ ...along, mine: false }] };
+      check(await chip(), `${where}: "Along with Anna" still shows until the node answers`);
       page.on('requestfinished', answered); page.on('requestfailed', cancelled);
       await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
       check(await until(() => !!fin, 3000) && fin === 'finished', `${where}: the page receives the old leave's answer (${fin})`);
       page.off('requestfinished', answered); page.off('requestfailed', cancelled);
+      // (well before the read every 20 s)
       for (let i = 0; i < 6; i++) { await page.clock.fastForward(250); await sleep(50); }
       await sleep(300);
+      check(await until(async () => !await chip(), 2000), `${where}: the new session's "Along with Anna" goes at once`);
+      await page.screenshot({ path: path.join(SHOTS, 'relogin-old-leave-answered-360.png') });
+      check(await cutReads(page) === reads0 + 1 && gets() === gets1 + 1, `${where}: from one presence read, sent when the old leave was answered (${reads0} → ${await cutReads(page)}, ${gets1} → ${gets()})`);
       check(await toasts(page, 'You left') === 0, `${where}: no "You left" toast in the new session (${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent.trim()).join(' | '))})`);
-      check(await chip(), `${where}: the new session's "Along with Anna" stays`);
       const after = await page.evaluate(() => localStorage.getItem('pm.zone'));
       check(after === 'kitchen', `${where}: the old session's zone is not saved over this browser's (${after})`);
-      check(await cutReads(page) === reads0, `${where}: no presence read from the old leave (${reads0} → ${await cutReads(page)})`);
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', hold).catch(() => {}); await context.close(); }
   }
@@ -570,11 +586,14 @@ const nameMatches = async (page, where) => {
   // 6c. What a read dropped by the leave carried comes with the read leaving asks for: while the node
   // answers the leave, a group you host appears (Linn + Den, made from your Linn: you: true,
   // hosting: true) and the presence read it asks for is held; the leave's answer drops that read,
-  // and the read after the leave, saying the same, is applied: the page follows your music into the
-  // group (the bar names it, it is saved for the next visit) at once, not only at the read every 20 s
-  {
-    const where = 'empty Now playing, 360 px, a read saying you host a group is dropped by the leave';
-    const { context, page, state } = await open(browser, 360, true, { empty: true });
+  // and the read after the leave is applied: the page follows your music into the group (the bar
+  // names it, it is saved for the next visit) at once, not only at the read every 20 s. The dropped
+  // read is let go with an answer of its own (still along with Anna, no group): ignored.
+  // (unseen: and who sees what you play, not read yet when the leave dropped that read, is read with
+  // the read after it: the Play to menu says so)
+  for (const unseen of [false, true]) {
+    const where = `empty Now playing, 360 px, a read saying you host a group is dropped by the leave${unseen ? ', who sees what you play not read yet' : ''}`;
+    const { context, page, state } = await open(browser, 360, true, { empty: true, unseen });
     const group = { ...idle, id: 'group:linn', name: 'Linn + Den', output: 'group:linn' };
     const host = { key: 'k-me', name: 'Me', mine: false, you: true, hosting: true, zone: { id: group.id, name: group.name }, your_zone: 'linn' };
     const after = [host, { ...along, mine: false }];
@@ -585,6 +604,9 @@ const nameMatches = async (page, where) => {
     try {
       const bar = () => page.evaluate(() => document.querySelector('#zonename')?.textContent.trim());
       check(await bar() === 'Linn Klimax DS3', `${where}: the bar plays to your Linn before (${await bar()})`);
+      const seen = () => state.hits.filter((h) => h.v === '/me/presence' && h.m === 'GET').length; const seen0 = seen();
+      if (unseen) state.fixtures['/me/presence'] = { body: { visible: 'followed' } };
+      check(await until(() => page.evaluate(() => !!document.querySelector('#npleave'))), `${where}: Leave shows`);
       await page.locator('#npleave').click();
       check(await until(() => !!heldLeave), `${where}: pressing it asks the node to leave`);
       // (what the node says from now on: you left Anna, you host the group)
@@ -593,20 +615,34 @@ const nameMatches = async (page, where) => {
       // the group zone coming asks for a presence read (28-connection: refreshAlong): this one is held
       send(state, { type: 'zone', state: group });
       check(await until(() => !!heldRead), `${where}: a presence read is on its way`);
+      check(seen() === seen0, `${where}: who sees what you play not asked for before the leave is answered (${seen0} → ${seen()})`);
       await heldLeave.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(idle) });
       check(await until(async () => await toasts(page, 'You left Anna') === 1), `${where}: "You left Anna's music"`);
       check(await until(async () => await bar() === group.name, 3000), `${where}: the bar follows your music into the group you host (${await bar()})`);
       check(await page.evaluate(() => localStorage.getItem('pm.zone')) === group.id, `${where}: the group is saved for the next visit (${await page.evaluate(() => localStorage.getItem('pm.zone'))})`);
       check(await cutReads(page) === 1, `${where}: from the one presence read leaving asks for (${await cutReads(page)})`);
-      // the held read, let go now: dropped; Leave stays gone and the bar keeps the group
+      if (unseen) check(await until(() => seen() === seen0 + 1, 3000), `${where}: that read asks who sees what you play (${seen0} → ${seen()})`);
+      else check(seen() === seen0, `${where}: who sees what you play, read before, is not asked again (${seen0} → ${seen()})`);
+      // the held read, let go now with an answer of its own (still along with Anna, no group): dropped;
+      // Leave stays gone and the bar keeps the group
       let fin = null; const done = (r) => { if (r.method() === 'GET' && /\/v1\/presence$/.test(r.url())) fin = fin || 'finished'; };
       page.on('requestfinished', done);
-      await heldRead.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(after) });
+      await heldRead.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([along]) });
       check(await until(() => !!fin, 3000), `${where}: the page receives the held read's answer (${fin})`);
       page.off('requestfinished', done);
       await sleep(300);
       check(await page.evaluate(() => !document.querySelector('#npleave') && document.querySelector('#along').hidden), `${where}: Leave stays gone`);
       check(await bar() === group.name, `${where}: and the bar still names the group (${await bar()})`);
+      check(!await page.evaluate(() => !!document.querySelector('#h-listening .pill.ok')), `${where}: Home's "Listening now" (behind Now playing) doesn't mark Anna again`);
+      if (unseen) {
+        // the Play to menu (Now playing's device line) says who sees what you play: the answer read after the leave
+        await page.locator('#npzone').click();
+        const row = page.locator('#zonepop:not([hidden]) #zpvisible .sub');
+        const said = await row.waitFor({ timeout: 3000 }).then(() => row.textContent(), () => null);
+        check(said === 'People you follow', `${where}: the Play to menu says "People you follow" can see what you play (${said})`);
+        await page.screenshot({ path: path.join(SHOTS, 'np-left-visible-360.png') });
+        await page.keyboard.press('Escape');
+      }
       check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     } finally { await page.unroute('**/v1/presence/along', holdLeave).catch(() => {}); await page.unroute('**/v1/presence', holdOne).catch(() => {}); await context.close(); }
   }
