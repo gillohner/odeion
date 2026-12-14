@@ -2613,6 +2613,7 @@ pub(crate) async fn stream(
                     }
                 };
                 f.set_mime(full.mime);
+                f.set_total(full.length);
                 let mut buf = vec![0u8; 256 << 10];
                 let mut n = 0usize;
                 loop {

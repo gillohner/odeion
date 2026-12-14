@@ -370,6 +370,8 @@ pub struct FullStream {
     pub control: crate::readahead::Control,
     /// The account gate's name for the sign-in it plays with ([`gate_account`]).
     pub account: String,
+    /// The track's length in bytes, when its one file says (BTS; segments don't).
+    pub length: Option<u64>,
     /// A segmented (DASH) stream's segments, so a zone can seek in it; `reader` reads them all.
     pub segments: Option<crate::segmented::Segments>,
     pub ext: &'static str,
@@ -1032,14 +1034,17 @@ pub fn open_as(
     );
     // Read ahead of playback on a thread of its own, holding the account's turn until the whole
     // track is in (or the reader goes)
+    let mut length = None;
     let source: Box<dyn std::io::Read + Send> = match &media {
-        Media::File(url, ..) => Box::new(
-            client
+        Media::File(url, ..) => {
+            let resp = client
                 .get(url)
                 .send()
                 .and_then(|r| r.error_for_status())
-                .map_err(|e| FullError::Track(format!("stream: {}", e.without_url())))?,
-        ),
+                .map_err(|e| FullError::Track(format!("stream: {}", e.without_url())))?;
+            length = resp.content_length();
+            Box::new(resp)
+        }
         Media::Segments(segs) => Box::new(crate::segmented::SegmentReader::new(client, segs.urls())),
     };
     let ahead = crate::readahead::ReadAhead::new(source, Some(hold));
@@ -1053,6 +1058,7 @@ pub fn open_as(
         reader,
         control,
         account: gate_account(&sess),
+        length,
         segments,
         ext,
         mime,

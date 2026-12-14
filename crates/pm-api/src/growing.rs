@@ -41,6 +41,9 @@ pub(crate) struct Fetch {
     progress: tokio::sync::watch::Sender<Progress>,
     mime: Mutex<String>,
     cancel: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// The whole track's length, when the service says (then an ask answered as it comes has a
+    /// length and ranges: the player seeks, and starts where a song was, on its first play).
+    total: Mutex<Option<u64>>,
 }
 
 /// How long a fetch nobody waits for goes on (a skip lets the account's next fetch go soon).
@@ -101,6 +104,15 @@ impl Fetch {
         whole
     }
 
+    /// The whole track's length in bytes, once the fetch knows it (before its first bytes).
+    pub(crate) fn set_total(&self, total: Option<u64>) {
+        *self.total.lock().expect("fetch total") = total;
+    }
+
+    fn total(&self) -> Option<u64> {
+        *self.total.lock().expect("fetch total")
+    }
+
     fn mime(&self) -> String {
         self.mime.lock().expect("fetch mime").clone()
     }
@@ -132,6 +144,7 @@ pub(crate) fn join_or_start(
         progress: tx,
         mime: Mutex::new(mime.to_string()),
         cancel: Mutex::new(None),
+        total: Mutex::new(None),
     });
     map.insert(key.to_string(), f.clone());
     // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
@@ -187,9 +200,15 @@ pub(crate) async fn answer(
     mut rx: tokio::sync::watch::Receiver<Progress>,
     headers: &axum::http::HeaderMap,
 ) -> Answer {
-    let from_start = headers
-        .get(header::RANGE)
-        .is_none_or(|r| r.as_bytes() == b"bytes=0-");
+    // Where the ask starts: the start, or an open range (`bytes=N-`, a seek or a song resumed
+    // where it was); any other range waits for the whole track
+    let from = match headers.get(header::RANGE).map(|r| r.to_str().unwrap_or("")) {
+        None => Some(0),
+        Some(r) => r
+            .strip_prefix("bytes=")
+            .and_then(|r| r.strip_suffix('-'))
+            .and_then(|n| n.parse::<u64>().ok()),
+    };
     let deadline = tokio::time::sleep(whole_within());
     tokio::pin!(deadline);
     // A track that never starts coming is said, not waited for
@@ -206,8 +225,15 @@ pub(crate) async fn answer(
                 None => return Answer::Failed("the track went missing".into()),
             },
             Progress::Failed(e) => return Answer::Failed(e),
-            Progress::Running(n) if n > 0 && from_start && deadline.is_elapsed() => {
-                return Answer::Now(following(f, rx));
+            Progress::Running(n) if n > 0 && deadline.is_elapsed() => {
+                // From the start always; from elsewhere only with a known length to say it in
+                match (from, f.total()) {
+                    (Some(0), total) => return Answer::Now(following(f, rx, 0, total)),
+                    (Some(at), Some(total)) if at < total => {
+                        return Answer::Now(following(f, rx, at, Some(total)))
+                    }
+                    _ => {}
+                }
             }
             Progress::Running(_) => {}
         }
@@ -221,38 +247,59 @@ pub(crate) async fn answer(
     }
 }
 
-/// The track from its start as it comes, to its end (or an error, so the player knows it broke
-/// off rather than ended).
-fn following(f: Arc<Fetch>, rx: tokio::sync::watch::Receiver<Progress>) -> Response {
+/// The track from byte `start` as it comes, to its end (or an error, so the player knows it broke
+/// off rather than ended); with `total`, its length and range said as for a file.
+fn following(
+    f: Arc<Fetch>,
+    rx: tokio::sync::watch::Receiver<Progress>,
+    start: u64,
+    total: Option<u64>,
+) -> Response {
     let mime = f.mime.lock().expect("fetch mime").clone();
-    let body = futures_util::stream::unfold((f, rx, 0usize, false), |(f, mut rx, at, ended)| async move {
-        if ended {
-            return None;
-        }
-        loop {
-            let chunk = f.slice(at, 256 << 10);
-            if !chunk.is_empty() {
-                let next = at + chunk.len();
-                return Some((Ok::<_, std::io::Error>(chunk), (f, rx, next, false)));
+    let body = futures_util::stream::unfold(
+        (f, rx, start as usize, false),
+        |(f, mut rx, at, ended)| async move {
+            if ended {
+                return None;
             }
-            let p = rx.borrow_and_update().clone();
-            match p {
-                Progress::Done => {
-                    let rest = f.slice(at, usize::MAX);
-                    return (!rest.is_empty()).then(|| (Ok(rest), (f.clone(), rx, at, true)));
+            loop {
+                let chunk = f.slice(at, 256 << 10);
+                if !chunk.is_empty() {
+                    let next = at + chunk.len();
+                    return Some((Ok::<_, std::io::Error>(chunk), (f, rx, next, false)));
                 }
-                Progress::Failed(m) => return Some((Err(std::io::Error::other(m)), (f, rx, at, true))),
-                Progress::Running(_) => {
-                    if rx.changed().await.is_err() {
-                        // Ended meanwhile: one more look at the bytes, then the progress
+                let p = rx.borrow_and_update().clone();
+                match p {
+                    Progress::Done => {
                         let rest = f.slice(at, usize::MAX);
                         return (!rest.is_empty()).then(|| (Ok(rest), (f.clone(), rx, at, true)));
                     }
+                    Progress::Failed(m) => return Some((Err(std::io::Error::other(m)), (f, rx, at, true))),
+                    Progress::Running(_) => {
+                        if rx.changed().await.is_err() {
+                            // Ended meanwhile: one more look at the bytes, then the progress
+                            let rest = f.slice(at, usize::MAX);
+                            return (!rest.is_empty()).then(|| (Ok(rest), (f.clone(), rx, at, true)));
+                        }
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     let mut r = Response::new(Body::from_stream(body));
+    if let Some(total) = total {
+        r.headers_mut().insert(
+            header::CONTENT_LENGTH,
+            axum::http::HeaderValue::from(total - start),
+        );
+        if start > 0 {
+            *r.status_mut() = axum::http::StatusCode::PARTIAL_CONTENT;
+            if let Ok(v) = axum::http::HeaderValue::from_str(&format!("bytes {start}-{}/{total}", total - 1))
+            {
+                r.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+        }
+    }
     if let Ok(v) = axum::http::HeaderValue::from_str(&mime) {
         r.headers_mut().insert(header::CONTENT_TYPE, v);
     }
@@ -346,5 +393,34 @@ mod tests {
         assert!(
             matches!(answer(f, rx, &axum::http::HeaderMap::new()).await, Answer::Whole(b, _) if b.len() == 1000)
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_known_length_lets_the_player_seek_on_the_first_play() {
+        WHOLE_WITHIN_MS_FOR_TESTS.store(150, Ordering::Relaxed);
+        let (f, rx) = join_or_start(
+            "t/known-length",
+            "audio/flac",
+            |f| {
+                f.set_total(Some(40_000));
+                for i in 0..40u8 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    f.push(&[i; 1000]);
+                }
+                Ok(())
+            },
+            |_, _| {},
+        );
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::RANGE, "bytes=5000-".parse().unwrap());
+        let Answer::Now(r) = answer(f, rx, &h).await else {
+            panic!("not answered as it comes");
+        };
+        assert_eq!(r.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 5000-39999/40000");
+        assert_eq!(r.headers()[header::CONTENT_LENGTH], "35000");
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.len(), 35_000);
+        assert_eq!(body[0], 5, "from byte 5000");
     }
 }
