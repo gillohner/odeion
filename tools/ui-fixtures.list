@@ -32,6 +32,7 @@ ui-here-name.js here-name-shots
 ui-android-first.js android-first-shots
 ui-old-webview.js old-webview-shots
 ui-phone-dialog-actions.js phone-dialog-shots
+ui-phone-dialog-cancel.js phone-dialog-cancel-shots
 ui-phone-switch-targets.js phone-switch-targets-shots
 ui-phone-source-chip.js phone-source-chip-shots
 ui-phone-select-bar.js phone-select-bar-shots
