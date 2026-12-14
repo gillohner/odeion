@@ -1,0 +1,250 @@
+//! The person's own TIDAL music with a full-tracks session (TIDAL's v1 API, as python-tidal
+//! reads it): the songs, albums and artists they saved (`/users/{id}/favorites/{kind}`), their
+//! playlists and the ones they follow (`/users/{id}/playlistsAndFavoritePlaylists`), and one
+//! playlist's songs (`/playlists/{uuid}`, `/playlists/{uuid}/items`). The phone reads these; the
+//! node reads them too for someone signed in only that way.
+
+use super::catalog::{album_hit, artist_hit, get, page_url, track_hit};
+use super::full::Session;
+use super::SOURCE_ID;
+use crate::library::{bounds, next_offset, Kind, Page};
+use crate::types::*;
+use crate::{SourceError, StatusCode};
+use serde_json::Value;
+
+/// The most songs one playlist page reads (TIDAL's page limit is 100), and pages read.
+const PLAYLIST_TRACKS: usize = 100;
+const PLAYLIST_PAGES: usize = 10;
+
+fn user_of(sess: &Session) -> Result<&str, SourceError> {
+    sess.user_id
+        .as_deref()
+        .filter(|u| !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| SourceError::new(StatusCode::PRECONDITION_FAILED, "sign in to TIDAL again"))
+}
+
+/// A playlist's id: TIDAL's uuid (hex and dashes).
+fn uuid(id: &str) -> Result<&str, SourceError> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(SourceError::bad_request("bad TIDAL playlist id"));
+    }
+    Ok(id)
+}
+
+/// A picture id (`ab12-…`) at `size`.
+fn picture(id: Option<&str>, size: &str) -> Option<String> {
+    let id = id.filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))?;
+    Some(format!(
+        "https://resources.tidal.com/images/{}/{size}.jpg",
+        id.replace('-', "/")
+    ))
+}
+
+/// A playlist as a hit (`playlist:<uuid>`, kind `playlist`), its maker as the creator.
+pub fn playlist_hit(p: &Value) -> Option<SourceHit> {
+    let id = p["uuid"].as_str().filter(|u| uuid(u).is_ok())?;
+    Some(SourceHit {
+        id: format!("playlist:{id}"),
+        title: p["title"].as_str()?.to_string(),
+        creator: p["creator"]["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_string),
+        year: None,
+        downloads: p["numberOfTracks"].as_u64(),
+        image: picture(p["squareImage"].as_str(), "640x640")
+            .or_else(|| picture(p["image"].as_str(), "640x428")),
+        kind: "playlist".into(),
+        duration_ms: p["duration"].as_u64().map(|d| d * 1000),
+        library_artist_id: None,
+        isrc: None,
+        upc: None,
+        library_track_id: None,
+        library_album_id: None,
+        uri: None,
+        url: page_url("playlist", id),
+    })
+}
+
+/// The hits of one favourites (or playlists) answer: `items[].item` (or `.playlist`).
+pub fn page_of(kind: Kind, v: &Value, offset: u32, limit: u32) -> Page {
+    let raw = v["items"].as_array().cloned().unwrap_or_default();
+    let items: Vec<SourceHit> = raw
+        .iter()
+        .filter_map(|e| match kind {
+            Kind::Tracks => {
+                let t = &e["item"];
+                (t["streamReady"].as_bool() != Some(false) && t["allowStreaming"].as_bool() != Some(false))
+                    .then(|| track_hit(t))
+                    .flatten()
+            }
+            Kind::Albums => album_hit(&e["item"]),
+            Kind::Artists => artist_hit(&e["item"]),
+            Kind::Playlists => playlist_hit(&e["playlist"]),
+        })
+        .collect();
+    let total = v["totalNumberOfItems"].as_u64();
+    Page {
+        source: SOURCE_ID.into(),
+        kind: kind.as_str().into(),
+        next: next_offset(offset, raw.len(), limit, total),
+        items,
+        total,
+    }
+}
+
+/// One page of the person's saved songs, albums, artists or playlists, newest first.
+pub async fn page(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    kind: Kind,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<Page, SourceError> {
+    let uid = user_of(sess)?;
+    let (offset, limit) = bounds(offset, limit);
+    let path = match kind {
+        Kind::Playlists => format!("/users/{uid}/playlistsAndFavoritePlaylists"),
+        k => format!("/users/{uid}/favorites/{}", k.as_str()),
+    };
+    let v = get(
+        http,
+        v1_base,
+        sess,
+        &path,
+        &[
+            ("limit", limit.to_string()),
+            ("offset", offset.to_string()),
+            ("order", "DATE".into()),
+            ("orderDirection", "DESC".into()),
+        ],
+    )
+    .await?;
+    Ok(page_of(kind, &v, offset, limit))
+}
+
+/// A playlist's songs as an item (`playlist:<uuid>`).
+pub async fn playlist(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    id: &str,
+) -> Result<SourceItem, SourceError> {
+    let pid = uuid(id)?;
+    let p = get(http, v1_base, sess, &format!("/playlists/{pid}"), &[]).await?;
+    let mut tracks: Vec<Value> = Vec::new();
+    for _ in 0..PLAYLIST_PAGES {
+        let t = get(
+            http,
+            v1_base,
+            sess,
+            &format!("/playlists/{pid}/items"),
+            &[
+                ("limit", PLAYLIST_TRACKS.to_string()),
+                ("offset", tracks.len().to_string()),
+            ],
+        )
+        .await?;
+        let page = t["items"].as_array().cloned().unwrap_or_default();
+        let total = t["totalNumberOfItems"].as_u64().unwrap_or(0) as usize;
+        let empty = page.is_empty();
+        tracks.extend(page);
+        if empty || tracks.len() >= total {
+            break;
+        }
+    }
+    Ok(playlist_item(pid, &p, &tracks))
+}
+
+/// A playlist item from its `/playlists/{uuid}` answer and its entries (`{type, item}`; only
+/// songs TIDAL streams are kept: a video is not).
+pub fn playlist_item(pid: &str, p: &Value, entries: &[Value]) -> SourceItem {
+    let hit = playlist_hit(p);
+    SourceItem {
+        source: SOURCE_ID.into(),
+        id: format!("playlist:{pid}"),
+        title: p["title"].as_str().unwrap_or_default().to_string(),
+        creator: hit.as_ref().and_then(|h| h.creator.clone()),
+        year: None,
+        description: p["description"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        licence: None,
+        image: hit.and_then(|h| h.image),
+        url: page_url("playlist", pid),
+        tracks: entries
+            .iter()
+            .filter(|e| e["type"].as_str().is_none_or(|t| t == "track"))
+            .map(|e| &e["item"])
+            .filter(|t| {
+                t["streamReady"].as_bool() != Some(false) && t["allowStreaming"].as_bool() != Some(false)
+            })
+            .filter_map(super::catalog::playlist_track)
+            .collect(),
+        library_album_id: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn track(id: u64, title: &str) -> Value {
+        json!({"id": id, "title": title, "duration": 200, "artists": [{"name": "Nils Frahm"}],
+               "album": {"title": "Spaces", "cover": "ab12-cd34", "releaseDate": "2013-11-15"},
+               "audioQuality": "LOSSLESS"})
+    }
+
+    #[test]
+    fn saved_songs_read_as_playable_hits_newest_first_with_the_next_page() {
+        let v = json!({"limit": 2, "offset": 0, "totalNumberOfItems": 3, "items": [
+            {"created": "2026-12-01", "item": track(11, "Says")},
+            {"created": "2026-11-01", "item": {"id": 12, "title": "Gone", "streamReady": false}}]});
+        let p = page_of(Kind::Tracks, &v, 0, 2);
+        assert_eq!(p.items.len(), 1, "a song TIDAL won't stream is left out");
+        assert_eq!(p.items[0].id, "track:11");
+        assert_eq!(p.items[0].uri.as_deref(), Some("tidal:track:11"));
+        assert!(p.items[0]
+            .image
+            .as_deref()
+            .unwrap()
+            .starts_with("https://resources.tidal.com/images/ab12/cd34/"));
+        assert_eq!((p.total, p.next), (Some(3), Some(2)));
+        assert_eq!(p.kind, "tracks");
+    }
+
+    #[test]
+    fn playlists_read_with_their_maker_and_cover() {
+        let v = json!({"totalNumberOfItems": 1, "items": [{"type": "USER_PLAYLIST", "playlist": {
+            "uuid": "0f1e2d3c-aaaa-bbbb-cccc-1234567890ab", "title": "Evening", "numberOfTracks": 12,
+            "squareImage": "dead-beef", "creator": {"name": "Gil"}}}]});
+        let p = page_of(Kind::Playlists, &v, 0, 50);
+        assert_eq!(p.items[0].id, "playlist:0f1e2d3c-aaaa-bbbb-cccc-1234567890ab");
+        assert_eq!(p.items[0].kind, "playlist");
+        assert_eq!(p.items[0].creator.as_deref(), Some("Gil"));
+        assert_eq!(p.items[0].downloads, Some(12));
+        assert_eq!(p.next, None);
+        // A uuid that isn't one is not a playlist anyone can open
+        let bad = json!({"items": [{"playlist": {"uuid": "../../x", "title": "Bad"}}]});
+        assert!(page_of(Kind::Playlists, &bad, 0, 50).items.is_empty());
+    }
+
+    #[test]
+    fn a_playlist_keeps_only_its_songs() {
+        let p = json!({"uuid": "abcd-12", "title": "Evening", "description": "", "squareImage": "dead-beef"});
+        let entries = vec![
+            json!({"type": "track", "item": track(1, "Says")}),
+            json!({"type": "video", "item": {"id": 2, "title": "A video"}}),
+            json!({"type": "track", "item": {"id": 3, "title": "Gone", "allowStreaming": false}}),
+        ];
+        let it = playlist_item("abcd-12", &p, &entries);
+        assert_eq!(it.id, "playlist:abcd-12");
+        assert_eq!(it.tracks.len(), 1);
+        assert_eq!(it.tracks[0].url, "tidal:track:1");
+        assert_eq!(it.description, None);
+        assert!(uuid("abcd/../x").is_err());
+    }
+}

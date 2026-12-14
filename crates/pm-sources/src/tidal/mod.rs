@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod full;
+pub mod library;
 
 pub const SOURCE_ID: &str = "tidal";
 pub const TRACK_URI_PREFIX: &str = "tidal:track:";

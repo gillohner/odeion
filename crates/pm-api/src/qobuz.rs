@@ -113,7 +113,7 @@ pub fn streams(s: &NodeState, who: &Who) -> bool {
 }
 
 /// The app and this person's session token, when the source can answer for them.
-fn ready(s: &NodeState, who: &Who) -> Result<(App, Session), ApiError> {
+pub(crate) fn ready(s: &NodeState, who: &Who) -> Result<(App, Session), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
     let st = load(&lib, who);
     let app = app_of(&lib).ok_or_else(|| {
@@ -147,7 +147,7 @@ pub(crate) fn not_connected(who: &Who) -> String {
 // ---- API -----------------------------------------------------------------------------------------
 
 /// What a failed catalogue call answers: an ended session switches the mode off first.
-fn failed(s: &NodeState, e: CallError) -> ApiError {
+pub(crate) fn failed(s: &NodeState, e: CallError) -> ApiError {
     match e {
         CallError::Ended(why) => {
             mark_down(s, &why);
@@ -221,10 +221,12 @@ impl StreamingService for Qobuz {
         // A bad id is said before anything about the sign-in (as before the move)
         if let Some(aid) = id.strip_prefix("album:") {
             album_id(aid)?;
-        } else if let Some(tid) = id.strip_prefix("track:") {
+        } else if let Some(tid) = id.strip_prefix("track:").or_else(|| id.strip_prefix("playlist:")) {
             numeric(tid)?;
         } else {
-            return Err(ApiError::bad_request("a Qobuz item is album:<id> or track:<id>"));
+            return Err(ApiError::bad_request(
+                "a Qobuz item is album:<id>, track:<id> or playlist:<id>",
+            ));
         }
         let (app, sess) = ready(s, &crate::accounts::asking())?;
         pm_sources::qobuz::item(&s.http_client(), &app, &sess.token, id)

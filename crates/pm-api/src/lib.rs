@@ -100,6 +100,7 @@ pub mod roon_import;
 pub mod search;
 pub use pm_sources::segmented;
 pub(crate) mod send_queue;
+pub mod service_library;
 pub mod shared;
 pub mod signin;
 pub mod smart;
@@ -500,6 +501,7 @@ fn v1_routes() -> access::Routes {
         .route("/sources/{source}/quality", get(quality::get).put(quality::put))
         .route("/sources/{source}/signin/import", post(signin::import))
         .route("/sources/{source}/items/{id}", get(streaming::item))
+        .route("/sources/{source}/library/{kind}", get(service_library::page))
         .route("/sources/{source}/artists/{id}", get(streaming::artist))
         .route("/sources/tidal/login", get(tidal::login))
         .route("/sources/tidal/status", get(tidal::status))

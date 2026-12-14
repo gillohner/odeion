@@ -17,6 +17,7 @@ mod capped;
 mod client_mask;
 pub mod dash;
 pub mod hls;
+pub mod library;
 pub mod pages;
 pub mod qobuz;
 pub mod releases;

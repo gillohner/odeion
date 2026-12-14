@@ -159,7 +159,8 @@
     if (v === 'discover-item' && arg && arg.uri) return { kind: itemSeg(arg.kind), id: idOf(arg.uri) };
     if (v === 'album' && typeof arg === 'number') return { kind: 'album', id: 'lib-' + arg };
     if (v === 'artist' && typeof arg === 'number') return { kind: 'artist', id: 'lib-' + arg };
-    if ((v === 'source-item' || v === 'source-artist') && arg && SERVICE_PAGE[arg.source]) {
+    // (a service's playlist stays on its own page: the item page has none)
+    if ((v === 'source-item' || v === 'source-artist') && arg && SERVICE_PAGE[arg.source] && !String(arg.id).startsWith('playlist:')) {
       const [k, id] = String(arg.id).includes(':') ? String(arg.id).split(':') : [v === 'source-artist' ? 'artist' : 'album', String(arg.id)];
       return { kind: k === 'track' ? 'song' : k, id: idOf(SERVICE_PAGE[arg.source](k, id)) };
     }

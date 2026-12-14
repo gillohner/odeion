@@ -748,6 +748,29 @@ const NO_DEVICE_CLIENT: &str = "no TIDAL device client on this node to renew the
 /// node adds is its per-person rule: the account a renewal names is held to it as at sign-in
 /// ([`renewed_for`]), checked and written under one library guard. `Ok(None)`: the mode is off or
 /// not signed in.
+/// `who`'s full-tracks session, renewed when it is about to run out (off the async runtime); `None`
+/// when they have none or it is off.
+pub(crate) async fn session_of(s: &NodeState, who: &Who) -> Option<Session> {
+    let (library, ep, who) = (s.library.clone(), crate::tidal::endpoints(s), who.clone());
+    tokio::task::spawn_blocking(move || {
+        let device = library.lock().ok().and_then(|l| client_of(&l));
+        let endpoints = pm_sources::tidal::full::Endpoints {
+            auth_base: &ep.auth_base,
+            v1_base: &ep.v1_base,
+            browser: ep.browser_client.as_ref(),
+            device,
+            no_device: NO_DEVICE_CLIENT,
+        };
+        token_blocking(&library, crate::sources::http_client(), &endpoints, &who)
+            .ok()
+            .flatten()
+            .map(|(sess, _)| sess)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 fn token_blocking(
     library: &pm_library::LibraryLock,
     client: &reqwest::blocking::Client,

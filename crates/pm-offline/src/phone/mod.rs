@@ -12,6 +12,7 @@ pub mod account;
 pub mod data;
 pub mod files;
 pub mod item;
+pub mod library;
 pub mod qobuz;
 pub mod search;
 pub mod songs;
@@ -45,6 +46,7 @@ pub const CAPABILITIES: &[&str] = &[
     "songs",
     "add-songs",
     "homeserver-files",
+    "service-library",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -399,6 +401,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/item/{kind}/{id}", get(item::item))
         .route("/v1/item/{kind}/{id}/extras", get(item::extras))
         .route("/v1/sources/{source}/items/{id}", get(item::source_item))
+        .route("/v1/sources/{source}/library/{kind}", get(library::page))
         .route("/v1/sources/{source}/artists/{id}", get(item::source_artist))
         .route(
             "/v1/sources/{source}/signin",
