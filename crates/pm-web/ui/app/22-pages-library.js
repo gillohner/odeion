@@ -734,7 +734,7 @@
           const nowTyped = oldFilter ? oldFilter.value.trim() : '';
           // (a count with no songs in the answer is nothing to list or play: the empty state)
           const total = first.tracks.length ? Math.max(stats ? stats.tracks : 0, first.tracks.length) : 0;
-          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + headAddMusic(total)) + (total ? '<div class="tracks" data-list="all" id="tracklist"></div><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
+          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + (total > 1 ? `<button class="btn" id="allshuffle" aria-label="Shuffle" title="Shuffle">${icon('shuffle')}<span class="lbl"> Shuffle</span></button>` : '') + headAddMusic(total)) + (total ? '<div class="tracks" data-list="all" id="tracklist"></div><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
           const box = $('#tracklist');
           if (box) {
             const shown = []; lists.all = shown;
@@ -785,25 +785,29 @@
               };
               f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
             }
-            // Play all: what is shown when filtered, else every track (fetched on the press).
-            // (one load at a time, also across the page drawn again in place while it runs: the new
-            // button is drawn pressed then)
-            const sh = $('#shuffle');
-            if (sh && state.playAllLoading) sh.disabled = true;
-            if (sh) sh.onclick = async () => {
+            // Play all and Shuffle (from two songs, as Bookmarks and a genre have it): what is shown when
+            // filtered, else every track (fetched on the press), in order or shuffled.
+            // (one load at a time for both, also across the page drawn again in place while it runs: the
+            // new buttons are drawn pressed then)
+            const sh = $('#shuffle'); const ash = $('#allshuffle');
+            const allBtns = () => [$('#shuffle'), $('#allshuffle')].filter(Boolean);
+            if (state.playAllLoading) allBtns().forEach((b) => { b.disabled = true; });
+            const playAll = (shuffle) => async () => {
               if (state.playAllLoading) return;
-              if ((f && f.value.trim()) || shown.length >= total) return playTracks(shown, true, 'end', { shuffle: false });
+              if ((f && f.value.trim()) || shown.length >= total) return playTracks(shown, true, 'end', { shuffle });
               // (the message stays while a big library loads, and goes when the songs play; a quick load
               // shows none, as Which song is this?'s lookup)
               // It counts up as each thousand comes (unless another message replaced it), and gives up
-              // after 30 s without an answer: Play all can be pressed again
-              let loading = `Loading ${countOf(total, 'songs')}…`; sh.disabled = true; state.playAllLoading = true;
+              // after 30 s without an answer: Play all or Shuffle can be pressed again
+              let loading = `Loading ${countOf(total, 'songs')}…`; const mine = allBtns(); mine.forEach((b) => { b.disabled = true; }); state.playAllLoading = true;
               const slow = setTimeout(() => toast(loading, 'wait'), 400);
               const onPage = (n) => { const t = toastBox; const was = loading; loading = `Loading ${countOf(total, 'songs')}… ${fmtCount(n)} so far`; if (t.classList.contains('show') && t.textContent === was) toast(loading, 'wait'); };
-              try { await playTracks(await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }), true, 'end', { shuffle: false }); } catch (e) { toast(e.message, 'error'); }
-              clearTimeout(slow); toastDone(loading); state.playAllLoading = false; sh.disabled = false;
-              { const now = $('#shuffle'); if (now && now !== sh && state.drawnPage === 'tracks') now.disabled = false; }
+              try { await playTracks(await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }), true, 'end', { shuffle }); } catch (e) { toast(e.message, 'error'); }
+              clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
+              if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
             };
+            if (sh) sh.onclick = playAll(false);
+            if (ash) ash.onclick = playAll(true);
           }
           state.drawnPage = 'tracks';
           if (place) {
