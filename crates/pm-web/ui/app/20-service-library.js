@@ -26,6 +26,16 @@
     return `<section class="section svclib" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
   };
   const svcLibHtml = () => (offers('service-library') && !isOffline() ? `<div id="svclib">${SVC_LIB.map(([svc, name]) => svcLibSection(svc, name, svcLibKept(svc))).join('')}</div>` : '');
+  // Play an album or collection of a service at once (in the zone's turn, as every Play: a later
+  // press is never replaced by an earlier one's late answer)
+  const playSvcItem = async (svc, id, anchor, o = {}) => {
+    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSvcItem(svc, id, anchor, o2));
+    let it;
+    try { it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(id)}`, undefined, { signal: o.turn && o.turn.signal }); } catch (e) { return toast(e.message, 'error'); }
+    const q = it.tracks.filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
+    if (!q.length) return toast(`Nothing in “${it.title}” plays here`, 'error');
+    return playSourceItems(q, true, 'end', { ...o, shuffle: false });
+  };
   // Opens an album, artist or collection of the service; Play on a tile plays it at once
   const bindSvcLib = (box, svc, lib) => {
     const songs = (lib.tracks || []).slice(0, SVC_LIB_SONGS).map(svcSong);
@@ -44,12 +54,8 @@
       $$('[data-tileplay]', part).forEach((b) => b.onclick = async (e) => {
         e.stopPropagation();
         const t = tiles[Number(b.dataset.tileplay)];
-        if (!t || k === 'artists') { if (t) setView('source-artist', { source: svc, id: t.id }); return; }
-        try {
-          const it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(t.id)}`);
-          const q = it.tracks.filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
-          if (q.length) await playSourceItems(q, true, 'end', { shuffle: false });
-        } catch (er) { toast(er.message, 'error'); }
+        if (!t || k === 'artists') { if (t) setView('source-artist', { source: svc, id: t.id }); return undefined; }
+        return playSvcItem(svc, t.id, b);
       });
     }
   };
@@ -59,6 +65,7 @@
   const loadSvcLib = async (main, view, onDone) => {
     if (!offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
     const one = async ([svc, name]) => {
+      const key = svcLibKey(svc);
       const kinds = await Promise.all(SVC_KINDS.map(([k]) => api('GET', `/sources/${svc}/library/${k}?limit=${k === 'tracks' ? SVC_LIB_SONGS : SVC_LIB_TILES}`).then((p) => p.items || [], () => null)));
       // Not connected, or the service didn't answer at all: nothing shown, nothing kept
       if (kinds.every((x) => x === null)) {
@@ -68,8 +75,13 @@
       }
       const kept = svcLibKept(svc) || {};
       const lib = Object.fromEntries(SVC_KINDS.map(([k], i) => [k, kinds[i] === null ? (kept[k] || []) : kinds[i]]));
-      try { localStorage.setItem(svcLibKey(svc), JSON.stringify(lib)); } catch { /* a full or blocked store: drawn fresh next time */ }
+      // (an answer that comes after a logout, or another person's login, is not kept for them)
+      if (key !== svcLibKey(svc)) return undefined;
+      const same = JSON.stringify(lib) === JSON.stringify(Object.fromEntries(SVC_KINDS.map(([k]) => [k, kept[k] || []])));
+      try { localStorage.setItem(key, JSON.stringify(lib)); } catch { /* a full or blocked store: drawn fresh next time */ }
       if (state.view !== view) return lib;
+      // The same as the kept one, already drawn and bound: left as it is (focus stays where it is)
+      if (same && $(`[data-svclib="${svc}"]:not([hidden])`, main)) return lib;
       const box = $(`[data-svclib="${svc}"]`, main);
       if (box) {
         const fresh = document.createElement('div');

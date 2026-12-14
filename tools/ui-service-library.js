@@ -99,6 +99,14 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(r.reqs.some((x) => x === 'GET /sources/tidal/items/playlist:abcd-1234'), `${at} phone: the collection opens its page`);
     const page = await p.evaluate(() => document.querySelector('main') && document.querySelector('main').textContent).catch(() => '');
     check(page.includes('Evening') && page.includes('Fixture Song'), `${at} phone: with its songs`);
+    // A collection tile's Play plays its songs at once
+    await fx.go(p, '/downloads');
+    await p.waitForSelector('[data-svckind="playlists"] [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await p.evaluate(() => { window.__audioPlays = []; });
+    await p.click('[data-svckind="playlists"] [data-tileplay]').catch(() => {});
+    await sleep(800);
+    const tilePlays = await p.evaluate(() => window.__audioPlays);
+    check(tilePlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone: a collection's Play plays its song (${tilePlays.join(', ')})`);
     // Kept from last time: shown at once while TIDAL is slow
     r.tidal = 'hold';
     await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/downloads'); await sleep(300);
