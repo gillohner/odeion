@@ -274,13 +274,15 @@
         if (j.state === 'done') toast(`Downloaded “${j.title}”: ${countOf(j.done, 'songs')}${j.failed ? `, ${j.failed} could not be` : ''}`);
         else if (j.state === 'failed') toast(`“${j.title}” could not be downloaded${j.error ? `: ${j.error}` : ''}`, 'error');
       }
+      // (redrawn only when it changed: a focused Cancel keeps the focus)
       const box = $('#svcdl');
-      if (box) box.innerHTML = svcDlListHtml(jobs);
-      if (box) bindSvcDlList(box);
+      const html = svcDlListHtml(jobs);
+      if (box && box.dataset.drawn !== html) { box.innerHTML = html; box.dataset.drawn = html; bindSvcDlList(box); }
       if (!jobs.some((j) => j.state === 'running' || j.state === 'queued')) { clearInterval(svcDlWatch); svcDlWatch = null; if (phoneMode() && state.view === 'downloads') render(); }
     }, 2000);
   };
   const svcDownload = async (ref, title) => {
+    toast(`Starting the download of “${title || 'this'}”…`);
     try {
       const j = await api('POST', `/sources/${ref.svc}/downloads`, { id: ref.id });
       svcDlJobsSeen.add(j.id);
@@ -300,6 +302,6 @@
   const showSvcDl = (main) => {
     const box = $('#svcdl', main);
     if (!box) return;
-    api('GET', '/sources/downloads').then((jobs) => { box.innerHTML = svcDlListHtml(jobs); bindSvcDlList(box); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
+    api('GET', '/sources/downloads').then((jobs) => { const html = svcDlListHtml(jobs); box.innerHTML = html; box.dataset.drawn = html; bindSvcDlList(box); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
   };
 

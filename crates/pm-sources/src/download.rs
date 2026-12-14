@@ -136,7 +136,8 @@ pub fn write_new(
             Ok(0) => break,
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(fail(e.to_string())),
+            // (never the error's own words: a signed file address can be in them)
+            Err(e) => return Err(fail(format!("the download broke off ({:?})", e.kind()))),
         };
         n += k as u64;
         if n > MAX_TRACK_BYTES {
