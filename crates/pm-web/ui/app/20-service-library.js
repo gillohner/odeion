@@ -21,9 +21,9 @@
     const parts = SVC_KINDS.filter(([k]) => Array.isArray(lib[k]) && lib[k].length).map(([k, label]) => {
       const items = lib[k];
       const body = k === 'tracks' ? songRows(items.slice(0, SVC_LIB_SONGS).map(svcSong), { key: `svc-${svc}` }) : itemTileGrid(items.slice(0, SVC_LIB_TILES).map(svcTile), k);
-      return `<div class="svclib-part" data-svckind="${k}"><div class="section-head"><h4>${label}</h4></div>${body}</div>`;
+      return `<div data-svckind="${k}"><div class="section-head"><h4>${label}</h4></div>${body}</div>`;
     }).join('');
-    return `<section class="section svclib" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
+    return `<section class="section" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
   };
   const svcLibHtml = () => (offers('service-library') && !isOffline() ? `<div id="svclib">${SVC_LIB.map(([svc, name]) => svcLibSection(svc, name, svcLibKept(svc))).join('')}</div>` : '');
   // Play an album or collection of a service at once (in the zone's turn, as every Play: a later
