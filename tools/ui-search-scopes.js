@@ -330,36 +330,41 @@ const noOwnerReads = run => {
     }
     // Before the phone's sources answer (or when that read fails) nothing says TIDAL isn't searched
     // here: a link's in=tidal says "Nothing on TIDAL", and a search typed meanwhile stays in TIDAL;
-    // once they answer its chip is pressed. A link's in=youtube shows no YouTube chip meanwhile
-    // (one the phone can't search, so none comes and goes)
-    for (const width of [1024, 360]) for (const how of ['pending', 'fails', 'youtube']) {
-      const scope = how === 'youtube' ? 'youtube' : 'tidal', name = how === 'youtube' ? 'YouTube' : 'TIDAL';
-      await check(`${width} phone mode: in=${scope} ${how === 'fails' ? 'when its sources can’t be read' : 'before its sources answer'}`, async () => {
+    // once they answer its chip is pressed. A link's in=youtube (no service the app can have: only
+    // TIDAL and Qobuz) shows no YouTube chip meanwhile, so none comes and goes; it says YouTube isn't
+    // searched here, and a search typed meanwhile goes Everywhere
+    for (const width of [1024, 360]) for (const how of ['pending', 'fails', 'youtube', 'youtube-fails']) {
+      const yt = how.startsWith('youtube'), fails = how.endsWith('fails');
+      const scope = yt ? 'youtube' : 'tidal', name = yt ? 'YouTube' : 'TIDAL';
+      await check(`${width} phone mode: in=${scope} ${fails ? 'when its sources can’t be read' : 'before its sources answer'}`, async () => {
         const run = await fixture(browser, width, 'owner', true, true), { page, context } = run;
         try {
           const failed = [], typed = [];
-          if (how === 'fails') await context.route(url => url.pathname === '/v1/sources', route => { failed.push(1); return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"fixture: unavailable"}' }); });
+          if (fails) await context.route(url => url.pathname === '/v1/sources', route => { failed.push(1); return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"fixture: unavailable"}' }); });
           // (the phone's search skips TIDAL here, as for a service signed out)
           await context.route(url => url.pathname === '/v1/search', route => { typed.push(new URL(route.request().url()).searchParams.get('in')); return route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': '' }, body: '' }); });
           await fx.go(page, `/search?q=Nomatch&in=${scope}`);
           await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
-          for (let i = 0; how === 'fails' && !failed.length && i < 50; i++) await page.waitForTimeout(100);
+          for (let i = 0; fails && !failed.length && i < 50; i++) await page.waitForTimeout(100);
           await page.locator('#scopechips [data-scope-in="everywhere"]').waitFor();
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-in-${scope}-sources-${how}-${width}.png`) });
           assert.deepEqual(await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn)), ['everywhere'], 'only Everywhere until the sources are read');
           const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
-          assert.ok(why.includes(`Nothing on ${name}. Try Everywhere.`) && !why.includes('isn’t searched here'), `empty text: ${why}`);
+          if (yt) assert.ok(why.includes('YouTube isn’t searched here. Try Everywhere.') && !why.includes('Nothing on YouTube'), `empty text says why: ${why}`);
+          else assert.ok(why.includes(`Nothing on ${name}. Try Everywhere.`) && !why.includes('isn’t searched here'), `empty text: ${why}`);
           await page.locator('#search').fill('Nomatch two');
           await page.locator('#search').press('Enter');
           await page.waitForFunction(() => window.pmLastSearch?.q === 'Nomatch two');
-          assert.equal(typed.at(-1), scope, `the typed search stayed in ${name}: ${typed}`);
+          if (yt) assert.equal(typed.at(-1), 'everywhere', `the typed search went Everywhere: ${typed}`);
+          else assert.equal(typed.at(-1), scope, `the typed search stayed in ${name}: ${typed}`);
           run.sources.release();
           if (how === 'pending') { await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor(); await selected(page, 'tidal'); }
           if (how === 'youtube') {
             await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
             assert.equal(await page.locator('#scopechips [data-scope-in="youtube"]').count(), 0, 'no YouTube chip once the sources are read');
+            await selected(page, 'everywhere');
           }
-          if (how === 'fails') assert.ok(failed.length > 0, 'the sources read failed');
+          if (fails) assert.ok(failed.length > 0, 'the sources read failed');
           assert.deepEqual(run.state.errors, []);
         } finally { run.tags.release(); run.sources.release(); await context.close(); }
       });

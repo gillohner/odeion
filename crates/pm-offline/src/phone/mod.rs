@@ -549,7 +549,8 @@ async fn play_order(State(p): State<Arc<Phone>>) -> Json<Value> {
     }))
 }
 
-/// `GET /v1/sources`: TIDAL and Qobuz, in the node's shape.
+/// `GET /v1/sources`: TIDAL and Qobuz, in the node's shape. (The web UI keeps this list too, as
+/// `PHONE_SERVICES` in `crates/pm-web/ui/app/15-search-run-keys.js`: change both together.)
 async fn sources(State(p): State<Arc<Phone>>) -> Json<Value> {
     Json(json!([tidal::source_row(&p), qobuz::source_row(&p)]))
 }
