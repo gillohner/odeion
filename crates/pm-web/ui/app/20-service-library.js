@@ -12,7 +12,7 @@
   const svcLibKept = (svc) => { try { return JSON.parse(localStorage.getItem(svcLibKey(svc)) || 'null'); } catch { return null; } };
   const svcLibHas = (lib) => !!lib && SVC_KINDS.some(([k]) => Array.isArray(lib[k]) && lib[k].length);
   // Some service has music kept from last time (a page's "nothing here yet" waits for the answer)
-  const svcLibAny = () => offers('service-library') && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
+  const svcLibAny = () => offers('service-library') && !isOffline() && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
   // (a song's link is its service page's, as a played song's: track:<id> is no page id)
   const svcSong = (h) => ({ ...h, artist: h.creator || '', id: npPageId(h.uri) || undefined });
   const svcTile = (h) => ({ ...h, year: h.kind === 'playlist' ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '') : (h.year || h.creator || '') });
@@ -25,7 +25,7 @@
     }).join('');
     return `<section class="section svclib" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
   };
-  const svcLibHtml = () => (offers('service-library') ? `<div id="svclib">${SVC_LIB.map(([svc, name]) => svcLibSection(svc, name, svcLibKept(svc))).join('')}</div>` : '');
+  const svcLibHtml = () => (offers('service-library') && !isOffline() ? `<div id="svclib">${SVC_LIB.map(([svc, name]) => svcLibSection(svc, name, svcLibKept(svc))).join('')}</div>` : '');
   // Opens an album, artist or collection of the service; Play on a tile plays it at once
   const bindSvcLib = (box, svc, lib) => {
     const songs = (lib.tracks || []).slice(0, SVC_LIB_SONGS).map(svcSong);
@@ -57,7 +57,7 @@
   // the page it is drawn on (a page left meanwhile is not touched). `onDone(any)`: whether some
   // service has music now.
   const loadSvcLib = async (main, view, onDone) => {
-    if (!offers('service-library')) { if (onDone) onDone(false); return; }
+    if (!offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
     const one = async ([svc, name]) => {
       const kinds = await Promise.all(SVC_KINDS.map(([k]) => api('GET', `/sources/${svc}/library/${k}?limit=${k === 'tracks' ? SVC_LIB_SONGS : SVC_LIB_TILES}`).then((p) => p.items || [], () => null)));
       // Not connected, or the service didn't answer at all: nothing shown, nothing kept

@@ -198,21 +198,23 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
     .await?;
     let inc = tidal::included(&v);
     let hit = official_playlist_hit(&inc, &v["data"]);
-    let ids = tidal::relationship_ids(
-        s,
-        &format!("/playlists/{id}/relationships/items"),
-        &[("countryCode", cc)],
-        1000,
-    )
-    .await?;
-    let mut hits = Vec::new();
-    for chunk in ids.chunks(20) {
-        hits.extend(tidal::track_hits(s, chunk).await?.0);
+    // The playlist's songs in its order, repeats kept; a video is not a song
+    let ids = playlist_track_ids(s, id, &cc).await?;
+    let mut unique: Vec<String> = Vec::new();
+    for t in &ids {
+        if !unique.contains(t) {
+            unique.push(t.clone());
+        }
     }
-    // (TIDAL answers a batch in its own order: the playlist's is kept)
-    in_order_of(&ids, &mut hits, |h| {
-        h.id.split_once(':').map(|(_, id)| id.to_string())
-    });
+    let mut found = std::collections::HashMap::new();
+    for chunk in unique.chunks(20) {
+        for h in tidal::track_hits(s, chunk).await?.0 {
+            if let Some((_, tid)) = h.id.split_once(':') {
+                found.insert(tid.to_string(), h);
+            }
+        }
+    }
+    let hits: Vec<SourceHit> = ids.iter().filter_map(|t| found.get(t).cloned()).collect();
     let mut tracks = Vec::new();
     {
         for h in hits {
@@ -248,6 +250,41 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
     })
 }
 
+/// The track ids of a playlist (official API), in its order, at most 1000; other items (videos)
+/// left out.
+async fn playlist_track_ids(s: &NodeState, id: &str, cc: &str) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    let mut page = tidal::get_json(
+        s,
+        &format!("/playlists/{id}/relationships/items"),
+        &[("countryCode", cc.to_string())],
+    )
+    .await?;
+    for _ in 0..50 {
+        out.extend(track_ids_of(&page));
+        if out.len() >= 1000 {
+            break;
+        }
+        let Some(next) = page["links"]["next"].as_str().map(str::to_string) else {
+            break;
+        };
+        page = tidal::get_json(s, &next, &[]).await?;
+    }
+    out.truncate(1000);
+    Ok(out)
+}
+
+/// The ids of a relationship page's `tracks` entries, in order.
+fn track_ids_of(page: &Value) -> Vec<String> {
+    page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["type"].as_str() == Some("tracks"))
+        .filter_map(|d| d["id"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// Put `items` in the order of `ids` (TIDAL answers a batch by id in its own order); an item whose
 /// id isn't there goes last.
 fn in_order_of<T>(ids: &[String], items: &mut [T], id_of: impl Fn(&T) -> Option<String>) {
@@ -269,5 +306,11 @@ mod tests {
             h.split_once(':').map(|(_, i)| i.to_string())
         });
         assert_eq!(items, ["track:3", "track:1", "track:2", "track:9"]);
+    }
+
+    #[test]
+    fn a_playlist_keeps_its_songs_not_its_videos() {
+        let page = serde_json::json!({"data": [{"id": "2", "type": "tracks"}, {"id": "2", "type": "videos"}, {"id": "1", "type": "tracks"}, {"id": "2", "type": "tracks"}]});
+        assert_eq!(super::track_ids_of(&page), ["2", "1", "2"]);
     }
 }
