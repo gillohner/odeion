@@ -127,19 +127,13 @@
     return `<section class="section svchome" id="h-${k}" ${has ? '' : 'hidden'}><div class="section-head"><h3>${esc(svcHomeTitle(k, kept))}</h3></div><div class="hbody">${has ? svcHomeBody(k, kept) : tileSkeleton(4)}</div></section>`;
   };
   // Open an album or collection of the service; Play plays it at once
-  const bindSvcHome = (box, items, kind) => {
+  const bindSvcHome = (box, items) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const t = items[Number(b.dataset.tile)]; if (t) setView('source-item', { source: t._svc, id: t.id }); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = async (e) => {
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation();
       const t = items[Number(b.dataset.tileplay)];
-      if (!t) return;
-      try {
-        const it = await api('GET', `/sources/${t._svc}/items/${encodeURIComponent(t.id)}`);
-        const q = it.tracks.filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
-        if (q.length) await playSourceItems(q, true, 'end', { shuffle: false });
-      } catch (er) { toast(er.message, 'error'); }
+      return t ? playSvcItem(t._svc, t.id, b) : undefined;
     });
-    void kind;
   };
   // The services' answers, one after the other's first (TIDAL's first, then Qobuz's, alternating)
   const interleave = (lists) => { const out = []; for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]); return out; };
@@ -150,10 +144,13 @@
       const el = $(`#h-${k}`, main);
       if (!el) continue;
       const kept = svcHomeKept(k);
-      if (kept && kept.length) bindSvcHome(el, kept, kind);
+      if (kept && kept.length) bindSvcHome(el, kept);
+      const key = svcHomeKey(k);
       Promise.all(SVC_LIB.map(([svc]) => api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc })), () => null))).then((lists) => {
+        // (an answer after a logout, or another person's login, is not kept for them)
+        if (key !== svcHomeKey(k)) return;
         const items = interleave(lists.filter(Boolean)).slice(0, 12);
-        try { if (items.length) localStorage.setItem(svcHomeKey(k), JSON.stringify(items)); else localStorage.removeItem(svcHomeKey(k)); } catch { /* blocked store */ }
+        try { if (items.length) localStorage.setItem(key, JSON.stringify(items)); else localStorage.removeItem(key); } catch { /* blocked store */ }
         if (state.view !== view) return;
         const box = $(`#h-${k}`, main);
         if (!box) return;
@@ -161,7 +158,7 @@
         if (!items.length) return;
         $('h3', box).textContent = svcHomeTitle(k, items);
         $('.hbody', box).innerHTML = svcHomeBody(k, items);
-        bindSvcHome(box, items, kind);
+        bindSvcHome(box, items);
       });
     }
   };
