@@ -201,8 +201,10 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await fx.go(p, '/');
     await p.waitForSelector('#hshufmine', { timeout: 5000 }).catch(() => {});
     await p.evaluate(() => { window.__audioPlays = []; });
-    await p.click('#hshufmine').catch(() => {});
+    // (pressed twice: one shuffle)
+    await p.evaluate(() => { const b = document.querySelector('#hshufmine'); b.click(); b.click(); });
     await sleep(800);
+    check(r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length === 1, `${at} phone Home: Shuffle my music pressed twice gathers once`);
     check(r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')), `${at} phone Home: Shuffle my music reads your saved songs`);
     const shufPlays = await p.evaluate(() => window.__audioPlays);
     check(shufPlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: and plays them (${shufPlays.join(', ')})`);

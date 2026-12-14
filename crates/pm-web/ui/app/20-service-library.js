@@ -234,5 +234,13 @@
     if (!q.length) return toast('Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error');
     return playSourceItems(q, true, 'end', { ...o, shuffle: true });
   };
-  const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleAllMine(); };
+  // One gathering at a time: a second press while it gathers is the same one (the button keeps
+  // its spinner until the music starts)
+  let shufMineRun = null;
+  const shuffleMineOnce = () => {
+    if (shufMineRun) return shufMineRun;
+    shufMineRun = shuffleAllMine().finally(() => { shufMineRun = null; });
+    return shufMineRun;
+  };
+  const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleMineOnce(); };
 
