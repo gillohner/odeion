@@ -113,7 +113,7 @@
     // One choice, like the result filters: a named group whose chosen button is pressed
     chips.setAttribute('role', 'group'); chips.setAttribute('aria-label', 'Search in');
     const { scrollLeft, focused, focusWasVisible } = before;
-    const services = (state.sources || []).filter((x) => x.enabled !== false && (!x.features || x.features.includes('search')) && !/^not configured/.test(x.status) && x.status !== 'needs_config' && x.status !== 'browser');
+    const services = searchServices();
     const scopes = new Map([['everywhere', 'Everywhere'], ...(offers('library') ? [['library', 'Library']] : []), ...(offers('pubky') ? [['pubky', 'Pubky']] : []), ...services.map((x) => [x.id, x.name])]);
     // A listener does not read the owner's /sources. A requested service uses its public name,
     // even for tag searches (whose replies come from Library/Pubky). Keep it available after
@@ -287,7 +287,7 @@
     // fails after the library answered doesn't push the filters down (kept across redraws, as Retry is)
     let failure = run.error ? $(':scope > #sfailure', content) : null;
     if (run.error && !failure) { const t = document.createElement('template'); t.innerHTML = '<div class="snotes" id="sfailure"><div class="notice retry" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Try again</button></div></div></div>'; failure = t.content.firstElementChild; }
-    const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : (!run.sources.includes(scope) && (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && !(state.sources || []).some((x) => x.id === scope)) ? `${srcName(scope)} isn’t searched here. Try Everywhere.` : `Nothing on ${srcName(scope)}. Try Everywhere.`)) : sections.join(''));
+    const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : (!run.sources.includes(scope) && notSearchedHere(scope) ? `${srcName(scope)} isn’t searched here. Try Everywhere.` : `Nothing on ${srcName(scope)}. Try Everywhere.`)) : sections.join(''));
     // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
     // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
     // a late source can put covers before it)

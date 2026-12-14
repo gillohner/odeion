@@ -213,6 +213,11 @@
   // (a node updated meanwhile may read that form)
   const notPlaylists = new Map(); const NOT_PL_MS = 600000;
   const notPlaylist = (key) => Date.now() - (notPlaylists.get(key) ?? -Infinity) < NOT_PL_MS;
+  // The services a search can go to, as the source chips show them: switched on, searching, set up
+  const searchServices = () => (state.sources || []).filter((x) => x.enabled !== false && (!x.features || x.features.includes('search')) && !/^not configured/.test(x.status) && x.status !== 'needs_config' && x.status !== 'browser');
+  // A source a search can't go to here: Library or Pubky where not offered; in the app with no node,
+  // a service not among its chips (none is, until its sources are read: then nothing is said yet)
+  const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && !!state.sources && !searchServices().some((x) => x.id === scope));
   const runSearch = async (how, savedScope) => {
     // (a post's Back to the search under it not landed yet: the box's text then decides, there, overDecide)
     if (searchOver && state.view === 'shared') return;
@@ -227,8 +232,8 @@
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
     // Everywhere. One a search went to (the phone's own songs, as Library) stays; a link, Back or a
-    // reload keeps its in=
-    if (!savedScope && ['library', 'pubky'].includes(scope) && !offers(scope) && ![...searchRuns.values()].some((r) => r.sources.includes(scope))) scope = 'everywhere';
+    // reload keeps its in=. So for a service it doesn't search (a link's in=youtube)
+    if (!savedScope && notSearchedHere(scope) && ![...searchRuns.values()].some((r) => r.sources.includes(scope))) scope = 'everywhere';
     // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>)
     // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
     // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
