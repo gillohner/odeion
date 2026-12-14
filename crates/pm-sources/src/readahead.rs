@@ -102,6 +102,7 @@ fn gate() -> &'static (Mutex<GateState>, Condvar) {
 thread_local! {
     static CANCEL: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
     static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AHEAD_FLAG: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Opens on this thread are given up once `flag` is set (a zone's open ahead it no longer
@@ -112,6 +113,19 @@ pub fn set_cancel(flag: Option<Arc<AtomicBool>>) {
 
 /// Opens on this thread are ahead of time (the next song): they wait for the gate as long as it
 /// takes, never pushing past a download under way.
+/// Opens on this thread are ahead of time while `flag` is set: a zone's next song, which becomes
+/// an ordinary open once its turn comes (the zone clears the flag), so a wait for its account then
+/// ends like any other open's. Overrides [`set_ahead`].
+pub fn set_ahead_flag(flag: Option<Arc<AtomicBool>>) {
+    AHEAD_FLAG.with(|f| *f.borrow_mut() = flag);
+}
+
+fn is_ahead() -> bool {
+    AHEAD_FLAG
+        .with(|f| f.borrow().as_ref().map(|a| a.load(Ordering::SeqCst)))
+        .unwrap_or_else(|| AHEAD.with(|a| a.get()))
+}
+
 pub fn set_ahead(ahead: bool) {
     AHEAD.with(|a| a.set(ahead));
 }
@@ -124,7 +138,13 @@ pub fn with_context<T>(cancel: Option<Arc<AtomicBool>>, ahead: bool, f: impl FnO
     let out = f();
     set_cancel(None);
     set_ahead(false);
+    set_ahead_flag(None);
     out
+}
+
+/// Whether this thread's open was given up (its zone moved on): what it would do next is left.
+pub fn is_cancelled() -> bool {
+    cancelled()
 }
 
 fn cancelled() -> bool {
@@ -193,8 +213,8 @@ impl std::fmt::Display for Cancelled {
 /// Wait for `account`'s turn to download (see the module notes).
 pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
     let (m, cv) = gate();
-    let ahead = AHEAD.with(|a| a.get());
-    let started = Instant::now();
+    // (an open ahead of time whose turn comes is timed from then)
+    let mut urgent_since = None::<Instant>;
     let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
     g.next += 1;
     let ticket = g.next;
@@ -228,7 +248,7 @@ pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
             .held
             .get(account)
             .is_some_and(|a| now_ms().saturating_sub(a.load(Ordering::Relaxed)) >= IDLE.as_millis() as u64);
-        if !ahead && (idle || started.elapsed() >= urgent_wait()) {
+        if !is_ahead() && (idle || urgent_since.get_or_insert_with(Instant::now).elapsed() >= urgent_wait()) {
             leave(&mut g);
             cv.notify_all();
             tracing::info!(
@@ -761,6 +781,25 @@ mod tests {
         });
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         drop(r);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+    }
+
+    #[test]
+    fn an_open_ahead_whose_turn_comes_waits_no_longer_than_any_open() {
+        let acc = account_for("turn-comes");
+        let _held = acquire(&acc).unwrap();
+        set_urgent_wait_for_tests(Duration::from_millis(200));
+        let flag = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (f2, a2) = (flag.clone(), acc.clone());
+        std::thread::spawn(move || {
+            set_ahead_flag(Some(f2));
+            tx.send(acquire(&a2).is_ok()).unwrap();
+        });
+        // Ahead of time: it waits, however long
+        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
+        // Its turn comes: it goes on after the ordinary wait
+        flag.store(false, Ordering::SeqCst);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
     }
 }

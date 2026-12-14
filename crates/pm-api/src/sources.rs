@@ -830,7 +830,6 @@ pub(crate) fn frame_source_from_segments(
 pub(crate) fn frame_source_from_read_ahead_segments(
     reader: Box<dyn std::io::Read + Send>,
     control: pm_sources::readahead::Control,
-    account: String,
     segments: crate::segmented::Segments,
     ext: Option<&'static str>,
     name: &str,
@@ -845,7 +844,6 @@ pub(crate) fn frame_source_from_read_ahead_segments(
         drop: 0,
         seeked: false,
         control: Some(control),
-        account: Some(account),
     }))
 }
 
@@ -853,8 +851,6 @@ pub(crate) struct SegmentedStream {
     client: &'static reqwest::blocking::Client,
     /// The read-ahead download being read, when it is one (its turn passes to a seek's).
     control: Option<pm_sources::readahead::Control>,
-    /// The account gate's name of its sign-in (a seek after the download ended waits its turn).
-    account: Option<String>,
     segments: crate::segmented::Segments,
     ext: Option<&'static str>,
     name: String,
@@ -877,7 +873,6 @@ impl SegmentedStream {
         Ok(Self {
             client,
             control: None,
-            account: None,
             segments,
             ext,
             name: name.to_string(),
@@ -925,13 +920,9 @@ impl FrameSource for SegmentedStream {
         // its turn like any open. A seek that then fails plays on what the old one had fetched.
         let (inner, control) = match &self.control {
             Some(old) => {
-                let hold = match old.stop_and_take_hold() {
-                    Some(h) => Some(h),
-                    None => self
-                        .account
-                        .as_deref()
-                        .and_then(|a| pm_sources::readahead::acquire(a).ok()),
-                };
+                // (a seek after the download had ended goes on at once, beside the next song's
+                // download if one runs: it is the song being heard, and a seek never waits)
+                let hold = old.stop_and_take_hold();
                 let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), hold);
                 let control = ahead.control();
                 let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
@@ -1018,7 +1009,8 @@ impl SourceFactory for NodeSources {
         // A zone's open ahead of time waits for its account's turn to download as long as the
         // track before it takes, and stops waiting once the zone gives it up
         let ctx = pm_zones::open_context();
-        pm_sources::readahead::set_ahead(ctx.as_ref().is_some_and(|(_, ahead)| *ahead));
+        pm_sources::readahead::set_ahead(false);
+        pm_sources::readahead::set_ahead_flag(ctx.as_ref().map(|(_, ahead)| ahead.clone()));
         pm_sources::readahead::set_cancel(ctx.map(|(cancel, _)| cancel));
         if let Some(id) = item.uri.strip_prefix(crate::youtube::VIDEO_URI_PREFIX) {
             // Through yt-dlp when the owner switched that on (unofficial); else This browser only

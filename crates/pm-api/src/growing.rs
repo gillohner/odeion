@@ -260,6 +260,12 @@ fn following(f: Arc<Fetch>, rx: tokio::sync::watch::Receiver<Progress>) -> Respo
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
     );
+    // Ranges are taken (answered once the track is whole): a player that seeks, or starts where
+    // the song was (moved here, restored), asks for one instead of playing on from 0:00
+    r.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        axum::http::HeaderValue::from_static("bytes"),
+    );
     r
 }
 

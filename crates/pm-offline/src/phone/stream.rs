@@ -21,7 +21,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// The most one track may be (a long hi-res track is a few hundred MB).
-const MAX_BYTES: u64 = 300 * 1024 * 1024;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// How many tracks the cache keeps (the one playing and the next).
 const KEEP: usize = 3;
 /// A fetch nobody reads any more (the person moved on) stops after this.

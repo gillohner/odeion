@@ -105,6 +105,9 @@ struct Prefetched {
     cancel: Arc<AtomicBool>,
     /// Opened ahead of time, while the track before it plays.
     ahead: bool,
+    /// Set while the open is still ahead of time: cleared when its turn comes, so a source
+    /// waiting for its account's turn then waits only as an ordinary open does.
+    ahead_now: Arc<AtomicBool>,
     /// Opens of this item ahead of time so far (one that failed is tried again, [`PREFETCH_RETRY`]).
     tries: u32,
     /// When it was seen to have failed.
@@ -112,7 +115,7 @@ struct Prefetched {
 }
 
 thread_local! {
-    static OPEN_CONTEXT: std::cell::RefCell<Option<(Arc<AtomicBool>, bool)>> =
+    static OPEN_CONTEXT: std::cell::RefCell<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -121,7 +124,7 @@ thread_local! {
 /// thread. A source that waits before it opens (its account's turn to download) waits only
 /// while the flag is clear, and an open ahead of time may wait as long as the track before it
 /// takes to download.
-pub fn open_context() -> Option<(Arc<AtomicBool>, bool)> {
+pub fn open_context() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> {
     OPEN_CONTEXT.with(|c| c.borrow().clone())
 }
 
@@ -958,7 +961,8 @@ impl Engine {
         let running = Arc::new(AtomicBool::new(true));
         let flag = Running(running.clone());
         let cancel = Arc::new(AtomicBool::new(false));
-        let ctx = (cancel.clone(), ahead);
+        let ahead_now = Arc::new(AtomicBool::new(ahead));
+        let ctx = (cancel.clone(), ahead_now.clone());
         let (tx, rx) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new()
             .name(format!("prefetch-{}", self.id))
@@ -981,6 +985,7 @@ impl Engine {
             running,
             cancel,
             ahead,
+            ahead_now,
             tries: 1,
             failed_at: None,
         }
@@ -1339,7 +1344,11 @@ impl Engine {
             // none (or another), it opens on a thread of its own, never here: either way the wait
             // takes Stop, Next or a Play of another item meanwhile
             let p = match self.prefetch.take() {
-                Some(p) if p.index == index && p.item.id == item.id => p,
+                Some(p) if p.index == index && p.item.id == item.id => {
+                    // Its turn has come: no longer ahead of time
+                    p.ahead_now.store(false, Ordering::SeqCst);
+                    p
+                }
                 other => {
                     if let Some(p) = other {
                         self.park(p);

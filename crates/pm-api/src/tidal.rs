@@ -2872,7 +2872,6 @@ pub(crate) fn open_track_blocking(
                 Some(segs) => crate::sources::frame_source_from_read_ahead_segments(
                     f.reader,
                     f.control,
-                    f.account,
                     segs,
                     Some(f.ext),
                     &uri,
@@ -2881,6 +2880,8 @@ pub(crate) fn open_track_blocking(
             };
         }
         Ok(None) => {}
+        // Given up while it waited its turn (the zone moved on): nothing else is opened
+        Err(_) if pm_sources::readahead::is_cancelled() => return Err(err("the play was given up".into())),
         Err(e) => tracing::warn!(
             track = id,
             "TIDAL full track not available, playing the official stream: {e:?}"
