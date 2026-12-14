@@ -20,7 +20,7 @@ const KEY = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
 const matched = { ...fx.track, canonical: [{ kind: 'recording', mbid: fx.track.mbid }] };
 const unmatched = { ...fx.track, id: 2, title: 'Not matched yet', mbid: null, canonical_uri: null, canonical: [] };
 // Signed in to Pubky: Copy to my homeserver is offered too (it was below Remove from library)
-const fixtures = { '/pubky': { body: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } } };
+const fixtures = { '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } } };
 
 const OPEN = '.popover.menu:not([hidden])';
 const labels = (page) => page.evaluate((sel) => [...document.querySelectorAll(`${sel} .pop-item`)].map((b) => b.textContent.trim()), OPEN);

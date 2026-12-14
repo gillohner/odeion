@@ -236,7 +236,7 @@ impl Grants {
             .map_err(|e| self.noted(key, classify_grant(&e)))?;
         self.may_hold(
             key,
-            &session.public_key().to_string(),
+            &session.public_key().z32(),
             &pm_pubky::homeserver::session_capabilities(&session),
         )?;
         sessions()
@@ -937,7 +937,7 @@ where
 /// Keeps an approved session as `key`'s grant, when it may be theirs and approval `id` is still
 /// asked for.
 async fn keep_grant(s: Arc<NodeState>, id: String, key: String, session: PubkySession) -> serde_json::Value {
-    let approver = session.public_key().to_string();
+    let approver = session.public_key().z32();
     let granted = pm_pubky::homeserver::session_capabilities(&session);
     if let Err(why) = may_keep(&key, &approver, &granted) {
         tracing::warn!(%key, %approver, "a listener's homeserver grant was refused: {why}");

@@ -24,7 +24,7 @@ let failed = 0; let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
 const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
-const fixtures = { '/pubky': { body: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } } };
+const fixtures = { '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } } };
 // (a song the node knows by its MusicBrainz entry: only such a song can be copied)
 const tracks = [{ ...fx.track, canonical: [{ kind: 'recording', mbid: fx.track.mbid }] }];
 

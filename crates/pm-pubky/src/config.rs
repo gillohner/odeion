@@ -10,6 +10,9 @@ pub enum Network {
     Testnet,
 }
 
+/// Pubky Passport in production (tests and development use `https://passport.staging.pubky.app`).
+pub const PASSPORT_BASE: &str = "https://passport.pubky.app";
+
 /// Configuration for every upstream this crate talks to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,6 +21,10 @@ pub struct PmPubkyConfig {
     pub pinakes_base: String,
     /// Nexus API base, without `/v0`.
     pub nexus_base: String,
+    /// Pubky Passport's origin: the Log in screen's "Log in with Pubky Passport" opens the node's
+    /// sign-in request at `<origin>/authorize` there. Passport posts its approval to the relay the
+    /// node already waits on, as Pubky Ring does.
+    pub passport_base: String,
     /// Contact put in the `User-Agent` of every request, as upstreams ask.
     pub user_agent_contact: String,
     pub network: Network,
@@ -32,6 +39,7 @@ impl Default for PmPubkyConfig {
         Self {
             pinakes_base: "https://8092--main--pinakes--gil.coder.riginode.xyz".into(),
             nexus_base: "https://nexus.staging.pubky.app".into(),
+            passport_base: PASSPORT_BASE.into(),
             user_agent_contact: "unknown".into(),
             network: Network::Mainnet,
             session_secret_file: None,
@@ -44,6 +52,18 @@ impl PmPubkyConfig {
     /// agents that name a code host (answers §7). Call before any network use.
     pub fn validate_contact(&self) -> Result<(), String> {
         validate_contact(&self.user_agent_contact)
+    }
+
+    /// The origin of [`Self::passport_base`] (`https://host[:port]`, nothing after it), or `None`
+    /// when it is not an https address: then the Log in screen offers no Passport. A testnet
+    /// node gets none unless `passport_base` is set for it: Passport's identities are on the
+    /// public network, and a local relay is out of its reach.
+    pub fn passport_origin(&self) -> Option<String> {
+        if self.network == Network::Testnet && self.passport_base.trim() == PASSPORT_BASE {
+            return None;
+        }
+        let u = url::Url::parse(self.passport_base.trim()).ok()?;
+        (u.scheme() == "https" && u.host_str().is_some()).then(|| u.origin().ascii_serialization())
     }
 
     pub fn user_agent(&self) -> String {
@@ -67,6 +87,49 @@ mod tests {
         let partial: PmPubkyConfig = serde_json::from_str(r#"{"network":"testnet"}"#).unwrap();
         assert_eq!(partial.network, Network::Testnet);
         assert_eq!(partial.nexus_base, c.nexus_base);
+        assert_eq!(partial.passport_base, "https://passport.pubky.app");
+    }
+
+    #[test]
+    fn passport_origin_is_https_and_only_the_origin() {
+        let at = |b: &str| {
+            PmPubkyConfig {
+                passport_base: b.into(),
+                ..Default::default()
+            }
+            .passport_origin()
+        };
+        assert_eq!(
+            PmPubkyConfig::default().passport_origin().as_deref(),
+            Some("https://passport.pubky.app")
+        );
+        assert_eq!(
+            at("https://passport.staging.pubky.app/").as_deref(),
+            Some("https://passport.staging.pubky.app")
+        );
+        assert_eq!(
+            at(" https://p.example:8443/authorize?x#y ").as_deref(),
+            Some("https://p.example:8443")
+        );
+        // Passport refuses plain http; anything else is no Passport at all
+        assert_eq!(at("http://passport.pubky.app"), None);
+        assert_eq!(at("javascript:alert(1)"), None);
+        assert_eq!(at(""), None);
+        assert_eq!(at("passport.pubky.app"), None);
+        // A testnet node: none by default, the one set for it otherwise
+        let testnet = |b: &str| {
+            PmPubkyConfig {
+                network: Network::Testnet,
+                passport_base: b.into(),
+                ..Default::default()
+            }
+            .passport_origin()
+        };
+        assert_eq!(testnet(PASSPORT_BASE), None);
+        assert_eq!(
+            testnet("https://passport.staging.pubky.app").as_deref(),
+            Some("https://passport.staging.pubky.app")
+        );
     }
 }
 

@@ -55,6 +55,9 @@ silently cannot connect.
    the unplug and Exclusive USB is first only once). Side effects: Android asks "Open Odeion?" at
    every plug-in of any USB audio device (dongles and headsets too), even with Odeion not running,
    and with "always" opens Odeion at each one.
+15. "Log in with Pubky Passport" (tools/release/android/CustomTab.kt, src/lib.rs open_external):
+   Passport opens in a Custom Tab, not in the app's WebView. ProGuard keep rule: its static open()
+   is called over JNI.
 
 Usage: android-patch.py <crates/pm-desktop> [--without-updater]
 """
@@ -136,6 +139,7 @@ usb_audio = "-keep class **.UsbAudio { public static *; }"
 bit_perfect = "-keep class **.BitPerfect { public static *; }"
 exclusive = "-keep class **.UsbExclusive { public static *; }"
 media_control = "-keep class **.MediaControl { public static *; }"
+custom_tab = "-keep class **.CustomTab { public static *; }"
 if player not in existing:
     existing = existing.rstrip("\n") + "\n\n# The player service's start/stop (called over JNI from src/android.rs)\n" + player + "\n"
 if crash.split("\n")[0] not in existing:
@@ -150,6 +154,8 @@ if exclusive not in existing:
     existing = existing.rstrip("\n") + "\n\n# Exclusive USB: its static methods are called over JNI from src/android.rs\n" + exclusive + "\n"
 if media_control not in existing:
     existing = existing.rstrip("\n") + "\n\n# The media controls: their static methods are called over JNI from src/android.rs\n" + media_control + "\n"
+if custom_tab not in existing:
+    existing = existing.rstrip("\n") + "\n\n# Pubky Passport's Custom Tab: open() is called over JNI from src/android.rs\n" + custom_tab + "\n"
 proguard.write_text(existing)
 
 # 4. multicast permission
@@ -339,6 +345,13 @@ mc_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", mc_kt, count=1
 if n != 1:
     die("MediaControl.kt has no package line")
 (activities[0].parent / "MediaControl.kt").write_text(mc_kt)
+
+# 15. Pubky Passport's Custom Tab, next to MainActivity
+ct_kt = (Path(__file__).parent / "android" / "CustomTab.kt").read_text()
+ct_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", ct_kt, count=1, flags=re.M)
+if n != 1:
+    die("CustomTab.kt has no package line")
+(activities[0].parent / "CustomTab.kt").write_text(ct_kt)
 mtext = manifest.read_text()
 audio_perm = '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
 if audio_perm not in mtext:
@@ -406,5 +419,5 @@ if usb_action not in mtext:
 
 print(
     f"android-patch: multicast permission, cleartext on, rustls-platform-verifier {version}, keep rule, "
-    f"player service ({pkg.group(1)}), network config, insets, crash report added, label Odeion, app updates, USB DACs (bit-perfect, exclusive USB), window colour, media controls, USB attach filter"
+    f"player service ({pkg.group(1)}), network config, insets, crash report added, label Odeion, app updates, USB DACs (bit-perfect, exclusive USB), window colour, media controls, USB attach filter, Passport's Custom Tab"
 )

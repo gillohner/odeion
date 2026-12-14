@@ -23,7 +23,7 @@ const identify = { phase: 'ready', acoustid: false, acoustid_own: false, acousti
   progress: { running: false, total: 200, done: 200, identified: 120, suggested: 20, unknown: 40, errors: 20, settled: {}, started_at: 1793631888, finished_at: 1793633013 },
   counts: { total: 200, identified: 120, suggested: 20, unknown: 40, unchecked: 0, by: { tags: 100, album: 20, fingerprint: 0, you: 0 } } };
 const fixtures = {
-  '/pubky': { body: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } },
+  '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } },
   '/storage': { body: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
   '/library/identify': { body: identify },
   '/library/identify/settings': { body: { ...identify, acoustid: true, acoustid_own: true } },

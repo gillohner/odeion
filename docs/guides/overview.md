@@ -88,6 +88,10 @@ pinakes_base = "https://pinakes.example.org"   # without /v1
 Names and pictures of people, comments and who tagged what come from Nexus, Pubky's public index
 (`https://nexus.staging.pubky.app` by default; `nexus_base` in the same section).
 
+The Log in screen also offers **Log in with Pubky Passport** (sign in with Google, no app needed) at
+`https://passport.pubky.app`; `passport_base` in the same section points it elsewhere (for testing:
+`https://passport.staging.pubky.app`).
+
 ## First steps after installing
 
 The app and the web app don't run a node themselves, and neither does a squeezelite speaker

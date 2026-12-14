@@ -59,7 +59,7 @@ pub fn pending(s: &NodeState) -> usize {
 /// The owner's music folder inside the bundled homeserver's files folder.
 pub fn homeserver_music_dir(s: &NodeState) -> Option<PathBuf> {
     let root = s.homeserver_files_dir()?;
-    let owner = s.sync_handle()?.z32().trim_start_matches("pubky").to_string();
+    let owner = crate::sync::raw_key(s.sync_handle()?.z32()).to_string();
     Some(root.join(owner).join(PRIVATE_FILES_DIR.trim_matches('/')))
 }
 
@@ -73,7 +73,7 @@ async fn check_layout(s: &NodeState) -> bool {
         return false;
     };
     let nonce = crate::tidal::random_urlsafe(12);
-    let owner = sync.z32().trim_start_matches("pubky").to_string();
+    let owner = crate::sync::raw_key(sync.z32()).to_string();
     let local = root.join(&owner).join(PROBE.trim_start_matches('/'));
     let ok = match sync.upload_private(PROBE, nonce.clone().into_bytes()).await {
         Ok(()) => tokio::fs::read_to_string(&local).await.is_ok_and(|t| t == nonce),
@@ -330,7 +330,7 @@ pub(crate) async fn quota_left(s: &NodeState) -> Option<u64> {
         return Some(left);
     }
     s.bundled_homeserver()?;
-    let user = s.sync_handle()?.z32().trim_start_matches("pubky").to_string();
+    let user = crate::sync::raw_key(s.sync_handle()?.z32()).to_string();
     let q = crate::bundled::admin(s, reqwest::Method::GET, &format!("/users/{user}/quota"), None)
         .await
         .ok()?;
@@ -357,7 +357,7 @@ pub(crate) async fn status(State(s): State<Arc<NodeState>>) -> ApiResult<Storage
         (Some(u), true) => crate::bundled::admin(
             &s,
             reqwest::Method::GET,
-            &format!("/users/{}/quota", u.trim_start_matches("pubky")),
+            &format!("/users/{}/quota", crate::sync::raw_key(u)),
             None,
         )
         .await
@@ -368,7 +368,7 @@ pub(crate) async fn status(State(s): State<Arc<NodeState>>) -> ApiResult<Storage
     let used_bytes = s
         .homeserver_files_dir()
         .zip(user.as_ref())
-        .map(|(root, u)| root.join(u.trim_start_matches("pubky")))
+        .map(|(root, u)| root.join(crate::sync::raw_key(u)))
         .filter(|d| d.is_dir())
         .map(|d| tokio::task::spawn_blocking(move || dir_size(&d)));
     let used_bytes = match used_bytes {
@@ -399,7 +399,10 @@ pub(crate) async fn status(State(s): State<Arc<NodeState>>) -> ApiResult<Storage
         .flatten()
         .and_then(|v| {
             let (u, at) = v.rsplit_once(':')?;
-            (user.as_deref() == Some(u)).then(|| at.parse().ok()).flatten()
+            user.as_deref()
+                .is_some_and(|me| crate::sync::same_key(me, u))
+                .then(|| at.parse().ok())
+                .flatten()
         });
     let n = pending(&s);
     let save = s.storage_save.lock().expect("save").clone();

@@ -143,8 +143,8 @@ async fn the_owner_signs_up_on_the_bundled_homeserver() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(done["status"], "signed_in", "{done}");
-    // The node names users in the `pubky<z32>` display form
-    assert_eq!(done["user"].as_str(), Some(format!("pubky{owner}").as_str()));
+    // The node names users by their plain 52-character key, never the SDK's `pubky<z32>` form
+    assert_eq!(done["user"].as_str(), Some(owner.as_str()), "{done}");
     let (_, info) = call(&app, "GET", "/v1/homeserver/bundled").await;
     // At least the owner more (the other test signs people up at the same time)
     assert!(info["users"].as_u64().unwrap() > users_before, "{info}");
@@ -799,6 +799,8 @@ async fn the_owner_logs_in_and_out_and_a_wrong_identity_is_named() {
     s.sync_handle().unwrap().note_refusal();
     let (_, started) = call(&app, "POST", "/v1/auth/pubky/start").await;
     assert_eq!(started["renews"], false, "{started}");
+    // Pubky Passport approves the same request: the page opens it at this origin's /authorize
+    assert_eq!(started["passport"], "https://passport.pubky.app", "{started}");
     let caps = param(started["url"].as_str().unwrap(), "caps").unwrap();
     assert!(!caps.contains(":rw"), "{caps}");
     let v = approve_and_poll(&app, &owner, &started).await;

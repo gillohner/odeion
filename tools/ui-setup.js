@@ -1075,7 +1075,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
 
       // The node's own session lacks folders: a Log out line in Settings, no banner on Home
       c = await loginCtx({ viewport: { width: 1280, height: 900 } }, TOKEN); p = await c.newPage();
-      await c.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: 'pubky' + OWNER_K, unsynced: 0, needs_resign: true, missing: ['/pub/music/v1/'], notice: 'This node needs your approval for new folders on your homeserver. Log out and log in again with Pubky Ring to give it.', sync: null } }));
+      await c.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: OWNER_K, unsynced: 0, needs_resign: true, missing: ['/pub/music/v1/'], notice: 'This node needs your approval for new folders on your homeserver. Log out and log in again with Pubky Ring to give it.', sync: null } }));
       await p.goto(BASE + '/settings/accounts');
       check(await visible(p, '#pkresign [data-resign]', 20000), 'Settings says the node needs approval, with Log out');
       check(!(await p.$('#pklogin')), 'no separate "Sign in again"');
@@ -1094,7 +1094,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
       check(renewBodies.length === 2 && JSON.parse(renewBodies[1] || '{}').renewal === 'code-from-the-node', 'Try again after a wrong identity still asks for the renewal');
       await shut(c);
       c = await ctx(); p = await c.newPage();
-      await c.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: 'pubky' + OWNER_K, unsynced: 0, needs_resign: true, missing: ['/pub/music/v1/'], notice: 'This node needs your approval for new folders on your homeserver. Log out and log in again with Pubky Ring to give it.', sync: null } }));
+      await c.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: OWNER_K, unsynced: 0, needs_resign: true, missing: ['/pub/music/v1/'], notice: 'This node needs your approval for new folders on your homeserver. Log out and log in again with Pubky Ring to give it.', sync: null } }));
       await p.goto(BASE + '/'); await p.waitForSelector('#h-setup', { timeout: 20000 }).catch(() => {}); await p.waitForTimeout(800);
       check(!(await p.$('#main .notice.resign')), 'Home has no sign-in banner');
       await shut(c);

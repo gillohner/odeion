@@ -2408,6 +2408,8 @@ impl NodeState {
 
     pub fn set_sync(&self, sync: Option<Arc<crate::sync::PubkySync>>) {
         let derived = sync.as_ref().map(|s| profile_url(s.z32()));
+        // The same, as nodes before 2026-12-14 derived it (with the SDK's `pubky` prefix)
+        let derived_before = sync.as_ref().map(|s| profile_url(&format!("pubky{}", s.z32())));
         let loads = sync.is_some();
         // Usage insights (usage.rs) end and nothing let in before changes anything: whichever
         // identity, also none, and whatever the cleanup below does. Swapped under their lock; the
@@ -2455,9 +2457,11 @@ impl NodeState {
         }
         // The owner's pubky.app profile is a public URL that reaches them,
         // which is all MusicBrainz, Wikipedia and Pinakes ask of a contact:
-        // use it when nothing was set, so discovery works without any form.
+        // use it when nothing was set, so discovery works without any form. One derived before
+        // with the `pubky` prefix becomes the plain key's.
         if let Some(url) = derived {
-            if self.contact().trim().is_empty() {
+            let now = self.contact();
+            if now.trim().is_empty() || Some(now.trim()) == derived_before.as_deref() {
                 match self.set_contact(&url) {
                     Ok(()) => {
                         tracing::info!(contact = %url, "upstream contact derived from the Pubky identity")

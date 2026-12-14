@@ -1831,6 +1831,11 @@ pub struct ControllerLoginStarted {
     pub renews: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qr_svg: Option<String>,
+    /// Pubky Passport's origin (`[pubky] passport_base`): the page opens
+    /// `<passport>/authorize#d=<url, URI-encoded>`, where Passport approves this same request and
+    /// posts its approval to the same relay. Absent when the setting is not an https address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passport: Option<String>,
 }
 
 /// `GET /v1/auth/pubky/poll?id=`.

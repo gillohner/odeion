@@ -37,7 +37,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       const job = { current: null, queued: [], last: null };
       let sock = null; let wsDown = false;
       await ctx.routeWebSocket(/\/v1\/events/, (ws) => { if (wsDown) { ws.close(); return; } ws.connectToServer(); sock = ws; });
-      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } }));
+      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: KEY, unsynced: 0, needs_resign: false, sync: null } }));
       await ctx.route(/\/v1\/storage$/, (r) => r.fulfill({ json: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } }));
       await ctx.route(/\/v1\/library\/tree(\?.*)?$/, async (r) => {
         const u = new URL(r.request().url()); const path = u.searchParams.get('path'); const after = u.searchParams.get('after'); const limit = Number(u.searchParams.get('limit') || 200);
@@ -276,7 +276,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
-      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } }));
+      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: KEY, unsynced: 0, needs_resign: false, sync: null } }));
       await ctx.route(/\/v1\/storage$/, (r) => r.fulfill({ json: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } }));
       await ctx.route(/\/v1\/me\/music(\?.*)?$/, (r) => r.fulfill({ json: { files: [], count: 0, bytes: 0 } }));
       const dry = []; await ctx.route(/\/v1\/pubky\/files\/upload$/, (r) => { dry.push(r.request().postDataJSON()); return r.fulfill({ json: { total: 1, bytes_total: 1e6, skipped: 0 } }); });
@@ -351,7 +351,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
-      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } }));
+      await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: KEY, unsynced: 0, needs_resign: false, sync: null } }));
       await ctx.route(/\/v1\/storage$/, (r) => r.fulfill({ json: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } }));
       let files = Array.from({ length: 150 }, (_, i) => ({ path: `/priv/pubky.music/files/${i}.flac`, name: `${i}.flac`, size: 30e6, song: { id: i + 1, title: `Song ${i}`, artist: 'Old Node', album: 'Album' } }));
       await ctx.route(/\/v1\/me\/music(\?.*)?$/, (r) => r.fulfill({ json: { files, count: files.length, bytes: files.length * 30e6 } }));
