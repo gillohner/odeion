@@ -125,7 +125,7 @@ async fn feeds_left_behind_are_deleted_on_the_homeserver() {
         .signin_blocking(pubky::ClientId::new("pm-api-smart-feeds").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver =
         pm_pubky::homeserver::NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     let dir = tempfile::tempdir().unwrap();

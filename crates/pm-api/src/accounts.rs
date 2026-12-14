@@ -1287,10 +1287,7 @@ pub fn caller_seen(s: &NodeState, token: Option<&str>) -> Option<Caller> {
 /// The request's caller, from its token: the API token or an owner's browser session is the
 /// owner; a listener's personal token is a listener. `None` = not signed in.
 pub fn caller(s: &NodeState, token: Option<&str>) -> Option<Caller> {
-    let owner_key = || {
-        s.sync_handle()
-            .map(|h| h.z32().trim_start_matches("pubky").to_string())
-    };
+    let owner_key = || s.sync_handle().map(|h| crate::sync::raw_key(h.z32()).to_string());
     let Some(api) = s.token() else {
         return Some(Caller {
             role: Role::Owner,

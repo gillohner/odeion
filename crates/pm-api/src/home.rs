@@ -88,7 +88,7 @@ pub(crate) fn owner(s: &NodeState) -> Option<String> {
         .lock()
         .expect("sync lock")
         .as_ref()
-        .map(|x| x.z32().trim_start_matches("pubky").to_string())
+        .map(|x| crate::sync::raw_key(x.z32()).to_string())
 }
 
 /// Which Home rows show, in which order (UX review #10). Kept on the node and copied to the

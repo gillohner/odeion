@@ -20,7 +20,7 @@ const NOTICE = 'This node needs your approval for new folders on your homeserver
   const open = async (width, missing) => {
     const ctx = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 800 }, colorScheme: 'dark' });
     await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
-    await ctx.route('**/v1/pubky', (route) => route.fulfill({ json: { user: 'pubky' + 'o'.repeat(52), unsynced: 0, needs_resign: missing, missing: missing ? ['/pub/music/v1/'] : [], notice: missing ? NOTICE : null, sync: null } }));
+    await ctx.route('**/v1/pubky', (route) => route.fulfill({ json: { user: 'o'.repeat(52), unsynced: 0, needs_resign: missing, missing: missing ? ['/pub/music/v1/'] : [], notice: missing ? NOTICE : null, sync: null } }));
     const p = await ctx.newPage();
     p.on('pageerror', (e) => errors.push('page error: ' + e.message));
     p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });

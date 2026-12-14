@@ -3692,7 +3692,7 @@ async fn controller_login_poll(
         Ok(Some(session)) => {
             logins.remove(&id);
             drop(logins);
-            let who = session.public_key().to_string();
+            let who = session.public_key().z32();
             let owner = s.sync_handle().map(|h| h.z32().to_string()).unwrap_or_default();
             if who != owner {
                 // A listener in People with music access gets a personal token, unless their

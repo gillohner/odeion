@@ -14,7 +14,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
 const files = Array.from({ length: 200 }, (_, i) => ({ path: `/priv/pubky.music/files/${i}.flac`, name: `${i}.flac`, size: 30e6, song: { id: i + 1, title: `Song ${i}`, artist: 'Sefa', album: 'Journey' } }));
 const fixtures = {
-  '/pubky': { body: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } },
+  '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } },
   '/storage': { body: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
   '/me/music': { body: { files, count: 20000, bytes: 20000 * 30e6 } },
   '/library/identify': { body: { phase: 'ready', acoustid: true, acoustid_own: true, acoustid_state: 'ok', write_ids: false,

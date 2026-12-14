@@ -756,7 +756,7 @@ async fn login(cfg: &NodeConfig) -> anyhow::Result<()> {
     println!("{}\n", flow.url());
     println!("waiting for approval…");
     let session = flow.await_approval().await?;
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let secret = pm_pubky::homeserver::export_session_secret(&session)
         .await
         .ok_or_else(|| anyhow::anyhow!("the session cannot be exported; sign in again"))?;

@@ -120,9 +120,11 @@ struct SignInStatus {
     role: Option<String>,
 }
 
-/// A z32 key without the `pubky` prefix some write it with.
+/// A z32 key without the `pubky` prefix some write it with (only a whole key's: a plain key may
+/// itself start with those letters).
 fn bare(key: &str) -> &str {
-    key.trim().trim_start_matches("pubky")
+    let key = key.trim();
+    key.strip_prefix("pubky").filter(|k| k.len() == 52).unwrap_or(key)
 }
 
 /// The sign-in's end, for the owner's app: `Ok(Some(token))` only when the node's owner approved

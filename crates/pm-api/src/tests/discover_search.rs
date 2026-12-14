@@ -2046,7 +2046,7 @@ async fn a_network_smart_playlist_is_a_music_feed() {
         .signin_blocking(pubky::ClientId::new("pm-api-feeds").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver = pm_pubky::homeserver::NodeHomeserver::from_pubky(pubky.clone());
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;

@@ -340,7 +340,10 @@ pub async fn settle_in_flight(s: &Arc<NodeState>, tries: u32, every: std::time::
     let account = target.account();
     for (remote, e) in all {
         // Made under another account: its homeserver isn't this one, so nothing here is touched
-        if e.account.as_ref().is_some_and(|a| *a != account) {
+        if e.account
+            .as_ref()
+            .is_some_and(|a| !crate::sync::same_key(a, &account))
+        {
             tracing::warn!(remote, "an upload left by another account stays recorded");
             continue;
         }

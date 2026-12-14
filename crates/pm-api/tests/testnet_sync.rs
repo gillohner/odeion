@@ -124,7 +124,7 @@ async fn playlists_round_trip_through_the_private_folder() {
         .signin_blocking(ClientId::new("pm-api-test").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
 
     let dir = tempfile::tempdir().unwrap();
@@ -335,7 +335,7 @@ async fn tags_move_to_social_v1() {
         .signin_blocking(ClientId::new("pm-api-tags").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     // What older nodes wrote: a tag on a TIDAL link in each old folder, one on a pubky:// post
     let oldest = pubky_app_specs::PubkyAppTag::new("https://tidal.com/album/199574241".into(), "lol".into());
@@ -464,7 +464,7 @@ async fn old_private_objects_move_to_v1_once() {
         .signin_blocking(ClientId::new("pm-api-test").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     let song = "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862";
 
@@ -636,9 +636,17 @@ async fn an_old_session_asks_to_sign_in_again() {
 
     // Sign in again, approving everything the node asks for
     let full = approve(pm_pubky::homeserver::LOGIN_CAPABILITIES).await;
+    let key = full.public_key().z32();
+    // A contact derived by a node before 2026-12-14, with the SDK's `pubky` prefix: the plain key's now
+    n.set_contact(&pm_api::state::profile_url(&format!("pubky{key}")))
+        .unwrap();
     n.set_sync(Some(Arc::new(PubkySync::from_session(homeserver.clone(), full))));
+    assert_eq!(n.contact(), pm_api::state::profile_url(&key));
     let (_, pk) = call(&app, "GET", "/v1/pubky", None).await;
     assert_eq!(pk["needs_resign"], false, "{pk}");
+    // The signed-in user as the plain 52-character key, not the SDK's `pubky<z32>`
+    assert_eq!(pk["user"].as_str(), Some(key.as_str()), "{pk}");
+    assert_eq!(key.len(), 52);
     assert!(pk.get("missing").is_none(), "{pk}");
     let (_, r) = call(&app, "POST", "/v1/pubky/sync", None).await;
     assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
@@ -662,7 +670,7 @@ async fn a_shared_playlist_is_published_and_unpublished() {
         .signin_blocking(ClientId::new("pm-api-test").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     let dir = tempfile::tempdir().unwrap();
     let n = node(dir.path(), "share");
@@ -761,7 +769,7 @@ async fn another_node_opens_and_copies_a_shared_playlist() {
         .signin_blocking(ClientId::new("pm-api-test").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let key = z32.strip_prefix("pubky").unwrap_or(&z32).to_string();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     let dir = tempfile::tempdir().unwrap();
@@ -877,7 +885,7 @@ async fn a_long_playlist_is_a_collection_too() {
         .signin_blocking(ClientId::new("pm-api-test").unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let key = z32.strip_prefix("pubky").unwrap_or(&z32).to_string();
     let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
     let dir = tempfile::tempdir().unwrap();
@@ -1727,7 +1735,7 @@ async fn identity(pubky: &Pubky, client: &str) -> (pubky::PubkySession, String, 
         .signin_blocking(ClientId::new(client).unwrap())
         .await
         .unwrap();
-    let z32 = session.public_key().to_string();
+    let z32 = session.public_key().z32();
     let raw = z32.strip_prefix("pubky").unwrap_or(&z32).to_string();
     (session, z32, raw)
 }

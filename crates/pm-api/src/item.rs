@@ -764,7 +764,7 @@ async fn extras(s: &Arc<NodeState>, pg: &mut ItemPage) -> Option<InCollections> 
         d.pinakes().search(&q).await.ok()
     };
     // The owner's own collections come first (Pinakes sorts by the viewer) and are marked
-    // The session's key is `pubky<z32>`; authors and Pinakes's `viewer` are the bare key
+    // Authors and Pinakes's `viewer` are the bare key (raw_key: also from a `pubky<z32>` form)
     let viewer = s.sync_handle().map(|h| crate::sync::raw_key(h.z32()).to_string());
     let collections = async {
         if !wants_collections {
@@ -1666,7 +1666,7 @@ mod in_collections_tests {
             total: None,
             cursor: Some("next".into()),
         };
-        // The node's own key comes as `pubky<z32>` from the session: the bare key is compared
+        // A key in the SDK's `pubky<z32>` form (accepted on input) compares as the bare key
         let session_key = format!("pubky{A}");
         assert_eq!(crate::sync::raw_key(&session_key), A);
         let ic = in_collections(&page, Some(5), Some(crate::sync::raw_key(&session_key)));

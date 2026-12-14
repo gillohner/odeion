@@ -101,19 +101,36 @@ fn dir(app: &AppHandle, pubky: &str) -> Result<PathBuf, String> {
     person_dir(&base, pubky)
 }
 
-/// `<base>/phone/<pubky>`; only a Pubky's own letters and digits make a folder name.
+/// `<base>/phone/<pubky>`; only a Pubky's own letters and digits make a folder name. Before
+/// 2026-12-14 the folder was named `pubky<z32>`: a person who has one keeps it (their sign-ins,
+/// vault records and session are there), so a key without the prefix finds it too.
 fn person_dir(base: &std::path::Path, pubky: &str) -> Result<PathBuf, String> {
     if pubky.is_empty() || !pubky.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("not a Pubky".into());
     }
-    Ok(base.join("phone").join(pubky))
+    let z32 = bare(pubky);
+    let dir = base.join("phone").join(z32);
+    let before = base.join("phone").join(format!("pubky{z32}"));
+    Ok(if !dir.exists() && before.is_dir() {
+        before
+    } else {
+        dir
+    })
+}
+
+/// A Pubky's 52 characters, without the `pubky` prefix the SDK writes before them.
+fn bare(pubky: &str) -> &str {
+    pubky
+        .strip_prefix("pubky")
+        .filter(|k| k.len() == 52)
+        .unwrap_or(pubky)
 }
 
 /// Where one person's TIDAL tracks are cached while they play: the app's cache folder (the
 /// system may empty it).
 fn cache_dir(app: &AppHandle, pubky: &str) -> Result<PathBuf, String> {
     let base = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    Ok(person_dir(&base, pubky)?.with_file_name(format!("{pubky}-streams")))
+    Ok(person_dir(&base, pubky)?.with_file_name(format!("{}-streams", bare(pubky))))
 }
 
 pub fn load_saved(path: &std::path::Path) -> Option<Saved> {
@@ -121,6 +138,11 @@ pub fn load_saved(path: &std::path::Path) -> Option<Saved> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .filter(|s: &Saved| !s.pubky.is_empty())
+        // Saved before 2026-12-14 with the `pubky` prefix: the plain key, as it is shown
+        .map(|mut s| {
+            s.pubky = bare(&s.pubky).to_string();
+            s
+        })
 }
 
 fn store_saved(path: &std::path::Path, s: Option<&Saved>) -> Result<(), String> {
@@ -197,7 +219,7 @@ pub async fn phone_ring(app: AppHandle, state: State<'_, AppState>) -> Result<Op
     }
     let (hs, session) = crate::ring_session(&app, &state, pm_pubky::homeserver::PHONE_CAPABILITIES).await?;
     let saved = Saved {
-        pubky: session.public_key().to_string(),
+        pubky: session.public_key().z32(),
     };
     if let Some(secret) = pm_pubky::homeserver::export_session_secret(&session).await {
         keep_session_secret(&dir(&app, &saved.pubky)?, &secret)?;
@@ -437,6 +459,33 @@ mod tests {
         for bad in ["", "..", "a/b", "../x"] {
             assert!(person_dir(base, bad).is_err(), "{bad}");
         }
+    }
+
+    /// The plain key names a person's folder now; one who has a folder from before, named with
+    /// the `pubky` prefix, keeps it (nothing is moved or lost), and a saved choice from before
+    /// reads as the plain key.
+    #[test]
+    fn a_folder_named_with_the_old_prefix_is_kept() {
+        const K: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let base = std::env::temp_dir().join(format!("pm-desktop-phone-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(person_dir(&base, K).unwrap(), base.join("phone").join(K));
+        assert_eq!(
+            person_dir(&base, &format!("pubky{K}")).unwrap(),
+            base.join("phone").join(K)
+        );
+        std::fs::create_dir_all(base.join("phone").join(format!("pubky{K}"))).unwrap();
+        assert_eq!(
+            person_dir(&base, K).unwrap(),
+            base.join("phone").join(format!("pubky{K}"))
+        );
+        // Once the plain one exists (made by hand, or a later version), it is the one
+        std::fs::create_dir_all(base.join("phone").join(K)).unwrap();
+        assert_eq!(person_dir(&base, K).unwrap(), base.join("phone").join(K));
+        let saved = base.join("phone.json");
+        std::fs::write(&saved, format!(r#"{{"pubky":"pubky{K}"}}"#)).unwrap();
+        assert_eq!(load_saved(&saved).unwrap().pubky, K);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]

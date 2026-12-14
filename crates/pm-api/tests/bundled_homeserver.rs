@@ -143,8 +143,8 @@ async fn the_owner_signs_up_on_the_bundled_homeserver() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(done["status"], "signed_in", "{done}");
-    // The node names users in the `pubky<z32>` display form
-    assert_eq!(done["user"].as_str(), Some(format!("pubky{owner}").as_str()));
+    // The node names users by their plain 52-character key, never the SDK's `pubky<z32>` form
+    assert_eq!(done["user"].as_str(), Some(owner.as_str()), "{done}");
     let (_, info) = call(&app, "GET", "/v1/homeserver/bundled").await;
     // At least the owner more (the other test signs people up at the same time)
     assert!(info["users"].as_u64().unwrap() > users_before, "{info}");

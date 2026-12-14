@@ -482,7 +482,7 @@ pub(crate) async fn login_face(s: &NodeState, key: &str, from: FaceFrom) -> Logi
 pub(crate) async fn owner_avatar(State(s): State<Arc<NodeState>>) -> Result<Response, ApiError> {
     let owner = s
         .sync_handle()
-        .map(|h| h.z32().trim_start_matches("pubky").to_string())
+        .map(|h| crate::sync::raw_key(h.z32()).to_string())
         .ok_or_else(|| ApiError::not_found("no picture"))?;
     avatar(State(s), Path(owner)).await
 }

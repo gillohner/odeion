@@ -674,7 +674,7 @@ async fn ring_connect(app: AppHandle, state: State<'_, AppState>) -> Result<Stri
     s.iroh = record.iroh;
     // The identity whose record named this node: the node must say it is theirs, and only their
     // approval signs this device in
-    s.owner = session.public_key().to_string();
+    s.owner = session.public_key().z32();
     sign_in_and_connect(&app, &state, s).await
 }
 

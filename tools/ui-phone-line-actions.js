@@ -24,7 +24,7 @@ const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
 const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
 const needs = (name) => ({ section: name, items: [], tags: [], needs: 'contact', note: 'Set the upstream contact in Settings to see what Pubky knows.' });
 const fixtures = {
-  '/pubky': { body: { user: 'pubky' + KEY, unsynced: 0, needs_resign: false, sync: null } },
+  '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } },
   '/comments': { body: { parent: fx.SONG, comments: [], indexed: false } },
   '/reviews': { body: { reviews: [] } },
   '/tags': { body: { tags: [], uri: fx.SONG } },

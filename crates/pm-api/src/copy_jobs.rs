@@ -700,7 +700,7 @@ fn stop(s: &NodeState, id: &str, why: String, full: bool, left: usize) {
 
 /// Why a copy started for `account` doesn't run under the account signed in now.
 fn other_account(account: &str) -> String {
-    let short: String = account.chars().take(8).collect();
+    let short: String = crate::sync::raw_key(account).chars().take(8).collect();
     format!("this copy was started for another Pubky account ({short}…); sign in to it again to retry")
 }
 
@@ -779,7 +779,7 @@ async fn run_job(s: &Arc<NodeState>, id: &str) {
             left,
         );
     };
-    if target.account() != account {
+    if !crate::sync::same_key(&target.account(), &account) {
         return stop(s, id, other_account(&account), false, left);
     }
     let mut present: HashMap<String, Option<u64>> = match target.list().await {
@@ -808,7 +808,7 @@ async fn run_job(s: &Arc<NodeState>, id: &str) {
         }
         // Signed out, or in as someone else, while it ran: it stops before the next file
         match crate::copy_guard::target_of(s).map(|t| t.account()) {
-            Ok(now) if now == account => {}
+            Ok(now) if crate::sync::same_key(&now, &account) => {}
             Ok(_) => return stop(s, id, other_account(&account), false, files.len() - i),
             Err(_) => {
                 return stop(
@@ -1055,7 +1055,7 @@ pub(crate) async fn retry(
     // It goes to the account the copy went to; one kept from before that noted none, to the one
     // signed in now (the owner asked for it)
     let now = crate::copy_guard::target_of(&s)?.account();
-    if account.as_ref().is_some_and(|a| *a != now) {
+    if account.as_ref().is_some_and(|a| !crate::sync::same_key(a, &now)) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             other_account(account.as_deref().unwrap_or_default()),

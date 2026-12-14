@@ -44,7 +44,7 @@ impl Account {
 
     /// An account from a session already in hand.
     pub fn of(hs: NodeHomeserver, session: PubkySession) -> Self {
-        let pubky = session.public_key().to_string();
+        let pubky = session.public_key().z32();
         Self { hs, session, pubky }
     }
 }

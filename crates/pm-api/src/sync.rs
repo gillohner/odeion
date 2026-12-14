@@ -222,7 +222,7 @@ impl PubkySync {
     /// The same with the node's shared client ([`crate::state::NodeState::homeserver`]).
     pub async fn connect_with(homeserver: NodeHomeserver, secret: &str) -> Result<Self, HomeserverError> {
         let session = homeserver.restore_session(secret.trim()).await?;
-        let z32 = session.public_key().to_string();
+        let z32 = session.public_key().z32();
         Ok(Self {
             homeserver,
             session,
@@ -236,7 +236,7 @@ impl PubkySync {
 
     /// Wrap an existing session (tests, or a sign-in flow handled elsewhere).
     pub fn from_session(homeserver: NodeHomeserver, session: PubkySession) -> Self {
-        let z32 = session.public_key().to_string();
+        let z32 = session.public_key().z32();
         Self {
             homeserver,
             session,
@@ -418,7 +418,8 @@ impl PubkySync {
         Ok(self.homeserver.delete_private(&self.session, path).await?)
     }
 
-    /// The signed-in user's raw z32 key.
+    /// The signed-in user's raw z32 key (52 characters, no `pubky` prefix: the form Odeion shows
+    /// and writes; keys noted before 2026-12-14 may carry the prefix: compare with `same_key`).
     pub fn z32(&self) -> &str {
         &self.z32
     }
@@ -1144,10 +1145,16 @@ fn spent(report: &SyncReport) -> bool {
     report.pushed + report.deleted >= WRITES_PER_PASS
 }
 
-/// The 52-character key out of the `pubky<z32>` form the session gives (`z32()`), as Nexus and
-/// Pinakes name people.
+/// The 52-character key, also out of the `pubky<z32>` form (accepted on input, and kept in
+/// settings by nodes before 2026-12-14), as Nexus and Pinakes name people.
 pub(crate) fn raw_key(z32: &str) -> &str {
     z32.strip_prefix("pubky").filter(|k| k.len() == 52).unwrap_or(z32)
+}
+
+/// Whether two keys name the same person, either written with or without the `pubky` prefix
+/// (an account noted in a setting before 2026-12-14 has it).
+pub(crate) fn same_key(a: &str, b: &str) -> bool {
+    raw_key(a.trim()) == raw_key(b.trim())
 }
 
 fn is_pub(root: v1::Root) -> bool {
@@ -1764,13 +1771,13 @@ fn copies_taken_in(lib: &Library) -> Vec<String> {
 
 /// Whether this node has taken in `z32`'s settings copy ([`COPY_TAKEN_IN`]).
 fn copy_taken_in(lib: &Library, z32: &str) -> bool {
-    copies_taken_in(lib).iter().any(|z| z == z32)
+    copies_taken_in(lib).iter().any(|z| same_key(z, z32))
 }
 
 /// Add `z32` to [`COPY_TAKEN_IN`] (callers hold the library lock, so two do not race).
 fn note_copy_taken_in(lib: &Library, z32: &str) -> pm_library::Result<()> {
     let mut list = copies_taken_in(lib);
-    if list.iter().any(|z| z == z32) {
+    if list.iter().any(|z| same_key(z, z32)) {
         return Ok(());
     }
     list.push(z32.to_string());
@@ -2055,5 +2062,27 @@ mod tests {
         assert!(!copy_taken_in(&lib, "plainz32") && !copy_taken_in(&lib, "b"));
         let newest = format!("z{}", COPY_TAKEN_IN_MAX - 1);
         assert_eq!(list.last(), Some(&newest));
+    }
+
+    /// Keys are shown and written as the plain 52 characters since 2026-12-14; an account noted
+    /// before with the SDK's `pubky<z32>` form is still the same account (a copy taken in is not
+    /// taken in again, a copy job or upload of theirs is not "another account's").
+    #[test]
+    fn a_key_noted_with_the_old_prefix_is_the_same_account() {
+        const K: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let old = format!("pubky{K}");
+        assert!(same_key(K, &old) && same_key(&old, K) && same_key(K, K));
+        assert!(!same_key(
+            K,
+            "8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo"
+        ));
+        // Only a whole key loses the prefix: a short value that starts with it stays itself
+        assert!(!same_key("pubkyabc", "abc"));
+        let lib = Library::open_in_memory().unwrap();
+        lib.set_setting(COPY_TAKEN_IN, &serde_json::to_string(&[&old]).unwrap())
+            .unwrap();
+        assert!(copy_taken_in(&lib, K), "taken in before, under the old form");
+        note_copy_taken_in(&lib, K).unwrap();
+        assert_eq!(copies_taken_in(&lib), vec![old], "noted once");
     }
 }
