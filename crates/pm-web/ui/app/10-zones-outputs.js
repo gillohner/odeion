@@ -368,7 +368,10 @@
     // press while the connection is down first waits for it (or is refused: whenConnected), and that
     // wait isn't the node's time. Logged out meanwhile (the Log in screen, or the page on its way
     // there, or logged in again since: the session is another one): nothing sent if it isn't yet,
-    // no toast, no read. Once left, presence is read again: Home's "Listening now" gives the one you
+    // no toast, no read on the Log in screen. Logged in again while a sent leave waits: once it is
+    // answered (or given up), the new session reads presence once (it read it at its log in, before
+    // the node left, so it would say "Along with …" until the read every 20 s); nothing else of the
+    // old answer is used. Once left, presence is read again: Home's "Listening now" gives the one you
     // left a Listen along button (the node offers none while you listen along) without waiting for
     // the read every 20 s, and what an older read dropped for this leave (hosting) comes back with it
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
@@ -389,7 +392,10 @@
       if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`); left = true;
-    } catch (e) { if (!gone()) toast(e.message, 'error'); } finally { clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false); }
+    } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
+      clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false);
+      if (cut !== null && lg.gen !== gen && !signedOut() && !accountForgotten) refreshAlong();
+    }
     if ((left || ac.signal.aborted) && !gone()) refreshAlong();
   };
   $('#alongleave').onclick = leaveAlong;
