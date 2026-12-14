@@ -69,18 +69,22 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   quality, appearance) and the sources vault (`/priv/pubky.music/vault/`).
 - **This device** (only on that device, never on the node or the homeserver): in the web app's
   localStorage `pm.theme`, `pm.layout`, `pm.dense`, `pm.sidebar`, `pm.zone`, `pm.repeat`, `pm.browserQueue`,
-  `pm.browserAt`, `pm.setupHidden`, and `pm.token` (the device's API token: a credential, never in a backup);
+  `pm.browserAt`, `pm.setupHidden`, `pm.svclib.<service>.<person>` and `pm.svchome.<row>.<person>` (the last
+  answer of Library's "Your TIDAL/Qobuz" and of Home's rows from your services, drawn first; removed at logout),
+  and `pm.token` (the device's API token: a credential, never in a backup);
   in the apps, the offline store (`pm-offline`), the desktop app's `node.json`, and Android's USB DAC choice.
   Phone mode keeps `phone.json` (whose phone mode it is) in the app's config folder, and one folder per
   person in the app's own storage, `phone/<pubky>/`: `pubky-session` (the Ring session), `sign-ins.json`
   (streaming sign-ins and the `phone.files_on_homeserver` choice; both files readable only by the app; Android's Auto Backup may copy the app's storage),
   `data.json` (Bookmarks as last known and the writes still to make), `vault/` (the vault key, the vault
-  client's records and `synced.json`, hashes of what the last sync saw), `music/` (added songs,
-  `songs.json`, `covers/`), `port` (the port phone mode serves the page on, kept so the page keeps its
+  client's records and `synced.json`, hashes of what the last sync saw), `music/` (added songs and songs
+  downloaded from TIDAL and Qobuz, `songs.json`, `covers/`), `port` (the port phone mode serves the page on, kept so the page keeps its
   origin) and `files.json` (which added songs were copied to the homeserver, by content
   hash, and which it refused). TIDAL songs being played are cached in the app's cache folder,
   `phone/<pubky>-streams/`, the last three.
 - **This node** (admin): node settings in the node's database, backed up to `settings.json` above (service
-  apps: `GET /v1/node/apps`).
+  apps: `GET /v1/node/apps`). Not backed up: `shuffle.skips` (how often each song was skipped by hand, the
+  5000 most skipped, for shuffle). Songs downloaded from TIDAL and Qobuz are files in the node's data folder,
+  `service-downloads/<Artist>/<Album>/`, a library folder of their own.
 - **This homeserver** (admin, only with a bundled one): the bundled homeserver's own config, through
   `/v1/homeserver/bundled/*`; nothing on the person's homeserver.
