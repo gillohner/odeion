@@ -830,6 +830,7 @@ pub(crate) fn frame_source_from_segments(
 pub(crate) fn frame_source_from_read_ahead_segments(
     reader: Box<dyn std::io::Read + Send>,
     control: pm_sources::readahead::Control,
+    account: String,
     segments: crate::segmented::Segments,
     ext: Option<&'static str>,
     name: &str,
@@ -844,6 +845,7 @@ pub(crate) fn frame_source_from_read_ahead_segments(
         drop: 0,
         seeked: false,
         control: Some(control),
+        account: Some(account),
     }))
 }
 
@@ -851,6 +853,8 @@ pub(crate) struct SegmentedStream {
     client: &'static reqwest::blocking::Client,
     /// The read-ahead download being read, when it is one (its turn passes to a seek's).
     control: Option<pm_sources::readahead::Control>,
+    /// The account gate's name of its sign-in (a seek after the download ended waits its turn).
+    account: Option<String>,
     segments: crate::segmented::Segments,
     ext: Option<&'static str>,
     name: String,
@@ -873,6 +877,7 @@ impl SegmentedStream {
         Ok(Self {
             client,
             control: None,
+            account: None,
             segments,
             ext,
             name: name.to_string(),
@@ -915,11 +920,19 @@ impl FrameSource for SegmentedStream {
             return Err(SourceError::Seek("the stream gives no segment times".into()));
         };
         let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
-        // A read-ahead stream: the new download opens first (a seek that fails leaves playback as
-        // it was); once it has, the old one stops and hands it the account's turn below
+        // A read-ahead stream: the old download stops first and hands the new one the account's
+        // turn (never two downloads of one account at once); one that had ended already waits
+        // its turn like any open. A seek that then fails plays on what the old one had fetched.
         let (inner, control) = match &self.control {
-            Some(_) => {
-                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), None);
+            Some(old) => {
+                let hold = match old.stop_and_take_hold() {
+                    Some(h) => Some(h),
+                    None => self
+                        .account
+                        .as_deref()
+                        .and_then(|a| pm_sources::readahead::acquire(a).ok()),
+                };
+                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), hold);
                 let control = ahead.control();
                 let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
                     .map_err(|e| SourceError::Seek(e.to_string()))?;
@@ -942,10 +955,8 @@ impl FrameSource for SegmentedStream {
         }
         let rate = u64::from(inner.format().frames_per_second());
         self.inner = inner;
-        if let Some(new) = control {
-            if let Some(old) = self.control.replace(new.clone()) {
-                new.give_hold(old.stop_and_take_hold());
-            }
+        if control.is_some() {
+            self.control = control;
         }
         self.drop = ms.saturating_sub(start) * rate / 1000;
         self.seeked = true;

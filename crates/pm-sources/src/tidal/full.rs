@@ -368,6 +368,8 @@ pub struct FullStream {
     pub reader: Box<dyn std::io::Read + Send>,
     /// `reader`'s download (a seek in a segmented stream takes its turn over).
     pub control: crate::readahead::Control,
+    /// The account gate's name for the sign-in it plays with ([`gate_account`]).
+    pub account: String,
     /// A segmented (DASH) stream's segments, so a zone can seek in it; `reader` reads them all.
     pub segments: Option<crate::segmented::Segments>,
     pub ext: &'static str,
@@ -1050,6 +1052,7 @@ pub fn open_as(
     Ok(FullStream {
         reader,
         control,
+        account: gate_account(&sess),
         segments,
         ext,
         mime,

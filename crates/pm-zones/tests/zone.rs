@@ -3283,3 +3283,48 @@ async fn a_next_song_that_failed_ahead_is_opened_again_at_its_turn() {
         "the song before still held its stream when the next opened"
     );
 }
+
+/// A song started by hand that is slow to open (its stream, or its account's turn to download)
+/// opens off the zone's thread, and the queue is at it meanwhile: a second Next during the wait
+/// goes to the song after it, never past one.
+#[tokio::test]
+async fn a_next_during_a_slow_open_goes_to_the_song_after_it() {
+    let mut r = rig(&[("a", RATE, 300), ("b", RATE, 300), ("c", RATE, 300)]);
+    r.zone.enqueue(
+        vec![
+            QueueItem::new("a"),
+            QueueItem::new("hang:x"),
+            QueueItem::new("b"),
+            QueueItem::new("c"),
+        ],
+        Insert::End,
+    );
+    r.zone.play();
+    r.gate.allow(1);
+    r.gate.blocked().await;
+    r.zone.next();
+    wait_for(|| r.hang.waiting.load(Ordering::SeqCst) >= 1).await;
+    r.zone.next();
+    r.gate.allow(1);
+    let mut w = r.zone.watch();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.queue_index == Some(2) && s.now_playing.is_some()),
+    )
+    .await
+    .expect("the song after the slow one plays")
+    .unwrap();
+    let evs = kinds(&drain_events(&mut r.events));
+    assert!(
+        evs.contains(&"start:b:false".to_string()) || evs.iter().any(|e| e.starts_with("start:b")),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| e.starts_with("start:c")),
+        "it went past b: {evs:?}"
+    );
+    r.hang.allow(100);
+    r.gate.allow(1_000);
+    r.zone.stop();
+    r.zone.wait_stopped().await;
+}

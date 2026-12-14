@@ -16,7 +16,7 @@
 //! a download of the same account still under way elsewhere (the same person playing in two
 //! places at once), then goes on.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -87,8 +87,8 @@ fn urgent_wait() -> Duration {
 
 #[derive(Default)]
 struct GateState {
-    /// Accounts with a download under way.
-    held: HashSet<String>,
+    /// Accounts with a download under way, each with when its download or reader last moved.
+    held: HashMap<String, Arc<AtomicU64>>,
     /// Tickets waiting, per account (higher = newer).
     waiting: HashMap<String, Vec<u64>>,
     next: u64,
@@ -140,9 +140,28 @@ pub fn account(service: &str, id: &str) -> String {
 /// One account's turn to download: the gate opens for the next when this is dropped.
 pub struct Hold {
     account: String,
-    /// Taken past another download (an urgent open that waited [`URGENT_WAIT`]).
+    /// Taken past another download (an urgent open that waited [`URGENT_WAIT`], or found it idle).
     shared: bool,
+    /// When this download or its reader last moved ([`now_ms`]).
+    active: Arc<AtomicU64>,
 }
+
+impl Hold {
+    /// The download or its reader moved: not idle.
+    fn touch(&self) {
+        self.active.store(now_ms(), Ordering::Relaxed);
+    }
+}
+
+/// Milliseconds since the gate was first used (for "idle since").
+fn now_ms() -> u64 {
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// A download whose reader hasn't read (a paused zone) and that hasn't fetched for this long is
+/// idle: an open that isn't ahead of time goes on beside it at once instead of waiting.
+pub const IDLE: Duration = Duration::from_secs(3);
 
 impl std::fmt::Debug for Hold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -195,15 +214,21 @@ pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
             return Err(Cancelled);
         }
         let newest = g.waiting.get(account).and_then(|w| w.iter().max().copied()) == Some(ticket);
-        if newest && !g.held.contains(account) {
+        if newest && !g.held.contains_key(account) {
             leave(&mut g);
-            g.held.insert(account.to_string());
+            let active = Arc::new(AtomicU64::new(now_ms()));
+            g.held.insert(account.to_string(), active.clone());
             return Ok(Hold {
                 account: account.to_string(),
                 shared: false,
+                active,
             });
         }
-        if !ahead && started.elapsed() >= urgent_wait() {
+        let idle = g
+            .held
+            .get(account)
+            .is_some_and(|a| now_ms().saturating_sub(a.load(Ordering::Relaxed)) >= IDLE.as_millis() as u64);
+        if !ahead && (idle || started.elapsed() >= urgent_wait()) {
             leave(&mut g);
             cv.notify_all();
             tracing::info!(
@@ -213,6 +238,7 @@ pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
             return Ok(Hold {
                 account: account.to_string(),
                 shared: true,
+                active: Arc::new(AtomicU64::new(now_ms())),
             });
         }
         g = cv
@@ -329,6 +355,9 @@ impl ReadAhead {
                             let mut st = sh.lock();
                             st.buf.extend(&chunk[..n]);
                             st.fetched += n as u64;
+                            if let Some(h) = &st.hold {
+                                h.touch();
+                            }
                             sh.cv.notify_all();
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -420,6 +449,9 @@ impl Read for ReadAhead {
             out[from_a..n].copy_from_slice(&b[..n - from_a]);
         }
         st.buf.drain(..n);
+        if let Some(h) = &st.hold {
+            h.touch();
+        }
         sh.cv.notify_all();
         Ok(n)
     }
@@ -698,5 +730,37 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn an_open_goes_on_at_once_beside_a_paused_download() {
+        let acc = account_for("idle");
+        // A download that fills its buffer and whose reader never reads (a paused zone)
+        let cfg = Config {
+            ahead_max: 1024,
+            start_bytes: 1,
+            start_within: Duration::ZERO,
+            stall: Duration::from_secs(5),
+        };
+        let r = ReadAhead::spawn(Box::new(std::io::repeat(1)), Some(acquire(&acc).unwrap()), cfg);
+        std::thread::sleep(IDLE + Duration::from_millis(300));
+        let started = Instant::now();
+        let h = acquire(&acc).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "waited {:?}",
+            started.elapsed()
+        );
+        drop(h);
+        // Ahead of time it still waits
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a2 = acc.clone();
+        std::thread::spawn(move || {
+            set_ahead(true);
+            tx.send(acquire(&a2).is_ok()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(r);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
     }
 }

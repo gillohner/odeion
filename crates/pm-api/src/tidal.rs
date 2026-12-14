@@ -2872,6 +2872,7 @@ pub(crate) fn open_track_blocking(
                 Some(segs) => crate::sources::frame_source_from_read_ahead_segments(
                     f.reader,
                     f.control,
+                    f.account,
                     segs,
                     Some(f.ext),
                     &uri,

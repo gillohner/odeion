@@ -532,6 +532,20 @@ pub(crate) async fn stream(
     let who = Who::of(&caller).resolved(&s.library.lock().expect("library poisoned"));
     // Use one snapshot for the request and its response type, even if quality changes in flight.
     let format = format_id(&load(&s.library.lock().expect("library poisoned"), &who));
+    // The account's turn while the track is relayed (another download of it goes first, at most
+    // the gate's urgent wait, or at once when that one is idle)
+    let hold = match ready(&s, &who)
+        .ok()
+        .map(|(_, sess)| pm_sources::qobuz::gate_account(&sess))
+    {
+        Some(account) => tokio::task::spawn_blocking(move || {
+            pm_sources::readahead::with_context(None, false, || pm_sources::readahead::acquire(&account).ok())
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     let r = file_url_for(&s, &who, &id, format).await;
     record(&s.library, &who, &r);
     let url = r.map_err(|e| match e {
@@ -555,6 +569,12 @@ pub(crate) async fn stream(
     if let Some(n) = len {
         out = out.header(axum::http::header::CONTENT_LENGTH, n);
     }
-    out.body(axum::body::Body::from_stream(resp.bytes_stream()))
+    use futures_util::StreamExt;
+    // (the turn goes with the relay: when the track has been sent, or the browser went away)
+    let track = resp.bytes_stream().map(move |chunk| {
+        let _turn = &hold;
+        chunk
+    });
+    out.body(axum::body::Body::from_stream(track))
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }

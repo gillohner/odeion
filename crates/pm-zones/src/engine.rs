@@ -562,7 +562,12 @@ impl Engine {
                 break;
             };
             // On a thread of its own, as at a track's end: an open that waits (a stream slow to
-            // answer, or its account's turn to download) never holds Stop, Next or Play here
+            // answer, or its account's turn to download) never holds Stop, Next or Play here.
+            // The queue is at it meanwhile, so a Next taken during the wait goes on from it
+            self.queue
+                .lock()
+                .expect("queue poisoned")
+                .set_current(Some(index));
             let p = self.spawn_open(index, item.clone(), false);
             let Some(opened) = self.await_open(p) else {
                 return;
