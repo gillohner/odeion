@@ -186,6 +186,32 @@ async function narrow(browser, width, android, k, zoom) {
   await context.close();
 }
 
+// A collection with one song has no Shuffle (it would play the same as Play): its Play, Play on…, Share (or
+// Make private) and ⋯ fit on the row at any of these sizes, so the steps above (written for Play + Shuffle)
+// don't apply: Play keeps its icon, its sides and the row's gaps (before, at 160 % on a 360 px phone it
+// dropped its icon with room to spare). A public one with Copy link too has four icons: the steps stay for
+// it, so its five buttons stay on one row, as before.
+async function oneSong(browser, width, android, k, zoom, kind = 'private') {
+  const at = `one song, ${kind}, ${android ? 'android' : 'browser'} ${width} at ${Math.round(k * 100)} %${zoom ? ' text zoom' : ''}`;
+  const sum = kind === 'private' ? fx.summary : { ...fx.summary, visibility: 'public', synced: true };
+  const fixtures = { ...(kind !== 'private' ? { '/playlists/c1': { body: { ...fx.detail, summary: sum } } } : {}), ...(kind === 'copylink' ? { '/pubky': { body: { user: 'o'.repeat(52) } } } : {}) };
+  const { page, context, state } = await fx.create(browser, width, { mobile: true, fixtures });
+  if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  state.collections = [sum];
+  await fx.go(page, '/playlist/c1'); await page.waitForSelector(kind === 'copylink' ? '#plcopylink' : kind === 'public' ? '#plunshare' : '#plsongs .srow'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
+  if (k !== 1) { await textZoom(page, k); await page.waitForTimeout(100); }
+  const fs0 = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#plplay')).fontSize));
+  check(Math.abs(fs0 - 14 * k) < 0.1, `${at}: Play's words are ${fs0.toFixed(1)} px (the size took)`);
+  const r = await row(page, '#main > .hero');
+  const look = await page.evaluate(() => { const p = document.querySelector('#plplay'); return { icon: getComputedStyle(p.querySelector('.ic')).display !== 'none', pad: parseFloat(getComputedStyle(p).paddingLeft), gap: parseFloat(getComputedStyle(document.querySelector('#main > .hero .actions')).columnGap) }; });
+  const n = kind === 'copylink' ? 5 : 4;
+  check(!r.buttons.some((b) => b.id === 'plshuffle') && r.buttons.length === n && r.rows === 1 && r.sw <= r.vw, `${at}: its ${n} buttons on one row, ⋯ included, no Shuffle (${fmt(r)}, ${r.rows} rows, page ${r.sw} of ${r.vw})`);
+  check(r.buttons.every((b) => b.h >= 44 && b.w >= 44), `${at}: every button is a 44 px tap`);
+  if (kind !== 'copylink') check(look.icon && look.pad === 14 && look.gap === 8, `${at}: Play keeps its icon (${look.icon ? 'shown' : 'hidden'}), its 14 px sides (${look.pad}) and the row's 8 px gap (${look.gap})`);
+  if (k === 2 || width === 277) await page.locator('#main > .hero').screenshot({ path: path.join(SHOTS, `playlist-one-song-${kind}-${android ? 'android' : 'browser'}-${width}-${Math.round(k * 100)}${zoom ? '-textzoom' : ''}.png`) });
+  await context.close();
+}
+
 // The Queue page: a row shows what a finger can press (the grip, Play from here, ⋯) and nothing else; Move
 // up / Move down / Remove are in the row's ⋯ (they were invisible until hovered, yet tappable, and Remove
 // had no visible way at all). The grip and ⋯ are 44 px taps, and the row keeps its height.
@@ -315,6 +341,7 @@ async function playingBars(browser, width, mobile) {
     for (const width of [320, 340, 360, 412]) for (const k of [1, 1.15, 1.3]) for (const android of [false, true]) await narrow(browser, width, android, k);
     // Android's font size as page zoom (Chrome) on a 360 px phone lays the page out narrower: 130 % 277 px, 115 % 313 px
     for (const width of [277, 313]) for (const android of [false, true]) await narrow(browser, width, android, 1);
+    for (const width of [277, 313, 360]) for (const kind of ['private', 'public', 'copylink']) await oneSong(browser, width, false, 1, false, kind);
     // Android's font size as the app's WebView applies it, as text zoom: the same steps as above
     const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
     try {
@@ -323,6 +350,8 @@ async function playingBars(browser, width, mobile) {
       await narrow(zoomed, 385, true, 1.3, true);
       // a narrow phone (300 px) at 130 %: the fourth step, as for the 277 px page zoom above
       await narrow(zoomed, 300, true, 1.3, true);
+      // one song (no Shuffle): no steps, up to 200 %
+      for (const width of [320, 360, 412]) for (const k of [1.3, 1.6, 2]) for (const kind of ['private', 'public', 'copylink']) await oneSong(zoomed, width, true, k, true, kind);
     } finally { await zoomed.close(); }
     // Desktop with a mouse: the same rows as before (no 44 px rule, Roon options stay one line of text)
     const { page, context, state } = await fx.create(browser, 1280, {});
