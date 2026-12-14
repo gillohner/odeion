@@ -2596,9 +2596,13 @@ pub(crate) async fn stream(
         && crate::tidal_unofficial::load(&s.library.lock().expect("library poisoned"), &who).enabled
     {
         let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
+        // The app's player asking for the next song while one plays: an early open (it waits for
+        // the account's download under way, however long)
+        let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
         let (fetch, rx) = crate::growing::join_or_start(
             &key,
             "audio/flac",
+            ahead,
             move |f| {
                 use std::io::Read;
                 let ep = endpoints(&s2);

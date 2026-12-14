@@ -1003,6 +1003,13 @@ pub fn open_as(
     // is wholly downloaded (crate::readahead), so TIDAL never sees two plays at once
     let hold =
         crate::readahead::acquire(&gate_account(&sess)).map_err(|e| FullError::Track(e.to_string()))?;
+    // The sign-in may have run out while the open waited its turn: this track then opens again
+    // later with a fresh one (never read as TIDAL refusing full tracks, which switches them off)
+    if sess.expires_at > 0 && sess.expires_at - now() < 30 {
+        return Err(FullError::Track(
+            "the sign-in ran out while the song waited its turn".into(),
+        ));
+    }
     let v = playback_info(client, v1, &sess, id, &quality)?;
     let (mut answer, mut media) = read_answer(&v, &quality)?;
     let mut first = None;

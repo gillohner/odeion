@@ -130,6 +130,7 @@ fn fetches() -> &'static Mutex<HashMap<String, Arc<Fetch>>> {
 pub(crate) fn join_or_start(
     key: &str,
     mime: &str,
+    ahead: bool,
     start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
     keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
 ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
@@ -169,9 +170,10 @@ pub(crate) fn join_or_start(
     let (f2, key2) = (f.clone(), key.to_string());
     f.cancel_flag(cancel.clone());
     tokio::task::spawn_blocking(move || {
-        // An ask can't be told from a song started by hand: it waits at most the gate's urgent
-        // wait for another download of the account (and ends once nobody waits for it)
-        let end = pm_sources::readahead::with_context(Some(cancel), false, || start(&f2));
+        // A song started by hand waits at most the gate's urgent wait for another download of the
+        // account; the app player's next song (`ahead`) as long as that one takes. Either ends
+        // once nobody waits for it
+        let end = pm_sources::readahead::with_context(Some(cancel), ahead, || start(&f2));
         if end.is_ok() {
             keep(f2.finish(), f2.mime());
         }
@@ -333,6 +335,7 @@ mod tests {
         join_or_start(
             key,
             "audio/flac",
+            false,
             move |f| {
                 starts.fetch_add(1, Ordering::SeqCst);
                 f.set_mime("audio/mp4");
@@ -401,6 +404,7 @@ mod tests {
         let (f, rx) = join_or_start(
             "t/known-length",
             "audio/flac",
+            false,
             |f| {
                 f.set_total(Some(40_000));
                 for i in 0..40u8 {
