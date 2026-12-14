@@ -52,6 +52,25 @@ const searchFromBox = async (page) => {
         check(!state.errors.length, `${at} Home: no page error (${state.errors.join(' | ') || 'none'})`);
         await context.close();
       }
+      // ---- Home while a scan runs: the card, drawn again every 1.5 s, doesn't ask --------------------
+      // (only its Play from line needs the services, and that line isn't drawn while the files are read;
+      // without the card's scan check every redraw asked again while the read kept failing)
+      {
+        const SCANNING = { body: { name: 'Fixture node', offline: false, scanning: true, library: { tracks: 3, albums: 1, artists: 1, files: 3, missing_files: 0 } } };
+        const { context, page, state } = await fx.create(browser, width, { fixtures: { '/sources': DOWN, '/info': SCANNING, ...SETUP } });
+        await fx.go(page, '/');
+        const counting = await until(() => page.evaluate(() => /Reading your files/.test((document.querySelector('#h-setup') || {}).textContent || '')));
+        check(counting, `${at} Home while scanning: the Get started card counts the files`);
+        const cardDraws = () => state.hits.filter((h) => h.v === '/me/first-steps' && h.m === 'GET').length;
+        await sleep(300);
+        const before = reads(state); const drawsBefore = cardDraws();
+        await sleep(4500); // two or three of the card's 1.5 s redraws
+        const redrawn = cardDraws() - drawsBefore;
+        check(redrawn >= 2, `${at} Home while scanning: the card was drawn again (${redrawn} times in 4.5 s)`);
+        check(reads(state) === before, `${at} Home while scanning: the card's redraws don't ask for the services (${before} reads, then ${reads(state)})`);
+        check(!state.errors.length, `${at} Home while scanning: no page error (${state.errors.join(' | ') || 'none'})`);
+        await context.close();
+      }
       // ---- Sources ---------------------------------------------------------------------------------
       {
         const { context, page, state } = await fx.create(browser, width, { fixtures: { '/sources': DOWN } });
