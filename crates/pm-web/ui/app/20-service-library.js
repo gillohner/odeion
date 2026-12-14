@@ -59,6 +59,10 @@
       });
     }
   };
+  // When each service was last read here: a page drawn again soon after (My music redraws while it
+  // saves) draws what was kept, and asks the service again only after a minute
+  const SVC_LIB_FRESH_MS = 60000;
+  const svcLibReadAt = {};
   // Read each connected service afresh (the four kinds at once) and redraw its section; `view`:
   // the page it is drawn on (a page left meanwhile is not touched). `onDone(any)`: whether some
   // service has music now.
@@ -66,6 +70,8 @@
     if (!offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
     const one = async ([svc, name]) => {
       const key = svcLibKey(svc);
+      if (Date.now() - (svcLibReadAt[key] || 0) < SVC_LIB_FRESH_MS) return svcLibKept(svc);
+      svcLibReadAt[key] = Date.now();
       const kinds = await Promise.all(SVC_KINDS.map(([k]) => api('GET', `/sources/${svc}/library/${k}?limit=${k === 'tracks' ? SVC_LIB_SONGS : SVC_LIB_TILES}`).then((p) => p.items || [], () => null)));
       // Not connected, or the service didn't answer at all: nothing shown, nothing kept
       if (kinds.every((x) => x === null)) {
