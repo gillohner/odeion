@@ -561,7 +561,13 @@ impl Engine {
             let Some(item) = self.queue.lock().expect("queue poisoned").get(index).cloned() else {
                 break;
             };
-            match self.open(&item) {
+            // On a thread of its own, as at a track's end: an open that waits (a stream slow to
+            // answer, or its account's turn to download) never holds Stop, Next or Play here
+            let p = self.spawn_open(index, item.clone(), false);
+            let Some(opened) = self.await_open(p) else {
+                return;
+            };
+            match opened {
                 Ok((source, proc)) => {
                     if self.begin(index, item, source, proc) {
                         return;

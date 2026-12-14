@@ -43,8 +43,11 @@ pub(crate) struct Fetch {
     cancel: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
-/// How long a fetch nobody waits for goes on.
-const UNWANTED_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a fetch nobody waits for goes on (a skip lets the account's next fetch go soon).
+const UNWANTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long an ask waits for the first bytes of a track.
+const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Fetch {
     fn cancel_flag(&self, c: Arc<std::sync::atomic::AtomicBool>) {
@@ -90,10 +93,16 @@ impl Fetch {
         self.bytes.lock().expect("fetch bytes").1.clone()
     }
 
-    fn finish(&self) {
+    fn finish(&self) -> bytes::Bytes {
         let mut b = self.bytes.lock().expect("fetch bytes");
         let v = std::mem::take(&mut b.0);
-        b.1 = Some(bytes::Bytes::from(v));
+        let whole = bytes::Bytes::from(v);
+        b.1 = Some(whole.clone());
+        whole
+    }
+
+    fn mime(&self) -> String {
+        self.mime.lock().expect("fetch mime").clone()
     }
 }
 
@@ -103,12 +112,14 @@ fn fetches() -> &'static Mutex<HashMap<String, Arc<Fetch>>> {
 }
 
 /// The fetch of `key` under way, or `None` with a new one started: `start` runs on a blocking
-/// thread, pushes the track into the fetch it gets and answers how it ended. The map forgets the
-/// fetch once it has ended.
+/// thread, pushes the track into the fetch it gets and answers how it ended; `keep` gets the
+/// whole track and its media type when it ended well (before any ask hears it ended, so the next
+/// ask finds it kept). The map forgets the fetch once it has ended.
 pub(crate) fn join_or_start(
     key: &str,
     mime: &str,
     start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
+    keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
 ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
     let mut map = fetches().lock().expect("fetches");
     if let Some(f) = map.get(key) {
@@ -145,11 +156,11 @@ pub(crate) fn join_or_start(
     let (f2, key2) = (f.clone(), key.to_string());
     f.cancel_flag(cancel.clone());
     tokio::task::spawn_blocking(move || {
-        // Like a zone's next song: it waits for the account's download under way as long as that
-        // takes (the app's player asks for the next song early), until nobody waits for it
-        let end = pm_sources::readahead::with_context(Some(cancel), true, || start(&f2));
+        // An ask can't be told from a song started by hand: it waits at most the gate's urgent
+        // wait for another download of the account (and ends once nobody waits for it)
+        let end = pm_sources::readahead::with_context(Some(cancel), false, || start(&f2));
         if end.is_ok() {
-            f2.finish();
+            keep(f2.finish(), f2.mime());
         }
         // Off the map first: an ask from now on reads the whole track from the stream cache
         fetches().lock().expect("fetches").remove(&key2);
@@ -163,7 +174,8 @@ pub(crate) fn join_or_start(
 
 /// What an ask gets: the whole track, or the answer to send now (as it comes, or an error).
 pub(crate) enum Answer {
-    Whole(bytes::Bytes),
+    /// The whole track and its media type.
+    Whole(bytes::Bytes, String),
     Now(Response),
     Failed(String),
 }
@@ -180,11 +192,17 @@ pub(crate) async fn answer(
         .is_none_or(|r| r.as_bytes() == b"bytes=0-");
     let deadline = tokio::time::sleep(whole_within());
     tokio::pin!(deadline);
+    // A track that never starts coming is said, not waited for
+    let first = tokio::time::sleep(FIRST_WITHIN);
+    tokio::pin!(first);
     loop {
         let p = rx.borrow_and_update().clone();
         match p {
+            Progress::Running(0) if first.is_elapsed() => {
+                return Answer::Failed("the service did not start sending the track".into());
+            }
             Progress::Done => match f.whole() {
-                Some(b) => return Answer::Whole(b),
+                Some(b) => return Answer::Whole(b, f.mime()),
                 None => return Answer::Failed("the track went missing".into()),
             },
             Progress::Failed(e) => return Answer::Failed(e),
@@ -198,6 +216,7 @@ pub(crate) async fn answer(
                 return Answer::Failed("the fetch stopped".into());
             },
             _ = &mut deadline, if !deadline.is_elapsed() => {}
+            _ = &mut first, if !first.is_elapsed() => {}
         }
     }
 }
@@ -256,15 +275,27 @@ mod tests {
         chunks: usize,
         starts: Arc<AtomicUsize>,
     ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
-        join_or_start(key, "audio/flac", move |f| {
-            starts.fetch_add(1, Ordering::SeqCst);
-            for i in 0..chunks {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                f.push(&[i as u8; 1000]);
-            }
-            Ok(())
-        })
+        let kept = KEPT.get_or_init(Default::default).clone();
+        let k2 = key.to_string();
+        join_or_start(
+            key,
+            "audio/flac",
+            move |f| {
+                starts.fetch_add(1, Ordering::SeqCst);
+                f.set_mime("audio/mp4");
+                for i in 0..chunks {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    f.push(&[i as u8; 1000]);
+                }
+                Ok(())
+            },
+            move |b, mime| kept.lock().unwrap().push((k2, b.len(), mime)),
+        )
     }
+
+    /// What `keep` got: key, bytes, media type.
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    type Kept = Arc<Mutex<Vec<(String, usize, String)>>>;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_track_is_answered_as_it_comes_before_it_is_whole() {
@@ -290,7 +321,15 @@ mod tests {
         // A range elsewhere waits for the whole track
         let mut h = axum::http::HeaderMap::new();
         h.insert(header::RANGE, "bytes=1000-".parse().unwrap());
-        assert!(matches!(answer(f2, rx2, &h).await, Answer::Whole(b) if b.len() == 40_000));
+        assert!(
+            matches!(answer(f2, rx2, &h).await, Answer::Whole(b, m) if b.len() == 40_000 && m == "audio/mp4")
+        );
+        // Kept with its own media type before anyone heard it ended
+        let kept = KEPT.get().unwrap().lock().unwrap().clone();
+        assert!(
+            kept.contains(&("t/a-slow-track".to_string(), 40_000, "audio/mp4".to_string())),
+            "{kept:?}"
+        );
         assert_eq!(starts.load(Ordering::SeqCst), 1, "one fetch for both asks");
     }
 
@@ -299,7 +338,7 @@ mod tests {
         let starts = Arc::new(AtomicUsize::new(0));
         let (f, rx) = slow("t/a-fast-track", 1, starts);
         assert!(
-            matches!(answer(f, rx, &axum::http::HeaderMap::new()).await, Answer::Whole(b) if b.len() == 1000)
+            matches!(answer(f, rx, &axum::http::HeaderMap::new()).await, Answer::Whole(b, _) if b.len() == 1000)
         );
     }
 }

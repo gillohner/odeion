@@ -2596,49 +2596,54 @@ pub(crate) async fn stream(
         && crate::tidal_unofficial::load(&s.library.lock().expect("library poisoned"), &who).enabled
     {
         let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
-        let (fetch, rx) = crate::growing::join_or_start(&key, "audio/flac", move |f| {
-            use std::io::Read;
-            let ep = endpoints(&s2);
-            let r = crate::tidal_unofficial::open_blocking(&s2.library, &ep, &id2, &who2);
-            crate::tidal_unofficial::record(&s2.library, &who2, &r);
-            let mut full = match r {
-                Ok(Some(f)) => f,
-                Ok(None) => return Err("off".into()),
-                Err(e) => {
-                    tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
-                    return Err("not available".into());
-                }
-            };
-            f.set_mime(full.mime);
-            let mut buf = vec![0u8; 256 << 10];
-            let mut n = 0usize;
-            loop {
-                let k = match full.reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(k) => k,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e.to_string()),
+        let (fetch, rx) = crate::growing::join_or_start(
+            &key,
+            "audio/flac",
+            move |f| {
+                use std::io::Read;
+                let ep = endpoints(&s2);
+                let r = crate::tidal_unofficial::open_blocking(&s2.library, &ep, &id2, &who2);
+                crate::tidal_unofficial::record(&s2.library, &who2, &r);
+                let mut full = match r {
+                    Ok(Some(f)) => f,
+                    Ok(None) => return Err("off".into()),
+                    Err(e) => {
+                        tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
+                        return Err("not available".into());
+                    }
                 };
-                n += k;
-                if n > STREAM_MAX_BYTES {
-                    return Err("track larger than the proxy allows".into());
+                f.set_mime(full.mime);
+                let mut buf = vec![0u8; 256 << 10];
+                let mut n = 0usize;
+                loop {
+                    let k = match full.reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(k) => k,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e.to_string()),
+                    };
+                    n += k;
+                    if n > STREAM_MAX_BYTES {
+                        return Err("track larger than the proxy allows".into());
+                    }
+                    // Nobody has waited for it for a few seconds (the player went away): stop
+                    if !f.push(&buf[..k]) {
+                        return Err("nobody plays it any more".into());
+                    }
                 }
-                // Nobody has waited for it for a few seconds (the player went away): stop
-                if !f.push(&buf[..k]) {
-                    return Err("nobody plays it any more".into());
-                }
-            }
-            if let Some(b) = f.whole() {
+                tracing::info!(track = %id2, bytes = n, "TIDAL full track fetched for a browser (unofficial)");
+                Ok(())
+            },
+            move |whole, mime| {
+                // Kept for seeks and plays again, before any ask hears the fetch ended
                 keep_stream(
                     &mut stream_cache().lock().expect("stream cache"),
-                    (key2, std::time::Instant::now(), b, full.mime.to_string()),
+                    (key2, std::time::Instant::now(), whole, mime),
                 );
-            }
-            tracing::info!(track = %id2, bytes = n, "TIDAL full track fetched for a browser (unofficial)");
-            Ok(())
-        });
+            },
+        );
         match crate::growing::answer(fetch, rx, &headers).await {
-            crate::growing::Answer::Whole(b) => Some((b, "audio/flac".to_string())),
+            crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
             crate::growing::Answer::Now(resp) => return Ok(resp),
             crate::growing::Answer::Failed(e) => {
                 tracing::info!(track = %id, "TIDAL full track for a browser: {e}; the official stream plays");
@@ -2650,17 +2655,8 @@ pub(crate) async fn stream(
     };
     let (bytes, mime) = match (cached, full) {
         (Some(c), _) => c,
-        (None, Some(whole)) => {
-            // (kept in the stream cache by the fetch, with its media type)
-            let mime = stream_cache()
-                .lock()
-                .expect("stream cache")
-                .iter()
-                .find(|(k, _, _, _)| *k == key)
-                .map(|(_, _, _, m)| m.clone())
-                .unwrap_or(whole.1);
-            (whole.0, mime)
-        }
+        // (kept in the stream cache by the fetch, with its media type)
+        (None, Some(whole)) => whole,
         (None, None) => {
             let token = user_token(&s, &who)
                 .await?

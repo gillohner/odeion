@@ -271,6 +271,15 @@ impl Control {
         h
     }
 
+    /// Hand this download the account's turn (a seek's new download, once it has opened). A
+    /// download that has ended (or whose reader went) lets it go at once.
+    pub fn give_hold(&self, hold: Option<Hold>) {
+        let mut st = self.0.lock();
+        if st.end.is_none() && !st.gone {
+            st.hold = hold;
+        }
+    }
+
     /// Bytes downloaded so far, and whether the download has ended well (the whole stream).
     pub fn fetched(&self) -> (u64, bool) {
         let st = self.0.lock();

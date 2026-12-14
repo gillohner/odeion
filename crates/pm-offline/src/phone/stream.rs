@@ -25,7 +25,7 @@ const MAX_BYTES: u64 = 300 * 1024 * 1024;
 /// How many tracks the cache keeps (the one playing and the next).
 const KEEP: usize = 3;
 /// A fetch nobody reads any more (the person moved on) stops after this.
-const UNREAD_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+const UNREAD_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The blocking client the full-track readers use (built once, off the async runtime).
 pub(crate) fn blocking_client() -> &'static reqwest::blocking::Client {
@@ -89,7 +89,7 @@ impl Streams {
     }
 
     fn kept(&self, name: &str) -> Option<PathBuf> {
-        ["flac", "m4a"]
+        ["flac", "m4a", "mp3"]
             .iter()
             .map(|ext| self.dir.join(format!("{name}.{ext}")))
             .find(|p| p.is_file())

@@ -915,11 +915,11 @@ impl FrameSource for SegmentedStream {
             return Err(SourceError::Seek("the stream gives no segment times".into()));
         };
         let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
-        // A read-ahead stream: its download stops (what it has is still read) and the new one
-        // takes its turn, so the account never downloads twice at once
+        // A read-ahead stream: the new download opens first (a seek that fails leaves playback as
+        // it was); once it has, the old one stops and hands it the account's turn below
         let (inner, control) = match &self.control {
-            Some(c) => {
-                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), c.stop_and_take_hold());
+            Some(_) => {
+                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), None);
                 let control = ahead.control();
                 let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
                     .map_err(|e| SourceError::Seek(e.to_string()))?;
@@ -942,8 +942,10 @@ impl FrameSource for SegmentedStream {
         }
         let rate = u64::from(inner.format().frames_per_second());
         self.inner = inner;
-        if control.is_some() {
-            self.control = control;
+        if let Some(new) = control {
+            if let Some(old) = self.control.replace(new.clone()) {
+                new.give_hold(old.stop_and_take_hold());
+            }
         }
         self.drop = ms.saturating_sub(start) * rate / 1000;
         self.seeked = true;
