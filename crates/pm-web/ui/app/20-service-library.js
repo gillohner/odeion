@@ -124,7 +124,7 @@
   const svcHomeSec = (k) => {
     const kept = svcHomeKept(k);
     const has = kept && kept.length;
-    return `<section class="section svchome" id="h-${k}" ${has ? '' : 'hidden'}><div class="section-head"><h3>${esc(svcHomeTitle(k, kept))}</h3></div><div class="hbody">${has ? svcHomeBody(k, kept) : tileSkeleton(4)}</div></section>`;
+    return `<section class="section" id="h-${k}" ${has ? '' : 'hidden'}><div class="section-head"><h3>${esc(svcHomeTitle(k, kept))}</h3></div><div class="hbody">${has ? svcHomeBody(k, kept) : tileSkeleton(4)}</div></section>`;
   };
   // Open an album or collection of the service; Play plays it at once
   const bindSvcHome = (box, items) => {
