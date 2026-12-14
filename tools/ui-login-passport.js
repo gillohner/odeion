@@ -75,6 +75,9 @@ async function run(browser, w) {
       await popup.waitForURL(`${PASSPORT}/**`, { timeout: 5000 }).catch(() => {});
       check(popup.url() === WANT, `${w}: it is ${PASSPORT}/authorize#d=<the request, encoded once> (${popup.url()})`);
       check(decodeURIComponent(new URL(popup.url()).hash.slice(3)) === FLOW && !new URL(popup.url()).search, `${w}: the fragment decodes to the node's request; no query string`);
+      // the pages in the window can read its name: it must not hold the request's id (the poll id collects the session)
+      const wname = await popup.evaluate(() => window.name).catch(() => null);
+      check(typeof wname === 'string' && wname.startsWith('pm-passport-') && !wname.includes('flow1'), `${w}: the window's name holds no request id (${wname})`);
       check(passportHits.length === 1 && !passportHits[0].includes('secret'), `${w}: Passport's server gets no request in the address (the fragment stays in the browser)`);
       // 3. A second press: the same window again, no second one
       const pages = context.pages().length;
@@ -95,6 +98,8 @@ async function run(browser, w) {
       const [popup2] = await Promise.all([context.waitForEvent('page', { timeout: 5000 }).catch(() => null), page.click('#loginpassport')]);
       if (popup2) await popup2.waitForURL(`${PASSPORT}/**`, { timeout: 5000 }).catch(() => {});
       check(!!popup2 && popup2.url() === `${PASSPORT}/authorize#d=${encodeURIComponent(FLOW2)}` && passportHits.length === 2 && context.pages().length === pages, `${w}: a press then opens the new request, loaded by Passport (${popup2 ? popup2.url().slice(-30) : 'no window'}, ${passportHits.length} loads)`);
+      const wname2 = popup2 ? await popup2.evaluate(() => window.name).catch(() => null) : null;
+      check(typeof wname2 === 'string' && wname2.startsWith('pm-passport-') && !wname2.includes('flow2'), `${w}: the new window's name holds no request id either (${wname2})`);
       // 4. The node's answer logs in; Passport's window goes
       const live = popup2 || popup;
       delete fixtures['/info']; delete fixtures['/me'];

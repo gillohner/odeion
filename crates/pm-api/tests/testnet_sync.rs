@@ -1726,7 +1726,7 @@ async fn the_settings_copy_never_carries_a_sign_in() {
 
 // ---- social specs v1 for music (STEWARD-SOCIAL-V1-MUSIC.md Part A) ----
 
-/// A new identity on the testnet: its session, its `pubky…` form and its bare key.
+/// A new identity on the testnet: its session, its key (plain z32, `.z32()`) and its bare key.
 async fn identity(pubky: &Pubky, client: &str) -> (pubky::PubkySession, String, String) {
     let signer = pubky.signer(Keypair::random());
     let hs = PublicKey::try_from(TESTNET_HOMESERVER).unwrap();
@@ -2033,7 +2033,7 @@ async fn the_listen_history_lands_where_the_setting_says() {
             &older_id,
             None,
             v1::Root::Priv,
-            &v1::PubkyId::try_from(z32.strip_prefix("pubky").unwrap()).unwrap(),
+            &v1::PubkyId::try_from(z32.as_str()).unwrap(),
         )
         .unwrap();
     homeserver
@@ -2094,7 +2094,7 @@ async fn the_listen_history_lands_where_the_setting_says() {
             &imported_id,
             None,
             v1::Root::Priv,
-            &v1::PubkyId::try_from(z32.strip_prefix("pubky").unwrap()).unwrap(),
+            &v1::PubkyId::try_from(z32.as_str()).unwrap(),
         )
         .unwrap();
     homeserver

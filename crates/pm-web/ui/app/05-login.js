@@ -58,7 +58,9 @@
     }
     // (only the fragment differs between requests: the same window would not load the new one)
     if (lg.passport && (lg.passport.closed || lg.passportAt !== u)) closePassport();
-    const w = lg.passport || window.open(u, `pm-passport-${lg.flow.id || Date.now()}`, 'popup');
+    // (every page loaded in the window can read its name, Passport's and the pages it sends you to: so the name
+    // never carries the request's id, with which anyone could collect the session from the node's poll)
+    const w = lg.passport || window.open(u, `pm-passport-${lg.passportSeq = (lg.passportSeq || 0) + 1}-${Date.now().toString(36)}`, 'popup');
     if (!w) { if (out) out.textContent = 'Your browser blocked Passport’s window. Allow pop-ups for this page, or use Pubky Ring.'; return; }
     lg.passport = w; lg.passportAt = u;
     try { w.focus(); } catch { /* focus is up to the system */ }
