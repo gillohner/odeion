@@ -268,17 +268,20 @@ const noOwnerReads = run => {
       });
     }
     // A new search typed there searches Everywhere (before: it stayed in that source, with no chip
-    // pressed and "...isn't searched here" for every search typed)
-    for (const scope of ['pubky', 'library']) {
-      await check(`1024 phone mode: a search typed after in=${scope} searches Everywhere`, async () => {
-        const run = await fixture(browser, 1024, 'owner', false, true), { page, context } = run;
+    // pressed and "...isn't searched here" for every search typed); so after a service its sources
+    // don't list (in=youtube). 360: where the Android app runs
+    for (const width of [1024, 360]) for (const scope of ['pubky', 'library', 'youtube']) {
+      await check(`${width} phone mode: a search typed after in=${scope} searches Everywhere`, async () => {
+        const run = await fixture(browser, width, 'owner', false, true), { page, context } = run;
         try {
           await fx.go(page, `/search?q=Review&in=${scope}`);
           await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
+          // (its sources read: until then a named service counts as listed)
+          await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
           await page.locator('#search').fill('Another');
           await page.locator('#search').press('Enter');
           await page.waitForFunction(() => window.pmLastSearch?.q === 'Another');
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-typed-after-in-${scope}-1024.png`) });
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-typed-after-in-${scope}-${width}.png`) });
           await settled(page, 'everywhere');
           await selected(page, 'everywhere');
           assert.ok([null, 'everywhere'].includes(new URL(page.url()).searchParams.get('in')), `the address names no source: ${page.url()}`);
@@ -307,9 +310,91 @@ const noOwnerReads = run => {
         assert.deepEqual(run.requests.filter(r => r.q === 'Another').map(r => r.scope), ['library'], `the typed search stayed in Library: ${JSON.stringify(run.requests)}`);
       } finally { run.tags.release(); run.sources.release(); await context.close(); }
     });
+    // One its sources list stays where it is (a search typed after in=tidal searches TIDAL)
+    for (const width of [1024, 360]) {
+      await check(`${width} phone mode: a search typed after in=tidal stays in TIDAL`, async () => {
+        const run = await fixture(browser, width, 'owner', false, true), { page, context } = run;
+        try {
+          await fx.go(page, '/search?q=Review&in=tidal');
+          await settled(page, 'tidal');
+          await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
+          await page.locator('#search').fill('Another');
+          await page.locator('#search').press('Enter');
+          await page.waitForFunction(() => window.pmLastSearch?.q === 'Another');
+          await settled(page, 'tidal');
+          await selected(page, 'tidal');
+          assert.deepEqual(run.requests.filter(r => r.q === 'Another').map(r => r.scope), ['tidal'], `the typed search stayed in TIDAL: ${JSON.stringify(run.requests)}`);
+          assert.deepEqual(run.state.errors, []);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
+    // Before the phone's sources answer (or when that read fails) nothing says TIDAL isn't searched
+    // here: a link's in=tidal says "Nothing on TIDAL", and a search typed meanwhile stays in TIDAL;
+    // once they answer its chip is pressed. A link's in=youtube shows no YouTube chip meanwhile
+    // (one the phone can't search, so none comes and goes)
+    for (const width of [1024, 360]) for (const how of ['pending', 'fails', 'youtube']) {
+      const scope = how === 'youtube' ? 'youtube' : 'tidal', name = how === 'youtube' ? 'YouTube' : 'TIDAL';
+      await check(`${width} phone mode: in=${scope} ${how === 'fails' ? 'when its sources can’t be read' : 'before its sources answer'}`, async () => {
+        const run = await fixture(browser, width, 'owner', true, true), { page, context } = run;
+        try {
+          const failed = [], typed = [];
+          if (how === 'fails') await context.route(url => url.pathname === '/v1/sources', route => { failed.push(1); return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"fixture: unavailable"}' }); });
+          // (the phone's search skips TIDAL here, as for a service signed out)
+          await context.route(url => url.pathname === '/v1/search', route => { typed.push(new URL(route.request().url()).searchParams.get('in')); return route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': '' }, body: '' }); });
+          await fx.go(page, `/search?q=Nomatch&in=${scope}`);
+          await page.waitForFunction(scope => window.pmLastSearch?.scope === scope, scope);
+          for (let i = 0; how === 'fails' && !failed.length && i < 50; i++) await page.waitForTimeout(100);
+          await page.locator('#scopechips [data-scope-in="everywhere"]').waitFor();
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-in-${scope}-sources-${how}-${width}.png`) });
+          assert.deepEqual(await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn)), ['everywhere'], 'only Everywhere until the sources are read');
+          const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+          assert.ok(why.includes(`Nothing on ${name}. Try Everywhere.`) && !why.includes('isn’t searched here'), `empty text: ${why}`);
+          await page.locator('#search').fill('Nomatch two');
+          await page.locator('#search').press('Enter');
+          await page.waitForFunction(() => window.pmLastSearch?.q === 'Nomatch two');
+          assert.equal(typed.at(-1), scope, `the typed search stayed in ${name}: ${typed}`);
+          run.sources.release();
+          if (how === 'pending') { await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor(); await selected(page, 'tidal'); }
+          if (how === 'youtube') {
+            await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
+            assert.equal(await page.locator('#scopechips [data-scope-in="youtube"]').count(), 0, 'no YouTube chip once the sources are read');
+          }
+          if (how === 'fails') assert.ok(failed.length > 0, 'the sources read failed');
+          assert.deepEqual(run.state.errors, []);
+        } finally { run.tags.release(); run.sources.release(); await context.close(); }
+      });
+    }
+    // A service in its sources that isn't set up (no chip) is not searched there either: it says so,
+    // and a search typed there searches Everywhere
+    await check('1024 phone mode: in=spotify not set up says so and a typed search goes Everywhere', async () => {
+      const run = await fixture(browser, 1024, 'owner', false, true), { page, context } = run;
+      try {
+        run.services.find(x => x.id === 'spotify').status = 'not configured';
+        const typed = [];
+        await context.route(url => url.pathname === '/v1/search', route => {
+          const u = new URL(route.request().url()), scope = u.searchParams.get('in'), q = u.searchParams.get('q'); typed.push(scope);
+          const answers = scope === 'everywhere' ? ['tidal'] : [];
+          return route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': answers.join(',') },
+            body: answers.map(source => JSON.stringify({ source, status: 'ok', hits: [{ kind: 'song', id: 'lib-1', title: q, subtitle: 'Fixture artist', keys: ['track:1'], track_id: 1 }], counts: [], ms: 1 }) + '\n').join('') });
+        });
+        await fx.go(page, '/search?q=Nomatch&in=spotify');
+        await page.waitForFunction(() => window.pmLastSearch?.scope === 'spotify');
+        await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+        assert.deepEqual(await page.locator('#scopechips button').evaluateAll(bs => bs.map(b => b.dataset.scopeIn)), ['everywhere', 'tidal', 'qobuz', 'deezer'], 'no Spotify chip');
+        const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+        assert.ok(why.includes('Spotify isn’t searched here. Try Everywhere.'), `empty text: ${why}`);
+        await page.locator('#search').fill('Another');
+        await page.locator('#search').press('Enter');
+        await page.waitForFunction(() => window.pmLastSearch?.q === 'Another');
+        await settled(page, 'everywhere');
+        await selected(page, 'everywhere');
+        assert.equal(typed.at(-1), 'everywhere', `the typed search went Everywhere: ${typed}`);
+        assert.deepEqual(run.state.errors, []);
+      } finally { run.tags.release(); run.sources.release(); await context.close(); }
+    });
     // A link naming a service the phone can't search (in=youtube, not in its sources): no YouTube
     // chip is pressed, and the empty text says it isn't searched here rather than "Nothing on YouTube"
-    for (const width of [1280, 1024, 768]) {
+    for (const width of [1280, 1024, 768, 360]) {
       await check(`${width} phone mode: in=youtube shows no youtube chip`, async () => {
         const run = await fixture(browser, width, 'owner', false, true), { page, context } = run;
         try {

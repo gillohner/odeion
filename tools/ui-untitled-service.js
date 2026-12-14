@@ -177,7 +177,7 @@ const fixtures = {
       // service of that name, so with the node's source (id "jellyfin", "audiobookshelf", as the node
       // sends them) working it sits on the line; a Navidrome server (navidrome:4533) is the node's
       // Subsonic source (before: behind "more"), as one written with a dot at its end and no port
-      // (gonic.; before: behind "more"). A self-hosted name after www. (www.jellyfin) is not that
+      // (gonic., navidrome.; before: behind "more"). A self-hosted name after www. (www.jellyfin) is not that
       // server, as www.tidal is not TIDAL (before: on the line as Jellyfin). Another name with a port
       // (spotify:8080, also written spotify.:8080) is not Spotify, and a name with digits (tidal2) is
       // not TIDAL: they go behind "more" with the plain note (before: Spotify's and TIDAL's logos,
@@ -190,6 +190,7 @@ const fixtures = {
           { source: 'audiobookshelf:13378', label: 'Audiobooks · song', page: 'abs-5', url: 'http://audiobookshelf:13378/x' },
           { source: 'navidrome:4533', label: 'Home Navidrome · song', page: 'nd-6', url: 'http://navidrome:4533/x' },
           { source: 'gonic.', label: 'Dotted Gonic · song', page: 'gn-7', url: 'http://gonic./x' },
+          { source: 'navidrome.', label: 'Dotted Navidrome · song', page: 'nd-8', url: 'http://navidrome./x' },
           { source: 'www.jellyfin', label: 'Web Jellyfin · song', page: 'jf-10', url: 'https://example.net/jf/10' },
           { source: 'spotify:8080', label: 'Home server · song', page: 'hs-4', url: 'http://spotify:8080/x' },
           { source: 'spotify.:8080', label: 'Dotted server · song', page: 'hs-5', url: 'http://spotify.:8080/x' },
@@ -215,7 +216,7 @@ const fixtures = {
             const one = (name) => { const x = all.find((e) => e.textContent.trim() === name); return x ? { shown: x.getClientRects().length > 0, note: note(x) } : null; };
             return { names: src.map((x) => x.textContent.trim()), tidal: d(src.find((x) => x.textContent.trim() === 'TIDAL')), lan: one('Home server'), dotted: one('Dotted server'), tidal2: one('Second TIDAL'), bare: one('Bare TIDAL'), wwwjf: one('Web Jellyfin'), more: l.querySelector('[data-srcmore]').getAttribute('aria-label') };
           }), 5000);
-          check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks', 'Home Navidrome', 'Dotted Gonic']), `${w}: a song's source line shows the working sources, jellyfin:8096, audiobookshelf:13378, navidrome:4533 and gonic. as theirs among them (${JSON.stringify(line)})`);
+          check(!!line && JSON.stringify(line.names) === JSON.stringify(['TIDAL', 'Home Jellyfin', 'Audiobooks', 'Home Navidrome', 'Dotted Gonic', 'Dotted Navidrome']), `${w}: a song's source line shows the working sources, jellyfin:8096, audiobookshelf:13378, navidrome:4533, gonic. and navidrome. as theirs among them (${JSON.stringify(line)})`);
           // the TIDAL entry is there and has TIDAL's own logo (not just "not the plain note")
           check(!!line && line.tidal === glyph('tidal'), `${w}: listen.tidal.com on the source line has TIDAL's logo (${line && line.tidal})`);
           for (const [k, what] of [['lan', 'spotify:8080 is not Spotify'], ['dotted', 'spotify.:8080 is not Spotify'], ['tidal2', 'tidal2 is not TIDAL'], ['bare', 'www.tidal is not TIDAL'], ['wwwjf', 'www.jellyfin is not Jellyfin']]) check(!!line && !!line[k] && line[k].shown === false && line[k].note === true, `${w}: ${what}: behind "more", with the plain note (${JSON.stringify(line && line[k])})`);
