@@ -134,7 +134,11 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       assert.equal(await page.locator('details[data-svc="qobuz"] #qbapp, details[data-svc="qobuz"] input[name="secret"]').count(), 0, 'never the node’s Qobuz app');
       await shot('settings-qobuz');
       // Disconnect
-      await page.locator('#hsoff').click(); await sleep(400);
+      // (the page says so once the node answers and it is drawn again: wait for the words, up to
+      // 10 s, not a fixed time a slow runner can outlast; a locator, as the node's page allows no
+      // eval for waitForFunction)
+      await page.locator('#hsoff').click();
+      await page.locator('#main').getByText(/Not connected/).first().waitFor({ timeout: 10000 }).catch(() => {});
       assert.ok(writes.some((w) => w.m === 'DISCONNECT'));
       assert.match(await page.locator('#main').innerText(), /Not connected/);
       if (width < 1100) {
