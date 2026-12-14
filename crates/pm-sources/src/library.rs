@@ -62,6 +62,55 @@ pub struct Page {
     pub next: Option<u32>,
 }
 
+/// Discover: songs in the vein of the ones the person saved that they haven't saved, each with
+/// why it is there (`reasons[i]` for `items[i]`), for one week.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picks {
+    pub source: String,
+    pub items: Vec<SourceHit>,
+    pub reasons: Vec<String>,
+}
+
+/// How many saved songs Discover starts from, and how many songs it gives.
+pub const DISCOVER_SEEDS: usize = 5;
+pub const DISCOVER_PICKS: usize = 20;
+
+/// This week (days since 1970 / 7): Discover is the same all week for a person.
+pub fn week() -> i64 {
+    today().div_euclid(7)
+}
+
+/// Discover's songs from what each seed (its title, its similar songs) gave: one from each seed in
+/// turn, none the person saved (`known` URIs), none twice, at most `limit`.
+pub fn mix(
+    source: &str,
+    seeds: Vec<(String, Vec<SourceHit>)>,
+    known: &std::collections::HashSet<String>,
+    limit: usize,
+) -> Picks {
+    let mut seen = known.clone();
+    let mut out = Picks {
+        source: source.into(),
+        ..Default::default()
+    };
+    let longest = seeds.iter().map(|(_, h)| h.len()).max().unwrap_or(0);
+    'all: for i in 0..longest {
+        for (title, hits) in &seeds {
+            let Some(h) = hits.get(i) else { continue };
+            let Some(uri) = h.uri.clone() else { continue };
+            if !seen.insert(uri) {
+                continue;
+            }
+            out.items.push(h.clone());
+            out.reasons.push(format!("Because you saved “{title}”"));
+            if out.items.len() >= limit {
+                break 'all;
+            }
+        }
+    }
+    out
+}
+
 /// The offset of the page after one at `offset` that gave `got` items of `total`.
 pub fn next_offset(offset: u32, got: usize, limit: u32, total: Option<u64>) -> Option<u32> {
     let end = offset.saturating_add(got as u32);
@@ -169,5 +218,38 @@ mod tests {
         );
         let ids: Vec<&str> = got.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, ["album:b", "album:a"]);
+    }
+
+    #[test]
+    fn discover_takes_one_from_each_seed_in_turn_and_nothing_saved() {
+        let hit = |n: u32| SourceHit {
+            id: format!("track:{n}"),
+            uri: Some(format!("tidal:track:{n}")),
+            ..Default::default()
+        };
+        let known: std::collections::HashSet<String> = ["tidal:track:2".to_string()].into();
+        let p = mix(
+            "tidal",
+            vec![
+                ("A".into(), vec![hit(1), hit(2), hit(3)]),
+                ("B".into(), vec![hit(1), hit(4)]),
+            ],
+            &known,
+            10,
+        );
+        let ids: Vec<&str> = p.items.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["track:1", "track:4", "track:3"],
+            "one each in turn; saved and repeats left out"
+        );
+        assert_eq!(
+            p.reasons,
+            [
+                "Because you saved “A”",
+                "Because you saved “B”",
+                "Because you saved “A”"
+            ]
+        );
     }
 }

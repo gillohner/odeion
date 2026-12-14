@@ -202,6 +202,40 @@ pub fn dated_albums(v: &Value) -> Vec<(SourceHit, i64)> {
         .collect()
 }
 
+/// Discover with a full-tracks session: the newest saved songs' radios, nothing saved.
+pub async fn discover(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+) -> Result<crate::library::Picks, SourceError> {
+    let saved = page(
+        http,
+        v1_base,
+        sess,
+        Kind::Tracks,
+        Some(0),
+        Some(crate::library::PAGE),
+    )
+    .await?;
+    let known: std::collections::HashSet<String> = saved.items.iter().filter_map(|h| h.uri.clone()).collect();
+    let mut seeds = Vec::new();
+    for h in saved.items.iter().take(crate::library::DISCOVER_SEEDS) {
+        let Some(id) = h.id.strip_prefix("track:") else {
+            continue;
+        };
+        // (one seed TIDAL won't answer for is skipped)
+        if let Ok(hits) = track_radio(http, v1_base, sess, id, 15).await {
+            seeds.push((h.title.clone(), hits));
+        }
+    }
+    Ok(crate::library::mix(
+        SOURCE_ID,
+        seeds,
+        &known,
+        crate::library::DISCOVER_PICKS,
+    ))
+}
+
 /// TIDAL's radio for a track (python-tidal's `Track.get_track_radio`): songs in its vein.
 pub async fn track_radio(
     http: &reqwest::Client,

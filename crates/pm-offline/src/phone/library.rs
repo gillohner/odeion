@@ -79,3 +79,38 @@ fn new_kept() -> &'static NewKept {
     static K: std::sync::OnceLock<NewKept> = std::sync::OnceLock::new();
     K.get_or_init(Default::default)
 }
+
+/// `GET /v1/sources/tidal/discover`: Discover with this phone's TIDAL (the newest saved songs'
+/// radios, nothing saved, each with its reason), the same all week.
+pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<String>) -> Response {
+    if source != "tidal" {
+        return source_err(SourceError::not_found("Discover reads TIDAL"));
+    }
+    let key = format!("{}|{}", p.dir.display(), pm_sources::library::week());
+    if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Json(picks.clone()).into_response();
+    }
+    let sess = match tidal::session(&p).await {
+        Ok(s) => s,
+        Err(e) => return source_err(e),
+    };
+    match pm_sources::tidal::library::discover(&p.http, &p.tidal.v1_base, &sess).await {
+        Ok(picks) => {
+            if !picks.items.is_empty() {
+                discover_kept()
+                    .lock()
+                    .expect("discover kept")
+                    .insert(key, picks.clone());
+            }
+            Json(picks).into_response()
+        }
+        Err(e) => source_err(e),
+    }
+}
+
+type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
+
+fn discover_kept() -> &'static DiscoverKept {
+    static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
+    K.get_or_init(Default::default)
+}

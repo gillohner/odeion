@@ -486,6 +486,105 @@ fn track_ids_of(page: &Value) -> Vec<String> {
         .collect()
 }
 
+/// `GET /v1/sources/{tidal}/discover`: Discover for the asking person (songs in the vein of the
+/// ones they saved, not saved, each with its reason), the same all week (kept per person).
+pub(crate) async fn discover(
+    State(s): State<Arc<NodeState>>,
+    Path(source): Path<String>,
+) -> ApiResult<pm_sources::library::Picks> {
+    if source != "tidal" {
+        return Err(ApiError::not_found("Discover reads TIDAL"));
+    }
+    let who = asking();
+    let key = format!("{source}|{}|{}", who.tag(), pm_sources::library::week());
+    if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Ok(Json(p.clone()));
+    }
+    let picks = if tidal::load_user(&s, &who).is_some() {
+        official_discover(&s).await?
+    } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
+        let v1 = tidal::endpoints(&s).v1_base;
+        pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
+            .await
+            .map_err(ApiError::from)?
+    } else {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "sign in to TIDAL on the Sources page first",
+        ));
+    };
+    if !picks.items.is_empty() {
+        let mut kept = discover_kept().lock().expect("discover kept");
+        // (last week's go)
+        let week = format!("|{}", pm_sources::library::week());
+        kept.retain(|k, _| k.ends_with(&week));
+        kept.insert(key, picks.clone());
+    }
+    Ok(Json(picks))
+}
+
+type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
+
+fn discover_kept() -> &'static DiscoverKept {
+    static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
+    K.get_or_init(Default::default)
+}
+
+/// Discover through TIDAL's official API: the newest saved songs' similar songs (which answer
+/// on this node's probe), nothing saved.
+async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, ApiError> {
+    let cc = tidal::country(s);
+    let (saved, _) = ids_page(
+        s,
+        "/userCollectionTracks/me/relationships/items",
+        0,
+        pm_sources::library::PAGE,
+    )
+    .await?;
+    let known: std::collections::HashSet<String> = saved
+        .iter()
+        .map(|id| format!("{}{id}", tidal::TRACK_URI_PREFIX))
+        .collect();
+    let seed_ids: Vec<String> = saved
+        .iter()
+        .take(pm_sources::library::DISCOVER_SEEDS)
+        .cloned()
+        .collect();
+    let seed_hits = tidal::track_hits(s, &seed_ids).await?.0;
+    let mut seeds = Vec::new();
+    for seed in &seed_hits {
+        let Some(id) = seed.id.strip_prefix("track:") else {
+            continue;
+        };
+        // (one seed TIDAL won't answer for is skipped)
+        let Ok(similar) = tidal::relationship_ids(
+            s,
+            &format!("/tracks/{id}/relationships/similarTracks"),
+            &[("countryCode", cc.clone())],
+            15,
+        )
+        .await
+        else {
+            continue;
+        };
+        let similar: Vec<String> = similar.into_iter().take(15).collect();
+        let mut hits = tidal::track_hits(s, &similar)
+            .await
+            .map(|h| h.0)
+            .unwrap_or_default();
+        in_order_of(&similar, &mut hits, |h| {
+            h.id.split_once(':').map(|(_, id)| id.to_string())
+        });
+        seeds.push((seed.title.clone(), hits));
+    }
+    Ok(pm_sources::library::mix(
+        "tidal",
+        seeds,
+        &known,
+        pm_sources::library::DISCOVER_PICKS,
+    ))
+}
+
 /// Put `items` in the order of `ids` (TIDAL answers a batch by id in its own order); an item whose
 /// id isn't there goes last.
 fn in_order_of<T>(ids: &[String], items: &mut [T], id_of: impl Fn(&T) -> Option<String>) {

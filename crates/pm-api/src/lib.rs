@@ -504,6 +504,7 @@ fn v1_routes() -> access::Routes {
         .route("/sources/{source}/signin/import", post(signin::import))
         .route("/sources/{source}/items/{id}", get(streaming::item))
         .route("/sources/{source}/library/{kind}", get(service_library::page))
+        .route("/sources/{source}/discover", get(service_library::discover))
         .route("/sources/{source}/downloads", post(service_downloads::start))
         .route("/sources/downloads", get(service_downloads::list))
         .route(
