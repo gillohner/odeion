@@ -81,6 +81,7 @@ pub fn page_of(kind: Kind, v: &Value, offset: u32, limit: u32) -> Page {
             Kind::Albums => album_hit(&e["item"]),
             Kind::Artists => artist_hit(&e["item"]),
             Kind::Playlists => playlist_hit(&e["playlist"]),
+            Kind::New => None,
         })
         .collect();
     let total = v["totalNumberOfItems"].as_u64();
@@ -104,6 +105,9 @@ pub async fn page(
 ) -> Result<Page, SourceError> {
     let uid = user_of(sess)?;
     let (offset, limit) = bounds(offset, limit);
+    if kind == Kind::New {
+        return new_releases(http, v1_base, sess, limit).await;
+    }
     let path = match kind {
         Kind::Playlists => format!("/users/{uid}/playlistsAndFavoritePlaylists"),
         k => format!("/users/{uid}/favorites/{}", k.as_str()),
@@ -122,6 +126,80 @@ pub async fn page(
     )
     .await?;
     Ok(page_of(kind, &v, offset, limit))
+}
+
+/// Albums of the artists the person saved, released lately ([`crate::library::NEW_DAYS`]), newest
+/// first: their saved artists (newest saved first, [`crate::library::NEW_ARTISTS`]), then each
+/// one's albums and EPs and singles.
+pub async fn new_releases(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    limit: u32,
+) -> Result<Page, SourceError> {
+    let uid = user_of(sess)?;
+    let artists = get(
+        http,
+        v1_base,
+        sess,
+        &format!("/users/{uid}/favorites/artists"),
+        &[
+            ("limit", crate::library::NEW_ARTISTS.to_string()),
+            ("offset", "0".into()),
+            ("order", "DATE".into()),
+            ("orderDirection", "DESC".into()),
+        ],
+    )
+    .await?;
+    let ids: Vec<String> = artists["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| artist_hit(&e["item"]))
+        .filter_map(|h| h.id.strip_prefix("artist:").map(str::to_string))
+        .collect();
+    let mut releases = Vec::new();
+    for id in ids {
+        for filter in ["ALBUMS", "EPSANDSINGLES"] {
+            // (one artist TIDAL won't list is skipped, not the row)
+            let Ok(v) = get(
+                http,
+                v1_base,
+                sess,
+                &format!("/artists/{id}/albums"),
+                &[
+                    ("limit", crate::library::NEW_PER_ARTIST.to_string()),
+                    ("offset", "0".into()),
+                    ("filter", filter.into()),
+                ],
+            )
+            .await
+            else {
+                continue;
+            };
+            releases.extend(dated_albums(&v));
+        }
+    }
+    Ok(Page {
+        source: SOURCE_ID.into(),
+        kind: Kind::New.as_str().into(),
+        items: crate::library::newest(releases, crate::library::today(), limit as usize),
+        total: None,
+        next: None,
+    })
+}
+
+/// The albums of an `/artists/{id}/albums` answer with their release day.
+pub fn dated_albums(v: &Value) -> Vec<(SourceHit, i64)> {
+    v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let day = crate::library::day_of(a["releaseDate"].as_str()?)?;
+            Some((album_hit(a)?, day))
+        })
+        .collect()
 }
 
 /// A playlist's songs as an item (`playlist:<uuid>`).
@@ -230,6 +308,16 @@ mod tests {
         // A uuid that isn't one is not a playlist anyone can open
         let bad = json!({"items": [{"playlist": {"uuid": "../../x", "title": "Bad"}}]});
         assert!(page_of(Kind::Playlists, &bad, 0, 50).items.is_empty());
+    }
+
+    #[test]
+    fn an_artists_albums_read_with_their_day() {
+        let v = json!({"items": [{"id": 7, "title": "New", "releaseDate": "2026-12-01", "cover": "ab-cd"},
+                                 {"id": 8, "title": "Undated"}]});
+        let got = dated_albums(&v);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.id, "album:7");
+        assert_eq!(Some(got[0].1), crate::library::day_of("2026-12-01"));
     }
 
     #[test]

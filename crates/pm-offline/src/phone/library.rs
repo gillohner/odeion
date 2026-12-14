@@ -24,8 +24,19 @@ pub(crate) async fn page(
     Query(q): Query<PageQuery>,
 ) -> Response {
     let Some(kind) = Kind::parse(&kind) else {
-        return source_err(SourceError::not_found("tracks, albums, artists or playlists"));
+        return source_err(SourceError::not_found(
+            "tracks, albums, artists, playlists or new",
+        ));
     };
+    // New releases take many calls: kept a while per person and service
+    let new_key = format!("{}|{source}", p.dir.display());
+    if kind == Kind::New {
+        if let Some((at, page)) = new_kept().lock().expect("new kept").get(&new_key) {
+            if at.elapsed() < NEW_TTL {
+                return Json(page.clone()).into_response();
+            }
+        }
+    }
     let r = match source.as_str() {
         "tidal" => match tidal::session(&p).await {
             Ok(sess) => {
@@ -45,7 +56,26 @@ pub(crate) async fn page(
         _ => Err(SourceError::not_found("phone mode has TIDAL and Qobuz")),
     };
     match r {
-        Ok(page) => Json(page).into_response(),
+        Ok(page) => {
+            if kind == Kind::New {
+                new_kept()
+                    .lock()
+                    .expect("new kept")
+                    .insert(new_key, (std::time::Instant::now(), page.clone()));
+            }
+            Json(page).into_response()
+        }
         Err(e) => source_err(e),
     }
+}
+
+const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+type NewKept =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, pm_sources::library::Page)>>;
+
+/// New releases per person (the phone backend's folder) and service.
+fn new_kept() -> &'static NewKept {
+    static K: std::sync::OnceLock<NewKept> = std::sync::OnceLock::new();
+    K.get_or_init(Default::default)
 }

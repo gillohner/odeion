@@ -34,8 +34,17 @@ pub(crate) async fn page(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Page> {
     let kind =
-        Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists or playlists"))?;
+        Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists, playlists or new"))?;
     let who = asking();
+    // New releases take many calls: kept a while per person and service
+    let new_key = format!("{source}|{}", who.tag());
+    if kind == Kind::New {
+        if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
+            if at.elapsed() < NEW_TTL {
+                return Ok(Json(p.clone()));
+            }
+        }
+    }
     let page = match source.as_str() {
         "tidal" => {
             if tidal::load_user(&s, &who).is_some() {
@@ -65,7 +74,84 @@ pub(crate) async fn page(
     for h in page.items.iter_mut() {
         crate::streaming::mark_library(&lib, h);
     }
+    if kind == Kind::New {
+        new_cache()
+            .lock()
+            .expect("new cache")
+            .insert(new_key, (std::time::Instant::now(), page.clone()));
+    }
     Ok(Json(page))
+}
+
+/// How long new releases are kept per person and service.
+const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+type NewCache = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Page)>>;
+
+fn new_cache() -> &'static NewCache {
+    static C: std::sync::OnceLock<NewCache> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Albums of the artists the person saved (official API), released lately, newest first.
+async fn official_new(s: &NodeState, limit: u32) -> Result<Page, ApiError> {
+    let cc = tidal::country(s);
+    let (artists, _) = ids_page(
+        s,
+        "/userCollectionArtists/me/relationships/items",
+        0,
+        pm_sources::library::NEW_ARTISTS as u32,
+    )
+    .await?;
+    let mut releases: Vec<(SourceHit, i64)> = Vec::new();
+    for a in artists {
+        // (one artist TIDAL won't list is skipped, not the row)
+        let Ok(v) = tidal::get_json(
+            s,
+            &format!("/artists/{a}/relationships/albums"),
+            &[("countryCode", cc.clone()), ("include", "albums".into())],
+        )
+        .await
+        else {
+            continue;
+        };
+        for al in v["included"].as_array().into_iter().flatten() {
+            let (Some(id), Some(day)) = (
+                al["id"].as_str(),
+                al["attributes"]["releaseDate"]
+                    .as_str()
+                    .and_then(pm_sources::library::day_of),
+            ) else {
+                continue;
+            };
+            releases.push((
+                SourceHit {
+                    id: id.to_string(),
+                    ..Default::default()
+                },
+                day,
+            ));
+        }
+    }
+    let ids: Vec<String> =
+        pm_sources::library::newest(releases, pm_sources::library::today(), limit as usize)
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+    let mut items = Vec::new();
+    for chunk in ids.chunks(20) {
+        items.extend(tidal::album_hits(s, chunk).await?);
+    }
+    in_order_of(&ids, &mut items, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
+    Ok(Page {
+        source: "tidal".into(),
+        kind: Kind::New.as_str().into(),
+        items,
+        total: None,
+        next: None,
+    })
 }
 
 /// The ids of a `userCollection*` relationship from `offset`, `limit` of them, and whether more
@@ -102,6 +188,7 @@ async fn official_page(
 ) -> Result<Page, ApiError> {
     let (offset, limit) = bounds(offset, limit);
     let path = match kind {
+        Kind::New => return official_new(s, limit).await,
         Kind::Tracks => "/userCollectionTracks/me/relationships/items",
         Kind::Albums => "/userCollectionAlbums/me/relationships/items",
         Kind::Artists => "/userCollectionArtists/me/relationships/items",
@@ -115,6 +202,7 @@ async fn official_page(
             Kind::Albums => tidal::album_hits(s, chunk).await?,
             Kind::Artists => tidal::artist_hits(s, chunk).await?,
             Kind::Playlists => playlist_hits(s, chunk).await?,
+            Kind::New => Vec::new(),
         };
         items.extend(hits);
     }

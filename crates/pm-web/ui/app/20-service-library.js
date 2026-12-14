@@ -109,3 +109,89 @@
     SVC_LIB.forEach(([svc]) => { const lib = svcLibKept(svc); const box = $(`[data-svclib="${svc}"]`, main); if (box && svcLibHas(lib)) bindSvcLib(box, svc, lib); });
     loadSvcLib(main, view, onDone);
   };
+  // ---- Home rows from your own services (Home on a node and in phone mode) ----
+  // "New from artists you like" (GET /sources/{svc}/library/new: albums of the artists saved on the
+  // service, released lately) and your collections there (/library/playlists), both services
+  // merged. A row with nothing in it is not shown (no empty or greyed row); the last answer (per
+  // person) paints first. Mixes and "recently played" are left out: no endpoint answers them for
+  // these sign-ins.
+  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-lists', 'Your collections on your services', 'playlists']];
+  const svcHomeKey = (k) => `pm.svchome.${k}.${(state.me && state.me.key) || 'owner'}`;
+  const svcHomeKept = (k) => { try { const v = JSON.parse(localStorage.getItem(svcHomeKey(k)) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
+  const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
+  const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
+  const svcHomeBody = (k, items) => itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums');
+  const svcHomeSec = (k) => {
+    const kept = svcHomeKept(k);
+    const has = kept && kept.length;
+    return `<section class="section svchome" id="h-${k}" ${has ? '' : 'hidden'}><div class="section-head"><h3>${esc(svcHomeTitle(k, kept))}</h3></div><div class="hbody">${has ? svcHomeBody(k, kept) : tileSkeleton(4)}</div></section>`;
+  };
+  // Open an album or collection of the service; Play plays it at once
+  const bindSvcHome = (box, items, kind) => {
+    $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const t = items[Number(b.dataset.tile)]; if (t) setView('source-item', { source: t._svc, id: t.id }); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = async (e) => {
+      e.stopPropagation();
+      const t = items[Number(b.dataset.tileplay)];
+      if (!t) return;
+      try {
+        const it = await api('GET', `/sources/${t._svc}/items/${encodeURIComponent(t.id)}`);
+        const q = it.tracks.filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
+        if (q.length) await playSourceItems(q, true, 'end', { shuffle: false });
+      } catch (er) { toast(er.message, 'error'); }
+    });
+    void kind;
+  };
+  // The services' answers, one after the other's first (TIDAL's first, then Qobuz's, alternating)
+  const interleave = (lists) => { const out = []; for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]); return out; };
+  const loadSvcHome = (main, view, rows = SVC_HOME_ROWS.map(([k]) => k)) => {
+    if (!offers('service-library') || isOffline()) return;
+    for (const [k, , kind] of SVC_HOME_ROWS) {
+      if (!rows.includes(k)) continue;
+      const el = $(`#h-${k}`, main);
+      if (!el) continue;
+      const kept = svcHomeKept(k);
+      if (kept && kept.length) bindSvcHome(el, kept, kind);
+      Promise.all(SVC_LIB.map(([svc]) => api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc })), () => null))).then((lists) => {
+        const items = interleave(lists.filter(Boolean)).slice(0, 12);
+        try { if (items.length) localStorage.setItem(svcHomeKey(k), JSON.stringify(items)); else localStorage.removeItem(svcHomeKey(k)); } catch { /* blocked store */ }
+        if (state.view !== view) return;
+        const box = $(`#h-${k}`, main);
+        if (!box) return;
+        box.hidden = !items.length;
+        if (!items.length) return;
+        $('h3', box).textContent = svcHomeTitle(k, items);
+        $('.hbody', box).innerHTML = svcHomeBody(k, items);
+        bindSvcHome(box, items, kind);
+      });
+    }
+  };
+  // ---- Home in phone mode: your services' rows, then Pinakes' music rows the phone serves ----
+  const PHONE_HOME_PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'new'];
+  const drawPhoneHome = (main) => {
+    const pubky = (name) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(HOME_TITLES[name] || name)}</h3></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, 160)}px"></div></div></section>`;
+    main.innerHTML = pageHead('Home', null) + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
+    loadSvcHome(main, 'home');
+    for (const name of PHONE_HOME_PUBKY) {
+      loadHomeSection(name, name.startsWith('trending') ? '7d' : null).then((sc) => {
+        if (state.view !== 'home') return;
+        const el = $(`#h-${name}`, main);
+        if (!el) return;
+        // A row that didn't answer, or has nothing playable here, is not shown
+        const ok = !sc.error && sc.items && sc.items.length;
+        homeCount('f:' + name, ok ? 0 : 1);
+        el.hidden = !ok;
+        if (!ok) return;
+        $('.hbody', el).innerHTML = homeBody(sc, name, false);
+        homeCount('h:' + name, $('.hbody', el).offsetHeight);
+        bindHome(el, sc);
+      });
+    }
+  };
+  // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
+  const playItemPage = async (it, anchor) => {
+    const kind = it.kind === 'track' ? 'song' : it.kind;
+    try {
+      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`);
+      if (pg.songs && pg.songs.length) await playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image });
+    } catch (e) { toast(e.message, 'error'); }
+  };

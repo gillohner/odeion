@@ -59,6 +59,7 @@ pub fn page_of(kind: Kind, v: &Value, offset: u32, limit: u32) -> Page {
             Kind::Albums => album_hit(e),
             Kind::Artists => artist_hit(e),
             Kind::Playlists => playlist_hit(e),
+            Kind::New => None,
         })
         .collect();
     let total = list["total"].as_u64();
@@ -81,6 +82,9 @@ pub async fn page(
     limit: Option<u32>,
 ) -> Result<Page, CallError> {
     let (offset, limit) = bounds(offset, limit);
+    if kind == Kind::New {
+        return new_releases(http, app, token, limit).await;
+    }
     let v = match kind {
         Kind::Playlists => {
             get_json(
@@ -108,6 +112,77 @@ pub async fn page(
         }
     };
     Ok(page_of(kind, &v, offset, limit))
+}
+
+/// Albums of the artists the person saved, released lately, newest first.
+pub async fn new_releases(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    limit: u32,
+) -> Result<Page, CallError> {
+    let v = get_json(
+        http,
+        app,
+        token,
+        "favorite/getUserFavorites",
+        &[
+            ("type", "artists".into()),
+            ("limit", crate::library::NEW_ARTISTS.to_string()),
+            ("offset", "0".into()),
+        ],
+    )
+    .await?;
+    let ids: Vec<String> = v["artists"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["id"].as_u64().map(|n| n.to_string()))
+        .collect();
+    let mut releases = Vec::new();
+    for id in ids {
+        // (one artist Qobuz won't list is skipped, not the row)
+        let Ok(a) = get_json(
+            http,
+            app,
+            token,
+            "artist/get",
+            &[
+                ("artist_id", id),
+                ("extra", "albums".into()),
+                ("limit", crate::library::NEW_PER_ARTIST.to_string()),
+            ],
+        )
+        .await
+        else {
+            continue;
+        };
+        releases.extend(dated_albums(&a));
+    }
+    Ok(Page {
+        source: SOURCE_ID.into(),
+        kind: Kind::New.as_str().into(),
+        items: crate::library::newest(releases, crate::library::today(), limit as usize),
+        total: None,
+        next: None,
+    })
+}
+
+/// The albums of an `artist/get?extra=albums` answer with their release day (`release_date_original`
+/// `YYYY-MM-DD`, else `released_at` in seconds).
+pub fn dated_albums(a: &Value) -> Vec<(SourceHit, i64)> {
+    a["albums"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|al| {
+            let day = al["release_date_original"]
+                .as_str()
+                .and_then(crate::library::day_of)
+                .or_else(|| al["released_at"].as_i64().map(|s| s.div_euclid(86_400)))?;
+            Some((album_hit(al)?, day))
+        })
+        .collect()
 }
 
 /// A playlist's songs as an item (`playlist:<id>`).
@@ -184,6 +259,21 @@ mod tests {
         let p = page_of(Kind::Albums, &v, 0, 50);
         assert_eq!(p.items[0].id, "album:0060");
         assert_eq!(p.next, None);
+    }
+
+    #[test]
+    fn an_artists_albums_read_with_their_day() {
+        let a = json!({"albums": {"items": [{"id": "0061", "title": "New", "release_date_original": "2026-12-01"},
+                                            {"id": "0062", "title": "By seconds", "released_at": 86_400},
+                                            {"id": "0063", "title": "Undated"}]}});
+        let got = dated_albums(&a);
+        assert_eq!(
+            got.iter().map(|(h, d)| (h.id.as_str(), *d)).collect::<Vec<_>>(),
+            [
+                ("album:0061", crate::library::day_of("2026-12-01").unwrap()),
+                ("album:0062", 1)
+            ]
+        );
     }
 
     #[test]
