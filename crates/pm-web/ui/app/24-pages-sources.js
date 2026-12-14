@@ -1,12 +1,14 @@
         case 'sources': {
           // One tab per service with its on/off switch, laid out like Settings (STEWARD-UX-SOURCES.md).
           // Off hides a source everywhere; its tab stays (dimmed) so it can be switched on again.
-          let listed = false; let listFailed = null; try { state.sources = await api('GET', '/sources'); applySourcesOff(); listed = true; } catch (e) { listFailed = e; state.sources = state.sources || []; }
+          // (a failed read keeps the list from before, or none: still unread, so Search and Home ask
+          // again rather than taking it for a node with no services)
+          let listed = false; let listFailed = null; try { state.sources = await api('GET', '/sources'); applySourcesOff(); listed = true; } catch (e) { listFailed = e; }
           if (state.view !== 'sources') return;
+          const srcs = state.sources || [];
           // (no list, and none from before: said above the page, with Try again; Your library is still
           // here, but the page is not a node with no services)
-          const listNote = !listed && !state.sources.length ? failedHtml({ message: `Couldn’t read the services: ${listFailed.message}` }) : '';
-          const srcs = state.sources;
+          const listNote = !listed && !srcs.length ? failedHtml({ message: `Couldn’t read the services: ${listFailed.message}` }) : '';
           const phone = !!(window.matchMedia && matchMedia('(max-width: 720px)').matches); // the side tabs' CSS is by width until the Settings step
           // The phone app without a node (phoneMode) has no Your library tab: its Node library and
           // Settings › Play from aren't pages there

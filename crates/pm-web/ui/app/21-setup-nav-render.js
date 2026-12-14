@@ -42,7 +42,9 @@
     const has = Object.fromEntries(fs.steps.map((x) => [x.id, x.done]));
     const musicTodo = fs.steps.some((x) => x.id === 'music' && !x.done);
     let suggestions = [];
-    if (!state.sources) { try { state.sources = await api('GET', '/sources'); } catch { state.sources = []; } }
+    // (only the card's Play from line needs them, not drawn while a scan runs: the card drawn again
+    // every 1.5 s then doesn't ask; a failed read leaves them unread, so Search asks again)
+    if (!state.sources && !info.scanning) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
     if (musicTodo && !info.scanning) suggestions = await api('GET', '/library/folders/suggest').catch(() => []);
     if (state.view !== 'home' || !box.isConnected) return;
     const n = (x) => Number(x).toLocaleString();
