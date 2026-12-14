@@ -118,6 +118,9 @@ async fn official_page(
         };
         items.extend(hits);
     }
+    in_order_of(&ids, &mut items, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
     Ok(Page {
         source: "tidal".into(),
         kind: kind.as_str().into(),
@@ -202,9 +205,17 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
         1000,
     )
     .await?;
-    let mut tracks = Vec::new();
+    let mut hits = Vec::new();
     for chunk in ids.chunks(20) {
-        for h in tidal::track_hits(s, chunk).await?.0 {
+        hits.extend(tidal::track_hits(s, chunk).await?.0);
+    }
+    // (TIDAL answers a batch in its own order: the playlist's is kept)
+    in_order_of(&ids, &mut hits, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
+    let mut tracks = Vec::new();
+    {
+        for h in hits {
             tracks.push(SourceTrack {
                 title: h.title,
                 track_no: None,
@@ -235,4 +246,28 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
         tracks,
         library_album_id: None,
     })
+}
+
+/// Put `items` in the order of `ids` (TIDAL answers a batch by id in its own order); an item whose
+/// id isn't there goes last.
+fn in_order_of<T>(ids: &[String], items: &mut [T], id_of: impl Fn(&T) -> Option<String>) {
+    let at = |t: &T| {
+        id_of(t)
+            .and_then(|i| ids.iter().position(|x| *x == i))
+            .unwrap_or(usize::MAX)
+    };
+    items.sort_by_key(at);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hits_keep_the_order_tidal_listed_them_in() {
+        let ids: Vec<String> = ["3", "1", "2"].iter().map(|s| s.to_string()).collect();
+        let mut items = vec!["track:1", "track:9", "track:2", "track:3"];
+        super::in_order_of(&ids, &mut items, |h| {
+            h.split_once(':').map(|(_, i)| i.to_string())
+        });
+        assert_eq!(items, ["track:3", "track:1", "track:2", "track:9"]);
+    }
 }

@@ -343,8 +343,7 @@
           const head = pageHead('Your library', null, (appDl() ? `<button class="btn" data-dlgo>${icon('download')} Downloads</button>` : '') + (owner ? `<button class="btn primary" id="libadd">${icon('plus')} Add music</button>` : '')) + tabsHtml;
           if (tab === 'mine') {
             if (!owner) {
-              main.innerHTML = head + libPanel(tab, svcLibHtml() + '<div class="card"><p>Your own music lives on your Pubky homeserver: the Odeion app keeps it there and plays it here when this node lets you.</p><p class="muted small">This node’s songs, albums and collections are under Albums, Artists, Songs and Collections.</p></div>');
-              showSvcLib(main, 'library');
+              main.innerHTML = head + libPanel(tab, '<div class="card"><p>Your own music lives on your Pubky homeserver: the Odeion app keeps it there and plays it here when this node lets you.</p><p class="muted small">This node’s songs, albums and collections are under Albums, Artists, Songs and Collections.</p></div>');
               break;
             }
             const [st, pk, ns] = await Promise.all([api('GET', '/storage').catch(() => null), api('GET', '/pubky').catch(() => null), api('GET', '/node/settings').catch(() => ({}))]);

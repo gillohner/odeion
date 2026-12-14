@@ -13,7 +13,8 @@
   const svcLibHas = (lib) => !!lib && SVC_KINDS.some(([k]) => Array.isArray(lib[k]) && lib[k].length);
   // Some service has music kept from last time (a page's "nothing here yet" waits for the answer)
   const svcLibAny = () => offers('service-library') && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
-  const svcSong = (h) => ({ ...h, artist: h.creator || '' });
+  // (a song's link is its service page's, as a played song's: track:<id> is no page id)
+  const svcSong = (h) => ({ ...h, artist: h.creator || '', id: npPageId(h.uri) || undefined });
   const svcTile = (h) => ({ ...h, year: h.kind === 'playlist' ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '') : (h.year || h.creator || '') });
   const svcLibSection = (svc, name, lib) => {
     if (!svcLibHas(lib)) return `<div data-svclib="${svc}" hidden></div>`;

@@ -8,7 +8,7 @@
 //   * a song plays from TIDAL (its stream), a collection opens its own page with its songs;
 //   * drawn again with TIDAL answering nothing: the kept section shows at once, and when TIDAL then
 //     says it is not connected the section goes and "No songs on this phone yet" shows;
-//   * node, a listener: My music has "Your TIDAL" too.
+//   * node, its owner: My music has "Your TIDAL" too (a listener's page asks for none).
 //   node tools/ui-service-library.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -111,14 +111,20 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(await shown(p, '#dlnothing'), `${at} phone: and "No songs on this phone yet" shows`);
     check(!r.state.errors.length, `${at} phone: no page errors (${r.state.errors.join(' | ')})`);
     await r.context.close();
-    // ---- node, a listener ----
-    r = await run(browser, w, NODE_INFO, 'listener'); p = r.page;
+    // ---- node, its owner ----
+    r = await run(browser, w, NODE_INFO, 'owner'); p = r.page;
     await fx.go(p, '/library');
     await p.waitForSelector('[data-svclib="tidal"] h3', { timeout: 5000 }).catch(() => {});
-    check(await shown(p, '[data-svclib="tidal"]'), `${at} node: My music has "Your TIDAL"`);
-    check(await tilesHaveCovers(p), `${at} node: a cover on every tile`);
+    check(await shown(p, '[data-svclib="tidal"]'), `${at} node owner: My music has "Your TIDAL"`);
+    check(await tilesHaveCovers(p), `${at} node owner: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `node-library-${w}.png`), fullPage: true });
-    check(!r.state.errors.length, `${at} node: no page errors (${r.state.errors.join(' | ')})`);
+    check(!r.state.errors.length, `${at} node owner: no page errors (${r.state.errors.join(' | ')})`);
+    await r.context.close();
+    // ---- node, a listener: the node's service pages are the owner's; nothing asked ----
+    r = await run(browser, w, NODE_INFO, 'listener'); p = r.page;
+    await fx.go(p, '/library'); await sleep(800);
+    check(!r.reqs.some((x) => x.includes('/library/tracks') && x.includes('/sources/')), `${at} node listener: no service library asked for`);
+    check(!(await shown(p, '[data-svclib="tidal"]')), `${at} node listener: no TIDAL section`);
     await r.context.close();
   }
   await browser.close();
