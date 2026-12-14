@@ -139,7 +139,8 @@
     if (m) return { v: 'person', arg: m[1] };
     m = p.match(/^\/shared\/([a-z0-9]{52})(?:\/([0-9A-Z]{13}))?$/);
     if (m) return { v: 'shared', arg: m[2] ? { user: m[1], id: m[2] } : { user: m[1] } };
-    if (p === '/search') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = sp.get('in'); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
+    // (?in= as typed or pasted: ?in=TIDAL, ?in=Everywhere are tidal, everywhere; every source id is lower case)
+    if (p === '/search') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = (sp.get('in') || '').toLowerCase(); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
     const v = p.slice(1);
     return NAV_VIEWS.includes(v) ? { v } : null;
   };
