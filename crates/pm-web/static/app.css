@@ -422,6 +422,13 @@ html:not([data-shell="phone"]) .lyric-lines { overscroll-behavior: contain; }
    one scrolls it a pixel clear of the dialog's edge (whole-pixel scroll on fractional rows). */
 html[data-shell="phone"] .dialog-actions { flex-wrap: wrap; }
 html[data-shell="phone"] .dialog-actions .btn { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; scroll-margin-block: 1px; }
+/* A lone Cancel with no outline (Add to collection, a choice dialog) is mostly empty tap room: its
+   word sits as far from the dialog's bottom edge as the title from the top, and closer to the list
+   above it, while the tap stays 44 px. (Not with forced colours, where Cancel is drawn as an outlined
+   pill: that keeps its room.) */
+@media not (forced-colors: active) {
+  html[data-shell="phone"] .dialog > .dialog-actions:last-child:not(:has(> :not(.btn.ghost))) { margin-top: var(--sp-2); margin-bottom: calc(-1 * var(--sp-3)); }
+}
 .field { display: block; }
 .field span { display: block; font-size: var(--fs-xs); color: var(--muted); margin-bottom: var(--sp-1h); }
 .field input, .input { width: 100%; background: var(--surface); border: 1px solid var(--line-strong); color: var(--fg); padding: 9px var(--sp-3); border-radius: var(--r-sm); font: inherit; }
