@@ -22,7 +22,7 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const PHONE_INFO = { mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home'], name: 'This phone', api: 'v1', version: '0.2.4', offline: false,
+const PHONE_INFO = { mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'service-downloads'], name: 'This phone', api: 'v1', version: '0.2.4', offline: false,
   library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0, total_duration_ms: 0 }, zones: 0, outputs: 0, scanning: false };
 const NODE_INFO = { name: 'Fixture node', api: 'v1', version: '0.2.4', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0, total_duration_ms: 0 }, zones: 0, outputs: 0, scanning: false };
 const EMPTY = { offline: false, device_id: null, synced_at: null, bytes: 0, queued: 0, tracks: [], albums: [], playlists: [], favourites: { track_ids: [] } };
@@ -65,6 +65,9 @@ const run = async (browser, w, info, role) => {
       return json({ source: 'tidal', kind: lib[2], items: PAGES[lib[2]], total: PAGES[lib[2]].length });
     }
     if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
+    // Downloads: a job, then done at the next look
+    if (v === '/sources/tidal/downloads' && req.method() === 'POST') { r.dlAsked = JSON.parse(req.postData() || '{}'); r.dlLooks = 0; return json({ id: 'j1', source: 'tidal', item: r.dlAsked.id, title: 'Evening', total: 1, done: 0, failed: 0, state: 'queued' }, 202); }
+    if (v === '/sources/downloads' && req.method() === 'GET') { r.dlLooks = (r.dlLooks || 0) + 1; return json(r.dlAsked ? [{ id: 'j1', source: 'tidal', item: r.dlAsked.id, title: 'Evening', total: 1, done: r.dlLooks > 1 ? 1 : 0, failed: 0, state: r.dlLooks > 1 ? 'done' : 'running', current: 'Fixture Song' }] : []); }
     if (v.startsWith('/sources/tidal/stream/')) return route.fulfill({ status: 200, contentType: 'audio/flac', body: Buffer.alloc(8) });
     return json({ error: 'Not available here' }, 503);
   });
@@ -118,6 +121,22 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await sleep(800);
     const tilePlays = await p.evaluate(() => window.__audioPlays);
     check(tilePlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone: a collection's Play plays its song (${tilePlays.join(', ')})`);
+    // Download a collection to the phone from its page's ⋯: the phone is asked, the list says so,
+    // and when it is done a toast says it
+    await fx.go(p, '/downloads');
+    await p.waitForSelector('[data-svckind="playlists"] [data-tile]', { timeout: 5000 }).catch(() => {});
+    await p.click('[data-svckind="playlists"] [data-tile]').catch(() => {});
+    await p.waitForSelector('#amenu', { timeout: 5000 }).catch(() => {});
+    await p.click('#amenu').catch(() => {});
+    await sleep(300);
+    const items = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map((x) => x.textContent.trim()));
+    check(items.includes('Download to this phone'), `${at} phone: a collection's ⋯ has Download to this phone (${items.join(' | ')})`);
+    await p.evaluate(() => { const b = [...document.querySelectorAll('[role="menuitem"]')].find((x) => x.textContent.trim() === 'Download to this phone'); if (b) b.click(); });
+    await sleep(500);
+    check(r.dlAsked && r.dlAsked.id === 'playlist:abcd-1234', `${at} phone: it asks the phone to download that collection (${JSON.stringify(r.dlAsked)})`);
+    await p.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded/.test(t.textContent)), null, { timeout: 8000 }).catch(() => {});
+    check(await p.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded “Evening”/.test(t.textContent))), `${at} phone: a toast says when it is downloaded`);
+    r.dlAsked = null;
     // Kept from last time: shown at once while TIDAL is slow
     r.tidal = 'hold';
     await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/downloads'); await sleep(300);

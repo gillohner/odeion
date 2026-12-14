@@ -58,7 +58,7 @@ fn label(svc: &str) -> &'static str {
     }
 }
 
-async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
+pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;

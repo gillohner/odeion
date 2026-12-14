@@ -162,7 +162,7 @@ const goto = async (page, p) => { await page.evaluate((x) => { history.pushState
     if (smore.length >= 2) {
       await smore[1].click(); await sleep(400);
       labels = await menuLabels(page);
-      check(!labels.includes('Download') && !labels.includes('Remove download'), `${at}: the TIDAL song's menu has no Download (${labels.join(' | ')})`);
+      check(!labels.includes('Download') && !labels.includes('Remove download'), `${at}: the TIDAL song's menu has no keep-on-this-device Download (${labels.join(' | ')})`);
       await closeMenu(page);
     } else check(false, `${at}: the collection's song rows (${smore.length})`);
     // The storage screen, from Your library

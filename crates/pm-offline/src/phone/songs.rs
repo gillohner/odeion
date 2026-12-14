@@ -185,6 +185,16 @@ impl Songs {
 
     /// A whole uploaded file: named by its hash, its tags read, listed. The same file twice is
     /// one song.
+    /// The folder the songs are kept in (a new song's file is written there first).
+    pub fn dir(&self) -> &FsPath {
+        &self.dir
+    }
+
+    /// Whether there is room for one more song of up to `bytes` (the store keeps [`KEEP_FREE`]).
+    pub fn room_for(&self, bytes: u64) -> bool {
+        crate::sync::free_bytes(&self.dir).is_none_or(|free| free > bytes.saturating_add(KEEP_FREE))
+    }
+
     pub fn store(&self, part: &FsPath, name: &str) -> Result<Song, String> {
         let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(why) = &self.unreadable {

@@ -1,0 +1,338 @@
+//! Download in phone mode: a TIDAL or Qobuz song, album or collection saved as files into the
+//! phone's songs (the same store and names as songs added from the phone's files), tagged, with
+//! its cover, at the best quality the person's account streams; they then play with no network.
+//! (Saving one out of the app is the songs' own Save out.)
+//!
+//! - `POST /v1/sources/{tidal|qobuz}/downloads {id}`: `track:…`, `album:…` or `playlist:…`; a job.
+//! - `GET /v1/sources/downloads`: the jobs (newest first), with their progress.
+//! - `DELETE /v1/sources/downloads/{job}`: cancel (the song being fetched is left out whole).
+//!
+//! One song at a time, one job after the other. Only streams the service sends unencrypted
+//! (`pm_sources::tidal::full` refuses an encrypted one). The store's size cap and free-space
+//! check hold for each song.
+
+use super::{err, item, qobuz, source_err, tidal, Phone};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use pm_sources::download::{self, Meta};
+use pm_sources::types::{SourceItem, SourceTrack};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// How many finished jobs are kept for the list.
+const KEEP_DONE: usize = 20;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Job {
+    pub id: String,
+    pub source: String,
+    pub item: String,
+    pub title: String,
+    pub total: usize,
+    pub done: usize,
+    pub failed: usize,
+    /// `queued`, `running`, `done`, `failed`, `cancelled`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A cover picture: its bytes and media type.
+type Cover = (Vec<u8>, String);
+
+/// How a song's stream is opened (on a blocking thread): its reader and the file's extension.
+type Opener = Box<dyn FnOnce() -> Result<(Box<dyn std::io::Read + Send>, &'static str), String> + Send>;
+
+/// The phone's download jobs.
+#[derive(Default)]
+pub struct Downloads {
+    jobs: Mutex<Vec<(Job, Arc<AtomicBool>)>>,
+    /// One job runs at a time.
+    running: tokio::sync::Mutex<()>,
+}
+
+impl Downloads {
+    fn list(&self) -> Vec<Job> {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.iter().rev().map(|(j, _)| j.clone()).collect()
+    }
+
+    fn update(&self, id: &str, f: impl FnOnce(&mut Job)) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((j, _)) = jobs.iter_mut().find(|(j, _)| j.id == id) {
+            f(j);
+        }
+    }
+
+    fn cancelled(&self, id: &str) -> bool {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.iter()
+            .find(|(j, _)| j.id == id)
+            .is_none_or(|(_, c)| c.load(Ordering::SeqCst))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Start {
+    id: String,
+}
+
+fn new_id() -> String {
+    let mut b = [0u8; 8];
+    let _ = getrandom::fill(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The songs of an item, each with its tags (an album's: its title, artist and cover).
+fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
+    let collection = it.id.starts_with("playlist:");
+    it.tracks
+        .iter()
+        .filter(|t| !t.url.is_empty())
+        .map(|t| {
+            let meta = Meta {
+                title: t.title.clone(),
+                artist: t.artist.clone().or_else(|| it.creator.clone()),
+                // (a collection's songs keep their own albums, which its page doesn't say)
+                album: (!collection).then(|| it.title.clone()),
+                album_artist: (!collection).then(|| it.creator.clone()).flatten(),
+                track_no: (!collection).then_some(t.track_no).flatten(),
+                year: it.year,
+                isrc: None,
+                cover: it.image.clone(),
+            };
+            (t.clone(), meta)
+        })
+        .collect()
+}
+
+pub(crate) async fn start(
+    State(p): State<Arc<Phone>>,
+    Path(source): Path<String>,
+    Json(body): Json<Start>,
+) -> Response {
+    if source != "tidal" && source != "qobuz" {
+        return err(StatusCode::NOT_FOUND, "downloads are from TIDAL or Qobuz");
+    }
+    let it = match item::read_item(&p, &source, &body.id).await {
+        Ok(it) => it,
+        Err(e) => return source_err(e),
+    };
+    let songs = songs_of(&it);
+    if songs.is_empty() {
+        return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+    }
+    let job = Job {
+        id: new_id(),
+        source: source.clone(),
+        item: body.id.clone(),
+        title: it.title.clone(),
+        total: songs.len(),
+        done: 0,
+        failed: 0,
+        state: "queued".into(),
+        current: None,
+        error: None,
+    };
+    {
+        let mut jobs = p.downloads.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.push((job.clone(), Arc::new(AtomicBool::new(false))));
+        let finished = jobs
+            .iter()
+            .filter(|(j, _)| matches!(j.state.as_str(), "done" | "failed" | "cancelled"))
+            .count();
+        if finished > KEEP_DONE {
+            let mut drop = finished - KEEP_DONE;
+            jobs.retain(|(j, _)| {
+                let old = drop > 0 && matches!(j.state.as_str(), "done" | "failed" | "cancelled");
+                if old {
+                    drop -= 1;
+                }
+                !old
+            });
+        }
+    }
+    let (p2, id) = (p.clone(), job.id.clone());
+    tokio::spawn(async move { run(p2, id, source, songs).await });
+    (StatusCode::ACCEPTED, Json(job)).into_response()
+}
+
+pub(crate) async fn list(State(p): State<Arc<Phone>>) -> Response {
+    Json(p.downloads.list()).into_response()
+}
+
+pub(crate) async fn cancel(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
+    let found = {
+        let jobs = p.downloads.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.iter()
+            .find(|(j, _)| j.id == id)
+            .map(|(_, c)| c.store(true, Ordering::SeqCst))
+            .is_some()
+    };
+    if !found {
+        return err(StatusCode::NOT_FOUND, "no such download");
+    }
+    p.downloads.update(&id, |j| {
+        if j.state == "queued" {
+            j.state = "cancelled".into();
+        }
+    });
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack, Meta)>) {
+    let _one = p.downloads.running.lock().await;
+    if p.downloads.cancelled(&id) {
+        p.downloads.update(&id, |j| j.state = "cancelled".into());
+        return;
+    }
+    p.downloads.update(&id, |j| j.state = "running".into());
+    let mut cover: Option<(String, Option<Cover>)> = None;
+    for (t, meta) in songs {
+        if p.downloads.cancelled(&id) {
+            p.downloads.update(&id, |j| {
+                j.state = "cancelled".into();
+                j.current = None;
+            });
+            return;
+        }
+        p.downloads.update(&id, |j| j.current = Some(t.title.clone()));
+        // The cover once per album (each song of a collection has its own)
+        let pic = match (&cover, &meta.cover) {
+            (Some((u, c)), Some(m)) if u == m => c.clone(),
+            (_, Some(m)) => {
+                let m2 = m.clone();
+                let c = tokio::task::spawn_blocking(move || download::fetch_cover_blocking(&m2))
+                    .await
+                    .ok()
+                    .flatten();
+                cover = Some((m.clone(), c.clone()));
+                c
+            }
+            _ => None,
+        };
+        let r = one(&p, &source, &t, &meta, pic, &id).await;
+        p.downloads.update(&id, |j| match &r {
+            Ok(()) => j.done += 1,
+            Err(e) => {
+                j.failed += 1;
+                j.error = Some(e.clone());
+            }
+        });
+    }
+    super::files::copy_soon(&p);
+    p.downloads.update(&id, |j| {
+        j.current = None;
+        j.state = if j.done == 0 { "failed" } else { "done" }.into();
+    });
+}
+
+fn tidal_client() -> &'static reqwest::blocking::Client {
+    super::stream::blocking_client()
+}
+
+/// One song: its stream for the person's own account, written to a file in the songs' folder,
+/// tagged (FLAC), then kept with the phone's songs.
+async fn one(
+    p: &Arc<Phone>,
+    source: &str,
+    t: &SourceTrack,
+    meta: &Meta,
+    cover: Option<Cover>,
+    job: &str,
+) -> Result<(), String> {
+    let tid = t
+        .url
+        .strip_prefix(&format!("{source}:track:"))
+        .ok_or("not a song of this service")?
+        .to_string();
+    let p2 = p.clone();
+    let meta = meta.clone();
+    let job = job.to_string();
+    // The service's answer for the person's own sign-in, read as a play reads it
+    let opened: Opener = if source == "tidal" {
+        let sess = tidal::session(p).await.map_err(|e| e.message)?;
+        let quality = pm_sources::tidal::full::quality_of(&tidal::state(p));
+        Box::new(move || {
+            let f = pm_sources::tidal::full::open_as(
+                tidal_client(),
+                &tidal::endpoints(&p2),
+                &sess,
+                quality,
+                &tid,
+            )
+            .map_err(|e| match e {
+                pm_sources::tidal::full::FullError::Mode(m)
+                | pm_sources::tidal::full::FullError::Track(m) => m,
+            })?;
+            Ok((f.reader, f.ext))
+        })
+    } else {
+        let (app, sess) = qobuz::ready(p).map_err(|e| e.message)?;
+        let format = pm_sources::qobuz::format_id(&qobuz::state(p));
+        let store = p.store.clone();
+        Box::new(move || {
+            let url = pm_sources::qobuz::file_url_blocking(
+                store.as_ref(),
+                tidal_client(),
+                app,
+                &sess.token,
+                &tid,
+                format,
+            )
+            .map_err(|e| match e {
+                pm_sources::qobuz::StreamError::Mode(m)
+                | pm_sources::qobuz::StreamError::Track(m)
+                | pm_sources::qobuz::StreamError::Unavailable(m) => m,
+            })?;
+            let resp = tidal_client()
+                .get(&url)
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| format!("Qobuz: {}", e.without_url()))?;
+            let ext = if pm_sources::qobuz::content_type_for(format) == "audio/mpeg" {
+                "mp3"
+            } else {
+                "flac"
+            };
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
+    };
+    let p3 = p.clone();
+    tokio::task::spawn_blocking(move || {
+        let (mut reader, ext) = opened()?;
+        let dir = p3.songs().dir().to_path_buf();
+        // (a hi-res album song is up to a few hundred MB: room for one is asked first)
+        if !p3.songs().room_for(500 << 20) {
+            return Err("there isn't room on this phone for more songs".into());
+        }
+        // (a song without its number in its tags keeps "Artist - Title" as its name)
+        let named = if download::is_flac(std::path::Path::new(&format!("x.{ext}"))) {
+            meta.clone()
+        } else {
+            Meta {
+                track_no: None,
+                ..meta.clone()
+            }
+        };
+        let name = download::file_name(&named, ext);
+        let part = dir.join(format!("dl-{}.part", new_id()));
+        let keep_on = || !p3.downloads.cancelled(&job);
+        download::write_new(&mut reader, &part, &keep_on, &|_| {})?;
+        if ext == "flac" {
+            if let Err(e) = download::tag_flac(&part, &meta, cover.as_ref()) {
+                tracing::info!("phone mode: a downloaded song kept untagged: {e}");
+            }
+        }
+        let r = p3.songs().store(&part, &name).map(|_| ());
+        let _ = std::fs::remove_file(&part);
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

@@ -4309,6 +4309,7 @@ dependencies = [
  "blake3",
  "futures-util",
  "md-5",
+ "metaflac",
  "pm-appdata",
  "pm-model",
  "quick-xml",

@@ -422,7 +422,8 @@
           $('#amenu').onclick = (e) => { e.stopPropagation(); const b = e.currentTarget; showMenu(b, [{ title: it.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => uriMenu(b, playable.map((q) => q.uri), it.title) }] : [])]); };
+            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => uriMenu(b, playable.map((q) => q.uri), it.title) }] : []),
+            ...((source === 'tidal' || source === 'qobuz') ? svcDlItems({ svc: source, id }, it.title) : [])]); };
           const ah = $('#aheart'); if (ah) ah.onclick = async () => { const on = state.favUris.has(it.url); try { if (await setFavourite({ uri: it.url }, !on)) render(); } catch (er) { toast(er.message, 'error'); } };
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playFrom(Number(b.dataset.aplay), true));
           // A click on a song's row plays from there, as on a library album's or a playlist's rows (on a

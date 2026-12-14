@@ -16,6 +16,7 @@
 mod capped;
 mod client_mask;
 pub mod dash;
+pub mod download;
 pub mod hls;
 pub mod library;
 pub mod pages;
