@@ -283,8 +283,11 @@
           const total = [...songs, ...localSongs].reduce((a, t) => a + (t.duration_ms || 0), 0);
           const songCount = songs.filter((t) => !t.card).length; const cardCount = songs.length - songCount;
           // (Shuffle from two songs, as Bookmarks and a genre have it: one would play the same as Play. An
-          // album entry plays as its songs (a listener's card, the owner's whole album), so it counts as two)
-          const oneSong = songCount + localSongs.length + 2 * (d.entries || []).filter((e) => e && e.kind === 'album').length <= 1;
+          // album entry plays as its songs (a listener's card, the owner's whole album), so it counts as two.
+          // Once drawn, it stays while a song is left: one taken away with × or by another device doesn't
+          // move Play on and ⋯ under a finger, nor drop a focus on Shuffle, as on an album page)
+          const songsHere = songCount + localSongs.length + 2 * (d.entries || []).filter((e) => e && e.kind === 'album').length;
+          const oneSong = songsHere <= 1 && !(again && songsHere === 1 && $('#plshuffle', main));
           // How many are in this library: the source chips above the songs say it when they show; a listener (no chips)
           // or a failed source lookup gets it on the top line, as a shared playlist's "N play here"
           const libNote = songCount + localSongs.length && (mine || (!pf && !pfPending)) ? ` · ${d.tracks.filter((t, k) => t && !(songs[k] && songs[k].card)).length + localSongs.length} in this library` : '';

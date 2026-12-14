@@ -11,7 +11,7 @@ Wireframe: `12-item-page.html` (`?kind=song|album|artist|playlist`), shots in `s
 A section with nothing to show keeps its heading and says so in one line; it never disappears.
 
 1. **Hero:** art, eyebrow (`Album · plays from TIDAL`), title, artist · year (both links).
-   Actions: Play, Shuffle (album, artist, playlist, from two songs), Play on… (zones), ♥, ⋯.
+   Actions: Play, Shuffle (album, artist, playlist, from two songs; an album or artist also with none listed yet or still loading; once shown it stays when the page is drawn again with one song left), Play on… (zones), ♥, ⋯.
 2. **Songs:** an album's or playlist's tracks; an artist's top songs, then the releases as tiles in
    sections: Albums, EPs & singles, Other releases (compilations and releases the service gives no
    type; one "Releases" section when nothing is typed, as for library artists). Each is newest first,
@@ -31,7 +31,7 @@ Every action is on every kind and every source unless the cell says why not.
 | Action | Song | Album | Artist | Playlist |
 | :-- | :-- | :-- | :-- | :-- |
 | Play | ✓ | ✓ | ✓ (top songs) | ✓ |
-| Shuffle | — (one song) | ✓ (from two songs) | ✓ (from two songs) | ✓ (from two songs) |
+| Shuffle | — (one song) | ✓ (from two songs, or none listed / still loading) | ✓ (from two songs, or none listed / still loading) | ✓ (from two songs; stays drawn with one left) |
 | Play on… (zone) | ✓ | ✓ | ✓ | ✓ |
 | ♥ Favourite | ✓ | ✓ | ✓ | — (playlists are yours already) |
 | ⋯ Add to queue / Play next | ✓ | ✓ | ✓ | ✓ |

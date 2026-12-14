@@ -99,10 +99,11 @@
           const by = [pg.artist ? (pg.artist.id ? artistLink(`<a class="lnk" id="iartist"${hrefAttr(pathFor('item', { kind: 'artist', id: pg.artist.id }))}>${esc(pg.artist.name)}</a>`) : `<a class="lnk" id="iartistq"${hrefAttr(pathFor('search', { q: pg.artist.name }))}>${esc(pg.artist.name)}</a>`) : '', pg.album ? (pg.album.id ? `<a class="lnk" id="ialbum"${hrefAttr(pathFor('item', { kind: 'album', id: pg.album.id }))}>${esc(pg.album.name)}</a>` : esc(pg.album.name)) : '', pg.year].filter(Boolean).join(' · ');
           const empty = (t) => `<p class="muted small">${t}</p>`;
           // (Shuffle from two songs, as Bookmarks and a genre have it: an album or an artist with one song
-          // would play the same as Play. Still drawn while the songs are on their way (pending), and with
-          // none listed, where Play and Shuffle start the album or artist found on a service; once drawn,
-          // kept when the page is drawn again (the songs a slow service sends later): the row doesn't move)
-          const oneSong = songs.length === 1 && !pg.pending && !(again && $('#ishuffle', main));
+          // would play the same as Play. Still drawn while the songs are on their way (pending, or a link
+          // still being read), and with none listed, where Play and Shuffle start the album or artist
+          // found on a service; once drawn, kept when the page is drawn again (the songs a slow service
+          // sends later): the row doesn't move)
+          const oneSong = songs.length === 1 && !pg.pending && !pg.reading && !(again && $('#ishuffle', main));
           const songsTitle = kind === 'artist' ? 'Top songs' : kind === 'song' ? 'Song' : 'Songs';
           const songsInfo = songs.length ? `${songs.length} song${songs.length === 1 ? '' : 's'}${pg.total_ms ? ' · ' + mins(pg.total_ms) : ''}` : '';
           const instName = (v) => (v.source === 'library' ? 'Your library' : SERVICE_NAMES[v.source] || String(v.label || v.source).split(' · ')[0]);
