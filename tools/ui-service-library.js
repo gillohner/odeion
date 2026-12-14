@@ -60,6 +60,7 @@ const run = async (browser, w, info, role) => {
       if (lib[1] === 'qobuz') return json({ error: 'Sign in to Qobuz first' }, 412);
       if (r.tidal === 'hold') return; // (never answers: the kept section is what shows)
       if (r.tidal === 'off') return json({ error: 'Sign in to TIDAL first' }, 412);
+      if (r.slow && lib[2] === 'new') await sleep(r.slow);
       return json({ source: 'tidal', kind: lib[2], items: PAGES[lib[2]], total: PAGES[lib[2]].length });
     }
     if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
@@ -185,7 +186,16 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.waitForSelector('#h-trending-artists:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
     await p.click('#h-trending-artists [data-tileplay]').catch(() => {});
     await sleep(600);
-    check(r.reqs.some((x) => x.startsWith('GET /item/artist/')) || (await p.evaluate(() => location.pathname)).startsWith('/artist/'), `${at} phone Home: an artist tile's Play opens the artist`);
+    const artistPath = await p.evaluate(() => location.pathname);
+    check(artistPath.startsWith('/artist/') && !r.reqs.some((x) => x.startsWith('GET /discover/play')), `${at} phone Home: an artist tile's Play opens the artist, asking nothing the phone lacks (${artistPath})`);
+    // The fresh answer equal to the kept row leaves it as it is: a focused tile keeps the focus
+    r.slow = 600;
+    await fx.go(p, '/');
+    await p.waitForSelector('#h-svc-new:not([hidden]) .tile', { timeout: 5000 }).catch(() => {});
+    await p.focus('#h-svc-new .tile').catch(() => {});
+    await sleep(1200);
+    check(await p.evaluate(() => { const a = document.activeElement; return !!a && a.isConnected && !!a.closest('#h-svc-new'); }), `${at} phone Home: a focused tile keeps the focus when the same answer comes`);
+    r.slow = 0;
     check(!r.state.errors.length, `${at} phone Home: no page errors (${r.state.errors.join(' | ')})`);
     // No service signed in: one line says how to fill Home, never an empty page
     r.tidal = 'off';
