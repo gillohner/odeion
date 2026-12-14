@@ -35,6 +35,9 @@ const open = async (browser, width, zones) => {
 };
 const text = (page, sel) => page.evaluate((s) => { const e = document.querySelector(s); return e ? e.textContent.trim() : null; }, sel);
 const page_current = (page) => page.evaluate(() => { const a = document.querySelector('.nav-item[aria-current="page"]'); const o = document.querySelector('.nav-item.on'); return { aria: a ? a.dataset.view : null, on: o ? o.dataset.view : null }; });
+// The player bar's title once boot has drawn it: index.html's static "Nothing playing" comes first,
+// and a slow runner can read it before the zone's song is drawn (or click the bar before Now playing can open)
+const barTitle = (page) => until(async () => { const t = await text(page, '.player .np-title'); return t && t !== 'Nothing playing' ? t : null; });
 const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => e.textContent.trim()), sel);
 
 (async () => {
@@ -46,7 +49,7 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
       try {
         await fx.go(page, '/zones');
         // The player bar's title (the bar's song link, or its text on a phone's mini player)
-        const bar = await until(async () => { const t = await text(page, '.player .np-title'); return t ? t : null; });
+        const bar = await barTitle(page);
         check(bar === 'Untitled', `${w}: the player bar names the song "Untitled" (${JSON.stringify(bar)})`);
         // The Zones card
         const card = await until(() => text(page, '#main .zone-card[data-zcard="kitchen"] .zc-text .name'));
@@ -88,7 +91,7 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
         const { context: c3, page: p3 } = await open(browser, w, [zoneOf(npOf(station, { stream_title: 'Song On Air', duration_ms: null }), [station])]);
         try {
           await fx.go(p3, '/zones');
-          await until(() => text(p3, '.player .np-title'));
+          await barTitle(p3);
           await p3.click('#np .np-art');
           await p3.waitForSelector('#nowplaying:not([hidden]) h1', { timeout: 5000 }).catch(() => {});
           const eyebrow = await text(p3, '#nowplaying .np-titles .eyebrow');
@@ -121,7 +124,7 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
       try {
         await fx.go(page, '/queue');
         await until(() => page.evaluate(() => window.pmPlayer && pmPlayer.now().index === 0));
-        const bar = await until(() => text(page, '.player .np-title'));
+        const bar = await barTitle(page);
         check(bar === 'Untitled', `this browser's player bar names it "Untitled" (${JSON.stringify(bar)})`);
         await page.click('#toggle').catch(() => {});
         const ms = await until(() => page.evaluate(() => navigator.mediaSession && navigator.mediaSession.metadata ? navigator.mediaSession.metadata.title : null));

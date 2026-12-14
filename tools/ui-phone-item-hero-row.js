@@ -18,9 +18,9 @@ let failed = 0;
 let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
-// A library album, its artist and one of its songs
+// A library album, its artist and one of its songs (the album and the artist have two songs)
 const base = { source: 'Your library', source_id: 'library', uri: null, song_uri: null, link: null, albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [], on_pubky: null };
-const songs = [{ id: 'lib-1', track_id: 1, title: 'Journey Through Time', artist: 'Sefa', duration_ms: 240000, no: 1 }];
+const songs = [{ id: 'lib-1', track_id: 1, title: 'Journey Through Time', artist: 'Sefa', duration_ms: 240000, no: 1 }, { id: 'lib-2', track_id: 2, title: 'Road Home', artist: 'Sefa', duration_ms: 200000, no: 2 }]; // (two: Shuffle shows from two songs)
 const fixtures = {
   '/item/album/lib-7': { body: { ...base, kind: 'album', id: 'lib-7', title: 'Journey', section: 'albums', target: { album_id: 7 }, songs, artist: { id: 'lib-2', name: 'Sefa' }, year: 2024 } },
   '/item/artist/lib-2': { body: { ...base, kind: 'artist', id: 'lib-2', title: 'Sefa', section: 'artists', target: { artist_id: 2 }, songs } },

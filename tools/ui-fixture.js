@@ -14,6 +14,13 @@ const track = {id: 1, title: 'Journey Through Time', artists, album: {id: 7, tit
 const summary = {id: 'c1', name: 'Music and notes', items: 2, covers: [], visibility: 'private', synced: false, layout:'list'};
 const detail = {summary, playlist:{...summary,items:[{uri:SONG},{uri:LINK}]}, tracks:[track,null], entries:[{kind:'track',uri:SONG},{kind:'link',uri:LINK}], local_tracks:[]};
 const pf = {order:{order:['library'],services:[{id:'library',name:'Your library',connected:true}]},own_order:false,items:[{index:0,uri:SONG,title:track.title,artist:'Sefa, Dr. Peacock',track_id:1,plays_from:{service:'library',label:'Your library'},sources:[]},{index:1,uri:LINK,plays_from:null,sources:[]}]};
+// The same collection with a second song (Shuffle shows from two songs: one would play as Play does).
+// A test passes it as opts.fixtures['/playlists/c1'] and ['/playlists/c1/play-from'], with track2 in opts.tracks
+const SONG2 = 'https://musicbrainz.org/recording/0d4a6c1e-5b0f-4e9a-9f3c-2a7e8b1c6d55';
+const track2 = {...track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG2.split('/').pop(), canonical_uri: SONG2};
+const detail2 = {summary:{...summary,items:3}, playlist:{...summary,items:[{uri:SONG},{uri:SONG2},{uri:LINK}]}, tracks:[track,track2,null], entries:[{kind:'track',uri:SONG},{kind:'track',uri:SONG2},{kind:'link',uri:LINK}], local_tracks:[]};
+const pf2 = {...pf, items:[pf.items[0],{index:1,uri:SONG2,title:track2.title,artist:'Sefa, Dr. Peacock',track_id:2,plays_from:{service:'library',label:'Your library'},sources:[]},{...pf.items[1],index:2}]};
+const twoSongs = {'/playlists/c1':{body:detail2},'/playlists/c1/play-from':{body:pf2},'/library/tracks/2':{body:track2}};
 // GET /v1/item/<kind>/<id>: a library song, album or artist page in the node's shape
 // (crates/pm-api/src/item.rs library_song, library_album, library_artist) built from the fixture's
 // songs, so those pages draw (the page reads its target, and artist/album are { name, id } links).
@@ -110,4 +117,4 @@ async function cleanCopy(page) {
  assert.doesNotMatch(text,/\bundefined\b|\[object Object\]/,'rendered text and accessible labels');
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);assert.ok(overflow<=0,`no horizontal overflow: ${overflow}`);
 }
-module.exports={create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK};
+module.exports={create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK,track2,detail2,pf2,twoSongs,SONG2};

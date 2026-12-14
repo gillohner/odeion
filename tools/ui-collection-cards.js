@@ -79,7 +79,8 @@ const api = async (method, path, body) => {
   }
   // A card first (review of #155, M1): Play and Shuffle skip it; the web page is never sent to
   // be played
-  const first = await api('POST', '/collections', { name: 'Card first', uris: [LINK, SONG] });
+  // (two songs: Shuffle shows from two)
+  const first = await api('POST', '/collections', { name: 'Card first', uris: [LINK, SONG, SONG] });
   const b2 = await chromium.launch();
   try {
     const ctx = await b2.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });

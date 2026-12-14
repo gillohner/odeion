@@ -20,9 +20,10 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 // An album page from the library, to compare with: its row keeps its own 48 px buttons.
 const album = { kind: 'album', id: 'lib-7', title: 'Journey', section: 'albums', source: 'Your library', source_id: 'library', target: { album_id: 7 }, uri: null, song_uri: null, link: null,
-  songs: [{ id: 'lib-1', track_id: 1, title: 'Journey Through Time', artist: 'Sefa', duration_ms: 240000, no: 1 }], albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [],
+  songs: [{ id: 'lib-1', track_id: 1, title: 'Journey Through Time', artist: 'Sefa', duration_ms: 240000, no: 1 }, { id: 'lib-2', track_id: 2, title: 'Road Home', artist: 'Sefa', duration_ms: 200000, no: 2 }], albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [],
   artist: { id: 'lib-2', name: 'Sefa' }, year: 2024, on_pubky: null };
-const fixtures = { '/item/album/lib-7': { body: album } };
+// (the album and the collection have two songs: Shuffle shows from two)
+const fixtures = { '/item/album/lib-7': { body: album }, ...fx.twoSongs };
 const ICONS = ['plzone', 'plshare', 'plunshare', 'plcopylink', 'plmore'];
 
 // The visible buttons of the first action row under `scope`: box, words, and whether they take a
@@ -42,7 +43,7 @@ const looks = (l) => l.map((b) => `${b.id}:${b.border}/${b.bg}/${b.glyph}px`).jo
 
 async function phone(browser, width, android) {
   const at = `${android ? 'android' : 'browser'} ${width}`;
-  const { page, context, state } = await fx.create(browser, width, { mobile: true, fixtures: { ...fixtures } });
+  const { page, context, state } = await fx.create(browser, width, { mobile: true, tracks: [fx.track, fx.track2], fixtures: { ...fixtures } });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   state.collections = [fx.summary];
 
@@ -90,7 +91,7 @@ async function phone(browser, width, android) {
   // A public playlist (no Pubky sign-in here, so no Copy link): Make private takes Share's place, the
   // same size, the row still one row. With Copy link too (six buttons) the row takes two, as on main.
   const pub = { ...fx.summary, visibility: 'public', synced: true };
-  state.fixtures['/playlists/c1'] = { body: { ...fx.detail, summary: pub } }; state.collections = [pub];
+  state.fixtures['/playlists/c1'] = { body: { ...fx.detail2, summary: { ...pub, items: 3 } } }; state.collections = [pub];
   await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plunshare'); await page.waitForTimeout(300);
   const pp = await row(page, '#main > .hero');
   check(pp.buttons.length === 5 && pp.buttons.every((b) => b.h >= 44) && pp.rows === 1, `${at}: a public collection's row too (${fmt(pp)}, ${pp.rows} rows)`);
@@ -107,7 +108,7 @@ async function phone(browser, width, android) {
   check(six.length === 4 && six.every((b) => b.border === '0px' && b.glyph === 24) && sixTop[1] > sixTop[0] + 20 && Math.abs(six[3].right - six[2].right) < 1.5, `${at}: with Copy link the row takes two and ⋯ sits under Make private (${looks(six)}; ⋯ ends at ${six[3] && six[3].right.toFixed(0)}, Make private at ${six[2] && six[2].right.toFixed(0)})`);
   await page.screenshot({ path: path.join(SHOTS, `playlist-copylink-${android ? 'android' : 'browser'}-${width}.png`) });
   delete state.fixtures['/pubky'];
-  delete state.fixtures['/playlists/c1']; state.collections = [fx.summary];
+  state.fixtures['/playlists/c1'] = fx.twoSongs['/playlists/c1']; state.collections = [fx.summary];
 
   // An album keeps its 48 px row
   await fx.go(page, '/album/lib-7'); await page.waitForSelector('#iplay'); await page.waitForTimeout(300);
@@ -150,7 +151,7 @@ const units = (page) => page.evaluate(() => { const h = document.querySelector('
 const scale = (page, k) => page.evaluate((k) => { const all = [document.documentElement, ...document.querySelectorAll('body, body *')]; const fs = all.map((e) => parseFloat(getComputedStyle(e).fontSize)); all.forEach((e, i) => { e.style.fontSize = `${fs[i] * k}px`; }); }, k);
 async function narrow(browser, width, android, k, zoom) {
   const at = `${android ? 'android' : 'browser'} ${width} at ${Math.round(k * 100)} %${zoom ? ' text zoom' : ''}`;
-  const { page, context, state } = await fx.create(browser, width, { mobile: true });
+  const { page, context, state } = await fx.create(browser, width, { mobile: true, tracks: [fx.track, fx.track2], fixtures: { ...fx.twoSongs } }); // (two songs: Shuffle shows)
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   state.collections = [fx.summary];
   await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
@@ -263,7 +264,7 @@ async function bookmarked(browser, width, android) {
   // another song list (an album page's rows): the same mark
   await fx.go(page, '/album/lib-7'); await page.waitForSelector('.srow'); await page.waitForTimeout(400);
   const s = await marks(page, '.srow', '.name');
-  check(s.length === 1 && s[0].shown && s[0].inside, `${at}: an album page's bookmarked song shows the same heart (${JSON.stringify(s)})`);
+  check(s.length === 2 && s[0].shown && s[0].inside && !s[1].shown, `${at}: an album page's bookmarked song shows the same heart, the other none (${JSON.stringify(s)})`);
   // a song with no page of its own has its title as plain text: it gives way to the heart the same way
   await fx.go(page, '/album/lib-9'); await page.waitForSelector('.srow'); await page.waitForTimeout(400);
   const p = await marks(page, '.srow', '.name');
