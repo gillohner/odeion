@@ -530,11 +530,15 @@
   // (songs pressed on another zone that land on This browser, the zone in use having changed while they
   // were fetched: when This browser was asked anything after that press, they are not the last word
   // there, so they get a number of This browser's that is never the last (n 0) and a new queue of
-  // theirs starts nothing; before, they took a fresh number and replaced the later press's queue)
+  // theirs starts nothing; before, they took a fresh number and replaced the later press's queue.
+  // Else they keep their press's own number there, so of two such presses still on their way the
+  // later one is the last word whichever answers first)
   const ownAsk = (o, zid) => {
     const a = o && o.ask; if (!a) return null;
     if (a.zid === zid) return a;
-    return zid === BROWSER && (queueAsks.get(BROWSER) || 0) > a.n ? { zid, n: 0 } : null;
+    if (zid !== BROWSER) return null;
+    if ((queueAsks.get(BROWSER) || 0) > a.n) return { zid, n: 0 };
+    queueAsks.set(BROWSER, a.n); return { zid, n: a.n };
   };
   // (a press whose songs are fetched first takes its number at once, for the zone in use: an earlier
   // press's songs that come after a later press's are not the last word)
