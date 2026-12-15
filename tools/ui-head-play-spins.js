@@ -285,13 +285,15 @@ const watchSpins = () => {
         const found = await page.locator('#plshuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
         check(found, `${at}: Shuffle is there`);
         if (!found) continue;
-        if (zone === 'kitchen') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        if (zone === 'kitchen') check(await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false), `${at}: the player bar is on Kitchen before Shuffle`);
         const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/\d+$/.test(h.v) && h.at >= t0).length;
         await page.click('#plshuffle');
         const shown = await page.locator('.player .np-wait').waitFor({ timeout: 700 }).then(() => true, () => false);
         const b = await page.evaluate(() => ({ wait: document.querySelector('#np .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
         check(shown && reads() > 0, `${at}: the songs are read first and the bar says it is starting (${reads()} read, ${JSON.stringify(b)})`);
         check(b.sub === '', `${at}: no song named under it while they are read (${JSON.stringify(b)})`);
+        // (the start is on the zone the shuffle was pressed for)
+        check((zone === 'kitchen' ? /^Starting on Kitchen/ : /^Starting on This browser/).test(b.wait || ''), `${at}: the bar says where it starts (${JSON.stringify(b.wait)})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }
