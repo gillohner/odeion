@@ -293,6 +293,7 @@ impl StreamingService for YouTube {
             tracks: vec![SourceTrack {
                 title,
                 track_no: None,
+                disc_no: None,
                 duration_ms: i["contentDetails"]["duration"].as_str().and_then(iso_duration_ms),
                 format: "YouTube (in This browser)".into(),
                 url: video_uri(vid),

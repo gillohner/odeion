@@ -261,8 +261,9 @@
   };
   // ---- Downloads in the Android app: songs, albums and playlists kept on this phone ----
   // The app keeps them (pm-offline) and says what it has (`pmdesktop:downloads`); online, the
-  // Downloads view is its storage screen. Only the library's own files: a streaming service's
-  // songs get no Download.
+  // Downloads view is its storage screen. Only the library's own files here: a streaming service's
+  // songs are downloaded as files of their own (svcDownload: into this phone's songs, or the node's
+  // library).
   const appDl = () => nativeOk() && !isOffline() && offers('downloads');
   const dlCall = (cmd, args) => { const f = tauriInvoke(); return f ? f(cmd, args || {}) : Promise.reject(new Error('the app’s downloads are off')); };
   let dlRevision = 0; let dlRead = 0;

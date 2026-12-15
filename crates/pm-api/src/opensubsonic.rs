@@ -241,6 +241,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
     Some(SourceTrack {
         title: v["title"].as_str()?.to_string(),
         track_no: v["track"].as_u64().map(|t| t as u32).or(Some(n)),
+        disc_no: None,
         duration_ms: v["duration"].as_u64().map(|d| d * 1000),
         format: fmt,
         url: track_uri(&id),

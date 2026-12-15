@@ -197,6 +197,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
             .or_else(|| v["position"].as_str().and_then(|p| p.parse().ok()))
             .map(|p| p as u32)
             .or(Some(n)),
+        disc_no: None,
         duration_ms: v["duration"].as_u64().map(|d| d * 1000),
         format: "FLAC (Jamendo)".into(),
         url: track_uri(&id),

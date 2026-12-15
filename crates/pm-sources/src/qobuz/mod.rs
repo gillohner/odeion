@@ -358,6 +358,7 @@ pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
     Some(SourceTrack {
         title: t["title"].as_str()?.to_string(),
         track_no: t["track_number"].as_u64().map(|n| n as u32),
+        disc_no: t["media_number"].as_u64().map(|n| n as u32),
         duration_ms: t["duration"].as_u64().map(|d| d * 1000),
         format: format_of(if t["maximum_bit_depth"].is_null() {
             album

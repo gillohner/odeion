@@ -244,4 +244,76 @@
     return shufMineRun;
   };
   const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleMineOnce(); };
+  // ---- Download from TIDAL and Qobuz as files (phone mode: into this phone's songs; a node: into
+  // its library, the owner's) ----
+  // Only what the service sends unencrypted is saved (the server refuses the rest).
+  const svcDlOk = () => !isOffline() && offers('service-downloads') && isOwner();
+  // A TIDAL or Qobuz song's queue address, or a page link of one, as `{svc, id}` (`track:1`,
+  // `album:2`, `playlist:…`)
+  const svcRefOf = (u) => {
+    if (!u) return null;
+    let m = /^(tidal|qobuz):track:([A-Za-z0-9]+)$/.exec(u);
+    if (m) return { svc: m[1], id: `track:${m[2]}` };
+    m = /^https:\/\/(?:listen\.|www\.)?tidal\.com\/(?:browse\/)?(track|album|playlist)\/([A-Za-z0-9-]+)/.exec(u);
+    if (m) return { svc: 'tidal', id: `${m[1]}:${m[2]}` };
+    m = /^https:\/\/(?:open|play)\.qobuz\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/.exec(u);
+    if (m) return { svc: 'qobuz', id: `${m[1]}:${m[2]}` };
+    return null;
+  };
+  const svcDlJobsSeen = new Set();
+  let svcDlWatch = null;
+  // While a download runs: say when each one ends, and keep a page's list of them fresh
+  const watchSvcDl = () => {
+    if (svcDlWatch) return;
+    svcDlWatch = setInterval(async () => {
+      let jobs;
+      try { jobs = await api('GET', '/sources/downloads'); } catch { return; }
+      for (const j of jobs) {
+        if (!svcDlJobsSeen.has(j.id) || !['done', 'failed', 'cancelled'].includes(j.state)) continue;
+        svcDlJobsSeen.delete(j.id);
+        if (j.state === 'done') toast(`Downloaded “${j.title}”: ${countOf(j.done, 'songs')}${j.failed ? `, ${j.failed} could not be` : ''}`);
+        else if (j.state === 'failed') toast(`“${j.title}” could not be downloaded${j.error ? `: ${j.error}` : ''}`, 'error');
+      }
+      const box = $('#svcdl');
+      if (box) updateSvcDl(box, jobs);
+      if (!jobs.some((j) => j.state === 'running' || j.state === 'queued')) { clearInterval(svcDlWatch); svcDlWatch = null; if (phoneMode() && state.view === 'downloads') render(); }
+    }, 2000);
+  };
+  const svcDownload = async (ref, title) => {
+    toast(`Starting the download of “${title || 'this'}”…`, 'wait');
+    try {
+      const j = await api('POST', `/sources/${ref.svc}/downloads`, { id: ref.id });
+      svcDlJobsSeen.add(j.id);
+      toast(`Downloading “${title || j.title}” (${countOf(j.total, 'songs')}) ${phoneMode() ? 'to this phone' : 'into your library'}`);
+      watchSvcDl();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const svcDlItems = (ref, title) => (ref && svcDlOk() ? [{ label: phoneMode() ? 'Download to this phone' : 'Download to your library', icon: 'download', run: () => svcDownload(ref, title) }] : []);
+  // The downloads under way, on My songs (phone) and My music (node)
+  const svcDlListHtml = (jobs) => {
+    const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
+    if (!live.length) return '';
+    return `<section class="section"><div class="section-head"><h3>Downloading</h3></div><div class="list">${live.map((j) => `<div class="list-row" data-svcdljob="${esc(j.id)}"><div class="grow"><div class="name">${esc(j.title)}</div><div class="sub" aria-live="polite">${esc(svcDlLine(j))}</div></div><button class="btn sm ghost" data-svcdlcancel="${esc(j.id)}" aria-label="Cancel the download of “${esc(j.title)}”">Cancel</button></div>`).join('')}</div></section>`;
+  };
+  const svcDlLine = (j) => (j.state === 'queued' ? 'Waiting' : `${j.done} of ${countOf(j.total, 'songs')}${j.current ? ` · ${j.current}` : ''}`);
+  // The list as it is now: rows that stay keep their element (a focused Cancel keeps the focus,
+  // only their progress line changes); a row that comes or goes redraws the list
+  const updateSvcDl = (box, jobs) => {
+    const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
+    const ids = live.map((j) => j.id).join(',');
+    if (box.dataset.ids === ids && ids) {
+      for (const j of live) { const row = $(`[data-svcdljob="${CSS.escape(j.id)}"] .sub`, box); if (row && row.textContent !== svcDlLine(j)) row.textContent = svcDlLine(j); }
+      return;
+    }
+    box.dataset.ids = ids;
+    box.innerHTML = svcDlListHtml(jobs);
+    bindSvcDlList(box);
+  };
+  const bindSvcDlList = (box) => $$('[data-svcdlcancel]', box).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/sources/downloads/${encodeURIComponent(b.dataset.svcdlcancel)}`); toast('Download cancelled'); } catch (e) { toast(e.message, 'error'); } });
+  const svcDlBox = () => (svcDlOk() ? '<div id="svcdl"></div>' : '');
+  const showSvcDl = (main) => {
+    const box = $('#svcdl', main);
+    if (!box) return;
+    api('GET', '/sources/downloads').then((jobs) => { updateSvcDl(box, jobs); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.filter((j) => j.state === 'running' || j.state === 'queued').forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
+  };
 

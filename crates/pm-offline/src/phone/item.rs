@@ -58,7 +58,7 @@ fn label(svc: &str) -> &'static str {
     }
 }
 
-async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
+pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;
@@ -378,6 +378,7 @@ mod tests {
             tracks: vec![pm_sources::types::SourceTrack {
                 title: "One".into(),
                 track_no: Some(1),
+                disc_no: None,
                 duration_ms: Some(1000),
                 format: "FLAC (Qobuz)".into(),
                 url: "qobuz:track:55".into(),

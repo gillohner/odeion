@@ -5322,7 +5322,9 @@ version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "id3",
  "md-5",
+ "metaflac",
  "pm-appdata",
  "pm-model",
  "quick-xml",

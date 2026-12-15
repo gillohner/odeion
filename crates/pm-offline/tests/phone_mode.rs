@@ -50,6 +50,22 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
             json!({"artists": {"items": []}, "albums": {"items": [album()]}, "tracks": {"items": [song()]}})
         }
         "albums/1" => album(),
+        "albums/7" => {
+            json!({"id": 7, "title": "Download Album", "cover": "ab12-cd34", "releaseDate": "2026-01-02",
+                              "artists": [{"id": 9, "name": "Fixture Band"}]})
+        }
+        "albums/7/tracks" => {
+            json!({"totalNumberOfItems": 1, "items": [{"id": 4, "title": "Real Song", "duration": 1, "trackNumber": 2,
+            "artists": [{"id": 9, "name": "Fixture Band"}], "streamReady": true, "audioQuality": "LOSSLESS"}]})
+        }
+        "tracks/4/playbackinfopostpaywall" => {
+            let base = t.base.get().unwrap();
+            let manifest = json!({"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE",
+                "urls": [format!("{base}/media/real.flac")]});
+            json!({"assetPresentation": "FULL", "audioQuality": "LOSSLESS",
+                   "manifestMimeType": "application/vnd.tidal.bts",
+                   "manifest": base64::engine::general_purpose::STANDARD.encode(manifest.to_string())})
+        }
         "albums/1/tracks" => json!({"items": [song()], "totalNumberOfItems": 1}),
         "users/42/favorites/tracks" => {
             json!({"items": [{"created": "2026-12-01", "item": song()}], "totalNumberOfItems": 1})
@@ -120,6 +136,16 @@ async fn tidal() -> (Arc<Tidal>, String) {
             get(|| async { ([(header::CONTENT_TYPE, "audio/flac")], AUDIO) }),
         )
         .route("/media/slow.flac", get(slow))
+        .route(
+            "/media/real.flac",
+            get(|| async {
+                std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+                ))
+                .unwrap()
+            }),
+        )
         .with_state(t.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -833,4 +859,56 @@ async fn your_tidal_songs_albums_and_collections_are_listed_live_and_open() {
         .as_array()
         .unwrap()
         .contains(&json!("service-library")));
+}
+
+#[tokio::test]
+async fn a_tidal_album_downloaded_lands_in_the_phones_songs_tagged() {
+    let f = Fixture::new().await;
+    let r = f
+        .http
+        .post(format!("{}/v1/sources/tidal/downloads", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"id": "album:7"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    let job: Value = r.json().await.unwrap();
+    assert_eq!(job["total"], 1);
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        let (_, jobs) = f.json("/v1/sources/downloads").await;
+        last = jobs[0].clone();
+        if last["state"] == "done" || last["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(last["state"], "done", "{last}");
+    assert_eq!(last["done"], 1);
+    // In the phone's songs, with the tags written into it
+    let (_, list) = f.json("/v1/offline").await;
+    let song = list["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Real Song")
+        .cloned();
+    let song = song.unwrap_or_else(|| panic!("not in the songs: {list}"));
+    assert_eq!(song["album"]["title"], "Download Album", "{song}");
+    // Something that isn't the service's: refused
+    let r = f
+        .http
+        .post(format!("{}/v1/sources/spotify/downloads", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"id": "album:7"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let (_, info) = f.json("/v1/info").await;
+    assert!(info["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("service-downloads")));
 }

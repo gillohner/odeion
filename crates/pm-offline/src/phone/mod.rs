@@ -19,6 +19,7 @@ pub mod search;
 pub mod songs;
 pub mod store;
 pub mod stream;
+pub mod svc_downloads;
 pub mod tidal;
 pub mod ui;
 pub mod vault;
@@ -49,6 +50,7 @@ pub const CAPABILITIES: &[&str] = &[
     "homeserver-files",
     "service-library",
     "home",
+    "service-downloads",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -109,6 +111,8 @@ pub struct Phone {
     version: String,
     pubky: Option<String>,
     pub(crate) streams: stream::Streams,
+    /// Songs downloaded from TIDAL and Qobuz into the songs ([`svc_downloads`]).
+    pub(crate) downloads: svc_downloads::Downloads,
     /// Songs added to the phone.
     pub(crate) songs: songs::Songs,
     /// The person's Pubky account, once its session is restored.
@@ -202,6 +206,7 @@ impl Phone {
             version: c.version,
             pubky: c.pubky,
             streams,
+            downloads: Default::default(),
             songs,
             account: Default::default(),
             sync_now: Default::default(),
@@ -401,6 +406,15 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/sources/{source}/items/{id}", get(item::source_item))
         .route("/v1/sources/{source}/library/{kind}", get(library::page))
         .route("/v1/home/{section}", get(home::section))
+        .route(
+            "/v1/sources/{source}/downloads",
+            axum::routing::post(svc_downloads::start),
+        )
+        .route("/v1/sources/downloads", get(svc_downloads::list))
+        .route(
+            "/v1/sources/downloads/{id}",
+            axum::routing::delete(svc_downloads::cancel),
+        )
         .route("/v1/sources/{source}/artists/{id}", get(item::source_artist))
         .route(
             "/v1/sources/{source}/signin",

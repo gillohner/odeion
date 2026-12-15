@@ -421,6 +421,7 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
             tracks.push(SourceTrack {
                 title: h.title,
                 track_no: None,
+                disc_no: None,
                 duration_ms: h.duration_ms,
                 format: "TIDAL".into(),
                 url: h.uri.unwrap_or_default(),

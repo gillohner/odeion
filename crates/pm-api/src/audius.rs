@@ -99,6 +99,7 @@ pub(crate) fn item(host: &str, t: &serde_json::Value) -> Option<SourceItem> {
     let track = SourceTrack {
         title: h.title.clone(),
         track_no: Some(1),
+        disc_no: None,
         duration_ms: secs.map(|d| (d * 1000.0) as u64),
         format: "MP3 (Audius stream)".into(),
         url: format!("{host}/v1/tracks/{}/stream?app_name={APP_NAME}", h.id),

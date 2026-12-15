@@ -858,6 +858,17 @@ pub fn open_blocking(
     id: &str,
     who: &Who,
 ) -> Result<Option<FullStream>, FullError> {
+    open_blocking_at(library, ep, id, who, None)
+}
+
+/// [`open_blocking`] at `quality` (`LOSSLESS`, `HI_RES_LOSSLESS`) instead of the mode's.
+pub fn open_blocking_at(
+    library: &pm_library::LibraryLock,
+    ep: &crate::tidal::TidalEndpoints,
+    id: &str,
+    who: &Who,
+    quality: Option<&str>,
+) -> Result<Option<FullStream>, FullError> {
     let device = library.lock().ok().and_then(|l| client_of(&l));
     let endpoints = pm_sources::tidal::full::Endpoints {
         auth_base: &ep.auth_base,
@@ -867,10 +878,15 @@ pub fn open_blocking(
         no_device: NO_DEVICE_CLIENT,
     };
     let client = crate::sources::http_client();
-    let Some((sess, quality)) = token_blocking(library, client, &endpoints, who)? else {
+    let Some((sess, quality_mode)) = token_blocking(library, client, &endpoints, who)? else {
         return Ok(None);
     };
-    pm_sources::tidal::full::open_as(client, &endpoints, &sess, &quality, id).map(Some)
+    pm_sources::tidal::full::open_as(client, &endpoints, &sess, quality_at(quality, &quality_mode), id)
+        .map(Some)
+}
+
+fn quality_at<'a>(asked: Option<&'a str>, mode: &'a str) -> &'a str {
+    asked.unwrap_or(mode)
 }
 
 /// Record how the mode did: a failure of the mode itself switches it off (the page says why;

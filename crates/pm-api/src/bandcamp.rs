@@ -350,6 +350,7 @@ pub fn item_from(band: &str, kind: &str, slug: &str, d: &Value) -> SourceItem {
             Some(SourceTrack {
                 title: t["title"].as_str()?.to_string(),
                 track_no: Some(n as u32),
+                disc_no: None,
                 duration_ms: t["duration"].as_f64().map(|x| (x * 1000.0) as u64),
                 format: "MP3 128 kbit/s (Bandcamp stream)".into(),
                 url: track_uri(band, kind, slug, n),

@@ -1052,6 +1052,7 @@ impl StreamingService for Podcasts {
                 .map(|e| SourceTrack {
                     title: e.title.clone(),
                     track_no: None,
+                    disc_no: None,
                     duration_ms: e.duration_ms,
                     format: e.mime.clone().unwrap_or_else(|| "audio".into()),
                     url: e.url.clone(),
