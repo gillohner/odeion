@@ -3670,6 +3670,28 @@ pub(crate) async fn mint_listener_sign_in_as(
     accounts::mint_as(s, key, what).map(Some)
 }
 
+/// A test holds the poll of one sign-in here, after it read the sign-in and before it polls:
+/// (its id, told when the poll got there, what lets it go on).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static POLL_HOLD: std::sync::Mutex<
+    Option<(String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+async fn poll_held(id: &str) {
+    let hold = POLL_HOLD
+        .lock()
+        .expect("poll hold")
+        .as_ref()
+        .filter(|(i, ..)| i == id)
+        .map(|(_, at, go)| (at.clone(), go.clone()));
+    if let Some((at, go)) = hold {
+        at.notify_one();
+        go.notified().await;
+    }
+}
+
 /// `GET /v1/auth/pubky/poll?id=`: `pending` until Ring approves; `ok` with a browser session
 /// of its own when the approver is the owner (renewing the node's session when this log in asked
 /// for its folders); `denied` otherwise, with who approved and whose node it is.
@@ -3691,6 +3713,8 @@ async fn controller_login_poll(
         }
         (flow.clone(), device.clone(), *access)
     };
+    #[cfg(test)]
+    poll_held(&id).await;
     let polled = flow.poll().await;
     // An answer (or an error) ends the sign-in; of polls that ran at once, only the one that
     // ends it goes on (one session, one token)

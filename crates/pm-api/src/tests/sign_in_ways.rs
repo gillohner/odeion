@@ -2600,3 +2600,84 @@ async fn a_persons_spotify_sign_in_is_held_to_sign_ins_kept_without_their_accoun
     assert!(row(&format!("person.{ben}.spotify.user")).is_some());
     renewal.store(0, std::sync::atomic::Ordering::SeqCst);
 }
+
+/// A log in's poll holds no lock others need while it polls (the relay, then the grant): one
+/// caller polling its own log in from many connections holds up nobody else's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_in_poll_holds_up_no_other_log_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("t0k")).await;
+    // A relay that takes connections and never answers
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("http://127.0.0.1:{}/", stalled.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((c, _)) = stalled.accept().await {
+            held.push(c);
+        }
+    });
+    let mut b = pubky::PubkyHttpClient::builder();
+    let pkarr = relay.clone();
+    b.pkarr(move |p| {
+        p.no_dht();
+        p.relays(&[pkarr.as_str()]).unwrap()
+    });
+    let hs = pm_pubky::homeserver::NodeHomeserver::from_pubky_on(
+        pubky::Pubky::with_client(b.build().unwrap()),
+        pm_pubky::Network::Mainnet,
+    )
+    .with_auth_relay(url::Url::parse(&format!("{relay}link/")).unwrap());
+    for id in ["held", "other"] {
+        let flow = hs
+            .start_login_with("pubky-music-controller", pm_pubky::homeserver::LOGIN_CAPABILITIES)
+            .unwrap();
+        s.controller_logins.lock().await.insert(
+            id.into(),
+            (
+                Arc::new(flow),
+                std::time::Instant::now(),
+                "192.168.1.9".into(),
+                accounts::NewSignIn::default(),
+                0,
+            ),
+        );
+    }
+    let (at, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *POLL_HOLD.lock().unwrap() = Some(("held".into(), at.clone(), go.clone()));
+    let app = router(s.clone());
+    let held = {
+        let app = app.clone();
+        tokio::spawn(async move { call(&app, "GET", "/v1/auth/pubky/poll?id=held", None).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), at.notified())
+        .await
+        .expect("the held poll got to its poll");
+    // While it polls: the lock is free, another log in's poll answers
+    assert!(
+        s.controller_logins.try_lock().is_ok(),
+        "no lock held across the poll"
+    );
+    let other = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call(&app, "GET", "/v1/auth/pubky/poll?id=other", None),
+    )
+    .await
+    .expect("the other log in's poll is not held up");
+    assert_eq!(other.0, StatusCode::OK, "{}", other.1);
+    assert_eq!(other.1["status"], "pending");
+    go.notify_one();
+    let (st, v) = tokio::time::timeout(std::time::Duration::from_secs(5), held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (StatusCode::OK, Some("pending")),
+        "{v}"
+    );
+    *POLL_HOLD.lock().unwrap() = None;
+    assert_eq!(s.controller_logins.lock().await.len(), 2, "pending log ins stay");
+}
