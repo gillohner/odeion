@@ -12,11 +12,11 @@
 //     Retry now takes its taps; it follows the panel opening, closing and getting smaller;
 //   * a row's ⋯ sheet and Play to open over the bar (the bar was over their lowest items); while selecting songs
 //     the bar sits 8 px above the selection's bar, and the page's foot makes room for both.
-// With a YouTube or TIDAL panel open, a toast on screen follows the bar, Retry now takes taps top to
-// bottom and the page's foot makes room for the panel too. Now playing (its sheet covers the panel) keeps the
+// With the YouTube panel open on a long page, a toast on screen follows the bar, Retry now takes taps at
+// its top and bottom edges too, and the page's foot makes room for the panel. Now playing (its sheet covers the panel) keeps the
 // bar at the top. A mini player that grows moves the bar at once (not on its next 1 s update), and
 // a control scrolled into view at the page's foot stops above the bar (scroll padding), not under it.
-// On a short screen (560×320, 320×480) the bar does not fit above the panel: it goes to the top, whole.
+// On a short screen (560×320, 320×480, 320×568) the bar does not fit above the panel: it goes to the top, whole.
 // With the node there, a toast follows a mini player that grows.
 // A toast on screen also follows the bar when a selection's bar opens under it.
 // With motion (360): the bar's fade-in plays once: not again each second as its text updates, nor
@@ -242,7 +242,7 @@ const r0 = (n) => (n == null ? n : Math.round(n));
     // A short screen (a phone on its side, a small phone): the bar does not fit between the YouTube
     // panel and the top bar; it goes to the top, whole, and Retry now takes its taps (above the panel
     // it went off the top of the screen, or over the search field)
-    for (const [w, h] of [[560, 320], [320, 480]]) {
+    for (const [w, h] of [[560, 320], [320, 480], [320, 568]]) {
       const tag = `${w}×${h}`;
       const { page, context, net } = await open(browser, 360, { mobile: true });
       await page.setViewportSize({ width: w, height: h });
