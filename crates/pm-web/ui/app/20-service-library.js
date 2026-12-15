@@ -210,7 +210,8 @@
     } catch (e) { return toast(e.message, 'error'); }
   };
   // ---- Shuffle my music (Home): your own songs and the songs you saved on your services ----
-  const shuffleMineBtn = () => `<button class="btn sm" id="hshufmine">${icon('shuffle')} Shuffle my music</button>`;
+  // (an icon on a phone, its name beside it on a wide screen, so the title's row keeps one line)
+  const shuffleMineBtn = () => `<button class="btn iconic" id="hshufmine" aria-label="Shuffle my music">${icon('shuffle')}<span class="btn-label">Shuffle my music</span></button>`;
   const SHUFFLE_OWN = 300;
   const SHUFFLE_SAVED = 50;
   // (a library bigger than what one shuffle takes: a different stretch of it each time)

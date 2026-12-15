@@ -541,7 +541,7 @@ impl Queue {
     }
 
     /// What is known about the items for the next shuffle (by item id): play history and skips
-    /// weigh in ([`smart_shuffle`]). Kept until it is set again.
+    /// weigh in (`smart_shuffle`). Kept until it is set again.
     pub fn set_shuffle_hints(&mut self, hints: std::collections::HashMap<u64, ShuffleHint>) {
         self.hints = hints;
     }
