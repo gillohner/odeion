@@ -9,13 +9,13 @@
 //     Play all works again;
 //   * the other way round, on This browser: a collection's Play from the Collections list (where its
 //     songs play from is read first, 1.5 s here) and then Songs' Play all: the collection's songs, in
-//     before the library, start nothing, and the library plays once it is in (the last press is the
-//     last word, whichever list comes first).
+//     before the library, start nothing (nothing is queued while the library loads), and the library
+//     plays once it is in (the last press is the last word, whichever list comes first).
 //   * Search's Top result played on Kitchen, then the zone switched to This browser while the album's
 //     page is read: with Bookmarks played there after the switch, Bookmarks' songs stay the queue once
 //     the album comes; with nothing pressed there since, the album plays on This browser, as before;
 //     two albums' Play pressed on Kitchen before the switch: the second press's songs are the queue,
-//     whichever answers first.
+//     whichever answers first (run both ways round).
 // At 1280 px (the presses are the same on every layout). Isolated API fixtures; no node needed.
 //   node tools/ui-late-start.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -154,14 +154,18 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
         check(there, `${at}: the collection's Play is there`);
         if (there) {
           const t0 = Date.now();
+          let pfIn = false; page.on('requestfinished', (r) => { if (new URL(r.url()).pathname === '/v1/playlists/c1/play-from') pfIn = true; });
           await page.locator('[data-plplay]').first().click();
           await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
           await page.locator('#shuffle').waitFor({ timeout: 3000 });
-          const ms = Date.now() - t0;
           await page.click('#shuffle');
-          await page.waitForTimeout(Math.max(0, 2500 - (Date.now() - t0))); // (the collection's songs are in by now)
+          const ms = Date.now() - t0; // (Play all takes its number in the click)
+          for (let k = 0; k < 100 && !pfIn; k++) await page.waitForTimeout(50); // (where its songs play from, answered: 1.5 s)
           const pf = state.hits.filter((h) => h.v === '/playlists/c1/play-from' && h.at >= t0).length;
-          check(ms < 1400 && pf === 1, `${at}: Play all pressed while the collection's songs are still found (${ms} ms, ${pf} read)`);
+          check(ms < 1400 && pf === 1 && pfIn, `${at}: Play all pressed while the collection's songs are still found (${ms} ms, ${pf} read)`);
+          await page.waitForTimeout(2500); // (what they would start, saved: This browser saves its queue every 2 s)
+          const before = await queue(page);
+          check(!before.length, `${at}: while the library loads, the collection's songs start nothing (${JSON.stringify(before)} queued)`);
           hold();
           const went = await queuedIs(page, TOTAL, 5000);
           const q = await queue(page);
@@ -217,21 +221,24 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
       } finally { await context.close(); }
     }
     // ---- Two album tiles' Play on Kitchen, both still on their way when the zone is switched to This
-    // browser (the first press's songs answer first, 0.6 s, the second's at 1.5 s): the second press, the
-    // last, is the queue (its songs started nothing once the first had played, whichever answered first)
-    {
-      const at = `${width} Kitchen, two albums' Play pressed, then This browser`;
+    // browser: the second press, the last, is the queue, whichever answers first. Run both ways: the
+    // first press's songs at 1.2 s and the second's at 2 s (the second's start after the first had
+    // played), then the other way round (the first's, coming last, start nothing against the second's
+    // number). (The switch is done in under 1.1 s, before either answers, even on a busy runner)
+    for (const firstAnswers of [true, false]) {
+      const at = `${width} Kitchen, two albums' Play pressed, then This browser (the ${firstAnswers ? 'first' : 'second'} press answers first)`;
+      const delays = firstAnswers ? { first: 1200, second: 2000 } : { first: 2000, second: 1200 };
       const firstSongs = [31, 32, 33].map((id) => song(id, `Album song ${id}`));
       const secondSongs = [36, 37].map((id) => song(id, `Later song ${id}`));
       const albums = [{ ...fx.track.album, id: 7, title: 'Album Seven', album_artist: 'Sefa', year: 2020, tracks: 3 }, { ...fx.track.album, id: 8, title: 'Album Eight', album_artist: 'Sefa', year: 2021, tracks: 2 }];
       const { page, context, state } = await fx.create(browser, width, { tracks: firstSongs, zone: 'kitchen', fixtures: { ...kitchenFixtures, '/library/albums': { body: albums } } });
       try {
         await kitchenEvents(context);
-        let asked = 0; let answered = 0;
+        let asked = 0; let answered = 0; const order = []; // (the albums, as they answered)
         await page.route(/\/v1\/library\/albums\/[78]\/tracks/, async (r) => {
           const second = /\/albums\/8\//.test(r.request().url()); asked++;
-          await new Promise((res) => setTimeout(res, second ? 1500 : 600));
-          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: second ? secondSongs : firstSongs }) }); answered++; } catch { /* gone */ }
+          await new Promise((res) => setTimeout(res, second ? delays.second : delays.first));
+          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: second ? secondSongs : firstSongs }) }); answered++; order.push(second ? 8 : 7); } catch { /* gone */ }
         });
         await fx.go(page, '/albums');
         const there = await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 6000 }).then(() => true, () => false);
@@ -246,11 +253,12 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           await page.click('#zonepop [data-zone="browser"]');
           const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'browser', null, { timeout: 2000 }).then(() => true, () => false);
           const ms = Date.now() - t0;
-          for (let k = 0; k < 100 && answered < 2; k++) await page.waitForTimeout(50); // (both answered: 1.5 s)
+          for (let k = 0; k < 100 && answered < 2; k++) await page.waitForTimeout(50); // (both answered: 2 s)
           await page.waitForTimeout(2500); // (what they start saved: This browser saves its queue every 2 s)
           const q = await queue(page);
-          await page.screenshot({ path: path.join(SHOTS, `crosszone-twice-${width}.png`) });
-          check(switched && ms < 550 && asked === 2 && answered === 2, `${at}: both presses asked for their songs and the zone was switched before either answered (${ms} ms, ${asked} asked, ${answered} answered)`);
+          await page.screenshot({ path: path.join(SHOTS, `crosszone-twice-${firstAnswers ? 'first' : 'second'}-${width}.png`) });
+          const want = JSON.stringify(firstAnswers ? [7, 8] : [8, 7]);
+          check(switched && ms < 1100 && asked === 2 && answered === 2 && JSON.stringify(order) === want, `${at}: both presses asked for their songs and the zone was switched before either answered (${ms} ms, ${asked} asked, ${answered} answered, albums in ${JSON.stringify(order)})`);
           check(JSON.stringify(q) === '[36,37]', `${at}: once both are in, the second press's songs are the queue (${JSON.stringify(q)})`);
           check(sent() === 0, `${at}: nothing is sent to Kitchen (${sent()})`);
         }
