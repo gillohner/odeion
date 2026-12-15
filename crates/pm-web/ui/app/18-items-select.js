@@ -37,10 +37,11 @@
   const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
-  const readTracks = async (ids, signal) => {
+  // (`onRead`: after each song read)
+  const readTracks = async (ids, signal, onRead) => {
     const out = ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
-    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal })); } };
+    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal })); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
     rememberTracks([...got.values()]);
     return ids.map((id, k) => out[k] || got.get(id));
@@ -65,8 +66,12 @@
     if (pf && pf.mode === 'connect') { spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl); return; }
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait)
-      const rw = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id)) ? readWait(zoneOf(o), list[0].title || '') : null;
-      try { const tr = await readTracks(list.map((t) => t.track_id), o.turn && o.turn.signal); if (rw) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+      const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
+      // (This browser's too are read in its own turn, so a switch of zone while they are read can't
+      // send them to the zone switched to; before, they went there)
+      if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
+      const rw = reads ? readWait(zoneOf(o), list[0].title || '', o.turn && o.turn.signal) : null;
+      try { const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null); if (rw) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     }
     // In a mixed queue a library row has track_id, not a provider URI.
     // Keep every playable row (and duplicates) in its original position.

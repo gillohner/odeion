@@ -7,6 +7,8 @@
 //   * one song: Play all alone;
 //   * Shuffle queues every song of the library with shuffle on, Play all with it off; a library bigger
 //     than the list on screen is read whole on the press, and both buttons wait while it loads;
+//   * a switch of zone while a big library loads leaves the songs on the zone pressed (before, they
+//     replaced the queue of the zone switched to);
 //   * with a filter typed, Shuffle shuffles the matches shown, as Play all plays them;
 //   * a phone's head keeps the filter, Play all and Add music on one row (its player has Shuffle):
 //     no Shuffle there.
@@ -120,6 +122,38 @@ const shuffleIs = (page, on) => page.waitForFunction((on) => { const b = documen
           check(after.shuffle && !after.shuffle.disabled && !after.play.disabled, `${at}, ${TOTAL} songs: both buttons work again once the songs play`);
           check(!state.errors.length, `${at}, ${TOTAL} songs: no page errors ${state.errors.join(' | ')}`);
         } finally { held = null; await context.close(); }
+      }
+      // ---- The zone switched while a big library loads: the songs stay on the zone pressed ----------
+      if (width === 1280) {
+        const TOTAL = 1500; const all = many(TOTAL); let hold = null; const held = new Promise((r) => { hold = r; });
+        const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+        const fixtures = { ...stats(TOTAL), '/zones': { body: [kitchen] }, '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }] }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } } };
+        const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), zone: 'browser', fixtures });
+        try {
+          await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
+          await context.route('**/v1/library/tracks?*', async (r) => {
+            const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
+            if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
+            if (after) await held;
+            try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) }); } catch { /* gone */ }
+          });
+          await fx.go(page, '/tracks');
+          const there = await page.locator('#allshuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
+          check(there, `${at}, zone switched while loading: Shuffle is there`);
+          if (there) {
+            const t0 = Date.now();
+            await page.click('#allshuffle');
+            await page.waitForFunction(() => document.querySelector('#allshuffle')?.disabled, null, { timeout: 3000 }).catch(() => {});
+            await page.click('#zonebtn'); await page.locator('#zonepop [data-zone="kitchen"]').click({ timeout: 3000 }).catch(() => {});
+            const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'kitchen', null, { timeout: 2000 }).then(() => true, () => false);
+            check(switched, `${at}, zone switched while loading: Kitchen picked during the load`);
+            hold(); await queuedIs(page, TOTAL); await page.waitForTimeout(300);
+            const q = await queue(page);
+            const sent = state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).length;
+            check(q.length === TOTAL && !sent, `${at}, zone switched while loading: the ${TOTAL} songs go to This browser, where Shuffle was pressed, none to Kitchen (${q.length} here, ${sent} sent)`);
+          }
+          check(!state.errors.length, `${at}, zone switched while loading: no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
       }
       // ---- A filter typed: Shuffle shuffles the matches shown ---------------------------------------
       {

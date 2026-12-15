@@ -421,11 +421,21 @@
   // one): its wait begins at the press, so the Play pressed spins while they are read, not only once
   // they are in (past the 1.5 s a press lasts, nothing spun). `keep()` just before the start goes:
   // the press stands anew, so the start's own wait spins the same Play on. `drop()`: no start came
-  // (the read failed), this wait ends. Both only while this wait is still the one in hand. (On This
-  // browser its 20 s run starts now: its reads have no zone turn to cut them short)
-  const readWait = (zoneId, title) => {
-    startWait('play', zoneId, title, true, zoneId !== BROWSER); const s = state.starting; const p = s.anchor ? state.startAnchor : null;
-    return { keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { if (state.starting === s) startDone(); } };
+  // (the read failed), this wait ends. Both only while this wait is still the one in hand.
+  // `signal`: the reads' own. On This browser they are cut when none has answered for 20 s, as a
+  // start is, so a read still going then fails with that message and its songs never start late,
+  // after the wait said it failed (before, the 20 s said "did not start" and the songs replaced the
+  // queue when they came); a big collection whose reads keep coming in is not cut (`read()`, after
+  // each one), and its turn's 60 s still is
+  const readWait = (zoneId, title, turnSignal) => {
+    startWait('play', zoneId, title, true, true); const s = state.starting; const p = s.anchor ? state.startAnchor : null;
+    let signal = turnSignal || null; let cut = null; let read = () => {};
+    if (zoneId === BROWSER) {
+      const ac = new AbortController(); ac.signal.why = new Error('The songs did not load in 20 seconds'); signal = ac.signal;
+      read = () => { clearTimeout(cut); if (!ac.signal.aborted) cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }; read();
+      if (turnSignal) { if (turnSignal.aborted) ac.abort(turnSignal.why); else turnSignal.addEventListener('abort', () => { ac.signal.why = turnSignal.why || ac.signal.why; ac.abort(ac.signal.why); }, { once: true }); }
+    }
+    return { signal, read: () => read(), keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (state.starting === s) startDone(); } };
   };
   const armStart = (at, zoneId) => setTimeout(() => { if (state.starting && state.starting.at === at) { const zn = state.zones[zoneId]; startFail(`${zn ? zn.name : 'The zone'} did not start playing in 20 seconds`); } }, 20000);
   // The node took the replace: from now on the zone playing another song ends the wait (it may

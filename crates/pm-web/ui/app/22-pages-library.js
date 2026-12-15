@@ -802,7 +802,10 @@
               let loading = `Loading ${countOf(total, 'songs')}…`; const mine = allBtns(); mine.forEach((b) => { b.disabled = true; }); state.playAllLoading = true;
               const slow = setTimeout(() => toast(loading, 'wait'), 400);
               const onPage = (n) => { const t = toastBox; const was = loading; loading = `Loading ${countOf(total, 'songs')}… ${fmtCount(n)} so far`; if (t.classList.contains('show') && t.textContent === was) toast(loading, 'wait'); };
-              try { await playTracks(await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }), true, 'end', { shuffle }); } catch (e) { toast(e.message, 'error'); }
+              // (on the zone pressed: a switch of zone while they load can't send them to the other one; the
+              // load itself runs outside the zone's turn, a big library can take longer than a turn's 60 s)
+              const zid = state.zone;
+              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => playTracks(ts, true, 'end', { shuffle, turn })); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
             };
