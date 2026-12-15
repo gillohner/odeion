@@ -33,8 +33,8 @@ its first start and keeps it in the `api-token` file in its data folder. Where i
 - The Log in screen says the node isn't linked to a Pubky identity yet: use the token the first
   time, then sign the node in under **Settings › My accounts**. After that, **Open in Pubky Ring**
   (or the QR code) logs you in.
-- It says "This node belongs to … You approved as …": Pubky Ring approved with another of your
-  identities. Pick the node's owner in Pubky Ring and press **Try again**.
+- It says "This node belongs to … You approved as …": Pubky Ring (or Pubky Passport) approved with
+  another of your identities. Pick the node's owner there and press **Try again**.
 - You set `PM_TOKEN` after the first start and it has no effect: the config is written only once.
   Add `PM_REWRITE_CONFIG: "1"`, run `docker compose up -d`, then remove the line again.
 - **Log out** (the account button, top right, or **Settings › People & access › Browsers and apps

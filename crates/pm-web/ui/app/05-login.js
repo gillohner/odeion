@@ -75,7 +75,7 @@
     const qr = f.qr_svg ? `<div class="loginqr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : '';
     const open = (cls) => `<a class="btn ${cls}" id="loginring" href="${esc(ringUrl(f.url))}">Open in Pubky Ring</a>`;
     const wait = '<p class="loginwait" id="loginwait"><span class="spin" aria-hidden="true"></span>Waiting for your approval… this page continues by itself.</p>';
-    const renew = f.renews ? `<p class="muted small">Pubky Ring or Pubky Passport also asks you to approve the new folders this node needs.</p>` : '';
+    const renew = f.renews ? `<p class="muted small">${passportUrl(f) ? 'Pubky Ring or Pubky Passport' : 'Pubky Ring'} also asks you to approve the new folders this node needs.</p>` : '';
     const passport = (cls) => (passportUrl(f) ? `<div class="loginpassport"><button class="btn ${cls}" type="button" id="loginpassport" aria-describedby="loginpassporthint">Log in with Pubky Passport</button><p class="muted small" id="loginpassporthint">Sign in with Google, no app needed.</p><p class="warn-text small" id="loginpassportout" role="alert"></p></div>` : '');
     $('#loginbody').innerHTML = ringFirst()
       ? `${open('primary loginmain')}${lg.showQr ? qr : ''}<button class="btn ghost sm" type="button" id="loginqrbtn" aria-expanded="${lg.showQr}">${lg.showQr ? 'Hide QR code' : 'Show QR code'}</button>${passport('loginmain')}${wait}${renew}`
@@ -86,9 +86,11 @@
   const drawRefused = (p) => {
     const owner = p.owner_face || (lg.flow && lg.flow.owner_face) || { name: 'its owner' };
     const them = p.approver || { id: p.user, name: (p.user || '').slice(0, 12) + '…' };
+    // (where the approval can come from: Passport too when the node offers it)
+    const apps = passportUrl(lg.flow) ? 'Pubky Ring or Pubky Passport' : 'Pubky Ring';
     const msg = p.reason === 'no_access'
       ? `${esc(them.name)} doesn’t have access to the music here. Ask ${esc(owner.name)} to give you access.`
-      : `This node belongs to ${esc(owner.name)}. You approved as ${esc(them.name)}. Pick ${esc(owner.name)} in Pubky Ring and try again.`;
+      : `This node belongs to ${esc(owner.name)}. You approved as ${esc(them.name)}. Pick ${esc(owner.name)} in ${apps} and try again.`;
     $('#loginbody').innerHTML = `<div class="loginwho"><figure>${loginFace(owner)}<figcaption>${esc(owner.name)}<br><span class="muted small">this node’s owner</span></figcaption></figure><figure>${loginFace(them, 'wrong')}<figcaption>${esc(them.name)}<br><span class="muted small">you approved as</span></figcaption></figure></div>`
       + `<p class="loginmsg" id="loginrefused" role="alert">${msg}</p>`
       + (p.reason === 'no_access' ? '' : `<p class="muted small">To listen here as ${esc(them.name)}, ask ${esc(owner.name)} to give you access.</p>`)

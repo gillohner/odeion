@@ -10,7 +10,9 @@
 //     which the app hands to the system browser or, on Android, a Custom Tab (pm-desktop's
 //     open_external);
 //   * no Passport origin from the node (or not https): no button;
-//   * the renewal log in says Passport asks for the new folders too.
+//   * the renewal log in says Passport asks for the new folders too (Pubky Ring only without Passport);
+//   * an approval with another identity says to pick the owner in Pubky Ring or Pubky Passport
+//     (Pubky Ring only when the node offers no Passport).
 // Checked at 390 px (phone) and 1440 px (desktop), screenshots of both.
 // Real candidate assets, isolated API fixtures; no node or network.
 //   node tools/ui-login-passport.js [repo] [shots]
@@ -24,6 +26,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 const PASSPORT = 'https://passport.staging.pubky.app';
 const OWNER = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
+const OTHER = 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy';
 // The node's request as pm-api's /v1/auth/pubky/start gives it (characters encodeURIComponent changes)
 const FLOW = 'pubkyauth://signin?caps=/pub/pubky.app/:r,/priv/pubky.music/vault/:rw&relay=https://httprelay.pubky.app/inbox/abc_DEF-1&secret=c2VjcmV0K/0=&cid=pubky-music-controller';
 const WANT = `${PASSPORT}/authorize#d=${encodeURIComponent(FLOW)}`;
@@ -146,6 +149,30 @@ async function run(browser, w) {
   try {
     check(/Pubky Ring or Pubky Passport also asks you to approve the new folders this node needs/.test(await page.textContent('#loginbody')) && await page.isVisible('#loginpassport'), `${w}: the renewal says Passport asks for the folders too`);
   } finally { await context.close(); }
+  // (and with no Passport offered, only Pubky Ring is named)
+  ({ page, state, context } = await signedOut(browser, w, started({ renews: true, passport: undefined })));
+  try {
+    await page.waitForSelector('#loginring', { timeout: 8000 });
+    const body = await page.textContent('#loginbody');
+    check(/Pubky Ring also asks you to approve the new folders this node needs/.test(body) && !/Passport/.test(body), `${w}: no Passport: the renewal names Pubky Ring only`);
+  } finally { await context.close(); }
+
+  // 9. Another identity approved: where to pick the owner names Passport too when the node offers it
+  for (const passport of [PASSPORT, undefined]) {
+    ({ page, state, context, fixtures } = await signedOut(browser, w, started({ passport })));
+    try {
+      await page.waitForSelector('#loginring', { timeout: 8000 });
+      fixtures['/auth/pubky/poll'] = { body: { status: 'denied', reason: 'not_owner', user: OTHER, approver: { id: OTHER, name: 'Bob' }, owner_face: { id: OWNER, name: 'Alice' } } };
+      const got = await page.waitForSelector('#loginrefused', { timeout: 8000 }).then((e) => e.textContent()).catch(() => '');
+      const want = `This node belongs to Alice. You approved as Bob. Pick Alice in ${passport ? 'Pubky Ring or Pubky Passport' : 'Pubky Ring'} and try again.`;
+      check(got === want, `${w}: passport ${passport ? 'offered' : 'none'}: refused says "${want}" (${got})`);
+      if (passport) {
+        check(await page.isVisible('#loginagain') && await page.evaluate(() => document.activeElement && document.activeElement.id === 'loginagain'), `${w}: with Try again, focused`);
+        await page.screenshot({ path: path.join(SHOTS, `refused-${w}.png`), fullPage: true });
+      }
+      check(!state.errors.length, `${w}: refused, no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
 }
 
 (async () => {
