@@ -303,9 +303,24 @@ def not_responding(nodes):
     return ("system", title, wait)
 
 
+def update_offer(nodes):
+    """The app's own "Update Odeion" question (AppUpdate.ask) in a dump: its Later button, else None.
+    An APK built for the edge channel asks it at start whenever the edge release has a newer version
+    code than its own, which happens to a release run built just before a newer edge published (12-15:
+    dispatch #636 at 103371dd under edge #637). The dialog covers the connect page, so every wait behind
+    it timed out on "Or connect by address", and a rerun keeps the old number and fails the same way."""
+    title = any(re.search(r'resource-id="android:id/alertTitle"', n) and re.search(r'\stext="Update Odeion"', n)
+                for n in nodes)
+    if not title:
+        return None
+    return next((n for n in nodes if re.search(r'resource-id="android:id/button2"', n)
+                 or re.search(r'\stext="later"', n, re.I)), None)
+
+
 def ui_nodes(evidence=False):
-    """The screen's nodes; Android 13+'s notification prompt, whenever it shows, is refused, and
-    another app's "isn't responding" dialog is answered with Wait. The app's own such dialog
+    """The screen's nodes; Android 13+'s notification prompt, whenever it shows, is refused, the
+    app's own update question is answered with Later (the APK under test is what is checked, not
+    a newer edge), and another app's "isn't responding" dialog is answered with Wait. The app's own such dialog
     raises AppNotResponding, except with `evidence` (the screen as it is, for a failure's
     artifact: saving it must not hide the failure being reported)."""
     for _ in range(4):
@@ -317,6 +332,13 @@ def ui_nodes(evidence=False):
             x, y = center(prompt)
             adb("shell", "input", "tap", str(x), str(y))
             log("notifications refused")
+            time.sleep(1)
+            continue
+        later = update_offer(nodes)
+        if later:
+            x, y = center(later)
+            adb("shell", "input", "tap", str(x), str(y))
+            log("the app offered an update (a newer edge release than this APK): tapped Later")
             time.sleep(1)
             continue
         stuck = not_responding(nodes)
@@ -1643,6 +1665,16 @@ def self_test():
     own = not_responding(dialog("Odeion isn't responding"))
     check(own is not None and own[0] == "app" and own[2] is None, "REJECT: the app's own dialog is a failure, never waited out")
     check(not_responding(re.findall(r"<node [^>]*>", SAMPLE_APP_HOME)) is None, "no dialog on the app's own page")
+    # The app's own update question is answered with Later; the same words on a page are no dialog
+    offer = re.findall(r"<node [^>]*>", _ui(
+        (PKG, "android:id/alertTitle", "Update Odeion", ""), (PKG, "android:id/message", "Odeion 0.2.4-637 is available", ""),
+        (PKG, "android:id/button2", "LATER", ""), (PKG, "android:id/button1", "INSTALL", "")))
+    check(update_offer(offer) is offer[2], "the update question: its Later button is found (LATER, any case)")
+    bare = [n.replace('resource-id="android:id/button2"', 'resource-id=""') for n in offer]
+    check(update_offer(bare) is bare[2], "the same by its words when the button has no id")
+    check(update_offer(re.findall(r"<node [^>]*>", _ui((PKG, "", "Update Odeion", ""), (PKG, "", "Later", "")))) is None,
+          "REJECT: the words on a page (no dialog title) are not the question")
+    check(update_offer(re.findall(r"<node [^>]*>", SAMPLE_APP_HOME)) is None, "no update question on the app's own page")
     check(not_responding(['<node text="" content-desc="Song isn\'t responding" bounds="[0,0][1,1]" />']) is None,
           "REJECT: the words in a name (content-desc) are not the dialog")
     # ...and it ends a wait at once instead of being retried until the deadline

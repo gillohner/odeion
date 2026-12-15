@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -311,6 +312,28 @@ class NotRespondingTests(unittest.TestCase):
         self.assertTrue(any('text="Home"' in n for n in nodes))
         taps = [c.args for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
         self.assertEqual(len(taps), 1)
+
+    def update_question(self):
+        return ep._ui((ep.PKG, "android:id/alertTitle", "Update Odeion", ""),
+                      (ep.PKG, "android:id/message", "Odeion 0.2.4-637 is available (this is 0.2.4-636).", ""),
+                      (ep.PKG, "android:id/button2", "LATER", ""), (ep.PKG, "android:id/button1", "INSTALL", ""))
+
+    def test_the_apps_update_question_is_answered_with_later(self):
+        # A release run built before a newer edge published: the question covers the connect page
+        connect = ep._ui((ep.PKG, "", "Or connect by address", ""))
+        with self.screens(self.update_question(), connect) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+            nodes = ep.ui_nodes()
+        self.assertTrue(any("Or connect by address" in n for n in nodes))
+        taps = [c.args for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
+        later = next(n for n in re.findall(r"<node [^>]*>", self.update_question()) if "LATER" in n)
+        self.assertEqual(taps, [("shell", "input", "tap", *map(str, ep.center(later)))])
+
+    def test_the_same_words_on_a_page_are_not_tapped(self):
+        page = ep._ui((ep.PKG, "", "Update Odeion", ""), (ep.PKG, "", "Later", ""))
+        with self.screens(page) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+            ep.ui_nodes()
+        self.assertFalse([c for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
