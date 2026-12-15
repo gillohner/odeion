@@ -115,12 +115,21 @@
   // merged. A row with nothing in it is not shown (no empty or greyed row); the last answer (per
   // person) paints first. Mixes and "recently played" are left out: no endpoint answers them for
   // these sign-ins.
-  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-lists', 'Your collections on your services', 'playlists']];
+  // (Discover: songs in the vein of the ones you saved on TIDAL that you haven't saved, each with
+  // its reason, the same all week)
+  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-discover', 'Discover', 'discover'], ['svc-lists', 'Your collections on your services', 'playlists']];
+  const svcHomeAsk = (svc, kind) => (kind === 'discover'
+    ? (svc === 'tidal' ? api('GET', '/sources/tidal/discover').then((p) => (p.items || []).map((h, i) => ({ ...h, _svc: svc, _reason: (p.reasons || [])[i] || '' }))) : Promise.resolve(null))
+    : api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc }))));
+  // A Discover song: its own page and artist (svcSong), and why it is there on a line of its own
+  const svcDiscoverSongs = (items) => items.map(svcSong);
+  // (opts.under: a line under the song's own, inside its text, so a narrow screen keeps the title)
+  const svcWhy = (t) => (t._reason ? `<div class="sub">${esc(t._reason)}</div>` : '');
   const svcHomeKey = (k) => `pm.svchome.${k}.${(state.me && state.me.key) || 'owner'}`;
   const svcHomeKept = (k) => { try { const v = JSON.parse(localStorage.getItem(svcHomeKey(k)) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
   const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
   const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
-  const svcHomeBody = (k, items) => itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums');
+  const svcHomeBody = (k, items) => (k === 'svc-discover' ? songRows(svcDiscoverSongs(items).slice(0, 8), { key: 'svc-discover', under: svcWhy }) : itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums'));
   // A row with nothing kept yet is only an empty hidden place (no section, no skeleton): it becomes
   // the row when its first answer has music in it
   const svcHomeSec = (k, items = svcHomeKept(k)) => (items && items.length
@@ -128,6 +137,7 @@
     : `<div id="h-${k}" hidden></div>`);
   // Open an album or collection of the service; Play plays it at once
   const bindSvcHome = (box, items) => {
+    if (box.id === 'h-svc-discover') { bindSongRows(box, svcDiscoverSongs(items).slice(0, 8), {}); return; }
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const t = items[Number(b.dataset.tile)]; if (t) setView('source-item', { source: t._svc, id: t.id }); });
     $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation();
@@ -147,7 +157,7 @@
       const kept = svcHomeKept(k);
       if (kept && kept.length) bindSvcHome(el, kept);
       const key = svcHomeKey(k);
-      all.push(Promise.all(SVC_LIB.map(([svc]) => api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc })), () => null))).then((lists) => {
+      all.push(Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, kind).catch(() => null))).then((lists) => {
         // (an answer after a logout, or another person's login, is not kept for them)
         if (key !== svcHomeKey(k)) return;
         const items = interleave(lists.filter(Boolean)).slice(0, 12);

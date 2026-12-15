@@ -53,6 +53,7 @@ const run = async (browser, w, info, role) => {
     if (v === '/home/trending-songs' && r.tidal === 'ok') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/2', page: 'https://tidal.com/browse/track/2', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:2', image: IMG(5), also_on: [] }] });
     if (v === '/home/trending-albums' && r.tidal === 'ok') return json({ section: 'trending-albums', items: [{ uri: 'https://tidal.com/browse/album/9', page: 'https://tidal.com/browse/album/9', title: 'Trend Album', artist: 'Someone', kind: 'album', image: IMG(6), also_on: [] }] });
     if (v === '/home/trending-artists' && r.tidal === 'ok') return json({ section: 'trending-artists', items: [{ uri: 'https://tidal.com/browse/artist/8', page: 'https://tidal.com/browse/artist/8', title: 'Trend Artist', kind: 'artist', image: IMG(7), also_on: [] }] });
+    if (v === '/sources/tidal/discover' && r.tidal === 'ok') return json({ source: 'tidal', items: [{ id: 'track:7', title: 'Near Song', creator: 'Other Band', kind: 'track', duration_ms: 61000, image: IMG(8), uri: 'tidal:track:7', url: 'https://tidal.com/browse/track/7' }], reasons: ['Because you saved “Fixture Song”'] });
     if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
     if (v.startsWith('/item/album/')) return json({ kind: 'album', title: 'Trend Album', image: IMG(6), songs: [{ title: 'Album Song', artist: 'Someone', uri: 'tidal:track:3', duration_ms: 61000 }], plays_from: { service: 'tidal', label: 'TIDAL' } });
     const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists|new)$/);
@@ -195,10 +196,18 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.waitForSelector('#h-svc-new:not([hidden]) .tile', { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-svc-new'), `${at} phone Home: "New from artists you like" shows`);
     const order = await p.evaluate(() => [...document.querySelectorAll('main section.section:not([hidden]) h3')].map((h) => h.textContent));
-    check(order[0] === 'New from artists you like' && order[1] === 'Your collections on TIDAL', `${at} phone Home: your services' rows on top (${order.join(' | ')})`);
+    check(order[0] === 'New from artists you like' && order.includes('Your collections on TIDAL') && order.indexOf('Your collections on TIDAL') < order.indexOf('Trending songs'), `${at} phone Home: your services' rows on top (${order.join(' | ')})`);
     await p.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-trending-songs'), `${at} phone Home: Trending songs from Pinakes`);
+    await p.waitForSelector('#h-svc-discover:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
+    const disc = await p.$eval('#h-svc-discover', (e) => e.textContent).catch(() => '');
+    check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Home: Discover, each song with why (${disc.slice(0, 120)})`);
     check(!(await shown(p, '#h-new')), `${at} phone Home: a row with nothing is not shown`);
+    // The reason is a line of its own under the song's (inside its text), the artist line has no
+    // reason in it, and the song links to its own TIDAL song page
+    const why = await p.evaluate(() => { const r = document.querySelector('#h-svc-discover [data-srow]'); if (!r) return null; const subs = [...r.querySelectorAll('.grow .sub')].map((e) => e.textContent); const a = r.querySelector('.grow a.lnk'); return { subs, href: a && a.getAttribute('href'), outside: [...r.children].filter((c) => !c.classList.contains('grow')).some((c) => /Because you saved/.test(c.textContent)) }; });
+    check(!!why && why.subs.length >= 2 && /Because you saved/.test(why.subs[why.subs.length - 1]) && !/Because you saved/.test(why.subs[0]) && !why.outside, `${at} phone Home: Discover's reason is its own line under the song (${JSON.stringify(why)})`);
+    check(!!why && /^\/song\/tidal/.test(why.href || ''), `${at} phone Home: a Discover song opens its TIDAL song page (${why && why.href})`);
     check(await p.evaluate(() => [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')].every((t) => t.querySelector('img[src]'))), `${at} phone Home: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `phone-home-${w}.png`), fullPage: true });
     await p.click('#h-trending-songs [data-srow]').catch(() => {});

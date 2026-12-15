@@ -62,6 +62,97 @@ pub struct Page {
     pub next: Option<u32>,
 }
 
+/// Discover: songs in the vein of the ones the person saved that they haven't saved, each with
+/// why it is there (`reasons[i]` for `items[i]`), for one week.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picks {
+    pub source: String,
+    pub items: Vec<SourceHit>,
+    pub reasons: Vec<String>,
+    /// Read from only part of the saved songs (a page that didn't answer): not kept for the week,
+    /// a song saved further back could be among the picks.
+    #[serde(skip)]
+    pub partial: bool,
+}
+
+/// How many saved songs Discover starts from, and how many songs it gives.
+pub const DISCOVER_SEEDS: usize = 5;
+pub const DISCOVER_PICKS: usize = 20;
+/// How many saved songs Discover reads to leave them out.
+pub const DISCOVER_KNOWN: usize = 1000;
+
+/// How long Discover's answers that are not kept for the week (it found nothing, or failed) are
+/// kept per key: each Home visit would otherwise ask the service the same dozens of pages again.
+pub const DISCOVER_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// One recent Discover answer: when it came, and what it was.
+type Recent = (std::time::Instant, Result<Picks, crate::SourceError>);
+
+/// Discover's recent answers that are not kept for the week, per key (see [`DISCOVER_RETRY`]).
+#[derive(Default)]
+pub struct DiscoverRecent(std::sync::Mutex<std::collections::HashMap<String, Recent>>);
+
+impl DiscoverRecent {
+    /// The answer kept for `key`, while it is recent.
+    pub fn get(&self, key: &str) -> Option<Result<Picks, crate::SourceError>> {
+        let m = self.0.lock().expect("discover recent");
+        m.get(key)
+            .filter(|(at, _)| at.elapsed() < DISCOVER_RETRY)
+            .map(|(_, r)| r.clone())
+    }
+
+    /// Keep `r` for `key` when it found nothing, was read from part of the saved songs, or failed;
+    /// a missing or refused sign-in (401, 403, 412) is not kept (signing in again shows Discover
+    /// at once), nor are whole picks (the week's copy keeps them).
+    pub fn note(&self, key: &str, r: &Result<Picks, crate::SourceError>) {
+        let keep = match r {
+            Ok(p) => p.items.is_empty() || p.partial,
+            Err(e) => !matches!(e.status.as_u16(), 401 | 403 | 412),
+        };
+        let mut m = self.0.lock().expect("discover recent");
+        m.retain(|_, (at, _)| at.elapsed() < DISCOVER_RETRY);
+        if keep {
+            m.insert(key.to_string(), (std::time::Instant::now(), r.clone()));
+        }
+    }
+}
+
+/// This week (days since 1970 / 7): Discover is the same all week for a person.
+pub fn week() -> i64 {
+    today().div_euclid(7)
+}
+
+/// Discover's songs from what each seed (its title, its similar songs) gave: one from each seed in
+/// turn, none the person saved (`known` URIs), none twice, at most `limit`.
+pub fn mix(
+    source: &str,
+    seeds: Vec<(String, Vec<SourceHit>)>,
+    known: &std::collections::HashSet<String>,
+    limit: usize,
+) -> Picks {
+    let mut seen = known.clone();
+    let mut out = Picks {
+        source: source.into(),
+        ..Default::default()
+    };
+    let longest = seeds.iter().map(|(_, h)| h.len()).max().unwrap_or(0);
+    'all: for i in 0..longest {
+        for (title, hits) in &seeds {
+            let Some(h) = hits.get(i) else { continue };
+            let Some(uri) = h.uri.clone() else { continue };
+            if !seen.insert(uri) {
+                continue;
+            }
+            out.items.push(h.clone());
+            out.reasons.push(format!("Because you saved “{title}”"));
+            if out.items.len() >= limit {
+                break 'all;
+            }
+        }
+    }
+    out
+}
+
 /// The offset of the page after one at `offset` that gave `got` items of `total`.
 pub fn next_offset(offset: u32, got: usize, limit: u32, total: Option<u64>) -> Option<u32> {
     let end = offset.saturating_add(got as u32);
@@ -169,5 +260,83 @@ mod tests {
         );
         let ids: Vec<&str> = got.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, ["album:b", "album:a"]);
+    }
+
+    #[test]
+    fn discover_takes_one_from_each_seed_in_turn_and_nothing_saved() {
+        let hit = |n: u32| SourceHit {
+            id: format!("track:{n}"),
+            uri: Some(format!("tidal:track:{n}")),
+            ..Default::default()
+        };
+        let known: std::collections::HashSet<String> = ["tidal:track:2".to_string()].into();
+        let p = mix(
+            "tidal",
+            vec![
+                ("A".into(), vec![hit(1), hit(2), hit(3)]),
+                ("B".into(), vec![hit(1), hit(4)]),
+            ],
+            &known,
+            10,
+        );
+        let ids: Vec<&str> = p.items.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["track:1", "track:4", "track:3"],
+            "one each in turn; saved and repeats left out"
+        );
+        assert_eq!(
+            p.reasons,
+            [
+                "Because you saved “A”",
+                "Because you saved “B”",
+                "Because you saved “A”"
+            ]
+        );
+    }
+
+    #[test]
+    fn discover_keeps_a_while_what_found_nothing_or_failed_but_not_a_refused_sign_in() {
+        let r = DiscoverRecent::default();
+        let empty = Picks::default();
+        r.note("a", &Ok(empty.clone()));
+        assert_eq!(r.get("a"), Some(Ok(empty)));
+        let busy = crate::SourceError::new(crate::StatusCode::BAD_GATEWAY, "busy");
+        r.note("b", &Err(busy.clone()));
+        assert_eq!(r.get("b"), Some(Err(busy)));
+        r.note(
+            "c",
+            &Err(crate::SourceError::new(
+                crate::StatusCode::UNAUTHORIZED,
+                "signed out",
+            )),
+        );
+        assert_eq!(r.get("c"), None);
+        let found = Picks {
+            source: "tidal".into(),
+            items: vec![SourceHit::default()],
+            reasons: vec!["why".into()],
+            ..Default::default()
+        };
+        r.note("d", &Ok(found.clone()));
+        assert_eq!(r.get("d"), None, "picks are the week's copy's");
+        let part = Picks {
+            partial: true,
+            ..found
+        };
+        r.note("e", &Ok(part.clone()));
+        assert_eq!(
+            r.get("e"),
+            Some(Ok(part)),
+            "a read from part of them only a while"
+        );
+        r.note(
+            "f",
+            &Err(crate::SourceError::new(
+                crate::StatusCode::PRECONDITION_FAILED,
+                "sign in",
+            )),
+        );
+        assert_eq!(r.get("f"), None);
     }
 }

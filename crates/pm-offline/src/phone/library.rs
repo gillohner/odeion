@@ -79,3 +79,76 @@ fn new_kept() -> &'static NewKept {
     static K: std::sync::OnceLock<NewKept> = std::sync::OnceLock::new();
     K.get_or_init(Default::default)
 }
+
+/// `GET /v1/sources/tidal/discover`: Discover with this phone's TIDAL (the newest saved songs'
+/// radios, nothing saved, each with its reason), the same all week.
+pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<String>) -> Response {
+    if source != "tidal" {
+        return source_err(SourceError::not_found("Discover reads TIDAL"));
+    }
+    // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
+    let sess = match tidal::session(&p).await {
+        Ok(s) => s,
+        Err(e) => return source_err(e),
+    };
+    let key = format!(
+        "{}|{}|{}",
+        p.dir.display(),
+        sess.user_id.as_deref().unwrap_or(""),
+        pm_sources::library::week()
+    );
+    // One read at a time per person and account (a second ask waits for it and takes its answer)
+    let turn = discover_turn(&key);
+    let _turn = turn.lock().await;
+    if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Json(picks.clone()).into_response();
+    }
+    // (one that found nothing or failed a moment ago answers the same for a few minutes, as on
+    // the node: each Home visit would ask TIDAL the same pages again)
+    if let Some(r) = discover_recent().get(&key) {
+        return match r {
+            Ok(picks) => Json(picks).into_response(),
+            Err(e) => source_err(e),
+        };
+    }
+    let r = pm_sources::tidal::library::discover(&p.http, &p.tidal.v1_base, &sess).await;
+    discover_recent().note(&key, &r);
+    match r {
+        Ok(picks) => {
+            // (one read from part of the saved songs is kept only a while, by discover_recent)
+            if !picks.items.is_empty() && !picks.partial {
+                let mut kept = discover_kept().lock().expect("discover kept");
+                // (last week's go)
+                let week = format!("|{}", pm_sources::library::week());
+                kept.retain(|k, _| k.ends_with(&week));
+                kept.insert(key, picks.clone());
+            }
+            Json(picks).into_response()
+        }
+        Err(e) => source_err(e),
+    }
+}
+
+/// The turn for one person's and account's Discover read.
+fn discover_turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Turns = std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+    static T: std::sync::OnceLock<Turns> = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+        .lock()
+        .expect("discover turns")
+        .entry(key.to_string())
+        .or_default()
+        .clone()
+}
+
+fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {
+    static F: std::sync::OnceLock<pm_sources::library::DiscoverRecent> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
+
+fn discover_kept() -> &'static DiscoverKept {
+    static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
+    K.get_or_init(Default::default)
+}

@@ -486,6 +486,143 @@ fn track_ids_of(page: &Value) -> Vec<String> {
         .collect()
 }
 
+/// `GET /v1/sources/{tidal}/discover`: Discover for the asking person (songs in the vein of the
+/// ones they saved, not saved, each with its reason), the same all week (kept per person).
+pub(crate) async fn discover(
+    State(s): State<Arc<NodeState>>,
+    Path(source): Path<String>,
+) -> ApiResult<pm_sources::library::Picks> {
+    if source != "tidal" {
+        return Err(ApiError::not_found("Discover reads TIDAL"));
+    }
+    let who = asking();
+    // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
+    enum Way {
+        Official(Option<String>),
+        Full(pm_sources::tidal::full::Session),
+    }
+    let way = if let Some(u) = tidal::load_user(&s, &who) {
+        Way::Official(u.user_id)
+    } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
+        Way::Full(sess)
+    } else {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "sign in to TIDAL on the Sources page first",
+        ));
+    };
+    let account = match &way {
+        Way::Official(u) => u.clone().unwrap_or_default(),
+        Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
+    };
+    let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
+    // One read at a time per person and account (a second ask, another tab, waits for it and
+    // takes its answer: dozens of TIDAL calls are not made twice)
+    let _turn = new_turn(&format!("discover|{key}")).lock_owned().await;
+    if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
+        return Ok(Json(p.clone()));
+    }
+    // A Discover that found nothing or failed a moment ago (TIDAL busy or rate-limited) answers
+    // the same for a few minutes: each Home visit would otherwise ask TIDAL the same dozens of
+    // pages again
+    if let Some(r) = discover_recent().get(&key) {
+        return r.map(Json).map_err(ApiError::from);
+    }
+    let picks = match way {
+        Way::Official(_) => official_discover(&s).await,
+        Way::Full(sess) => {
+            let v1 = tidal::endpoints(&s).v1_base;
+            pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
+                .await
+                .map_err(ApiError::from)
+        }
+    };
+    let picks = picks.map_err(|e| pm_sources::SourceError::new(e.status, e.message));
+    discover_recent().note(&key, &picks);
+    let picks = picks.map_err(ApiError::from)?;
+    // (one read from part of the saved songs is kept only a while: see discover_recent)
+    if !picks.items.is_empty() && !picks.partial {
+        let mut kept = discover_kept().lock().expect("discover kept");
+        // (last week's go)
+        let week = format!("|{}", pm_sources::library::week());
+        kept.retain(|k, _| k.ends_with(&week));
+        kept.insert(key, picks.clone());
+    }
+    Ok(Json(picks))
+}
+
+pub(crate) type DiscoverKept =
+    std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
+
+fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {
+    static F: std::sync::OnceLock<pm_sources::library::DiscoverRecent> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+pub(crate) fn discover_kept() -> &'static DiscoverKept {
+    static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
+    K.get_or_init(Default::default)
+}
+
+/// Discover through TIDAL's official API: the newest saved songs' similar songs (which answer
+/// on this node's probe), nothing saved.
+async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, ApiError> {
+    let cc = tidal::country(s);
+    // Every saved song (up to DISCOVER_KNOWN, newest first) is left out; the newest are the seeds.
+    // A later page TIDAL doesn't answer (its rate limit slows the pages after the first few) ends
+    // the read with what came, rather than the row
+    let (saved, cut) = tidal::relationship_ids_partial(
+        s,
+        "/userCollectionTracks/me/relationships/items",
+        &[("countryCode", cc.clone()), ("sort", "-addedAt".into())],
+        pm_sources::library::DISCOVER_KNOWN,
+    )
+    .await?;
+    let known: std::collections::HashSet<String> = saved
+        .iter()
+        .map(|id| format!("{}{id}", tidal::TRACK_URI_PREFIX))
+        .collect();
+    let seed_ids: Vec<String> = saved
+        .iter()
+        .take(pm_sources::library::DISCOVER_SEEDS)
+        .cloned()
+        .collect();
+    let mut seed_hits = tidal::track_hits(s, &seed_ids).await?.0;
+    // (TIDAL answers a batch in its own order: the newest saved first, as their reasons go)
+    in_order_of(&seed_ids, &mut seed_hits, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
+    let mut seeds = Vec::new();
+    for seed in &seed_hits {
+        let Some(id) = seed.id.strip_prefix("track:") else {
+            continue;
+        };
+        // (one seed TIDAL won't answer for is skipped)
+        let Ok(similar) = tidal::relationship_ids(
+            s,
+            &format!("/tracks/{id}/relationships/similarTracks"),
+            &[("countryCode", cc.clone())],
+            15,
+        )
+        .await
+        else {
+            continue;
+        };
+        let similar: Vec<String> = similar.into_iter().take(15).collect();
+        let mut hits = tidal::track_hits(s, &similar)
+            .await
+            .map(|h| h.0)
+            .unwrap_or_default();
+        in_order_of(&similar, &mut hits, |h| {
+            h.id.split_once(':').map(|(_, id)| id.to_string())
+        });
+        seeds.push((seed.title.clone(), hits));
+    }
+    let mut picks = pm_sources::library::mix("tidal", seeds, &known, pm_sources::library::DISCOVER_PICKS);
+    picks.partial = cut;
+    Ok(picks)
+}
+
 /// Put `items` in the order of `ids` (TIDAL answers a batch by id in its own order); an item whose
 /// id isn't there goes last.
 fn in_order_of<T>(ids: &[String], items: &mut [T], id_of: impl Fn(&T) -> Option<String>) {

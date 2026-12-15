@@ -202,6 +202,69 @@ pub fn dated_albums(v: &Value) -> Vec<(SourceHit, i64)> {
         .collect()
 }
 
+/// Discover with a full-tracks session: the newest saved songs' radios, nothing saved.
+pub async fn discover(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+) -> Result<crate::library::Picks, SourceError> {
+    // Every saved song (up to DISCOVER_KNOWN) is left out; the newest are the seeds
+    let mut saved = page(
+        http,
+        v1_base,
+        sess,
+        Kind::Tracks,
+        Some(0),
+        Some(crate::library::PAGE),
+    )
+    .await?;
+    let seeds_from = saved.items.clone();
+    let mut known: std::collections::HashSet<String> =
+        saved.items.iter().filter_map(|h| h.uri.clone()).collect();
+    let mut cut = false;
+    while let Some(next) = saved
+        .next
+        .filter(|n| (*n as usize) < crate::library::DISCOVER_KNOWN)
+    {
+        // (a page after the first TIDAL doesn't answer, busy or rate-limited: Discover from what
+        // came, rather than none)
+        saved = match page(
+            http,
+            v1_base,
+            sess,
+            Kind::Tracks,
+            Some(next),
+            Some(crate::library::PAGE),
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::info!(
+                    read = known.len(),
+                    "TIDAL saved songs: a later page did not answer ({e}); going on with what came"
+                );
+                cut = true;
+                break;
+            }
+        };
+        known.extend(saved.items.iter().filter_map(|h| h.uri.clone()));
+    }
+    let mut seeds = Vec::new();
+    for h in seeds_from.iter().take(crate::library::DISCOVER_SEEDS) {
+        let Some(id) = h.id.strip_prefix("track:") else {
+            continue;
+        };
+        // (one seed TIDAL won't answer for is skipped)
+        if let Ok(hits) = track_radio(http, v1_base, sess, id, 15).await {
+            seeds.push((h.title.clone(), hits));
+        }
+    }
+    let mut picks = crate::library::mix(SOURCE_ID, seeds, &known, crate::library::DISCOVER_PICKS);
+    picks.partial = cut;
+    Ok(picks)
+}
+
 /// TIDAL's radio for a track (python-tidal's `Track.get_track_radio`): songs in its vein.
 pub async fn track_radio(
     http: &reqwest::Client,
@@ -375,5 +438,56 @@ mod tests {
         assert_eq!(it.tracks[0].url, "tidal:track:1");
         assert_eq!(it.description, None);
         assert!(uuid("abcd/../x").is_err());
+    }
+
+    /// Discover with full tracks: a saved-songs page after the first that TIDAL doesn't answer
+    /// ends the read with what came (Discover from it), rather than failing the whole row.
+    #[tokio::test]
+    async fn discover_goes_on_with_what_came_when_a_later_saved_page_fails() {
+        use axum::extract::Query;
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                "/users/{uid}/favorites/tracks",
+                get(
+                    |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        if q.get("offset").map(String::as_str) != Some("0") {
+                            return (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(json!({"userMessage": "busy"})),
+                            );
+                        }
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({"limit": 50, "offset": 0, "totalNumberOfItems": 120,
+                            "items": [{"created": "2026-12-01", "item": track(11, "Says")}]})),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/tracks/{id}/radio",
+                get(|| async { axum::Json(json!({"items": [track(11, "Says"), track(21, "Near")]})) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("5".into()),
+            country: "DE".into(),
+            ..Default::default()
+        };
+        let picks = discover(&reqwest::Client::new(), &base, &sess).await.unwrap();
+        let uris: Vec<&str> = picks.items.iter().filter_map(|h| h.uri.as_deref()).collect();
+        assert_eq!(
+            uris,
+            ["tidal:track:21"],
+            "the saved song left out, the rest picked"
+        );
+        assert!(
+            picks.partial,
+            "read from part of the saved songs: not for the week"
+        );
     }
 }

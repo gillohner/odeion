@@ -70,6 +70,9 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
         "users/42/favorites/tracks" => {
             json!({"items": [{"created": "2026-12-01", "item": song()}], "totalNumberOfItems": 1})
         }
+        "tracks/2/radio" => json!({"items": [
+            {"id": 2, "title": "Fixture Song", "streamReady": true, "album": album()},
+            {"id": 5, "title": "Near Song", "duration": 61, "artists": [{"id": 9, "name": "Fixture Band"}], "streamReady": true, "album": album()}]}),
         "users/42/favorites/albums" => json!({"items": [{"item": album()}], "totalNumberOfItems": 1}),
         "users/42/playlistsAndFavoritePlaylists" => {
             json!({"totalNumberOfItems": 1, "items": [{"type": "USER_PLAYLIST",
@@ -911,4 +914,21 @@ async fn a_tidal_album_downloaded_lands_in_the_phones_songs_tagged() {
         .as_array()
         .unwrap()
         .contains(&json!("service-downloads")));
+}
+
+#[tokio::test]
+async fn discover_gives_songs_like_the_saved_ones_with_why() {
+    let f = Fixture::new().await;
+    let (st, v) = f.json("/v1/sources/tidal/discover").await;
+    assert_eq!(st, 200, "{v}");
+    let uris: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["uri"].as_str())
+        .collect();
+    assert_eq!(uris, ["tidal:track:5"], "a saved song is never one of them: {v}");
+    assert_eq!(v["reasons"][0], "Because you saved “Fixture Song”");
+    let (st, _) = f.json("/v1/sources/qobuz/discover").await;
+    assert_eq!(st, 404);
 }

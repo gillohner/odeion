@@ -405,6 +405,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/item/{kind}/{id}/extras", get(item::extras))
         .route("/v1/sources/{source}/items/{id}", get(item::source_item))
         .route("/v1/sources/{source}/library/{kind}", get(library::page))
+        .route("/v1/sources/{source}/discover", get(library::discover))
         .route("/v1/home/{section}", get(home::section))
         .route(
             "/v1/sources/{source}/downloads",
