@@ -69,6 +69,10 @@ pub struct Picks {
     pub source: String,
     pub items: Vec<SourceHit>,
     pub reasons: Vec<String>,
+    /// Read from only part of the saved songs (a page that didn't answer): not kept for the week,
+    /// a song saved further back could be among the picks.
+    #[serde(skip)]
+    pub partial: bool,
 }
 
 /// How many saved songs Discover starts from, and how many songs it gives.
@@ -97,12 +101,13 @@ impl DiscoverRecent {
             .map(|(_, r)| r.clone())
     }
 
-    /// Keep `r` for `key` when it found nothing or failed; a refused sign-in (401, 403) is not
-    /// kept (signing in again shows Discover at once), nor are picks (the week's copy keeps them).
+    /// Keep `r` for `key` when it found nothing, was read from part of the saved songs, or failed;
+    /// a missing or refused sign-in (401, 403, 412) is not kept (signing in again shows Discover
+    /// at once), nor are whole picks (the week's copy keeps them).
     pub fn note(&self, key: &str, r: &Result<Picks, crate::SourceError>) {
         let keep = match r {
-            Ok(p) => p.items.is_empty(),
-            Err(e) => !matches!(e.status.as_u16(), 401 | 403),
+            Ok(p) => p.items.is_empty() || p.partial,
+            Err(e) => !matches!(e.status.as_u16(), 401 | 403 | 412),
         };
         let mut m = self.0.lock().expect("discover recent");
         m.retain(|_, (at, _)| at.elapsed() < DISCOVER_RETRY);
@@ -311,8 +316,27 @@ mod tests {
             source: "tidal".into(),
             items: vec![SourceHit::default()],
             reasons: vec!["why".into()],
+            ..Default::default()
         };
-        r.note("d", &Ok(found));
+        r.note("d", &Ok(found.clone()));
         assert_eq!(r.get("d"), None, "picks are the week's copy's");
+        let part = Picks {
+            partial: true,
+            ..found
+        };
+        r.note("e", &Ok(part.clone()));
+        assert_eq!(
+            r.get("e"),
+            Some(Ok(part)),
+            "a read from part of them only a while"
+        );
+        r.note(
+            "f",
+            &Err(crate::SourceError::new(
+                crate::StatusCode::PRECONDITION_FAILED,
+                "sign in",
+            )),
+        );
+        assert_eq!(r.get("f"), None);
     }
 }

@@ -516,6 +516,9 @@ pub(crate) async fn discover(
         Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
     };
     let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
+    // One read at a time per person and account (a second ask, another tab, waits for it and
+    // takes its answer: dozens of TIDAL calls are not made twice)
+    let _turn = new_turn(&format!("discover|{key}")).lock_owned().await;
     if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
         return Ok(Json(p.clone()));
     }
@@ -537,7 +540,8 @@ pub(crate) async fn discover(
     let picks = picks.map_err(|e| pm_sources::SourceError::new(e.status, e.message));
     discover_recent().note(&key, &picks);
     let picks = picks.map_err(ApiError::from)?;
-    if !picks.items.is_empty() {
+    // (one read from part of the saved songs is kept only a while: see discover_recent)
+    if !picks.items.is_empty() && !picks.partial {
         let mut kept = discover_kept().lock().expect("discover kept");
         // (last week's go)
         let week = format!("|{}", pm_sources::library::week());
@@ -547,14 +551,15 @@ pub(crate) async fn discover(
     Ok(Json(picks))
 }
 
-type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
+pub(crate) type DiscoverKept =
+    std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
 
 fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {
     static F: std::sync::OnceLock<pm_sources::library::DiscoverRecent> = std::sync::OnceLock::new();
     F.get_or_init(Default::default)
 }
 
-fn discover_kept() -> &'static DiscoverKept {
+pub(crate) fn discover_kept() -> &'static DiscoverKept {
     static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
     K.get_or_init(Default::default)
 }
@@ -566,7 +571,7 @@ async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, 
     // Every saved song (up to DISCOVER_KNOWN, newest first) is left out; the newest are the seeds.
     // A later page TIDAL doesn't answer (its rate limit slows the pages after the first few) ends
     // the read with what came, rather than the row
-    let saved = tidal::relationship_ids_partial(
+    let (saved, cut) = tidal::relationship_ids_partial(
         s,
         "/userCollectionTracks/me/relationships/items",
         &[("countryCode", cc.clone()), ("sort", "-addedAt".into())],
@@ -613,12 +618,9 @@ async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, 
         });
         seeds.push((seed.title.clone(), hits));
     }
-    Ok(pm_sources::library::mix(
-        "tidal",
-        seeds,
-        &known,
-        pm_sources::library::DISCOVER_PICKS,
-    ))
+    let mut picks = pm_sources::library::mix("tidal", seeds, &known, pm_sources::library::DISCOVER_PICKS);
+    picks.partial = cut;
+    Ok(picks)
 }
 
 /// Put `items` in the order of `ids` (TIDAL answers a batch by id in its own order); an item whose

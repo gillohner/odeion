@@ -221,6 +221,7 @@ pub async fn discover(
     let seeds_from = saved.items.clone();
     let mut known: std::collections::HashSet<String> =
         saved.items.iter().filter_map(|h| h.uri.clone()).collect();
+    let mut cut = false;
     while let Some(next) = saved
         .next
         .filter(|n| (*n as usize) < crate::library::DISCOVER_KNOWN)
@@ -243,6 +244,7 @@ pub async fn discover(
                     read = known.len(),
                     "TIDAL saved songs: a later page did not answer ({e}); going on with what came"
                 );
+                cut = true;
                 break;
             }
         };
@@ -258,12 +260,9 @@ pub async fn discover(
             seeds.push((h.title.clone(), hits));
         }
     }
-    Ok(crate::library::mix(
-        SOURCE_ID,
-        seeds,
-        &known,
-        crate::library::DISCOVER_PICKS,
-    ))
+    let mut picks = crate::library::mix(SOURCE_ID, seeds, &known, crate::library::DISCOVER_PICKS);
+    picks.partial = cut;
+    Ok(picks)
 }
 
 /// TIDAL's radio for a track (python-tidal's `Track.get_track_radio`): songs in its vein.
@@ -485,6 +484,10 @@ mod tests {
             uris,
             ["tidal:track:21"],
             "the saved song left out, the rest picked"
+        );
+        assert!(
+            picks.partial,
+            "read from part of the saved songs: not for the week"
         );
     }
 }

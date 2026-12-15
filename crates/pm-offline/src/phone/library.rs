@@ -97,6 +97,9 @@ pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<Str
         sess.user_id.as_deref().unwrap_or(""),
         pm_sources::library::week()
     );
+    // One read at a time per person and account (a second ask waits for it and takes its answer)
+    let turn = discover_turn(&key);
+    let _turn = turn.lock().await;
     if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
         return Json(picks.clone()).into_response();
     }
@@ -112,7 +115,8 @@ pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<Str
     discover_recent().note(&key, &r);
     match r {
         Ok(picks) => {
-            if !picks.items.is_empty() {
+            // (one read from part of the saved songs is kept only a while, by discover_recent)
+            if !picks.items.is_empty() && !picks.partial {
                 let mut kept = discover_kept().lock().expect("discover kept");
                 // (last week's go)
                 let week = format!("|{}", pm_sources::library::week());
@@ -123,6 +127,18 @@ pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<Str
         }
         Err(e) => source_err(e),
     }
+}
+
+/// The turn for one person's and account's Discover read.
+fn discover_turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Turns = std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+    static T: std::sync::OnceLock<Turns> = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+        .lock()
+        .expect("discover turns")
+        .entry(key.to_string())
+        .or_default()
+        .clone()
 }
 
 fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {

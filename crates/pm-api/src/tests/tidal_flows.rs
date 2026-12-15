@@ -2681,6 +2681,14 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
     let (st, d3) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
     assert_eq!(st, StatusCode::OK, "{d3}");
     assert!(!d3["items"].as_array().unwrap().is_empty(), "{d3}");
+    assert!(
+        !crate::service_library::discover_kept()
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|k| k.contains("|93003|")),
+        "read from part of the saved songs: not kept for the week"
+    );
     // TIDAL not answering at all: said, and said again for a while without asking TIDAL again
     sign_in("token-d", "93004");
     let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
@@ -2705,6 +2713,18 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
         saved_asks.load(std::sync::atomic::Ordering::SeqCst),
         asked,
         "nothing found, not asked again so soon"
+    );
+    // Two asks at once (two tabs): one read of the saved songs (3 pages), the same answer
+    sign_in("token-f", "93006");
+    let before = saved_asks.load(std::sync::atomic::Ordering::SeqCst);
+    let disc = "/v1/sources/tidal/discover";
+    let ((s1, f1), (s2, f2)) = tokio::join!(call(&app, "GET", disc, None), call(&app, "GET", disc, None));
+    assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(f1, f2);
+    assert_eq!(
+        saved_asks.load(std::sync::atomic::Ordering::SeqCst) - before,
+        3,
+        "one read for both"
     );
     // Signed out: no copy shows
     s.library.lock().unwrap().delete_setting("tidal.user").unwrap();
