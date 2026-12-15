@@ -100,6 +100,59 @@ struct Prefetched {
     result: Prefetch,
     /// True while the open's thread runs (it clears it when it ends, panic or not).
     running: Arc<AtomicBool>,
+    /// Set when the open is given up: a source still waiting (for its account's turn to
+    /// download, [`open_context`]) stops waiting.
+    cancel: Arc<AtomicBool>,
+    /// Opened ahead of time, while the track before it plays.
+    ahead: bool,
+    /// Set while the open is still ahead of time: cleared when its turn comes, so a source
+    /// waiting for its account's turn then waits only as an ordinary open does.
+    ahead_now: Arc<AtomicBool>,
+    /// Opens of this item ahead of time so far (one that failed is tried again, [`PREFETCH_RETRY`]).
+    tries: u32,
+    /// When it was seen to have failed.
+    failed_at: Option<Instant>,
+}
+
+thread_local! {
+    static OPEN_CONTEXT: std::cell::RefCell<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// For a source opening on a zone's open thread: a flag set once the zone gives the open up,
+/// and whether the open is ahead of time (the next song while one plays). `None` on any other
+/// thread. A source that waits before it opens (its account's turn to download) waits only
+/// while the flag is clear, and an open ahead of time may wait as long as the track before it
+/// takes to download.
+pub fn open_context() -> Option<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+    OPEN_CONTEXT.with(|c| c.borrow().clone())
+}
+
+/// How long after an open ahead of time failed it is tried again, while the track before it
+/// plays (it may have waited too long for that track's download), and how many times.
+const PREFETCH_RETRY: Duration = Duration::from_secs(10);
+const PREFETCH_TRIES: u32 = 3;
+
+/// A track that has ended, kept as the zone's current one while the next opens (so the join is
+/// known to be gapless): its stream is let go at once, so the next one's download can start.
+struct Ended {
+    format: AudioFormat,
+    duration_ms: Option<u64>,
+}
+
+impl FrameSource for Ended {
+    fn format(&self) -> AudioFormat {
+        self.format
+    }
+    fn duration_ms(&self) -> Option<u64> {
+        self.duration_ms
+    }
+    fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+        Ok(None)
+    }
+    fn seek_ms(&mut self, _ms: u64) -> Result<(), SourceError> {
+        Err(SourceError::Seek("the track has ended".into()))
+    }
 }
 
 /// Clears the open's [`Prefetched::running`] flag when its thread ends.
@@ -511,7 +564,18 @@ impl Engine {
             let Some(item) = self.queue.lock().expect("queue poisoned").get(index).cloned() else {
                 break;
             };
-            match self.open(&item) {
+            // On a thread of its own, as at a track's end: an open that waits (a stream slow to
+            // answer, or its account's turn to download) never holds Stop, Next or Play here.
+            // The queue is at it meanwhile, so a Next taken during the wait goes on from it
+            self.queue
+                .lock()
+                .expect("queue poisoned")
+                .set_current(Some(index));
+            let p = self.spawn_open(index, item.clone(), false);
+            let Some(opened) = self.await_open(p) else {
+                return;
+            };
+            match opened {
                 Ok((source, proc)) => {
                     if self.begin(index, item, source, proc) {
                         return;
@@ -878,6 +942,7 @@ impl Engine {
     }
 
     fn park(&mut self, mut p: Prefetched) {
+        p.cancel.store(true, Ordering::SeqCst);
         if !p.settle(Duration::ZERO) {
             self.parked.push(p.running.clone());
         }
@@ -889,16 +954,21 @@ impl Engine {
         self.parked.len()
     }
 
-    /// Open `item` (at queue `index`) on a thread of its own.
-    fn spawn_open(&mut self, index: usize, item: QueueItem) -> Prefetched {
+    /// Open `item` (at queue `index`) on a thread of its own; `ahead`: while the track before it
+    /// plays.
+    fn spawn_open(&mut self, index: usize, item: QueueItem, ahead: bool) -> Prefetched {
         let (factory, output, it) = (self.factory.clone(), self.output.clone(), item.clone());
         let running = Arc::new(AtomicBool::new(true));
         let flag = Running(running.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ahead_now = Arc::new(AtomicBool::new(ahead));
+        let ctx = (cancel.clone(), ahead_now.clone());
         let (tx, rx) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new()
             .name(format!("prefetch-{}", self.id))
             .spawn(move || {
                 let _flag = flag;
+                OPEN_CONTEXT.with(|c| *c.borrow_mut() = Some(ctx));
                 let _ = tx.send(open_with(factory.as_ref(), output.as_ref(), &it));
             });
         let result = match spawned {
@@ -913,6 +983,11 @@ impl Engine {
             item,
             result,
             running,
+            cancel,
+            ahead,
+            ahead_now,
+            tries: 1,
+            failed_at: None,
         }
     }
 
@@ -1171,7 +1246,23 @@ impl Engine {
     /// Open the next item once per track, on its own thread, so the switch at the end is
     /// instant and a stream slow to answer never holds the audio thread.
     fn maybe_prefetch(&mut self) {
-        if self.prefetch.is_some() {
+        if let Some(p) = self.prefetch.as_mut() {
+            // An open ahead that failed (it may have waited longer than its stream allows for the
+            // track before it to download) is tried again a little later, a few times
+            if p.ahead
+                && p.tries < PREFETCH_TRIES
+                && p.settle(Duration::ZERO)
+                && matches!(p.result, Prefetch::Done(Err(_)))
+            {
+                let at = *p.failed_at.get_or_insert_with(Instant::now);
+                if at.elapsed() >= PREFETCH_RETRY && self.parked_running() == 0 {
+                    if let Some(old) = self.prefetch.take() {
+                        let mut again = self.spawn_open(old.index, old.item, true);
+                        again.tries = old.tries + 1;
+                        self.prefetch = Some(again);
+                    }
+                }
+            }
             return;
         }
         // One open ahead at a time: a given-up one still in progress goes first
@@ -1187,7 +1278,7 @@ impl Engine {
                 .and_then(|i| q.get(i).cloned().map(|it| (i, it)))
         };
         if let Some((index, item)) = next {
-            self.prefetch = Some(self.spawn_open(index, item));
+            self.prefetch = Some(self.spawn_open(index, item, true));
         }
     }
 
@@ -1227,7 +1318,13 @@ impl Engine {
             self.finish_crossfade();
             return;
         }
-        // Keep `current` set while the next track begins so `begin` knows the join is gapless.
+        // Keep `current` set while the next track begins so `begin` knows the join is gapless,
+        // with its stream let go now: the next one's download may be waiting for it
+        let ended = Ended {
+            format: cur.source.format(),
+            duration_ms: cur.source.duration_ms(),
+        };
+        cur.source = Box::new(ended);
         self.current = Some(cur);
         let played_id = self.current.as_ref().map(|c| c.item.id).unwrap_or(0);
         let mut next = self.queue.lock().expect("queue poisoned").after_end(played_id);
@@ -1247,7 +1344,11 @@ impl Engine {
             // none (or another), it opens on a thread of its own, never here: either way the wait
             // takes Stop, Next or a Play of another item meanwhile
             let p = match self.prefetch.take() {
-                Some(p) if p.index == index && p.item.id == item.id => p,
+                Some(p) if p.index == index && p.item.id == item.id => {
+                    // Its turn has come: no longer ahead of time
+                    p.ahead_now.store(false, Ordering::SeqCst);
+                    p
+                }
                 other => {
                     if let Some(p) = other {
                         self.park(p);
@@ -1259,12 +1360,22 @@ impl Engine {
                         }
                         std::thread::sleep(PREFETCH_POLL);
                     }
-                    self.spawn_open(index, item.clone())
+                    self.spawn_open(index, item.clone(), false)
                 }
             };
-            let Some(opened) = self.await_open(p) else {
+            let was_ahead = p.ahead;
+            let Some(mut opened) = self.await_open(p) else {
                 return;
             };
+            // An open ahead that failed is tried once more now: it may have failed only waiting
+            // for the track before it, which has let its stream go
+            if was_ahead && opened.is_err() {
+                let again = self.spawn_open(index, item.clone(), false);
+                match self.await_open(again) {
+                    Some(o) => opened = o,
+                    None => return,
+                }
+            }
             match opened {
                 Ok((source, proc)) => {
                     // `begin` drains the sink only when the format changes.

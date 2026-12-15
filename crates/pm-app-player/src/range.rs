@@ -9,6 +9,9 @@ use reqwest::StatusCode;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
+/// The header that says an ask is for the next song, opened while one plays (`1`).
+pub const AHEAD_HEADER: &str = "x-pm-ahead";
+
 /// A seek forward by at most this much reads on in the open body instead of asking again.
 const SKIP_IN_BODY: u64 = 256 * 1024;
 /// How many times a body that broke off is asked for again (each time from where it broke).
@@ -57,6 +60,17 @@ impl RangeReader {
         let resp = client
             .get(url)
             .header(RANGE, "bytes=0-")
+            // (the next song, asked while one plays: the node waits for that one's download)
+            .header(
+                AHEAD_HEADER,
+                if pm_zones::open_context()
+                    .is_some_and(|(_, ahead)| ahead.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
             .send()
             .map_err(|e| e.without_url().to_string())?;
         let status = resp.status();

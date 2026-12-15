@@ -19,6 +19,7 @@ pub mod dash;
 pub mod hls;
 pub mod pages;
 pub mod qobuz;
+pub mod readahead;
 pub mod releases;
 pub mod search;
 pub mod segmented;

@@ -420,6 +420,17 @@ pub fn file_url_blocking(
     id: &str,
     who: &Who,
 ) -> Result<String, StreamError> {
+    file_url_in_blocking(library, id, who, None)
+}
+
+/// [`file_url_blocking`] in the quality `format` when given (the one read when the play was
+/// asked for), else the one set now.
+fn file_url_in_blocking(
+    library: &pm_library::LibraryLock,
+    id: &str,
+    who: &Who,
+    format: Option<u32>,
+) -> Result<String, StreamError> {
     let (app, st) = {
         let lib = library.lock().map_err(|_| StreamError::Track("library".into()))?;
         (app_of(&lib), load(&lib, who))
@@ -436,22 +447,8 @@ pub fn file_url_blocking(
         app,
         &sess.token,
         id,
-        format_id(&st),
+        format.unwrap_or_else(|| format_id(&st)),
     )
-}
-
-/// The stream URL of a track; app values Qobuz refuses are refreshed once (unless an admin set them).
-async fn file_url_for(s: &NodeState, who: &Who, id: &str, format: u32) -> Result<String, StreamError> {
-    let (app, sess) = ready(s, who).map_err(|e| StreamError::Track(e.message))?;
-    pm_sources::qobuz::file_url(
-        &s.http_client(),
-        &NodeApps(&s.library),
-        app,
-        &sess.token,
-        id,
-        format,
-    )
-    .await
 }
 
 /// Record how the source did: a failure of the mode itself switches it off.
@@ -493,49 +490,151 @@ pub(crate) fn open_track_blocking(
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(fail("bad Qobuz track id".into()));
     }
+    // This account's turn first: the next song asks Qobuz for its file only once the one before
+    // it is wholly downloaded (pm_sources::readahead), so Qobuz never sees two plays at once
+    let (format, hold) = {
+        let lib = library.lock().map_err(|_| fail("library".into()))?;
+        let st = load(&lib, who);
+        let sess = st.session.clone().filter(|_| st.enabled);
+        (format_id(&st), sess.map(|s| pm_sources::qobuz::gate_account(&s)))
+    };
+    let hold = match hold {
+        Some(account) => pm_sources::readahead::acquire(&account).map_err(|e| fail(e.to_string()))?,
+        None => return Err(fail(not_connected(who))),
+    };
     let r = file_url_blocking(library, id, who);
     record(library, who, &r);
     let url = r.map_err(|e| match e {
         StreamError::Mode(m) | StreamError::Track(m) | StreamError::Unavailable(m) => fail(m),
     })?;
-    crate::sources::open_http_stream(&url).map_err(|_| fail("the Qobuz stream did not open".into()))
+    let reader =
+        pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(fail)?;
+    let ext = if content_type_for(format) == "audio/mpeg" {
+        "mp3"
+    } else {
+        "flac"
+    };
+    crate::sources::frame_source_from_read_ahead(Box::new(reader), Some(ext), &track_uri(id))
 }
 
-/// `GET /v1/sources/qobuz/stream/{id}`: the track for browsers, relayed by the node so the
-/// session and the app never reach the page.
+/// The biggest track the node's Qobuz route fetches for a browser or the app (it is held in memory
+/// while it is sent: about 25 minutes of 24-bit/192 kHz, 45 of 24/96).
+const STREAM_MAX_BYTES: usize = 1 << 30;
+
+/// `GET /v1/sources/qobuz/stream/{id}`: the track for browsers and the app's player, fetched by the
+/// node so the session and the app never reach the page.
+///
+/// The fetch runs on its own at full speed, one per track, person and quality however many asks
+/// join it (`crate::growing`): it takes the account's turn to download, and lets it go as soon as
+/// the file is in, so the next song's early ask (`x-pm-ahead`, the app's gapless next song) gets
+/// its turn long before the current song ends. An ask is answered as the track comes (after a
+/// moment), or whole with byte ranges when it is in by then.
 pub(crate) async fn stream(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
+    // The app's player asking for the next song while one plays: an early open (it waits for the
+    // account's download under way, however long, never going on beside it; it ends once nobody
+    // waits for it)
+    let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
     let id = numeric(&id)?.to_string();
     // With the account the caller plays with (their own, or the node's under its source policy)
     let who = Who::of(&caller).resolved(&s.library.lock().expect("library poisoned"));
     // Use one snapshot for the request and its response type, even if quality changes in flight.
     let format = format_id(&load(&s.library.lock().expect("library poisoned"), &who));
-    let r = file_url_for(&s, &who, &id, format).await;
-    record(&s.library, &who, &r);
-    let url = r.map_err(|e| match e {
-        StreamError::Mode(m) => ApiError::new(StatusCode::BAD_GATEWAY, m),
-        StreamError::Track(m) => ApiError::not_found(m),
-        StreamError::Unavailable(m) => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, m),
-    })?;
-    let resp = s
-        .http_client()
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| upstream(e.without_url()))?;
-    if !resp.status().is_success() {
-        return Err(upstream(format!("stream answered {}", resp.status())).into());
+    let mime = content_type_for(format);
+    let key = format!("qobuz/{}/{id}/{format}", who.tag());
+    let (s2, id2, who2) = (s.clone(), id.clone(), who.clone());
+    let (fetch, rx) = crate::growing::join_or_start(
+        &key,
+        mime,
+        ahead,
+        move |f| {
+            use std::io::Read;
+            // (the status to answer, then the words)
+            let fail = |code: u16, m: String| format!("{code} {m}");
+            let (account, on) = {
+                let lib = s2.library.lock().map_err(|_| fail(502, "library".into()))?;
+                let st = load(&lib, &who2);
+                (
+                    st.session.as_ref().map(pm_sources::qobuz::gate_account),
+                    st.enabled,
+                )
+            };
+            if !on {
+                return Err(fail(
+                    404,
+                    "Qobuz is off: switch it on under Sources › Qobuz".into(),
+                ));
+            }
+            let Some(account) = account else {
+                return Err(fail(404, not_connected(&who2)));
+            };
+            // The account's turn first (another download of it goes first)
+            let hold = pm_sources::readahead::acquire(&account).map_err(|e| fail(502, e.to_string()))?;
+            // (in the quality the answer names, however long the turn took)
+            let r = file_url_in_blocking(&s2.library, &id2, &who2, Some(format));
+            record(&s2.library, &who2, &r);
+            let url = r.map_err(|e| match e {
+                StreamError::Mode(m) => fail(502, m),
+                StreamError::Track(m) => fail(404, m),
+                StreamError::Unavailable(m) => fail(503, m),
+            })?;
+            let (mut reader, len) =
+                pm_sources::qobuz::open_file_sized_blocking(crate::sources::http_client(), &url, hold)
+                    .map_err(|e| fail(502, e))?;
+            // (one too big to hold is refused before it is downloaded)
+            if len.is_some_and(|n| n > STREAM_MAX_BYTES as u64) {
+                return Err(fail(502, "track larger than the node relays".into()));
+            }
+            f.set_total(len);
+            let mut buf = vec![0u8; 256 << 10];
+            let mut n = 0usize;
+            loop {
+                let k = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(k) => k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(fail(502, e.to_string())),
+                };
+                n += k;
+                if n > STREAM_MAX_BYTES {
+                    return Err(fail(502, "track larger than the node relays".into()));
+                }
+                // Nobody has waited for it for a few seconds (the player went away): stop
+                if !f.push(&buf[..k]) {
+                    return Err(fail(502, "nobody plays it any more".into()));
+                }
+            }
+            tracing::info!(track = %id2, bytes = n, "Qobuz track fetched for a browser or the app");
+            Ok(())
+        },
+        // (not kept after it is sent: each play asks Qobuz for its file again, as before)
+        |_, _| {},
+    );
+    match crate::growing::answer(fetch, rx, &headers).await {
+        crate::growing::Answer::Whole(b, mime) => {
+            let mut resp = crate::ranged_response(&headers, b, &mime);
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, max-age=600"),
+            );
+            Ok(resp)
+        }
+        crate::growing::Answer::Now(resp) => Ok(resp),
+        crate::growing::Answer::Failed(e) => {
+            // (the fetch's own failures carry no status: 502)
+            let (code, words) = match e.split_once(' ') {
+                Some((c, w)) if c.len() == 3 && c.bytes().all(|b| b.is_ascii_digit()) => (c, w),
+                _ => ("502", e.as_str()),
+            };
+            Err(match code {
+                "404" => ApiError::not_found(words),
+                "503" => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, words),
+                _ => ApiError::new(StatusCode::BAD_GATEWAY, words),
+            })
+        }
     }
-    let len = resp.content_length();
-    let mut out = axum::response::Response::builder()
-        .header(axum::http::header::CONTENT_TYPE, content_type_for(format))
-        .header(axum::http::header::CACHE_CONTROL, "private, max-age=600");
-    if let Some(n) = len {
-        out = out.header(axum::http::header::CONTENT_LENGTH, n);
-    }
-    out.body(axum::body::Body::from_stream(resp.bytes_stream()))
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }

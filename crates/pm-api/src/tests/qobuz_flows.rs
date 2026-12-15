@@ -1503,3 +1503,118 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
     assert!(cached().contains("s3cret"));
     server.abort();
 }
+
+/// The node's Qobuz route (the web page's zone, and the app's player as a speaker of the node):
+/// a song is fetched at full speed however slowly its player reads it, so the next song's early
+/// ask (`x-pm-ahead`, the app's gapless next song) gets the account's turn once the song before
+/// is in, long before that song is played; Qobuz never sends two files to the account at once; and
+/// a song started by hand starts with its first part, not after the whole track or a wait.
+#[tokio::test]
+async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_plays() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use md5::Digest;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // Files Qobuz is sending now, and the most at once
+    let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mock = Router::new()
+        .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
+        .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
+        .route("/user/login", get(|| async {
+            Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+        }))
+        .route("/track/getFileUrl", get({
+            let file_base = base.clone();
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                let base = file_base.clone();
+                async move {
+                    let want = format!("{:x}", md5::Md5::digest(format!("trackgetFileUrlformat_id{}intentstreamtrack_id{}{}s3cret", q["format_id"], q["track_id"], q["request_ts"]).as_bytes()));
+                    assert_eq!(q["request_sig"], want);
+                    Json(serde_json::json!({"url": format!("{base}/file/{}", q["track_id"])}))
+                }
+            }
+        }))
+        // 16 MiB in 64 KiB parts, a little apart (more than the sockets hold; about a second in all;
+        // song 103 about five seconds)
+        .route("/file/{id}", get({
+            let (now, most) = (now.clone(), most.clone());
+            move |Path(id): Path<String>| {
+                let (now, most) = (now.clone(), most.clone());
+                let gap = if id == "103" { 20 } else { 5 };
+                async move {
+                    let n = now.fetch_add(1, SeqCst) + 1;
+                    most.fetch_max(n, SeqCst);
+                    let parts = futures_util::stream::unfold(0usize, move |i| {
+                        let now = now.clone();
+                        async move {
+                            if i == 256 {
+                                return None;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
+                            // (the last part handed over: this file is sent, its reader has it all)
+                            if i == 255 {
+                                now.fetch_sub(1, SeqCst);
+                            }
+                            Some((Ok::<_, std::convert::Infallible>(bytes::Bytes::from(vec![b'x'; 64 << 10])), i + 1))
+                        }
+                    });
+                    axum::response::Response::builder()
+                        .header("content-length", (256usize * (64 << 10)).to_string())
+                        .body(Body::from_stream(parts))
+                        .unwrap()
+                }
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (st, q) = call(
+        &app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/login",
+        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    let ask = |id: &str, ahead: bool| {
+        let mut req = Request::builder().uri(format!("/v1/sources/qobuz/stream/{id}"));
+        if ahead {
+            req = req.header("x-pm-ahead", "1");
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    // The song playing: answered, its body read only a little (a player at playback pace)
+    let first = ask("101", false).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let mut playing = first.into_body().into_data_stream();
+    use futures_util::StreamExt;
+    assert!(playing.next().await.is_some());
+    // The next song's early ask, while the song before still plays: answered in seconds
+    let next = tokio::time::timeout(std::time::Duration::from_secs(15), ask("102", true))
+        .await
+        .expect("the next song's early ask is answered while the song before plays")
+        .unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    let body = next.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), 256 * (64 << 10));
+    assert_eq!(most.load(SeqCst), 1, "one file at a time for the account");
+    drop(playing);
+    // A song started by hand starts as soon as its first part is in, with its length (no wait
+    // for more of it), and comes whole
+    let started = std::time::Instant::now();
+    let slow = tokio::time::timeout(std::time::Duration::from_secs(2), ask("103", false))
+        .await
+        .expect("a song started by hand starts at once")
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(slow.status(), StatusCode::OK);
+    assert_eq!(slow.headers()["content-length"], (256 * (64 << 10)).to_string());
+    assert_eq!(slow.headers()["accept-ranges"], "bytes");
+    let body = slow.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), 256 * (64 << 10));
+    server.abort();
+}

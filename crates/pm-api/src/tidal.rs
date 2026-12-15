@@ -2589,56 +2589,83 @@ pub(crate) async fn stream(
             .map(|(_, _, b, mime)| (b.clone(), mime.clone()))
     };
     // Full tracks (unofficial) first when switched on; any trouble falls back to the official
-    // stream (a preview), as on the node
+    // stream (a preview), as on the node. The fetch runs on its own (one per track and person,
+    // read ahead and holding the account's turn to download): an ask that has waited a moment
+    // for the whole track is answered as it comes
     let full = if cached.is_none()
         && crate::tidal_unofficial::load(&s.library.lock().expect("library poisoned"), &who).enabled
     {
-        let s2 = s.clone();
-        let id2 = id.clone();
-        let who2 = who.clone();
-        tokio::task::spawn_blocking(move || -> Option<(Vec<u8>, String)> {
-            use std::io::Read;
-            let ep = endpoints(&s2);
-            let r = crate::tidal_unofficial::open_blocking(&s2.library, &ep, &id2, &who2);
-            crate::tidal_unofficial::record(&s2.library, &who2, &r);
-            let mut f = match r {
-                Ok(Some(f)) => f,
-                Ok(None) => return None,
-                Err(e) => {
-                    tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
-                    return None;
+        let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
+        // The app's player asking for the next song while one plays: an early open (it waits for
+        // the account's download under way, however long)
+        let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
+        let (fetch, rx) = crate::growing::join_or_start(
+            &key,
+            "audio/flac",
+            ahead,
+            move |f| {
+                use std::io::Read;
+                let ep = endpoints(&s2);
+                let r = crate::tidal_unofficial::open_blocking(&s2.library, &ep, &id2, &who2);
+                crate::tidal_unofficial::record(&s2.library, &who2, &r);
+                let mut full = match r {
+                    Ok(Some(f)) => f,
+                    Ok(None) => return Err("off".into()),
+                    Err(e) => {
+                        tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
+                        return Err("not available".into());
+                    }
+                };
+                f.set_mime(full.mime);
+                f.set_total(full.length);
+                let mut buf = vec![0u8; 256 << 10];
+                let mut n = 0usize;
+                loop {
+                    let k = match full.reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(k) => k,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e.to_string()),
+                    };
+                    n += k;
+                    if n > STREAM_MAX_BYTES {
+                        return Err("track larger than the proxy allows".into());
+                    }
+                    // Nobody has waited for it for a few seconds (the player went away): stop
+                    if !f.push(&buf[..k]) {
+                        return Err("nobody plays it any more".into());
+                    }
                 }
-            };
-            let mut out = Vec::new();
-            f.reader
-                .by_ref()
-                .take(STREAM_MAX_BYTES as u64)
-                .read_to_end(&mut out)
-                .ok()?;
-            Some((out, f.mime.to_string()))
-        })
-        .await
-        .ok()
-        .flatten()
+                tracing::info!(track = %id2, bytes = n, "TIDAL full track fetched for a browser (unofficial)");
+                Ok(())
+            },
+            move |whole, mime| {
+                // Kept for seeks and plays again, before any ask hears the fetch ended
+                keep_stream(
+                    &mut stream_cache().lock().expect("stream cache"),
+                    (key2, std::time::Instant::now(), whole, mime),
+                );
+            },
+        );
+        match crate::growing::answer(fetch, rx, &headers).await {
+            crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
+            crate::growing::Answer::Now(resp) => return Ok(resp),
+            crate::growing::Answer::Failed(e) if e == "off" || e == "not available" => {
+                tracing::info!(track = %id, "TIDAL full track for a browser: {e}; the official stream plays");
+                None
+            }
+            // A wait or a fetch that broke off: said, never a preview kept in the track's place
+            crate::growing::Answer::Failed(e) => {
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")));
+            }
+        }
     } else {
         None
     };
     let (bytes, mime) = match (cached, full) {
         (Some(c), _) => c,
-        (None, Some((b, mime))) => {
-            let bytes = bytes::Bytes::from(b);
-            keep_stream(
-                &mut stream_cache().lock().expect("stream cache"),
-                (
-                    key.clone(),
-                    std::time::Instant::now(),
-                    bytes.clone(),
-                    mime.clone(),
-                ),
-            );
-            tracing::info!(track = %id, bytes = bytes.len(), "TIDAL full track fetched for a browser (unofficial)");
-            (bytes, mime)
-        }
+        // (kept in the stream cache by the fetch, with its media type)
+        (None, Some(whole)) => whole,
         (None, None) => {
             let token = user_token(&s, &who)
                 .await?
@@ -2849,12 +2876,25 @@ pub(crate) fn open_track_blocking(
                 let _ = lib.delete_setting(PLAYBACK_LIMIT_KEY);
             }
             // DASH seeks by segment; a single file streams as it comes
+            // (read ahead of playback, holding the account's turn until it is all in)
             return match f.segments {
-                Some(segs) => crate::sources::frame_source_from_segments(segs, Some(f.ext), &uri),
-                None => crate::sources::frame_source_from_reader(f.reader, Some(f.ext), &uri),
+                Some(segs) => crate::sources::frame_source_from_read_ahead_segments(
+                    f.reader,
+                    f.control,
+                    segs,
+                    Some(f.ext),
+                    &uri,
+                ),
+                None => crate::sources::frame_source_from_read_ahead(f.reader, Some(f.ext), &uri),
             };
         }
         Ok(None) => {}
+        // Given up while it waited its turn (the zone moved on): nothing else is opened
+        Err(_) if pm_sources::readahead::is_cancelled() => return Err(err("the play was given up".into())),
+        // (it opens again at its turn, with a fresh sign-in: never the preview in its place)
+        Err(pm_sources::tidal::full::FullError::Track(m)) if m.contains("ran out while the song waited") => {
+            return Err(err(m));
+        }
         Err(e) => tracing::warn!(
             track = id,
             "TIDAL full track not available, playing the official stream: {e:?}"

@@ -341,7 +341,7 @@ impl std::io::Read for TimeoutReader {
 }
 
 /// `Read` over the stream body, `Send + Sync` for symphonia.
-struct HttpBody(std::sync::Mutex<TimeoutReader>);
+struct HttpBody(std::sync::Mutex<Box<dyn std::io::Read + Send>>);
 
 impl std::io::Read for HttpBody {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -746,10 +746,10 @@ fn open_http_stream_via(
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|n| *n > 0);
             let title: SharedTitle = Arc::new(Mutex::new(None));
-            let body = HttpBody(std::sync::Mutex::new(TimeoutReader::new(
+            let body = HttpBody(std::sync::Mutex::new(Box::new(TimeoutReader::new(
                 Box::new(resp),
                 STREAM_STALL,
-            )));
+            ))));
             let inner = match metaint {
                 Some(n) => {
                     let media =
@@ -772,19 +772,32 @@ fn open_http_stream_via(
     }
 }
 
-/// `http://` or `https://`.
-/// A byte stream (segments, a proxy body…) as a zone source: stall watchdog,
-/// symphonia probe by `ext` hint, no in-stream titles.
-pub(crate) fn frame_source_from_reader(
+/// A stream already read ahead of playback (`pm_sources::readahead`, which has its own stall
+/// limit) as a zone source.
+pub(crate) fn frame_source_from_read_ahead(
     reader: Box<dyn std::io::Read + Send>,
     ext: Option<&str>,
     name: &str,
 ) -> Result<Box<dyn FrameSource>, SourceError> {
     Ok(Box::new(HttpStream {
-        inner: decoder_for(reader, ext, name)?,
+        inner: decoder_over(reader, ext, name)?,
         title: Arc::new(Mutex::new(None)),
         last: None,
     }))
+}
+
+/// A decoder over a byte stream that can't seek, read as it is (a read-ahead stream).
+fn decoder_over(
+    reader: Box<dyn std::io::Read + Send>,
+    ext: Option<&str>,
+    name: &str,
+) -> Result<pm_audio::play::Source, SourceError> {
+    let body = HttpBody(std::sync::Mutex::new(reader));
+    let media = symphonia::core::io::ReadOnlySource::new(body);
+    pm_audio::play::Source::from_media_source(Box::new(media), ext, name).map_err(|e| SourceError::Open {
+        uri: name.to_string(),
+        reason: e.to_string(),
+    })
 }
 
 /// A decoder over a byte stream that can't seek (with the stall watchdog).
@@ -793,12 +806,7 @@ fn decoder_for(
     ext: Option<&str>,
     name: &str,
 ) -> Result<pm_audio::play::Source, SourceError> {
-    let body = HttpBody(std::sync::Mutex::new(TimeoutReader::new(reader, STREAM_STALL)));
-    let media = symphonia::core::io::ReadOnlySource::new(body);
-    pm_audio::play::Source::from_media_source(Box::new(media), ext, name).map_err(|e| SourceError::Open {
-        uri: name.to_string(),
-        reason: e.to_string(),
-    })
+    decoder_over(Box::new(TimeoutReader::new(reader, STREAM_STALL)), ext, name)
 }
 
 /// A segmented stream (DASH, HLS) as a zone source that can seek: a seek opens it again at the
@@ -817,8 +825,32 @@ pub(crate) fn frame_source_from_segments(
     )?))
 }
 
+/// [`frame_source_from_segments`] starting from a read-ahead `reader` of all its segments; a
+/// seek stops that download and hands its turn (the account gate) to the new one.
+pub(crate) fn frame_source_from_read_ahead_segments(
+    reader: Box<dyn std::io::Read + Send>,
+    control: pm_sources::readahead::Control,
+    segments: crate::segmented::Segments,
+    ext: Option<&'static str>,
+    name: &str,
+) -> Result<Box<dyn FrameSource>, SourceError> {
+    let inner = decoder_over(reader, ext, name)?;
+    Ok(Box::new(SegmentedStream {
+        client: http_client(),
+        segments,
+        ext,
+        name: name.to_string(),
+        inner,
+        drop: 0,
+        seeked: false,
+        control: Some(control),
+    }))
+}
+
 pub(crate) struct SegmentedStream {
     client: &'static reqwest::blocking::Client,
+    /// The read-ahead download being read, when it is one (its turn passes to a seek's).
+    control: Option<pm_sources::readahead::Control>,
     segments: crate::segmented::Segments,
     ext: Option<&'static str>,
     name: String,
@@ -840,6 +872,7 @@ impl SegmentedStream {
         let inner = decoder_for(Box::new(reader), ext, name)?;
         Ok(Self {
             client,
+            control: None,
             segments,
             ext,
             name: name.to_string(),
@@ -882,9 +915,27 @@ impl FrameSource for SegmentedStream {
             return Err(SourceError::Seek("the stream gives no segment times".into()));
         };
         let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
-        // Opened before the old decoder is let go: a seek that fails leaves playback as it was
-        let inner = decoder_for(Box::new(reader), self.ext, &self.name)
-            .map_err(|e| SourceError::Seek(e.to_string()))?;
+        // A read-ahead stream: the old download stops first and hands the new one the account's
+        // turn (never two downloads of one account at once); one that had ended already waits
+        // its turn like any open. A seek that then fails plays on what the old one had fetched.
+        let (inner, control) = match &self.control {
+            Some(old) => {
+                // (a seek after the download had ended goes on at once, beside the next song's
+                // download if one runs: it is the song being heard, and a seek never waits)
+                let hold = old.stop_and_take_hold();
+                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), hold);
+                let control = ahead.control();
+                let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
+                    .map_err(|e| SourceError::Seek(e.to_string()))?;
+                (inner, Some(control))
+            }
+            // Opened before the old decoder is let go: a seek that fails leaves playback as it was
+            None => (
+                decoder_for(Box::new(reader), self.ext, &self.name)
+                    .map_err(|e| SourceError::Seek(e.to_string()))?,
+                None,
+            ),
+        };
         if inner.format() != self.inner.format() {
             return Err(SourceError::Seek(format!(
                 "segment {} is in {}, not {}",
@@ -895,6 +946,9 @@ impl FrameSource for SegmentedStream {
         }
         let rate = u64::from(inner.format().frames_per_second());
         self.inner = inner;
+        if control.is_some() {
+            self.control = control;
+        }
         self.drop = ms.saturating_sub(start) * rate / 1000;
         self.seeked = true;
         Ok(())
@@ -952,6 +1006,12 @@ impl NodeSources {
 
 impl SourceFactory for NodeSources {
     fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+        // A zone's open ahead of time waits for its account's turn to download as long as the
+        // track before it takes, and stops waiting once the zone gives it up
+        let ctx = pm_zones::open_context();
+        pm_sources::readahead::set_ahead(false);
+        pm_sources::readahead::set_ahead_flag(ctx.as_ref().map(|(_, ahead)| ahead.clone()));
+        pm_sources::readahead::set_cancel(ctx.map(|(cancel, _)| cancel));
         if let Some(id) = item.uri.strip_prefix(crate::youtube::VIDEO_URI_PREFIX) {
             // Through yt-dlp when the owner switched that on (unofficial); else This browser only
             if self.library.lock().is_ok_and(|l| crate::ytdlp::zones_on_lib(&l)) {

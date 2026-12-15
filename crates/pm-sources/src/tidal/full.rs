@@ -363,7 +363,15 @@ pub fn judge_client_check(status: u16, v: &Value) -> CheckResult {
 
 /// A full stream: the reader, the extension the decoder probes with, and the media type.
 pub struct FullStream {
+    /// The track, read ahead of playback ([`crate::readahead`]); it holds the account's turn to
+    /// download until the whole track is in or it is dropped.
     pub reader: Box<dyn std::io::Read + Send>,
+    /// `reader`'s download (a seek in a segmented stream takes its turn over).
+    pub control: crate::readahead::Control,
+    /// The account gate's name for the sign-in it plays with ([`gate_account`]).
+    pub account: String,
+    /// The track's length in bytes, when its one file says (BTS; segments don't).
+    pub length: Option<u64>,
     /// A segmented (DASH) stream's segments, so a zone can seek in it; `reader` reads them all.
     pub segments: Option<crate::segmented::Segments>,
     pub ext: &'static str,
@@ -991,6 +999,17 @@ pub fn open_as(
     let v1 = ep.v1_base.trim_end_matches('/');
     let quality = quality.to_string();
     let sess = sess.clone();
+    // This account's turn: the next song asks TIDAL for its stream only once the one before it
+    // is wholly downloaded (crate::readahead), so TIDAL never sees two plays at once
+    let hold =
+        crate::readahead::acquire(&gate_account(&sess)).map_err(|e| FullError::Track(e.to_string()))?;
+    // The sign-in may have run out while the open waited its turn: this track then opens again
+    // later with a fresh one (never read as TIDAL refusing full tracks, which switches them off)
+    if sess.expires_at > 0 && sess.expires_at - now() < 30 {
+        return Err(FullError::Track(
+            "the sign-in ran out while the song waited its turn".into(),
+        ));
+    }
     let v = playback_info(client, v1, &sess, id, &quality)?;
     let (mut answer, mut media) = read_answer(&v, &quality)?;
     let mut first = None;
@@ -1020,22 +1039,33 @@ pub fn open_as(
             .map(|f| format!(" (HI_RES_LOSSLESS had answered {f})"))
             .unwrap_or_default()
     );
-    let reader: Box<dyn std::io::Read + Send> = match &media {
-        Media::File(url, ..) => Box::new(
-            client
+    // Read ahead of playback on a thread of its own, holding the account's turn until the whole
+    // track is in (or the reader goes)
+    let mut length = None;
+    let source: Box<dyn std::io::Read + Send> = match &media {
+        Media::File(url, ..) => {
+            let resp = client
                 .get(url)
                 .send()
                 .and_then(|r| r.error_for_status())
-                .map_err(|e| FullError::Track(format!("stream: {}", e.without_url())))?,
-        ),
+                .map_err(|e| FullError::Track(format!("stream: {}", e.without_url())))?;
+            length = resp.content_length();
+            Box::new(resp)
+        }
         Media::Segments(segs) => Box::new(crate::segmented::SegmentReader::new(client, segs.urls())),
     };
+    let ahead = crate::readahead::ReadAhead::new(source, Some(hold));
+    let control = ahead.control();
+    let reader: Box<dyn std::io::Read + Send> = Box::new(ahead);
     let (ext, mime, segments) = match media {
         Media::File(_, ext, mime) => (ext, mime, None),
         Media::Segments(segs) => ("m4a", "audio/mp4", Some(segs)),
     };
     Ok(FullStream {
         reader,
+        control,
+        account: gate_account(&sess),
+        length,
         segments,
         ext,
         mime,
@@ -1045,6 +1075,19 @@ pub fn open_as(
         browser: ep.browser.is_some(),
         answer,
     })
+}
+
+/// The account gate's name for `sess`'s TIDAL account: its user id, or (a session that names
+/// none) a hash of its sign-in, never the token itself.
+pub fn gate_account(sess: &Session) -> String {
+    let id = match &sess.user_id {
+        Some(u) if !u.is_empty() => u.clone(),
+        _ => {
+            let key = sess.refresh_token.as_deref().unwrap_or(&sess.access_token);
+            blake3::hash(key.as_bytes()).to_hex()[..16].to_string()
+        }
+    };
+    crate::readahead::account(super::SOURCE_ID, &id)
 }
 
 /// Record how the mode did: a failure of the mode itself switches it off (the page says why;
@@ -1252,6 +1295,125 @@ mod tests {
         assert_eq!(
             load(store.as_ref()).session.unwrap().access_token,
             "from-the-vault"
+        );
+    }
+    /// A stand-in TIDAL: playback info for any track answers one file (BTS) on the same host; the
+    /// file comes slowly (40 chunks of 16 KiB, 25 ms apart). It counts the file downloads under
+    /// way at once and logs each call in order.
+    fn slow_tidal() -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let peak = Arc::new(AtomicUsize::new(0));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p2, l2) = (peak.clone(), log.clone());
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let now = Arc::new(AtomicUsize::new(0));
+                let base = Arc::new(Mutex::new(String::new()));
+                let (b2, l3) = (base.clone(), l2.clone());
+                let info = move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let (b2, l3) = (b2.clone(), l3.clone());
+                    async move {
+                        l3.lock().unwrap().push(format!("info {id}"));
+                        let m = serde_json::json!({"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE",
+                            "urls": [format!("{}/file/{id}", b2.lock().unwrap())]});
+                        axum::Json(serde_json::json!({"assetPresentation": "FULL", "audioQuality": "LOSSLESS",
+                            "manifestMimeType": "application/vnd.tidal.bts",
+                            "manifest": base64::engine::general_purpose::STANDARD.encode(m.to_string())}))
+                    }
+                };
+                let file = move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let (now, p2, l4) = (now.clone(), p2.clone(), l2.clone());
+                    async move {
+                        let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                        p2.fetch_max(n, Ordering::SeqCst);
+                        l4.lock().unwrap().push(format!("file {id}"));
+                        let body = futures_util::stream::unfold(0u32, move |i| {
+                            let (now, l4, id) = (now.clone(), l4.clone(), id.clone());
+                            async move {
+                                if i == 40 {
+                                    now.fetch_sub(1, Ordering::SeqCst);
+                                    l4.lock().unwrap().push(format!("file {id} done"));
+                                    return None;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                                Some((Ok::<_, std::io::Error>(vec![b'f'; 16 << 10]), i + 1))
+                            }
+                        });
+                        axum::body::Body::from_stream(body)
+                    }
+                };
+                let app = axum::Router::new()
+                    .route("/tracks/{id}/playbackinfopostpaywall", axum::routing::get(info))
+                    .route("/file/{id}", axum::routing::get(file));
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = format!("http://{}", l.local_addr().unwrap());
+                *base.lock().unwrap() = at.clone();
+                tx.send(at).unwrap();
+                axum::serve(l, app).await.unwrap();
+            });
+        });
+        (rx.recv().unwrap(), peak, log)
+    }
+
+    #[test]
+    fn the_next_song_is_asked_for_only_once_the_one_before_is_downloaded() {
+        let (base, peak, log) = slow_tidal();
+        let client: &'static reqwest::blocking::Client =
+            Box::leak(Box::new(reqwest::blocking::Client::new()));
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("gate-test-1".into()),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        let read = |id: &'static str, ahead: bool, base: String, sess: Session| {
+            std::thread::spawn(move || {
+                crate::readahead::with_context(None, ahead, || {
+                    let mut f = open_as(client, &endpoints(&base), &sess, "LOSSLESS", id)
+                        .map_err(|_| ())
+                        .unwrap();
+                    let mut out = Vec::new();
+                    std::io::Read::read_to_end(&mut f.reader, &mut out).unwrap();
+                    out.len()
+                })
+            })
+        };
+        let a = read("1", false, base.clone(), sess.clone());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        // The next song, opened ahead while the first downloads; and another account beside them
+        let b = read("2", true, base.clone(), sess.clone());
+        let other = Session {
+            user_id: Some("gate-test-2".into()),
+            ..sess.clone()
+        };
+        let c = read("3", false, base.clone(), other);
+        assert_eq!(a.join().unwrap(), 40 << 14);
+        assert_eq!(b.join().unwrap(), 40 << 14);
+        assert_eq!(c.join().unwrap(), 40 << 14);
+        let log = log.lock().unwrap().clone();
+        let at = |e: &str| {
+            log.iter()
+                .position(|x| x == e)
+                .unwrap_or_else(|| panic!("{e} in {log:?}"))
+        };
+        assert!(
+            at("file 1 done") < at("info 2"),
+            "song 2 was asked for while song 1 downloaded: {log:?}"
+        );
+        // Two accounts may download at once; one account never did
+        assert_eq!(peak.load(std::sync::atomic::Ordering::SeqCst), 2, "{log:?}");
+        assert!(
+            at("info 3") < at("file 1 done"),
+            "another account waited: {log:?}"
         );
     }
 }

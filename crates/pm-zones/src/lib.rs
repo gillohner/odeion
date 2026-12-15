@@ -17,6 +17,7 @@
 //! the basis of the byte-identical test in M1).
 
 mod engine;
+pub use engine::open_context;
 pub mod outputs;
 pub mod queue;
 pub mod registry;
