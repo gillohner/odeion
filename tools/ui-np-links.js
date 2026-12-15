@@ -56,22 +56,46 @@ const toLibrary = async (page, setup = true) => {
   }
   await page.waitForTimeout(400);
 };
-// a click on a bar or Now playing link that is drawn; one that isn't fails here, with what the bar shows
-const linkThere = async (page, sel, what) => {
-  const there = await page.locator(sel).count() > 0;
-  if (!there) check(false, `${what}: the link to click is drawn (${await barSays(page)})`);
-  return there;
+// Whether a link takes a click where the clicks below land (NEAR_START): '' when it does, else why
+// not (not drawn, drawn but not shown, or under something else). Playwright's own click waits 7 s
+// for such a link and then throws, which ended the script: every check after it went unrun.
+const whyNoClick = async (page, sel) => {
+  const first = page.locator(sel).first();
+  if (!await first.count()) return 'not drawn';
+  await first.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+  return page.evaluate(([sel, at]) => {
+    const e = document.querySelector(sel); if (!e) return 'not drawn';
+    const b = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    if (!e.getClientRects().length || !b.width || !b.height || cs.visibility === 'hidden') return 'drawn but not shown';
+    // (Playwright clicks at exactly this point: a box smaller than it would be missed)
+    if (b.width <= at.x || b.height <= at.y) return `smaller than the click's point (${Math.round(b.width)}×${Math.round(b.height)})`;
+    const x = b.left + at.x; const y = b.top + at.y;
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return `off screen (${Math.round(x)},${Math.round(y)})`;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && (hit === e || e.contains(hit))) return '';
+    const name = (el) => el ? `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${el.classList.length ? '.' + [...el.classList].slice(0, 2).join('.') : ''}` : 'nothing';
+    return `under ${name(hit)}`;
+  }, [sel, NEAR_START]);
 };
-const openNp = async (page) => {
-  await page.locator('#np .np-art').click(); // the cover opens Now playing
+// a click on a bar or Now playing link that takes it; one that doesn't fails here, with why and what
+// the bar shows
+const linkThere = async (page, sel, what) => {
+  const why = await whyNoClick(page, sel);
+  if (why) check(false, `${what}: the link to click takes a click (${why}; ${await barSays(page)})`);
+  return !why;
+};
+const openNp = async (page, at) => {
+  if (!await linkThere(page, '#np .np-art', `${at}: the bar's cover (it opens Now playing)`)) return;
+  await page.locator('#np .np-art').click({ position: NEAR_START }); // the cover opens Now playing
   await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-album]'), null, { timeout: 4000 }).catch(() => {});
   await page.waitForTimeout(300);
 };
 // A click the browser takes to a new tab: the tab's address, and this page as it was
 async function newTab(context, page, sel, how, at) {
   const before = where(page); const wasOpen = await npOpen(page);
-  // (a link not drawn: no tab, so the check fails, as the rest still run)
-  if (!await page.locator(sel).count()) { console.log(`note ${at}: ${sel} is not drawn (${await barSays(page)})`); return { got: null, same: false, before, wasOpen }; }
+  // (a link that does not take a click: no tab, so the check fails, as the rest still run)
+  const why = await whyNoClick(page, sel);
+  if (why) { console.log(`note ${at}: ${sel} does not take a click: ${why} (${await barSays(page)})`); return { got: null, same: false, before, wasOpen }; }
   await mark(page);
   const popup = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
   if (how === 'middle') await page.locator(sel).first().click({ button: 'middle', position: NEAR_START });
@@ -146,7 +170,7 @@ async function newTab(context, page, sel, how, at) {
       }
 
       // Now playing: the same links
-      await toLibrary(page); await openNp(page);
+      await toLibrary(page); await openNp(page, at);
       const big = await page.evaluate(() => {
         const s = document.querySelector('#nowplaying [data-np-song]'); const a = document.querySelector('#nowplaying [data-np-album]');
         const box = (e) => e && { tag: e.tagName, href: e.getAttribute('href'), display: getComputedStyle(e).display };
@@ -180,14 +204,14 @@ async function newTab(context, page, sel, how, at) {
       await fx.go(page, '/library/songs');
       await page.waitForFunction(() => document.querySelector('#np .np-title') && document.querySelector('#np .np-title').textContent.trim(), null, { timeout: 8000 }).catch(() => {});
       check(await page.locator('#np [data-np-song]').count() === 0, `${at}: the bar's title is text (the whole bar opens Now playing)`);
-      await page.locator('#np .np-title').tap();
+      if (await linkThere(page, '#np .np-title', `${at}: a tap on the bar's title (it opens Now playing)`)) await page.locator('#np .np-title').tap({ position: NEAR_START });
       await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-song]'), null, { timeout: 4000 }).catch(() => {});
       await page.waitForTimeout(400);
       const a = await page.evaluate(() => { const e = document.querySelector('#nowplaying [data-np-song]'); return e && { tag: e.tagName, href: e.getAttribute('href') }; });
       check(!!a && a.tag === 'A' && a.href === SONG_PATH, `${at}: Now playing's song name is a link to its page (${JSON.stringify(a)})`);
       await page.screenshot({ path: path.join(SHOTS, `np-phone-${w}.png`) });
       await mark(page);
-      if (a) await page.locator('#nowplaying [data-np-song]').first().tap();
+      if (a && await linkThere(page, '#nowplaying [data-np-song]', `${at}: a tap on Now playing's song name`)) await page.locator('#nowplaying [data-np-song]').first().tap({ position: NEAR_START });
       await page.waitForFunction((p) => location.pathname === p, SONG_PATH, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(300);
       check(where(page) === SONG_PATH && await stayed(page) && !await npOpen(page), `${at}: a tap on Now playing's song name opens the song inside the app, Now playing closed (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
