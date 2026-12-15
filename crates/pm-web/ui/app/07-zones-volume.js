@@ -476,6 +476,7 @@
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
   const playSourceItems = async (qitems, replace = true, at = 'end', o = {}) => {
     if (!qitems.length) return;
+    if (!o.ask) askQueue(onBrowser(o) ? BROWSER : zoneOf(o));
     // YouTube's player lives in this page: it can't send audio to the node's zones (unless yt-dlp is on)
     const ytZones = (state.sources || []).some((x) => x.id === 'youtube' && x.enabled !== false && /zones/.test(x.status));
     if (!onBrowser(o) && !ytZones && qitems.some((q) => ytOf(q.uri))) {
