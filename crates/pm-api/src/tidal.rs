@@ -1862,6 +1862,27 @@ pub(crate) async fn relationship_ids(
     query: &[(&str, String)],
     max: usize,
 ) -> Result<Vec<String>, ApiError> {
+    relationship_ids_with(s, path, query, max, false).await
+}
+
+/// [`relationship_ids`], keeping the ids read when a page after the first fails (only the first
+/// page's failure is an error).
+pub(crate) async fn relationship_ids_partial(
+    s: &NodeState,
+    path: &str,
+    query: &[(&str, String)],
+    max: usize,
+) -> Result<Vec<String>, ApiError> {
+    relationship_ids_with(s, path, query, max, true).await
+}
+
+async fn relationship_ids_with(
+    s: &NodeState,
+    path: &str,
+    query: &[(&str, String)],
+    max: usize,
+    partial: bool,
+) -> Result<Vec<String>, ApiError> {
     let mut ids = Vec::new();
     let mut page = get_json(s, path, query).await?;
     for _ in 0..50 {
@@ -1881,7 +1902,14 @@ pub(crate) async fn relationship_ids(
         let Some(next) = page["links"]["next"].as_str().map(str::to_string) else {
             break;
         };
-        page = get_json(s, &next, &[]).await?;
+        page = match get_json(s, &next, &[]).await {
+            Ok(p) => p,
+            Err(e) if partial => {
+                tracing::info!(%path, read = ids.len(), "TIDAL: a later page did not answer ({}); going on with what came", e.message);
+                break;
+            }
+            Err(e) => return Err(e),
+        };
     }
     ids.truncate(max);
     Ok(ids)

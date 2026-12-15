@@ -519,13 +519,34 @@ pub(crate) async fn discover(
     if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
         return Ok(Json(p.clone()));
     }
+    // A Discover that failed a moment ago (TIDAL busy or rate-limited) answers the same for a few
+    // minutes: each Home visit would otherwise ask TIDAL the same dozens of pages again
+    if let Some((at, status, message)) = discover_failed()
+        .lock()
+        .expect("discover failed")
+        .get(&key)
+        .cloned()
+    {
+        if at.elapsed() < DISCOVER_RETRY {
+            return Err(ApiError::new(status, message));
+        }
+    }
     let picks = match way {
-        Way::Official(_) => official_discover(&s).await?,
+        Way::Official(_) => official_discover(&s).await,
         Way::Full(sess) => {
             let v1 = tidal::endpoints(&s).v1_base;
             pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
                 .await
-                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    };
+    let picks = match picks {
+        Ok(p) => p,
+        Err(e) => {
+            let mut failed = discover_failed().lock().expect("discover failed");
+            failed.retain(|_, (at, _, _)| at.elapsed() < DISCOVER_RETRY);
+            failed.insert(key, (std::time::Instant::now(), e.status, e.message.clone()));
+            return Err(e);
         }
     };
     if !picks.items.is_empty() {
@@ -540,6 +561,17 @@ pub(crate) async fn discover(
 
 type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
 
+/// How long a failed Discover answers the same without asking TIDAL again.
+const DISCOVER_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+type DiscoverFailed =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, StatusCode, String)>>;
+
+fn discover_failed() -> &'static DiscoverFailed {
+    static F: std::sync::OnceLock<DiscoverFailed> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
 fn discover_kept() -> &'static DiscoverKept {
     static K: std::sync::OnceLock<DiscoverKept> = std::sync::OnceLock::new();
     K.get_or_init(Default::default)
@@ -549,8 +581,10 @@ fn discover_kept() -> &'static DiscoverKept {
 /// on this node's probe), nothing saved.
 async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, ApiError> {
     let cc = tidal::country(s);
-    // Every saved song (up to DISCOVER_KNOWN, newest first) is left out; the newest are the seeds
-    let saved = tidal::relationship_ids(
+    // Every saved song (up to DISCOVER_KNOWN, newest first) is left out; the newest are the seeds.
+    // A later page TIDAL doesn't answer (its rate limit slows the pages after the first few) ends
+    // the read with what came, rather than the row
+    let saved = tidal::relationship_ids_partial(
         s,
         "/userCollectionTracks/me/relationships/items",
         &[("countryCode", cc.clone()), ("sort", "-addedAt".into())],

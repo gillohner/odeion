@@ -2565,10 +2565,24 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
         }
         v
     };
+    let saved_asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let saved_asks2 = saved_asks.clone();
     let mock = Router::new()
         .route(
             "/userCollectionTracks/{uid}/relationships/items",
-            get(move |RawQuery(q): RawQuery| async move { Json(saved_page(q)) }),
+            get(move |RawQuery(q): RawQuery, h: HeaderMap| {
+                let saved_asks = saved_asks2.clone();
+                async move {
+                    saved_asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    let later = q.as_deref().unwrap_or("").contains("cursor=");
+                    // Account C: TIDAL busy after the first page; account D: busy from the start
+                    if (auth == "Bearer token-c" && later) || auth == "Bearer token-d" {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"errors": [{"detail": "busy"}]})));
+                    }
+                    (StatusCode::OK, Json(saved_page(q)))
+                }
+            }),
         )
         .route(
             "/tracks",
@@ -2657,6 +2671,23 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
     let (st, d2) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
     assert_eq!(st, StatusCode::OK, "{d2}");
     assert_eq!(d2["items"][0]["uri"], "tidal:track:82001", "{d2}");
+    // A saved-songs page after the first that TIDAL doesn't answer: Discover from what came
+    sign_in("token-c", "93003");
+    let (st, d3) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::OK, "{d3}");
+    assert!(!d3["items"].as_array().unwrap().is_empty(), "{d3}");
+    // TIDAL not answering at all: said, and said again for a while without asking TIDAL again
+    sign_in("token-d", "93004");
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let asked = saved_asks.load(std::sync::atomic::Ordering::SeqCst);
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        saved_asks.load(std::sync::atomic::Ordering::SeqCst),
+        asked,
+        "not asked again so soon"
+    );
     // Signed out: no copy shows
     s.library.lock().unwrap().delete_setting("tidal.user").unwrap();
     let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
