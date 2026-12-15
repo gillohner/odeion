@@ -2601,7 +2601,12 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
             get(|Path(id): Path<String>, h: HeaderMap| async move {
                 // The second account's songs are its own; the first one's similar songs include
                 // 2055 (saved, on the third page) and 2001 (saved, a seed)
-                let other = h.get("authorization").and_then(|v| v.to_str().ok()) == Some("Bearer token-b");
+                let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                let other = auth == "Bearer token-b";
+                // (account E: TIDAL knows nothing similar)
+                if auth == "Bearer token-e" {
+                    return Json(serde_json::json!({"data": []}));
+                }
                 let ids: Vec<String> = if other {
                     vec![format!("8{id}")]
                 } else {
@@ -2687,6 +2692,19 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
         saved_asks.load(std::sync::atomic::Ordering::SeqCst),
         asked,
         "not asked again so soon"
+    );
+    // Nothing found (TIDAL has no similar songs for any seed): kept a while too, not asked again
+    sign_in("token-e", "93005");
+    let (st, e1) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::OK, "{e1}");
+    assert!(e1["items"].as_array().unwrap().is_empty(), "{e1}");
+    let asked = saved_asks.load(std::sync::atomic::Ordering::SeqCst);
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        saved_asks.load(std::sync::atomic::Ordering::SeqCst),
+        asked,
+        "nothing found, not asked again so soon"
     );
     // Signed out: no copy shows
     s.library.lock().unwrap().delete_setting("tidal.user").unwrap();

@@ -100,18 +100,34 @@ pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<Str
     if let Some(picks) = discover_kept().lock().expect("discover kept").get(&key) {
         return Json(picks.clone()).into_response();
     }
-    match pm_sources::tidal::library::discover(&p.http, &p.tidal.v1_base, &sess).await {
+    // (one that found nothing or failed a moment ago answers the same for a few minutes, as on
+    // the node: each Home visit would ask TIDAL the same pages again)
+    if let Some(r) = discover_recent().get(&key) {
+        return match r {
+            Ok(picks) => Json(picks).into_response(),
+            Err(e) => source_err(e),
+        };
+    }
+    let r = pm_sources::tidal::library::discover(&p.http, &p.tidal.v1_base, &sess).await;
+    discover_recent().note(&key, &r);
+    match r {
         Ok(picks) => {
             if !picks.items.is_empty() {
-                discover_kept()
-                    .lock()
-                    .expect("discover kept")
-                    .insert(key, picks.clone());
+                let mut kept = discover_kept().lock().expect("discover kept");
+                // (last week's go)
+                let week = format!("|{}", pm_sources::library::week());
+                kept.retain(|k, _| k.ends_with(&week));
+                kept.insert(key, picks.clone());
             }
             Json(picks).into_response()
         }
         Err(e) => source_err(e),
     }
+}
+
+fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {
+    static F: std::sync::OnceLock<pm_sources::library::DiscoverRecent> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
 }
 
 type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;

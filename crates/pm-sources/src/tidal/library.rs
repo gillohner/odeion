@@ -225,7 +225,9 @@ pub async fn discover(
         .next
         .filter(|n| (*n as usize) < crate::library::DISCOVER_KNOWN)
     {
-        saved = page(
+        // (a page after the first TIDAL doesn't answer, busy or rate-limited: Discover from what
+        // came, rather than none)
+        saved = match page(
             http,
             v1_base,
             sess,
@@ -233,7 +235,17 @@ pub async fn discover(
             Some(next),
             Some(crate::library::PAGE),
         )
-        .await?;
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::info!(
+                    read = known.len(),
+                    "TIDAL saved songs: a later page did not answer ({e}); going on with what came"
+                );
+                break;
+            }
+        };
         known.extend(saved.items.iter().filter_map(|h| h.uri.clone()));
     }
     let mut seeds = Vec::new();
@@ -427,5 +439,52 @@ mod tests {
         assert_eq!(it.tracks[0].url, "tidal:track:1");
         assert_eq!(it.description, None);
         assert!(uuid("abcd/../x").is_err());
+    }
+
+    /// Discover with full tracks: a saved-songs page after the first that TIDAL doesn't answer
+    /// ends the read with what came (Discover from it), rather than failing the whole row.
+    #[tokio::test]
+    async fn discover_goes_on_with_what_came_when_a_later_saved_page_fails() {
+        use axum::extract::Query;
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                "/users/{uid}/favorites/tracks",
+                get(
+                    |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        if q.get("offset").map(String::as_str) != Some("0") {
+                            return (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(json!({"userMessage": "busy"})),
+                            );
+                        }
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({"limit": 50, "offset": 0, "totalNumberOfItems": 120,
+                            "items": [{"created": "2026-12-01", "item": track(11, "Says")}]})),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/tracks/{id}/radio",
+                get(|| async { axum::Json(json!({"items": [track(11, "Says"), track(21, "Near")]})) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("5".into()),
+            country: "DE".into(),
+            ..Default::default()
+        };
+        let picks = discover(&reqwest::Client::new(), &base, &sess).await.unwrap();
+        let uris: Vec<&str> = picks.items.iter().filter_map(|h| h.uri.as_deref()).collect();
+        assert_eq!(
+            uris,
+            ["tidal:track:21"],
+            "the saved song left out, the rest picked"
+        );
     }
 }

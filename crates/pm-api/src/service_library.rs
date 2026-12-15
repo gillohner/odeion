@@ -519,17 +519,11 @@ pub(crate) async fn discover(
     if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
         return Ok(Json(p.clone()));
     }
-    // A Discover that failed a moment ago (TIDAL busy or rate-limited) answers the same for a few
-    // minutes: each Home visit would otherwise ask TIDAL the same dozens of pages again
-    if let Some((at, status, message)) = discover_failed()
-        .lock()
-        .expect("discover failed")
-        .get(&key)
-        .cloned()
-    {
-        if at.elapsed() < DISCOVER_RETRY {
-            return Err(ApiError::new(status, message));
-        }
+    // A Discover that found nothing or failed a moment ago (TIDAL busy or rate-limited) answers
+    // the same for a few minutes: each Home visit would otherwise ask TIDAL the same dozens of
+    // pages again
+    if let Some(r) = discover_recent().get(&key) {
+        return r.map(Json).map_err(ApiError::from);
     }
     let picks = match way {
         Way::Official(_) => official_discover(&s).await,
@@ -540,15 +534,9 @@ pub(crate) async fn discover(
                 .map_err(ApiError::from)
         }
     };
-    let picks = match picks {
-        Ok(p) => p,
-        Err(e) => {
-            let mut failed = discover_failed().lock().expect("discover failed");
-            failed.retain(|_, (at, _, _)| at.elapsed() < DISCOVER_RETRY);
-            failed.insert(key, (std::time::Instant::now(), e.status, e.message.clone()));
-            return Err(e);
-        }
-    };
+    let picks = picks.map_err(|e| pm_sources::SourceError::new(e.status, e.message));
+    discover_recent().note(&key, &picks);
+    let picks = picks.map_err(ApiError::from)?;
     if !picks.items.is_empty() {
         let mut kept = discover_kept().lock().expect("discover kept");
         // (last week's go)
@@ -561,14 +549,8 @@ pub(crate) async fn discover(
 
 type DiscoverKept = std::sync::Mutex<std::collections::HashMap<String, pm_sources::library::Picks>>;
 
-/// How long a failed Discover answers the same without asking TIDAL again.
-const DISCOVER_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-
-type DiscoverFailed =
-    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, StatusCode, String)>>;
-
-fn discover_failed() -> &'static DiscoverFailed {
-    static F: std::sync::OnceLock<DiscoverFailed> = std::sync::OnceLock::new();
+fn discover_recent() -> &'static pm_sources::library::DiscoverRecent {
+    static F: std::sync::OnceLock<pm_sources::library::DiscoverRecent> = std::sync::OnceLock::new();
     F.get_or_init(Default::default)
 }
 
@@ -600,7 +582,11 @@ async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, 
         .take(pm_sources::library::DISCOVER_SEEDS)
         .cloned()
         .collect();
-    let seed_hits = tidal::track_hits(s, &seed_ids).await?.0;
+    let mut seed_hits = tidal::track_hits(s, &seed_ids).await?.0;
+    // (TIDAL answers a batch in its own order: the newest saved first, as their reasons go)
+    in_order_of(&seed_ids, &mut seed_hits, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
     let mut seeds = Vec::new();
     for seed in &seed_hits {
         let Some(id) = seed.id.strip_prefix("track:") else {

@@ -77,6 +77,41 @@ pub const DISCOVER_PICKS: usize = 20;
 /// How many saved songs Discover reads to leave them out.
 pub const DISCOVER_KNOWN: usize = 1000;
 
+/// How long Discover's answers that are not kept for the week (it found nothing, or failed) are
+/// kept per key: each Home visit would otherwise ask the service the same dozens of pages again.
+pub const DISCOVER_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// One recent Discover answer: when it came, and what it was.
+type Recent = (std::time::Instant, Result<Picks, crate::SourceError>);
+
+/// Discover's recent answers that are not kept for the week, per key (see [`DISCOVER_RETRY`]).
+#[derive(Default)]
+pub struct DiscoverRecent(std::sync::Mutex<std::collections::HashMap<String, Recent>>);
+
+impl DiscoverRecent {
+    /// The answer kept for `key`, while it is recent.
+    pub fn get(&self, key: &str) -> Option<Result<Picks, crate::SourceError>> {
+        let m = self.0.lock().expect("discover recent");
+        m.get(key)
+            .filter(|(at, _)| at.elapsed() < DISCOVER_RETRY)
+            .map(|(_, r)| r.clone())
+    }
+
+    /// Keep `r` for `key` when it found nothing or failed; a refused sign-in (401, 403) is not
+    /// kept (signing in again shows Discover at once), nor are picks (the week's copy keeps them).
+    pub fn note(&self, key: &str, r: &Result<Picks, crate::SourceError>) {
+        let keep = match r {
+            Ok(p) => p.items.is_empty(),
+            Err(e) => !matches!(e.status.as_u16(), 401 | 403),
+        };
+        let mut m = self.0.lock().expect("discover recent");
+        m.retain(|_, (at, _)| at.elapsed() < DISCOVER_RETRY);
+        if keep {
+            m.insert(key.to_string(), (std::time::Instant::now(), r.clone()));
+        }
+    }
+}
+
 /// This week (days since 1970 / 7): Discover is the same all week for a person.
 pub fn week() -> i64 {
     today().div_euclid(7)
@@ -253,5 +288,31 @@ mod tests {
                 "Because you saved “A”"
             ]
         );
+    }
+
+    #[test]
+    fn discover_keeps_a_while_what_found_nothing_or_failed_but_not_a_refused_sign_in() {
+        let r = DiscoverRecent::default();
+        let empty = Picks::default();
+        r.note("a", &Ok(empty.clone()));
+        assert_eq!(r.get("a"), Some(Ok(empty)));
+        let busy = crate::SourceError::new(crate::StatusCode::BAD_GATEWAY, "busy");
+        r.note("b", &Err(busy.clone()));
+        assert_eq!(r.get("b"), Some(Err(busy)));
+        r.note(
+            "c",
+            &Err(crate::SourceError::new(
+                crate::StatusCode::UNAUTHORIZED,
+                "signed out",
+            )),
+        );
+        assert_eq!(r.get("c"), None);
+        let found = Picks {
+            source: "tidal".into(),
+            items: vec![SourceHit::default()],
+            reasons: vec!["why".into()],
+        };
+        r.note("d", &Ok(found));
+        assert_eq!(r.get("d"), None, "picks are the week's copy's");
     }
 }
