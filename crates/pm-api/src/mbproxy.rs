@@ -26,7 +26,8 @@ const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Requests that may wait for (or hold) an upstream call at once: at one call a second, the
 /// last of them waits about this many seconds.
 pub(crate) const MAX_WAITING: usize = 8;
-/// Of those, from one address (`login_origin`'s buckets: an IPv6 /64 counts as one).
+/// Of those, from one address on the LAN (`login_origin`'s buckets: an IPv6 /64 counts as
+/// one), or one sign-in from outside it.
 pub(crate) const MAX_PER_PEER: usize = 2;
 /// What a turned-away caller is told to wait, in seconds.
 const COME_BACK_S: u64 = 10;
@@ -118,6 +119,9 @@ pub(crate) async fn forward(
     }
     // Open on the LAN (the owner's tools); from anywhere else (the tunnel, a proxy) only with a
     // sign-in, sent as a header (a token in the address would go on to MusicBrainz)
+    // Whose share of the queue: on the LAN the address's, from outside it the sign-in's (every
+    // tunnel caller comes from one place)
+    let mut share = None;
     if crate::peer::lan_peer(&req, s.is_behind_proxy()).is_none() {
         let bearer = headers
             .get(header::AUTHORIZATION)
@@ -133,8 +137,12 @@ pub(crate) async fn forward(
             )
                 .into_response();
         }
+        share = Some(format!(
+            "sign-in {}",
+            &blake3::hash(bearer.unwrap_or_default().as_bytes()).to_hex()[..16]
+        ));
     }
-    let peer = crate::login_origin(&req);
+    let peer = share.unwrap_or_else(|| crate::login_origin(&req));
     drop(req);
     let path = path.trim_start_matches('/');
     if path.is_empty()
