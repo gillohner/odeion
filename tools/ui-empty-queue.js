@@ -15,6 +15,8 @@
 // not said over the station's own wait. Shuffle my music pressed again while one for the same zone
 // (This browser or a node zone) still reads the library (from the note or Get started) does nothing more,
 // unless another change was asked for that zone after it (a song's Play): then it goes in its turn.
+// Pressed while This browser's songs are still on their way (that shuffle's, or a shared collection's
+// while they are read) it says so (before, it said nothing), and the collection's songs then play.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-empty-queue.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -536,6 +538,8 @@ async function setupShuffleTwice(browser, width) {
     await page.click('#toast .toast-act');
     await sleep(150);
     await page.click('#setupplay');
+    const said = await toastNow(page);
+    assert.ok(said.shown && /^Songs are on their way( on This browser)?$/.test(said.text), `${width}: the second press says the songs are on their way (${JSON.stringify(said)})`);
     await page.waitForFunction(() => document.querySelector('audio')?.getAttribute('src'));
     await sleep(1500);
     const reads = state.hits.slice(asked).filter((h) => h.v === '/library/tracks' && /limit=200/.test(h.q)).length;
@@ -567,6 +571,8 @@ async function setupShuffleTwiceNode(browser, width) {
     await page.click('#toast .toast-act');
     await sleep(150);
     await page.click('#setupplay');
+    const said = await toastNow(page);
+    assert.ok(said.shown && said.text === 'Songs are on their way on Kitchen', `${width}: the second press says Kitchen's songs are on their way (${JSON.stringify(said)})`);
     for (let i = 0; i < 60 && !zonePosts(state, 'z1', asked).length; i++) await sleep(50);
     await sleep(1800);
     const reads = state.hits.slice(asked).filter((h) => h.v === '/library/tracks' && /limit=200/.test(h.q)).length;
@@ -598,7 +604,7 @@ async function shuffleAfterAnotherPlay(browser, width) {
     await page.click('.sidebar .nav-item[data-view="home"]');
     await page.locator('#setupplay').waitFor();
     await sleep(200);
-    state.delay = (v, m) => (v === '/zones/z1/load' && m === 'POST' ? 3000 : 0);
+    state.delay = (v, m) => (v === '/zones/z1/load' && m === 'POST' ? 6000 : 0);
     const asked = state.hits.length;
     await page.click('#setupplay');
     await sleep(150);
@@ -616,6 +622,45 @@ async function shuffleAfterAnotherPlay(browser, width) {
     assert.equal(reads, 2, `${width}: the library is read for each shuffle (${reads})`);
     assert.deepEqual(zonePosts(state, 'z1', asked), ['/zones/z1/load', '/zones/z1/queue', '/zones/z1/load'], `${width}: shuffle, the song's Play, then the new shuffle, in the order pressed`);
     await page.screenshot({ path: path.join(shots, `shuffle-after-play-${width}.png`) });
+    assert.deepEqual(state.errors, [], `${width}: no page errors`);
+  } finally { await context.close(); }
+}
+
+async function shuffleWhileSharedRead(browser, width) {
+  // 19. On This browser, a shared collection's Play (its library songs not read yet are read first,
+  // 6 s here), then Get started's Shuffle my music while they are read: the press says the songs are on
+  // their way and reads no library (before, it did nothing and said nothing); the collection's songs
+  // then play
+  const KEY = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o'; const ID = '0035WKVKQDHSM';
+  const uri = (t) => `https://example.com/song/${t.id}`;
+  const firstSteps = { show: true, hidden: false, steps: [{ id: 'play', done: false, optional: false }] };
+  const shared = { [`/shared/${KEY}/playlists/${ID}`]: { body: {
+    summary: { id: ID, name: 'Night drives', items: tracks.length, link: 'https://example.com/night-drives', description: '' },
+    entries: tracks.map((t) => ({ kind: 'track', uri: uri(t) })),
+    play_from: { order: { order: ['library'], services: [] }, own_order: false, items: tracks.map((t, i) => ({ index: i, uri: uri(t), title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) },
+  } } };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: { ...fixtures, ...shared, '/me/first-steps': { body: firstSteps } } });
+  try {
+    // (from the start: the rows' own reads of each song, for its artists, are slow too; one answered
+    // before the Play would make its songs known, and the Play would start at once with nothing read)
+    state.delay = (v, m) => (/^\/library\/tracks\/\d+$/.test(v) && m === 'GET' ? 6000 : 0);
+    await fx.go(page, `/shared/${KEY}/${ID}`);
+    await page.locator('#shplay').waitFor();
+    const asked = state.hits.length;
+    await page.click('#shplay');
+    await page.click('.sidebar .nav-item[data-view="home"]');
+    await page.locator('#setupplay').waitFor();
+    await hideToast(page);
+    // (the bar's wait: the collection's songs are still read)
+    const waiting = await page.waitForFunction(() => /Starting on/.test(document.querySelector('.player')?.textContent || '') && !document.querySelector('audio')?.getAttribute('src'), null, { timeout: 2500 }).then(() => true, () => false);
+    await page.click('#setupplay');
+    const said = await toastNow(page);
+    assert.ok(waiting, `${width}: Get started is pressed while the collection's songs are read (the bar says it is starting)`);
+    await page.screenshot({ path: path.join(shots, `shared-read-shuffle-${width}.png`) });
+    assert.ok(said.shown && /^Songs are on their way( on This browser)?$/.test(said.text), `${width}: Shuffle my music says the songs are on their way (${JSON.stringify(said)})`);
+    await page.waitForFunction(() => document.querySelector('audio')?.getAttribute('src'), null, { timeout: 15000 });
+    assert.equal(state.hits.slice(asked).filter((h) => h.v === '/library/tracks' && /limit=200/.test(h.q)).length, 0, `${width}: no library shuffle is read`);
+    assert.match((await bar(page)).src, /\/v1\/library\/tracks\/1\//, `${width}: the collection's first song plays`);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
   } finally { await context.close(); }
 }
@@ -640,7 +685,7 @@ async function offline(browser, width) {
   let failed = 0;
   try {
     for (const width of (process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(',').map(Number) : [1280, 1024, 768])) {
-      for (const [name, fn] of [['empty browser queue', browserZone], ['queued then Play', queuedThenPlay], ['no songs', noSongs], ['empty node zone', nodeZone], ['node zone, late event', nodeZoneLateEvent], ['shuffle on the card\'s zone', shuffleOnTheCardsZone], ['shuffle keeps its zone', shuffleKeepsItsZone], ['paused zone, switched zone', pausedAndSwitched], ['late queue answer', lateQueueAnswer], ['Play after a reload', (b, w) => playAfterReload(b, w, '#toggle')], ['Next after a reload', (b, w) => playAfterReload(b, w, '#next')], ['Previous after a reload', (b, w) => playAfterReload(b, w, '#prev')], ['Play after a reload, node out of reach', playAfterReloadNoNode], ['Shuffle checked again', shuffleRechecked], ['Add on its way', pendingAdd], ['Radio on its way', radioOnItsWay], ['Radio on its way, Play refused', radioPlayRefused], ['Play error while a change is on its way', playErrorWhileBusy], ['Shuffle from the note, then Get started', setupShuffleTwice], ['On a node zone, Shuffle from the note, then Get started', setupShuffleTwiceNode], ['On a node zone, Shuffle, a song\'s Play, Shuffle again', shuffleAfterAnotherPlay], ['offline', offline]]) {
+      for (const [name, fn] of [['empty browser queue', browserZone], ['queued then Play', queuedThenPlay], ['no songs', noSongs], ['empty node zone', nodeZone], ['node zone, late event', nodeZoneLateEvent], ['shuffle on the card\'s zone', shuffleOnTheCardsZone], ['shuffle keeps its zone', shuffleKeepsItsZone], ['paused zone, switched zone', pausedAndSwitched], ['late queue answer', lateQueueAnswer], ['Play after a reload', (b, w) => playAfterReload(b, w, '#toggle')], ['Next after a reload', (b, w) => playAfterReload(b, w, '#next')], ['Previous after a reload', (b, w) => playAfterReload(b, w, '#prev')], ['Play after a reload, node out of reach', playAfterReloadNoNode], ['Shuffle checked again', shuffleRechecked], ['Add on its way', pendingAdd], ['Radio on its way', radioOnItsWay], ['Radio on its way, Play refused', radioPlayRefused], ['Play error while a change is on its way', playErrorWhileBusy], ['Shuffle from the note, then Get started', setupShuffleTwice], ['On a node zone, Shuffle from the note, then Get started', setupShuffleTwiceNode], ['On a node zone, Shuffle, a song\'s Play, Shuffle again', shuffleAfterAnotherPlay], ['Shuffle while a shared collection is read', shuffleWhileSharedRead], ['offline', offline]]) {
         try { await fn(browser, width); console.log(`PASS ${width} ${name}`); } catch (e) { failed++; console.log(`FAIL ${width} ${name}: ${e.message}`); }
       }
     }
