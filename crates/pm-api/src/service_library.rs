@@ -36,39 +36,49 @@ pub(crate) async fn page(
     let kind =
         Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists, playlists or new"))?;
     let who = asking();
-    // New releases take many calls: kept a while per person and service
-    let new_key = format!("{source}|{}", who.tag());
-    if kind == Kind::New {
+    // New releases take many calls (up to ~150 on TIDAL's official API): one read at a time per
+    // person and service (a second ask waits for it and takes its answer), kept a while; one that
+    // failed answers the same for a few minutes
+    // (per TIDAL account too: after a sign-out or another sign-in, the last one's are not shown)
+    let account = if source == "tidal" {
+        tidal::load_user(&s, &who)
+            .and_then(|u| u.user_id)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let new_key = format!("{source}|{}|{account}", who.tag());
+    let _new_turn = if kind == Kind::New {
+        let turn = new_turn(&new_key).lock_owned().await;
         if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
             if at.elapsed() < NEW_TTL {
                 return Ok(Json(p.clone()));
             }
         }
-    }
-    let page = match source.as_str() {
-        "tidal" => {
-            if tidal::load_user(&s, &who).is_some() {
-                official_page(&s, kind, q.offset, q.limit).await?
-            } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
-                let v1 = tidal::endpoints(&s).v1_base;
-                pm_sources::tidal::library::page(&s.http_client(), &v1, &sess, kind, q.offset, q.limit)
-                    .await
-                    .map_err(ApiError::from)?
-            } else {
-                return Err(ApiError::new(
-                    StatusCode::PRECONDITION_FAILED,
-                    "sign in to TIDAL on the Sources page first",
-                ));
+        if let Some((at, status, message)) = new_failed().lock().expect("new failed").get(&new_key).cloned() {
+            if at.elapsed() < NEW_RETRY {
+                return Err(ApiError::new(status, message));
             }
         }
-        "qobuz" => {
-            let (app, sess) = crate::qobuz::ready(&s, &who)?;
-            pm_sources::qobuz::library::page(&s.http_client(), &app, &sess.token, kind, q.offset, q.limit)
-                .await
-                .map_err(|e| crate::qobuz::failed(&s, e))?
-        }
-        _ => return Err(ApiError::not_found("a library is read from TIDAL or Qobuz")),
+        Some(turn)
+    } else {
+        None
     };
+    let page = page_from(&s, &who, &source, kind, &q).await;
+    if kind == Kind::New {
+        // (a missing or refused sign-in is not kept: signing in shows the row at once)
+        if let Err(e) = &page {
+            if !matches!(e.status.as_u16(), 401 | 403 | 412) {
+                let mut failed = new_failed().lock().expect("new failed");
+                failed.retain(|_, (at, _, _)| at.elapsed() < NEW_RETRY);
+                failed.insert(
+                    new_key.clone(),
+                    (std::time::Instant::now(), e.status, e.message.clone()),
+                );
+            }
+        }
+    }
+    let page = page?;
     let lib = s.library.lock().expect("library poisoned");
     let mut page = page;
     for h in page.items.iter_mut() {
@@ -83,10 +93,68 @@ pub(crate) async fn page(
     Ok(Json(page))
 }
 
+/// One page of the person's music on `source`, read live.
+async fn page_from(
+    s: &NodeState,
+    who: &crate::accounts::Who,
+    source: &str,
+    kind: Kind,
+    q: &PageQuery,
+) -> Result<Page, ApiError> {
+    Ok(match source {
+        "tidal" => {
+            if tidal::load_user(s, who).is_some() {
+                official_page(s, kind, q.offset, q.limit).await?
+            } else if let Some(sess) = crate::tidal_unofficial::session_of(s, who).await {
+                let v1 = tidal::endpoints(s).v1_base;
+                pm_sources::tidal::library::page(&s.http_client(), &v1, &sess, kind, q.offset, q.limit)
+                    .await
+                    .map_err(ApiError::from)?
+            } else {
+                return Err(ApiError::new(
+                    StatusCode::PRECONDITION_FAILED,
+                    "sign in to TIDAL on the Sources page first",
+                ));
+            }
+        }
+        "qobuz" => {
+            let (app, sess) = crate::qobuz::ready(s, who)?;
+            pm_sources::qobuz::library::page(&s.http_client(), &app, &sess.token, kind, q.offset, q.limit)
+                .await
+                .map_err(|e| crate::qobuz::failed(s, e))?
+        }
+        _ => return Err(ApiError::not_found("a library is read from TIDAL or Qobuz")),
+    })
+}
+
 /// How long new releases are kept per person and service.
 const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 type NewCache = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Page)>>;
+
+/// How long a failed "new" read answers the same without asking the service again.
+const NEW_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+type NewFailed =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, StatusCode, String)>>;
+
+fn new_failed() -> &'static NewFailed {
+    static F: std::sync::OnceLock<NewFailed> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// The turn for one person's "new" read on one service.
+fn new_turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static T: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+        .lock()
+        .expect("new turns")
+        .entry(key.to_string())
+        .or_default()
+        .clone()
+}
 
 fn new_cache() -> &'static NewCache {
     static C: std::sync::OnceLock<NewCache> = std::sync::OnceLock::new();

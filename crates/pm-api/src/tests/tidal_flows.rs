@@ -682,10 +682,23 @@ async fn new_from_artists_you_like_reads_an_artists_later_album_pages() {
         album("501", "Old One", "2001-01-01"),
         album("502", "New One", &recent),
     );
+    let artist_asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asks = artist_asks.clone();
     let mock = Router::new()
         .route(
             "/userCollectionArtists/{uid}/relationships/items",
-            get(|| async { Json(serde_json::json!({"data": [{"id": "77", "type": "artists"}]})) }),
+            get(move |h: HeaderMap| {
+                let asks = asks.clone();
+                async move {
+                    asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // (slow enough for two asks to meet; account B: TIDAL busy)
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    if h.get("authorization").and_then(|v| v.to_str().ok()) == Some("Bearer token-busy") {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"errors": [{"detail": "busy"}]})));
+                    }
+                    (StatusCode::OK, Json(serde_json::json!({"data": [{"id": "77", "type": "artists"}]})))
+                }
+            }),
         )
         .route(
             "/artists/{id}/relationships/albums",
@@ -731,11 +744,13 @@ async fn new_from_artists_you_like_reads_an_artists_later_album_pages() {
             client_secret: "sec".into(),
             scopes: String::new(),
         };
+    }
+    let sign_in = |token: &str, uid: &str| {
         let u = tidal::UserSession {
-            access_token: "token-new".into(),
+            access_token: token.into(),
             refresh_token: None,
             expires_at: 4_000_000_000,
-            user_id: Some("94001".into()),
+            user_id: Some(uid.into()),
             country: Some("DE".into()),
             scope: "collection.read".into(),
             access_tier: None,
@@ -745,10 +760,19 @@ async fn new_from_artists_you_like_reads_an_artists_later_album_pages() {
             .unwrap()
             .set_setting("tidal.user", &serde_json::to_string(&u).unwrap())
             .unwrap();
-    }
+    };
+    sign_in("token-new", "94001");
     let app = router(s.clone());
-    let (st, p) = call(&app, "GET", "/v1/sources/tidal/library/new", None).await;
-    assert_eq!(st, StatusCode::OK, "{p}");
+    // Two asks at once (Home drawn twice): one read of TIDAL, the same answer for both
+    let new = "/v1/sources/tidal/library/new";
+    let ((st, p), (st2, p2)) = tokio::join!(call(&app, "GET", new, None), call(&app, "GET", new, None));
+    assert_eq!((st, st2), (StatusCode::OK, StatusCode::OK), "{p}");
+    assert_eq!(p, p2);
+    assert_eq!(
+        artist_asks.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one read for both"
+    );
     let ids: Vec<&str> = p["items"]
         .as_array()
         .unwrap()
@@ -760,6 +784,22 @@ async fn new_from_artists_you_like_reads_an_artists_later_album_pages() {
         ["album:502"],
         "the new album from page 2, not the old one: {p}"
     );
+    // TIDAL busy for another account: said, and said again for a while without asking again
+    sign_in("token-busy", "94002");
+    let (st, _) = call(&app, "GET", new, None).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let asked = artist_asks.load(std::sync::atomic::Ordering::SeqCst);
+    let (st, _) = call(&app, "GET", new, None).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        artist_asks.load(std::sync::atomic::Ordering::SeqCst),
+        asked,
+        "not asked again so soon"
+    );
+    // Signed out: none of the last account's releases
+    s.library.lock().unwrap().delete_setting("tidal.user").unwrap();
+    let (st, _) = call(&app, "GET", new, None).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
 
 #[tokio::test]
