@@ -322,3 +322,4 @@ ui-head-play-spins.js head-play-spins-shots
 ui-login-passport.js login-passport-shots
 ui-smart-summary.js smart-summary-shots
 ui-songs-shuffle.js songs-shuffle-shots
+ui-phone-songs-shuffle.js phone-songs-shuffle-shots

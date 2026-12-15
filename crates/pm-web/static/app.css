@@ -515,9 +515,24 @@ html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { m
 @media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* Songs' Shuffle beside Play all: its icon under 900 px (as Play on…), so the head stays one row on a
-   tablet. A phone's head keeps the filter, Play all and Add music on one row, and its player has Shuffle. */
+   tablet. */
 @media (max-width: 900px) { #allshuffle > .lbl { display: none; } .page-head .actions > #allshuffle { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; } }
-html[data-shell="phone"] #allshuffle { display: none; }
+/* A phone: a 44 px square icon. Its head keeps the filter, Play all, Shuffle and Add music on one row
+   while the filter keeps 120 px to type; on a narrower head (a 320 px phone, a large font size) Shuffle
+   steps out (the player's Shuffle is still there). Measured: the row needs 232 px + Play all, which is
+   29 px + 6.3ch (its word only, under 380 px) or 55 px + 6.3ch (with its icon); 52 px less without
+   Add music (a listener). Without the filter (12 songs or fewer) it always fits. */
+html[data-shell="phone"] .page-head .actions > #allshuffle { min-width: 44px; width: 44px; padding-left: 0; padding-right: 0; justify-content: center; }
+html[data-shell="phone"] #allshuffle > .lbl { display: none; }
+html[data-shell="phone"] #main .page-head:has(> .actions > #allshuffle) { container: songshead / inline-size; }
+@media (max-width: 379px) {
+  @container songshead (width < calc(264px + 6.3ch)) { .actions:has(> #filter):has(> [data-addmusic]) > #allshuffle { display: none; } }
+  @container songshead (width < calc(212px + 6.3ch)) { .actions:has(> #filter) > #allshuffle { display: none; } }
+}
+@media (min-width: 380px) {
+  @container songshead (width < calc(290px + 6.3ch)) { .actions:has(> #filter):has(> [data-addmusic]) > #allshuffle { display: none; } }
+  @container songshead (width < calc(238px + 6.3ch)) { .actions:has(> #filter) > #allshuffle { display: none; } }
+}
 @media (max-width: 379px) { html[data-shell="phone"] .page-head .actions > #shuffle > .ic { display: none; } html[data-shell="phone"] .page-head .actions > #shuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .page-head .actions > #shuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and wherever the row is short for its words, on a narrow phone or with a larger font size: Shuffle drops its
    icon, then the row's gaps and Play's and Shuffle's sides tighten, then Play drops its icon, so ⋯ stays on the row;
