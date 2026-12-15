@@ -33,7 +33,12 @@ pub enum NexusError {
     Status { status: u16, body: String },
     #[error("decode: {0}")]
     Decode(String),
+    #[error("answer over {0} bytes")]
+    TooLarge(usize),
 }
+
+/// The largest avatar [`NexusClient::avatar`] reads (a profile picture is far smaller).
+pub const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceDetails {
@@ -362,7 +367,8 @@ impl NexusClient {
         Self::json(self.http.get(url).send().await?).await
     }
 
-    /// A person's avatar bytes and media type (`/static/avatar/{id}`, outside `/v0`).
+    /// A person's avatar bytes and media type (`/static/avatar/{id}`, outside `/v0`). Read up to
+    /// [`MAX_AVATAR_BYTES`], never more: a larger one is [`NexusError::TooLarge`] as it comes.
     pub async fn avatar(&self, id: &str) -> Result<(Vec<u8>, String), NexusError> {
         let resp = self
             .http
@@ -378,7 +384,17 @@ impl NexusClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("image/jpeg")
             .to_string();
-        let bytes = resp.error_for_status()?.bytes().await?.to_vec();
+        let mut resp = resp.error_for_status()?;
+        if resp.content_length().is_some_and(|n| n > MAX_AVATAR_BYTES as u64) {
+            return Err(NexusError::TooLarge(MAX_AVATAR_BYTES));
+        }
+        let mut bytes = Vec::new();
+        while let Some(c) = resp.chunk().await? {
+            if bytes.len() + c.len() > MAX_AVATAR_BYTES {
+                return Err(NexusError::TooLarge(MAX_AVATAR_BYTES));
+            }
+            bytes.extend_from_slice(&c);
+        }
         Ok((bytes, ct))
     }
 
@@ -496,5 +512,40 @@ mod tests {
         assert_eq!(a.resource.id, b.resource.id);
         assert_eq!(a.taggers_for("music").unwrap().taggers_count, 2);
         assert_eq!(a.distinct_taggers(), 2);
+    }
+
+    /// An avatar is read up to [`MAX_AVATAR_BYTES`]: a larger one is refused, whether it says its
+    /// size or streams it.
+    #[tokio::test]
+    async fn an_avatar_is_read_up_to_its_cap() {
+        use axum::body::Body;
+        use axum::routing::get;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let app = axum::Router::new()
+            .route("/static/avatar/small", get(|| async { vec![7u8; 1000] }))
+            .route(
+                "/static/avatar/sized",
+                get(|| async { vec![0u8; MAX_AVATAR_BYTES + 1] }),
+            )
+            .route(
+                "/static/avatar/streamed",
+                get(|| async {
+                    Body::from_stream(futures_util::stream::iter(
+                        (0..40).map(|_| Ok::<_, std::io::Error>(vec![0u8; 64 * 1024])),
+                    ))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let c = NexusClient::new(&PmPubkyConfig {
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            ..Default::default()
+        })
+        .unwrap();
+        let (bytes, _) = c.avatar("small").await.unwrap();
+        assert_eq!(bytes, vec![7u8; 1000]);
+        for id in ["sized", "streamed"] {
+            assert!(matches!(c.avatar(id).await, Err(NexusError::TooLarge(_))), "{id}");
+        }
     }
 }
