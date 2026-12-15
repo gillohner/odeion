@@ -370,7 +370,8 @@
                 + sGroup('Tag my library', sBlock('', 'One public tag on every identified song, so the music index matches your songs across services (saved to your homeserver with your other changes).', '<div class="toolbar"><input class="input" id="bulklabel" value="library" aria-label="Tag label"><button class="btn" id="bulktag">Tag</button></div><p class="muted small" id="bulkout" aria-live="polite"></p>'))
                 + (hs.mode !== 'bundled' ? `<details class="set-adv"><summary>Copy between this node and your homeserver</summary>${sRow('Bring files here', 'Files on your homeserver this node doesn’t have yet.', `<button class="btn ghost" id="pkmirror">${icon('download')} Bring them</button>`)}${sRow('Copy speed limit', 'Copies share your internet upload with this node\u2019s pages and the music it streams to you away from home. A limit leaves room for them; empty or 0 is no limit.', `<span class="toolbar"><input class="input rateinput" id="copyrate" type="number" min="0" step="100" inputmode="numeric" value="${ns.copy_rate ? Math.round(ns.copy_rate / 1000) : ''}" placeholder="No limit" aria-label="Copy speed limit in kB/s"><span class="muted small">kB/s</span></span>`)}</details>` : '');
             }
-            main.innerHTML = head + libPanel(tab, status + upload + body);
+            main.innerHTML = head + libPanel(tab, status + upload + svcLibHtml() + body);
+            showSvcLib(main, 'library');
             // Files: drawn after the page, paged (mineList)
             if (pk && pk.user) mineList($('#mmfiles'), { bundled: hs.mode === 'bundled', room });
             const sts = $('#stsave'); if (sts) sts.onclick = async () => { sts.disabled = true; try { await api('POST', '/storage/save'); toast('Saving to your homeserver'); } catch (er) { toast(er.message, 'error'); } render(); };
@@ -472,11 +473,12 @@
           const nothing = phoneSongs
             ? '<div class="empty">' + icon('disc') + '<h3>No songs on this phone yet</h3><p>Add songs from your phone’s files: they are copied into Odeion and play here, with no node.</p></div>'
             : '<div class="empty">' + icon('download') + '<h3>Nothing on this device yet</h3><p>When your node is back, keep albums and collections here to play them without it.</p></div>';
-          if (!d.tracks.length) { main.innerHTML = head + nothing; bindAdd(); break; }
+          // (your music on TIDAL and Qobuz under the head; "nothing yet" only when there is really nothing)
+          if (!d.tracks.length) { main.innerHTML = head + svcLibHtml() + `<div id="dlnothing" ${svcLibAny() ? 'hidden' : ''}>${nothing}</div>`; bindAdd(); showSvcLib(main, 'downloads', (any) => { const n = $('#dlnothing', main); if (n) n.hidden = any; }); break; }
           // (its lists are render's own: the rows are bound to them after the switch)
           const albumOpen = d.albums.find((a) => a.id === state.dlAlbum);
           const albumTile = (a) => `<button class="tile" data-dlalbum="${a.id}" title="${esc(a.title)}">${art(a.id, a.title, '', 'library', true)}<div class="t">${esc(a.title)}</div><div class="a">${countOf(a.track_ids.length, 'songs')}</div>${coverFrom('library')}</button>`;
-          let html = head;
+          let html = head + svcLibHtml();
           if (albumOpen) {
             lists.album = songsOf(albumOpen.track_ids);
             html += `<section class="section"><div class="section-head"><h3>${esc(albumOpen.title)}</h3><div class="actions"><button class="btn sm primary" data-dlplay="album">${icon('play')} Play</button><button class="btn sm ghost" data-dlclose>${phoneMode() ? 'All my songs' : 'All downloads'}</button></div></div>${trackRows(lists.album, { showAlbum: false, numbers: 'track', key: 'album' })}</section>`;
@@ -494,5 +496,6 @@
           $$('[data-dlplay]', main).forEach((b) => b.onclick = () => { const k = b.dataset.dlplay; const ts = lists[k]; return ts && ts.length ? playTracks(ts, true, 'end', { shuffle: k === 'all' }) : undefined; });
           $$('[data-dlpl]', main).forEach((b) => b.onclick = () => playTracks(songsOf(pls[Number(b.dataset.dlpl)].track_ids), true, 'end', { shuffle: false }));
           bindAdd();
+          showSvcLib(main, 'downloads');
           break;
         }

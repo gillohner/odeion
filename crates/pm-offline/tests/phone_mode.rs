@@ -51,6 +51,19 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
         }
         "albums/1" => album(),
         "albums/1/tracks" => json!({"items": [song()], "totalNumberOfItems": 1}),
+        "users/42/favorites/tracks" => {
+            json!({"items": [{"created": "2026-12-01", "item": song()}], "totalNumberOfItems": 1})
+        }
+        "users/42/favorites/albums" => json!({"items": [{"item": album()}], "totalNumberOfItems": 1}),
+        "users/42/playlistsAndFavoritePlaylists" => {
+            json!({"totalNumberOfItems": 1, "items": [{"type": "USER_PLAYLIST",
+            "playlist": {"uuid": "abcd-1234", "title": "Evening", "numberOfTracks": 1, "squareImage": "dead-beef",
+                         "creator": {"name": "Fixture Person"}}}]})
+        }
+        "playlists/abcd-1234" => json!({"uuid": "abcd-1234", "title": "Evening", "squareImage": "dead-beef"}),
+        "playlists/abcd-1234/items" => {
+            json!({"items": [{"type": "track", "item": song()}], "totalNumberOfItems": 1})
+        }
         "tracks/3/playbackinfopostpaywall" => {
             t.playback.fetch_add(1, Ordering::SeqCst);
             let base = t.base.get().unwrap();
@@ -147,6 +160,7 @@ impl Fixture {
                 access_token: TOKEN.into(),
                 expires_at: pm_sources::now_unix() + 3600,
                 country: "CH".into(),
+                user_id: Some("42".into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -790,4 +804,33 @@ async fn keeping_songs_on_the_homeserver_is_off_by_default_and_a_choice() {
         .as_array()
         .unwrap()
         .contains(&json!("homeserver-files")));
+}
+
+#[tokio::test]
+async fn your_tidal_songs_albums_and_collections_are_listed_live_and_open() {
+    let f = Fixture::new().await;
+    let (st, v) = f.json("/v1/sources/tidal/library/tracks").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["kind"], "tracks");
+    assert_eq!(v["items"][0]["uri"], "tidal:track:2", "playable at once: {v}");
+    assert_eq!(v["total"], 1);
+    let (_, v) = f.json("/v1/sources/tidal/library/albums").await;
+    assert_eq!(v["items"][0]["id"], "album:1", "{v}");
+    let (_, v) = f.json("/v1/sources/tidal/library/playlists").await;
+    assert_eq!(v["items"][0]["kind"], "playlist", "{v}");
+    let id = v["items"][0]["id"].as_str().unwrap().to_string();
+    let (st, it) = f.json(&format!("/v1/sources/tidal/items/{id}")).await;
+    assert_eq!(st, 200, "{it}");
+    assert_eq!(it["title"], "Evening");
+    assert_eq!(it["tracks"][0]["url"], "tidal:track:2");
+    let (st, _) = f.json("/v1/sources/tidal/library/videos").await;
+    assert_eq!(st, 404);
+    // Qobuz isn't signed in here: an answer the page hides the section on, never someone's music
+    let (st, v) = f.json("/v1/sources/qobuz/library/tracks").await;
+    assert!(st >= 400, "{st} {v}");
+    let (_, info) = f.json("/v1/info").await;
+    assert!(info["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("service-library")));
 }

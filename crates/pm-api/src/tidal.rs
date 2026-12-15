@@ -155,7 +155,7 @@ fn now_unix() -> i64 {
     pm_library::db::now_unix()
 }
 
-fn endpoints(s: &NodeState) -> TidalEndpoints {
+pub(crate) fn endpoints(s: &NodeState) -> TidalEndpoints {
     s.tidal.read().expect("tidal endpoints").clone()
 }
 
@@ -509,7 +509,7 @@ async fn bearer(s: &NodeState) -> Result<String, ApiError> {
     }
 }
 
-fn country(s: &NodeState) -> String {
+pub(crate) fn country(s: &NodeState) -> String {
     load_user(s, &crate::accounts::asking())
         .and_then(|u| u.country)
         .unwrap_or_else(|| "US".to_string())
@@ -517,7 +517,7 @@ fn country(s: &NodeState) -> String {
 
 /// GET a v2 path (or an absolute `links.next` URL) as JSON:API.
 /// A whole URL is followed only on the API's own origin (the token goes with it).
-async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result<Value, ApiError> {
+pub(crate) async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result<Value, ApiError> {
     let url = crate::sources::api_url(&api_base(s), path).map_err(upstream)?;
     let token = bearer(s).await?;
     let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -572,9 +572,9 @@ async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result
 
 // ---- JSON:API helpers ----
 
-type Included<'a> = HashMap<(String, String), &'a Value>;
+pub(crate) type Included<'a> = HashMap<(String, String), &'a Value>;
 
-fn included(v: &Value) -> Included<'_> {
+pub(crate) fn included(v: &Value) -> Included<'_> {
     v["included"]
         .as_array()
         .map(|a| {
@@ -636,7 +636,7 @@ fn year_of(date: Option<&str>) -> Option<i32> {
 }
 
 /// The artwork file closest to 640 px wide.
-fn artwork_url(inc: &Included<'_>, res: &Value) -> Option<String> {
+pub(crate) fn artwork_url(inc: &Included<'_>, res: &Value) -> Option<String> {
     let (id, _) = rel_ids(res, "coverArt").into_iter().next()?;
     let art = inc.get(&("artworks".to_string(), id))?;
     let files = art["attributes"]["files"].as_array()?;
@@ -920,6 +920,9 @@ impl StreamingService for Tidal {
     }
 
     async fn item(&self, s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
+        if let Some(pid) = id.strip_prefix("playlist:") {
+            return crate::service_library::tidal_playlist(s, pid).await;
+        }
         let cc = country(s);
         if let Some(tid) = id.strip_prefix("track:") {
             if tid.is_empty() || !tid.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -962,7 +965,7 @@ impl StreamingService for Tidal {
         }
         let Some(aid) = id.strip_prefix("album:") else {
             return Err(ApiError::bad_request(
-                "TIDAL ids look like album:<id> or track:<id>",
+                "TIDAL ids look like album:<id>, track:<id> or playlist:<id>",
             ));
         };
         if aid.is_empty() || !aid.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -1847,7 +1850,7 @@ fn user_id_of(u: &UserSession) -> Result<String, ApiError> {
 /// Resource ids of a paged to-many relationship, following `links.next` until `max` ids (a
 /// big artist has dozens of pages, and TIDAL's rate limit made each one past the first few
 /// wait seconds: an artist page took up to 80 s).
-async fn relationship_ids(
+pub(crate) async fn relationship_ids(
     s: &NodeState,
     path: &str,
     query: &[(&str, String)],
@@ -1947,7 +1950,10 @@ pub(crate) async fn artist_top_tracks(
     Ok(track_hits(s, &ids).await?.0)
 }
 
-async fn track_hits(s: &NodeState, ids: &[String]) -> Result<(Vec<SourceHit>, Vec<Value>), ApiError> {
+pub(crate) async fn track_hits(
+    s: &NodeState,
+    ids: &[String],
+) -> Result<(Vec<SourceHit>, Vec<Value>), ApiError> {
     let mut hits = Vec::new();
     let mut docs = Vec::new();
     for chunk in ids.chunks(20) {
@@ -2090,7 +2096,7 @@ async fn artist_catalogue(s: &NodeState, aid: &str) -> (Vec<ArtistRelease>, Cata
     (releases, cat)
 }
 
-async fn album_hits(s: &NodeState, ids: &[String]) -> Result<Vec<SourceHit>, ApiError> {
+pub(crate) async fn album_hits(s: &NodeState, ids: &[String]) -> Result<Vec<SourceHit>, ApiError> {
     Ok(album_releases(s, ids).await?.into_iter().map(|r| r.hit).collect())
 }
 
@@ -2146,7 +2152,7 @@ pub(crate) struct CollectionQuery {
 }
 
 /// Artist hits with their portrait, by id (≤ 20 per call).
-async fn artist_hits(s: &NodeState, ids: &[String]) -> Result<Vec<SourceHit>, ApiError> {
+pub(crate) async fn artist_hits(s: &NodeState, ids: &[String]) -> Result<Vec<SourceHit>, ApiError> {
     let mut q: Vec<(&str, String)> = vec![("countryCode", country(s)), ("include", "profileArt".into())];
     for id in ids.iter().take(20) {
         q.push(("filter[id]", id.clone()));

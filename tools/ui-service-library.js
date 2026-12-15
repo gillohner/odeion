@@ -1,0 +1,152 @@
+// Your music on TIDAL and Qobuz in Library, read live (PLAN-home-library-discovery phase 1).
+// GET /v1/sources/{svc}/library/{kind} answers the songs, albums, artists and playlists the person
+// saved on the service; phone mode (My songs) and the node (Your library › My music) show them as
+// "Your TIDAL" with covers, playable at once. At 360, 412 and 1280 px:
+//   * phone, no songs added, TIDAL connected: "Your TIDAL" with its song, album and collection
+//     (covers on every tile), and no "No songs on this phone yet";
+//   * Qobuz not connected (412): no Qobuz section at all, no empty or greyed one;
+//   * a song plays from TIDAL (its stream), a collection opens its own page with its songs;
+//   * drawn again with TIDAL answering nothing: the kept section shows at once, and when TIDAL then
+//     says it is not connected the section goes and "No songs on this phone yet" shows;
+//   * node, its owner: My music has "Your TIDAL" too (a listener's page asks for none).
+//   node tools/ui-service-library.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'service-library-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const PHONE_INFO = { mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'songs', 'add-songs', 'homeserver-files', 'service-library'], name: 'This phone', api: 'v1', version: '0.2.4', offline: false,
+  library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0, total_duration_ms: 0 }, zones: 0, outputs: 0, scanning: false };
+const NODE_INFO = { name: 'Fixture node', api: 'v1', version: '0.2.4', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0, total_duration_ms: 0 }, zones: 0, outputs: 0, scanning: false };
+const EMPTY = { offline: false, device_id: null, synced_at: null, bytes: 0, queued: 0, tracks: [], albums: [], playlists: [], favourites: { track_ids: [] } };
+const IMG = (n) => `https://resources.tidal.com/images/ab12/cd3${n}/640x640.jpg`;
+const PAGES = {
+  tracks: [{ id: 'track:2', title: 'Fixture Song', creator: 'Fixture Band', kind: 'track', duration_ms: 61000, image: IMG(1), uri: 'tidal:track:2', url: 'https://tidal.com/browse/track/2' }],
+  albums: [{ id: 'album:1', title: 'Fixture Album', creator: 'Fixture Band', year: 2026, kind: 'album', image: IMG(2), url: 'https://tidal.com/browse/album/1' }],
+  artists: [],
+  playlists: [{ id: 'playlist:abcd-1234', title: 'Evening', creator: 'Fixture Person', downloads: 1, kind: 'playlist', image: IMG(3), url: 'https://tidal.com/browse/playlist/abcd-1234' }],
+};
+const PLAYLIST = { source: 'tidal', id: 'playlist:abcd-1234', title: 'Evening', creator: 'Fixture Person', image: IMG(3), url: 'https://tidal.com/browse/playlist/abcd-1234',
+  tracks: [{ title: 'Fixture Song', duration_ms: 61000, format: 'FLAC (TIDAL)', url: 'tidal:track:2', artist: 'Fixture Band' }] };
+
+const run = async (browser, w, info, role) => {
+  const r = await fx.create(browser, w, { mobile: w < 600 });
+  r.reqs = []; r.tidal = 'ok';
+  await r.context.route((u) => u.origin === fx.ORIGIN && u.pathname.startsWith('/v1/'), async (route) => {
+    const req = route.request(); const u = new URL(req.url()); const v = u.pathname.slice(3);
+    r.reqs.push(`${req.method()} ${decodeURIComponent(v)}${u.search}`);
+    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (v === '/info') return json(info);
+    if (v === '/me') return json({ role, key: 'k-fixture', zones: [] });
+    if (v === '/zones') return json([]);
+    if (v === '/sources') return json([]);
+    if (v === '/play-order') return json({ order: [], services: [] });
+    if (v === '/offline') return json(EMPTY);
+    const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists)$/);
+    if (lib) {
+      if (lib[1] === 'qobuz') return json({ error: 'Sign in to Qobuz first' }, 412);
+      if (r.tidal === 'hold') return; // (never answers: the kept section is what shows)
+      if (r.tidal === 'off') return json({ error: 'Sign in to TIDAL first' }, 412);
+      return json({ source: 'tidal', kind: lib[2], items: PAGES[lib[2]], total: PAGES[lib[2]].length });
+    }
+    if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
+    if (v.startsWith('/sources/tidal/stream/')) return route.fulfill({ status: 200, contentType: 'audio/flac', body: Buffer.alloc(8) });
+    return json({ error: 'Not available here' }, 503);
+  });
+  // The covers (TIDAL's image host, here a 1x1 picture)
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  await r.context.route((u) => u.hostname === 'resources.tidal.com', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+  await r.context.addInitScript(() => {
+    window.__audioPlays = [];
+    const play0 = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this).catch(() => {}); };
+  });
+  return r;
+};
+const shown = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return !!el && getComputedStyle(el).display !== 'none' && !el.closest('[hidden]'); }, sel);
+const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.querySelectorAll('[data-svclib="tidal"] .tile')]; return t.length > 0 && t.every((x) => x.querySelector('img[src]')); });
+
+(async () => {
+  const browser = await chromium.launch();
+  for (const w of [360, 412, 1280]) {
+    const at = `${w}px`;
+    // ---- phone mode, no songs added ----
+    let r = await run(browser, w, PHONE_INFO, 'owner'); let p = r.page;
+    await fx.go(p, '/downloads');
+    await p.waitForSelector('[data-svclib="tidal"] h3', { timeout: 5000 }).catch(() => {});
+    check(await shown(p, '[data-svclib="tidal"]'), `${at} phone: "Your TIDAL" shows`);
+    const words = await p.$eval('[data-svclib="tidal"]', (e) => e.textContent).catch(() => '');
+    check(words.includes('Your TIDAL') && words.includes('Fixture Song') && words.includes('Fixture Album') && words.includes('Evening') && words.includes('Collections'), `${at} phone: its song, album and collection (${words.slice(0, 140)})`);
+    check(!words.includes('Artists'), `${at} phone: no Artists part with no artists saved`);
+    check(await tilesHaveCovers(p), `${at} phone: a cover on every tile`);
+    check(!(await shown(p, '[data-svclib="qobuz"]')), `${at} phone: no Qobuz section while Qobuz isn't connected`);
+    check(!(await shown(p, '#dlnothing')), `${at} phone: no "No songs on this phone yet" with music on TIDAL`);
+    await p.screenshot({ path: path.join(SHOTS, `phone-library-${w}.png`), fullPage: true });
+    // A song plays from TIDAL
+    await p.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]').catch(() => {});
+    await sleep(600);
+    const plays = await p.evaluate(() => window.__audioPlays);
+    check(plays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone: the song plays from TIDAL (${plays.join(', ')})`);
+    // A collection opens its own page with its songs
+    await fx.go(p, '/downloads');
+    await p.waitForSelector('[data-svckind="playlists"] [data-tile]', { timeout: 5000 }).catch(() => {});
+    await p.click('[data-svckind="playlists"] [data-tile]').catch(() => {});
+    await sleep(600);
+    check(r.reqs.some((x) => x === 'GET /sources/tidal/items/playlist:abcd-1234'), `${at} phone: the collection opens its page`);
+    const page = await p.evaluate(() => document.querySelector('main') && document.querySelector('main').textContent).catch(() => '');
+    check(page.includes('Evening') && page.includes('Fixture Song'), `${at} phone: with its songs`);
+    // A collection tile's Play plays its songs at once
+    await fx.go(p, '/downloads');
+    await p.waitForSelector('[data-svckind="playlists"] [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await p.evaluate(() => { window.__audioPlays = []; });
+    await p.click('[data-svckind="playlists"] [data-tileplay]').catch(() => {});
+    await sleep(800);
+    const tilePlays = await p.evaluate(() => window.__audioPlays);
+    check(tilePlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone: a collection's Play plays its song (${tilePlays.join(', ')})`);
+    // Kept from last time: shown at once while TIDAL is slow
+    r.tidal = 'hold';
+    await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/downloads'); await sleep(300);
+    check(await shown(p, '[data-svclib="tidal"]'), `${at} phone: the last answer shows at once while TIDAL is slow`);
+    // TIDAL signed out: the section goes, "nothing yet" shows
+    r.tidal = 'off';
+    await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/downloads');
+    await p.waitForFunction(() => { const n = document.querySelector('#dlnothing'); return n && !n.hidden; }, null, { timeout: 5000 }).catch(() => {});
+    check(!(await shown(p, '[data-svclib="tidal"]')), `${at} phone: signed out of TIDAL, no TIDAL section`);
+    check(await shown(p, '#dlnothing'), `${at} phone: and "No songs on this phone yet" shows`);
+    check(!r.state.errors.length, `${at} phone: no page errors (${r.state.errors.join(' | ')})`);
+    await r.context.close();
+    // ---- node, its owner ----
+    r = await run(browser, w, NODE_INFO, 'owner'); p = r.page;
+    await fx.go(p, '/library');
+    await p.waitForSelector('[data-svclib="tidal"] h3', { timeout: 5000 }).catch(() => {});
+    check(await shown(p, '[data-svclib="tidal"]'), `${at} node owner: My music has "Your TIDAL"`);
+    check(await tilesHaveCovers(p), `${at} node owner: a cover on every tile`);
+    await p.screenshot({ path: path.join(SHOTS, `node-library-${w}.png`), fullPage: true });
+    // Opening the page again in the app (not a redraw of it) reads the services afresh: a sign-in
+    // made on another page shows at once
+    if (w >= 600) {
+      const reads = () => r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length;
+      const before = reads();
+      await p.click('.nav-item[data-view="queue"]').catch(() => {});
+      await sleep(300);
+      await p.click('.nav-item[data-view="library"]').catch(() => {});
+      await sleep(800);
+      check(reads() > before, `${at} node owner: opening My music again reads TIDAL afresh (${before} -> ${reads()})`);
+    }
+    check(!r.state.errors.length, `${at} node owner: no page errors (${r.state.errors.join(' | ')})`);
+    await r.context.close();
+    // ---- node, a listener: the node's service pages are the owner's; nothing asked ----
+    r = await run(browser, w, NODE_INFO, 'listener'); p = r.page;
+    await fx.go(p, '/library'); await sleep(800);
+    check(!r.reqs.some((x) => x.includes('/library/tracks') && x.includes('/sources/')), `${at} node listener: no service library asked for`);
+    check(!(await shown(p, '[data-svclib="tidal"]')), `${at} node listener: no TIDAL section`);
+    await r.context.close();
+  }
+  await browser.close();
+  if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }
+  console.log('your TIDAL and Qobuz music in Library: live, playable, hidden when not connected');
+})();

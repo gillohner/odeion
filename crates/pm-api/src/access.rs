@@ -740,6 +740,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
             (Get, "/sources/{source}/items/{id}"),
+            (Get, "/sources/{source}/library/{kind}"),
             (Get, "/sources/{source}/artists/{id}"),
             (Get, "/sources/tidal/collection"),
             (Get, "/sources/deezer/stream/{id}"),

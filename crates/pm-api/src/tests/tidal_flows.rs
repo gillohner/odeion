@@ -572,6 +572,25 @@ async fn tidal_searches_signs_in_and_lists_albums() {
     assert_eq!(st, StatusCode::OK, "{c}");
     assert_eq!(c["tracks"][0]["title"], "Get Lucky");
     assert_eq!(c["albums"][0]["creator"], "Daft Punk");
+    // The same music, live in Library (one page per kind), and a playlist opens with its songs
+    let (st, lp) = call(&app, "GET", "/v1/sources/tidal/library/tracks?limit=10", None).await;
+    assert_eq!(st, StatusCode::OK, "{lp}");
+    assert_eq!(lp["kind"], "tracks");
+    assert_eq!(
+        lp["items"][0]["uri"], "tidal:track:20115564",
+        "playable at once: {lp}"
+    );
+    assert!(lp.get("next").is_none(), "one page: {lp}");
+    let (_, la) = call(&app, "GET", "/v1/sources/tidal/library/albums", None).await;
+    assert_eq!(la["items"][0]["id"], "album:20115556", "{la}");
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/library/videos", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, pl) = call(&app, "GET", "/v1/sources/tidal/items/playlist:pl-1", None).await;
+    assert_eq!(st, StatusCode::OK, "{pl}");
+    assert_eq!(pl["title"], "Road trip");
+    assert_eq!(pl["tracks"][0]["url"], "tidal:track:20115564", "{pl}");
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/items/playlist:..%2Fx", None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, r) = call(&app, "POST", "/v1/sources/tidal/collection/import", None).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(r["imported"], 2);

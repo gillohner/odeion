@@ -25,6 +25,7 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 pub mod auto;
+pub mod library;
 
 /// Points discovery at a mock web player and forgets what the last discovery found.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -286,7 +287,7 @@ fn format_of(v: &Value) -> String {
     }
 }
 
-fn track_hit(t: &Value) -> Option<SourceHit> {
+pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
     let id = t["id"].as_u64()?.to_string();
     Some(SourceHit {
         id: format!("track:{id}"),
@@ -307,7 +308,7 @@ fn track_hit(t: &Value) -> Option<SourceHit> {
     })
 }
 
-fn album_hit(a: &Value) -> Option<SourceHit> {
+pub(crate) fn album_hit(a: &Value) -> Option<SourceHit> {
     let id = a["id"]
         .as_str()
         .map(str::to_string)
@@ -331,7 +332,7 @@ fn album_hit(a: &Value) -> Option<SourceHit> {
     })
 }
 
-fn artist_hit(a: &Value) -> Option<SourceHit> {
+pub(crate) fn artist_hit(a: &Value) -> Option<SourceHit> {
     let id = a["id"].as_u64()?.to_string();
     Some(SourceHit {
         id: format!("artist:{id}"),
@@ -352,7 +353,7 @@ fn artist_hit(a: &Value) -> Option<SourceHit> {
     })
 }
 
-fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
+pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
     let id = t["id"].as_u64()?.to_string();
     Some(SourceTrack {
         title: t["title"].as_str()?.to_string(),
@@ -979,6 +980,9 @@ pub async fn search(
 
 /// An album (`album:<id>`, its streamable tracks) or a track (`track:<id>`).
 pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> Result<SourceItem, CallError> {
+    if let Some(pid) = id.strip_prefix("playlist:") {
+        return library::playlist(http, app, token, pid).await;
+    }
     if let Some(aid) = id.strip_prefix("album:") {
         let a = get_json(
             http,
@@ -1033,7 +1037,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             library_album_id: None,
         });
     }
-    Err(SourceError::bad_request("a Qobuz item is album:<id> or track:<id>").into())
+    Err(SourceError::bad_request("a Qobuz item is album:<id>, track:<id> or playlist:<id>").into())
 }
 
 /// An artist (`artist:<id>` or the bare id) with their releases.

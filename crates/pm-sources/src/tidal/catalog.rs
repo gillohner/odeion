@@ -138,6 +138,11 @@ pub fn artist_hit(a: &Value) -> Option<SourceHit> {
     })
 }
 
+/// A playlist's song as a track of its page (each from its own album).
+pub fn playlist_track(t: &Value) -> Option<SourceTrack> {
+    source_track(t)
+}
+
 fn source_track(t: &Value) -> Option<SourceTrack> {
     let id = id_of(t)?;
     let format = match t["audioQuality"].as_str() {
@@ -294,8 +299,11 @@ pub async fn item(
             library_album_id: None,
         });
     }
+    if let Some(pid) = id.strip_prefix("playlist:") {
+        return super::library::playlist(http, v1_base, sess, pid).await;
+    }
     Err(SourceError::bad_request(
-        "a TIDAL item is album:<id> or track:<id>",
+        "a TIDAL item is album:<id>, track:<id> or playlist:<id>",
     ))
 }
 
