@@ -29,18 +29,20 @@
     state.browserRetry.gaveUp = null;
     // (the wait goes on only for this same song, as a retry; another song started while one still
     // loads gets its own, so the bar names the song now starting, not the one before)
+    // (nor a song of the old queue nobody pressed for, while a Play's songs are still read: that
+    // wait stays, readWait)
     const sw = state.starting;
-    if (!(sw && sw.zone === BROWSER && sw.it === it)) { startWait('play', BROWSER, it.title || '', false, false, press); state.starting.it = it; }
+    if (!(sw && sw.zone === BROWSER && (sw.it === it || (sw.reads && !press)))) { startWait('play', BROWSER, it.title || '', false, false, press); state.starting.it = it; }
     nativeAhead();
     audio.play().catch(async (e) => {
       // (the app's own player says its failures through its events: nativefailed, nativerefused)
-      if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && (audio.paused || state.ytOn)) startDone(); return; }
+      if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads && (audio.paused || state.ytOn)) startDone(); return; }
       // (the bar says it in the message's plain words, not the browser's "Failed to load because
       // no supported source was found"; each step below puts its words there too)
       let why = `its source sent no audio ${hereName().toLowerCase()} can play`;
       const was = state.startError;
       // (only this player's start: another zone's start pressed meanwhile isn't failed with this reason)
-      if (state.starting && state.starting.zone === BROWSER) startFail(e.name === 'NotSupportedError' ? why[0].toUpperCase() + why.slice(1) : e.message, true);
+      if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(e.name === 'NotSupportedError' ? why[0].toUpperCase() + why.slice(1) : e.message, true);
       const se = state.startError !== was ? state.startError : null;
       const barSays = (msg) => { if (!se || state.startError !== se) return; se.msg = msg; se.at = Date.now(); renderBar(); setTimeout(renderBar, 10500); };
       if (e.name !== 'NotSupportedError') { toast(`Playback: ${e.message}`, 'error'); return; }
@@ -155,7 +157,7 @@
     if (state.nativeRetry.n < 1 && state.browserIndex === i) { state.nativeRetry.n++; toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (state.browserIndex !== i || state.browserQueue[i] !== it || (state.natOn && nat.held)) return; it.moved = true; browserPlay(i, at); }, 2000); return; }
     toast(`“${itemName(it)}” can't play here: ${why}.`, 'error');
   };
-  nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
+  nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
   // Opened, then found unplayable by the app (the song handed ahead): the page plays it itself
   nat.addEventListener('nativerefused', () => { const i = state.browserIndex; const it = state.browserQueue[i]; if (!it || !state.natOn) return; it.nativeNo = true; browserPlay(i); });
   // The Zones page's card for this device is drawn again too: it says playing or paused, and why
