@@ -147,10 +147,12 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
         const s = await songs(browser, width);
         try {
           if (s.there) {
-            await press(s.page, 'shuffle'); await disabled(s.page, 'shuffle');
+            await press(s.page, 'shuffle'); const waited = await disabled(s.page, 'shuffle');
             await s.page.focus('#filter');
-            s.release(); await queuedIs(s.page, TOTAL); await enabled(s.page); await sleep(100);
+            s.release(); const queued = await queuedIs(s.page, TOTAL); const back = await enabled(s.page); await sleep(100);
             const now = await focused(s.page);
+            // (the load ran and ended: else the focus stays on the filter whatever the code does)
+            check(waited && queued && back, `${at}, focus moved during the load: Play all waited, then queued all ${TOTAL} songs (${waited}, ${queued}, ${back})`);
             check(now === '#filter', `${at}, focus moved during the load: it stays on the filter (${now})`);
           } else check(false, `${at}, focus moved: the library is drawn`);
         } finally { await s.context.close(); }
@@ -160,15 +162,17 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
         const s = await songs(browser, width);
         try {
           if (s.there) {
-            await press(s.page, 'shuffle'); await disabled(s.page, 'shuffle');
+            await press(s.page, 'shuffle'); const waited = await disabled(s.page, 'shuffle');
             if (how.startsWith('Escape')) { await s.page.focus('#filter'); await s.page.keyboard.press('Escape'); } else {
               // (a spot of the side bar under its links: nothing there takes the focus)
               const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.bottom - 60]; });
               await s.page.mouse.click(x, y);
             }
             const gone = await focused(s.page);
-            s.release(); await queuedIs(s.page, TOTAL); await enabled(s.page); await sleep(300);
+            s.release(); const queued = await queuedIs(s.page, TOTAL); const back = await enabled(s.page); await sleep(300);
             const now = await focused(s.page);
+            // (the load ran and ended: else the focus stays on the page whatever the code does)
+            check(waited && queued && back, `${at}, ${how} during the load: Play all waited, then queued all ${TOTAL} songs (${waited}, ${queued}, ${back})`);
             check(gone === 'body' && now === 'body', `${at}, ${how} during the load: Play all does not take the focus back (${gone} -> ${now})`);
           } else check(false, `${at}, ${how}: the library is drawn`);
         } finally { await s.context.close(); }
