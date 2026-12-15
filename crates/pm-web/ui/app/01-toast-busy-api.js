@@ -21,28 +21,57 @@
   // from under it. Called whenever it shows, the shell changes or the bars may have moved.
   // (its bottom is --connbar-bottom, which only the phone's .low rule reads: a switch to the wider
   // shell before this runs again leaves no stretched bar)
-  const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length);
   const connbarSeen = (cb) => cb.dataset.seen === '1' || getComputedStyle(cb).animationName === 'none';
+  // (a YouTube or TIDAL panel open above the mini player counts as a bar too: the bar was under it,
+  // and Retry now with it; the page's foot then makes room for the panel too. Not on Now playing,
+  // whose sheet covers the panel: there it stays at the top. Nor where the bar would not fit between
+  // the panel and the top bar (a short screen, a phone on its side: it went off the top or over the
+  // search field): there it goes to the top too)
+  const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const topOf = (el) => el.getBoundingClientRect().top;
+  let connbarWas = '';
   const placeConnbar = () => {
     const cb = document.getElementById('connbar'); if (!cb) return;
     const root = document.documentElement;
     if (cb.hidden) delete cb.dataset.seen;
     const bars = root.dataset.shell === 'phone' && !cb.hidden ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
-    // (the YouTube or TIDAL player's panel, over the mini player: the bar goes above it too, or the panel
-    // covered it and most of Retry now. Not in Now playing, where the bar is at the top)
-    if (bars.length) bars.push(...embedPanels());
-    if (!bars.length) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); root.style.removeProperty('--connbar-room'); return; }
-    const top = Math.min(...bars.map((el) => el.getBoundingClientRect().top));
-    cb.classList.add('low');
-    cb.style.setProperty('--connbar-bottom', `${Math.max(window.innerHeight - top + 8, kbHeight() + 8)}px`);
-    if (connbarSeen(cb)) root.style.setProperty('--connbar-room', `${cb.offsetHeight + 8}px`); else root.style.removeProperty('--connbar-room');
+    let bottom = null; let lift = 0;
+    if (bars.length) {
+      const low = Math.min(...bars.map(topOf));
+      const top = Math.min(low, ...embedPanels().map(topOf));
+      bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
+      lift = low - top;
+      if (lift > 0) {
+        const tb = document.querySelector('.topbar');
+        const floor = tb && tb.getClientRects().length ? tb.getBoundingClientRect().bottom : 0;
+        if (window.innerHeight - bottom - cb.offsetHeight < floor + 8) bottom = null;
+      }
+    }
+    if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); root.style.removeProperty('--connbar-room'); }
+    else {
+      cb.classList.add('low');
+      cb.style.setProperty('--connbar-bottom', `${bottom}px`);
+      if (connbarSeen(cb)) root.style.setProperty('--connbar-room', `${cb.offsetHeight + 8 + lift}px`); else root.style.removeProperty('--connbar-room');
+    }
+    // A toast on screen follows the bar when it moved or grew since it was last placed (a selection's
+    // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it
+    // grew: it stayed under them
+    const barsTop = Math.round(Math.min(window.innerHeight, ...bottomBars().map(topOf)));
+    const now = `${barsTop}|` + (cb.hidden ? 'hidden' : `${cb.classList.contains('low')}|${cb.style.getPropertyValue('--connbar-bottom')}|${cb.offsetHeight}|${connbarSeen(cb)}`);
+    if (now === connbarWas) return;
+    connbarWas = now;
+    const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
   };
-  // (its fade-in begins after the 2 s wait: from then the toast and the page's foot make room)
+  // (the mini player, the tabs and the panels change height or show and hide without a resize: the
+  // first song's mini player is taller, a panel opens or is made smaller)
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => placeConnbar());
+    ['.player', '#bottomnav', '#ytpanel', '#embedpanel'].forEach((q) => { const el = document.querySelector(q); if (el) ro.observe(el); }); }
+  // (its fade-in begins after the 2 s wait: from then the toast and the page's foot make room;
+  // placeConnbar moves a toast on screen when the bar's place changed)
   { const cb = document.getElementById('connbar');
-    if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); }); }
+    if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); }); }
   window.addEventListener('resize', placeConnbar);
-  // (a player's panel opening, closing or changing size moves the bar with it, and a toast over the bar)
-  if (window.ResizeObserver) { const ro = new ResizeObserver(() => { placeConnbar(); const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); }); document.querySelectorAll('.embedpanel').forEach((p) => ro.observe(p)); }
   // The soft keyboard (Android WebView, iOS): how much of the screen's bottom it covers, for the
   // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it
   if (window.visualViewport) {
