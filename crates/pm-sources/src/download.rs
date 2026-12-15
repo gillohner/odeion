@@ -31,7 +31,7 @@ pub struct Meta {
 const NAME_BYTES: usize = 100;
 
 /// A name part with nothing a file system or a path could take another way: no separators, no
-/// control or reserved characters, no leading or trailing dots, at most [`NAME_BYTES`] bytes (cut
+/// control or reserved characters, no leading or trailing dots, at most `NAME_BYTES` bytes (cut
 /// at a character's boundary).
 pub fn safe_name(t: &str) -> String {
     let c: String = t

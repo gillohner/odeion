@@ -280,7 +280,7 @@
     }, 2000);
   };
   const svcDownload = async (ref, title) => {
-    toast(`Starting the download of “${title || 'this'}”…`);
+    toast(`Starting the download of “${title || 'this'}”…`, 'wait');
     try {
       const j = await api('POST', `/sources/${ref.svc}/downloads`, { id: ref.id });
       svcDlJobsSeen.add(j.id);

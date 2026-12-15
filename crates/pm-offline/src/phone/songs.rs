@@ -190,7 +190,7 @@ impl Songs {
         &self.dir
     }
 
-    /// Whether there is room for one more song of up to `bytes` (the store keeps [`KEEP_FREE`]).
+    /// Whether there is room for one more song of up to `bytes` (the store keeps `KEEP_FREE`).
     pub fn room_for(&self, bytes: u64) -> bool {
         crate::sync::free_bytes(&self.dir).is_none_or(|free| free > bytes.saturating_add(KEEP_FREE))
     }
