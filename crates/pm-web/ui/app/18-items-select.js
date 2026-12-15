@@ -65,12 +65,13 @@
     // (Spotify plays it on its own device, not in the zone's queue: no turn to hold)
     if (pf && pf.mode === 'connect') { spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl); return; }
     if (list.every((t) => t.track_id != null)) {
-      // (songs still to read for a new queue: the Play pressed spins from now, readWait)
+      // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
+      // no song under "Starting on…": a random one starts, not the first)
       const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
       // (This browser's too are read in its own turn, so a switch of zone while they are read can't
       // send them to the zone switched to; before, they went there)
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-      const rw = reads ? readWait(zoneOf(o), list[0].title || '', o.turn && o.turn.signal) : null;
+      const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
       try { const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null); if (rw) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     }
     // In a mixed queue a library row has track_id, not a provider URI.

@@ -16,6 +16,13 @@
 //     had said it failed), and a switch of zone while This browser's songs are read leaves them on
 //     This browser (before, they went to the zone switched to); reads that keep coming in for more than
 //     20 s together are not cut.
+//   * the bar says "Starting" right after the press (not only once the start went), and a read never
+//     answered keeps the wait on at 15 s, ended by about 20 s;
+//   * on This browser, the old queue's next song starting by itself while the songs are read (its
+//     song ended) leaves Play spinning and the bar "Starting", and the press carries over to the
+//     start (before, that song's start ended the wait: nothing spun from then on);
+//   * Shuffle on a collection whose songs are read names no song under "Starting on…" (a random one
+//     starts; before, the first song's name).
 // At 1280, 1024 and 768 px, and the phone shell at 412 and 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-head-play-spins.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -25,6 +32,8 @@ const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/
 fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0; let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+// A mono WAV (8 kHz) of `sec` seconds, for This browser's real audio
+const wav = (sec) => { const rate = 8000, n = Math.round(rate * sec), b = Buffer.alloc(44 + n * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); return b; };
 
 const tracks = Array.from({ length: 6 }, (_, i) => ({ ...fx.track, id: i + 1, title: i ? `Song ${i + 1}` : fx.track.title, canonical: `https://example.com/song/${i + 1}` }));
 const smart = (ts) => ({ '/smart/s1/tracks': { body: { playlist: { id: 's1', name: 'Mix', rules: [], matches: 'all' }, tracks: ts, matched: ts.length } } });
@@ -112,6 +121,7 @@ const watchSpins = () => {
           await page.click('#shplay');
           const early = await page.waitForFunction(() => window.__spins.includes('shplay'), null, { timeout: 700 }).then(() => true, () => false);
           check(early && reads() > 0 && !queued().length, `${at}: Play spins at once, while its songs are read (${Date.now() - t0} ms, ${reads()} read, ${queued().length} queued)`);
+          check(await page.locator('.player .np-wait').count() === 1 && !queued().length, `${at}: the bar says it is starting while the songs are read`);
           if (width === 1280 && !failing) await page.screenshot({ path: path.join(SHOTS, `slow-reads-${zone}-${width}.png`) });
           if (failing) {
             const toast = await page.locator('.toast', { hasText: 'The library is busy' }).first().waitFor({ timeout: 4000 }).then(() => true, () => false);
@@ -143,9 +153,13 @@ const watchSpins = () => {
         await fx.go(page, `/shared/${KEY}/${ID}`);
         await page.locator('#shplay').waitFor({ timeout: 5000 });
         await page.click('#shplay');
+        const t0 = Date.now();
         check(await page.waitForFunction(() => window.__spins.includes('shplay'), null, { timeout: 700 }).then(() => true, () => false), `${at}: Play spins while its songs are read`);
-        const ended = await page.waitForFunction(() => !document.querySelector('#shplay').classList.contains('starting') && !document.querySelector('.player .np-wait'), null, { timeout: 23000 }).then(() => true, () => false);
-        check(ended, `${at}: the spin and "Starting" end within about 20 s`);
+        await page.waitForTimeout(Math.max(0, 15000 - (Date.now() - t0)));
+        const on = await page.evaluate(() => ({ spin: document.querySelector('#shplay').classList.contains('starting'), wait: !!document.querySelector('.player .np-wait') }));
+        check(on.spin && on.wait, `${at}: at 15 s Play still spins and the bar still says "Starting" (${JSON.stringify(on)})`);
+        const ended = await page.waitForFunction(() => !document.querySelector('#shplay').classList.contains('starting') && !document.querySelector('.player .np-wait'), null, { timeout: Math.max(1000, 23000 - (Date.now() - t0)) }).then(() => true, () => false);
+        check(ended, `${at}: the spin and "Starting" end within about 20 s (${Date.now() - t0} ms)`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }
@@ -202,6 +216,82 @@ const watchSpins = () => {
         await page.waitForTimeout(300);
         const sent = state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).length;
         check(here && !sent, `${at}: the six songs play on This browser, none sent to Kitchen (${sent} sent)`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
+    // This browser playing an old queue (a 1 s song, then a long one) when the shared collection's
+    // Play is pressed; its songs are read slowly (1.5 s each: about 3 s for six), so the old queue's
+    // next song starts by itself meanwhile. The wait stays: Play spins on and the bar says "Starting"
+    // with the collection's first song, and once the songs are in the start's own wait spins the same
+    // Play (the collection's file is held until that is checked, so its start shows)
+    for (const width of [1280, 768]) {
+      for (let n = 1; ; n++) {
+        const at = `${width} This browser, the old queue's next song starts during the reads`;
+        const old = [101, 102].map((id) => ({ ...fx.track, id, title: `Old ${id - 100}`, canonical: `https://example.com/old/${id}` }));
+        const fixtures = { ...shared(tracks), ...Object.fromEntries(old.map((t) => [`/library/tracks/${t.id}`, { body: t }])) };
+        const { page, context, state } = await fx.create(browser, width, { tracks: [...tracks, ...old], zone: 'browser', fixtures, realAudio: true, delay: (v) => (/^\/library\/tracks\/[1-6]$/.test(v) ? 1500 : 0) });
+        const short = wav(1); const long = wav(20);
+        // (the collection's files are held until the checks of its start are done: `release`)
+        let release = () => {}; const held = new Promise((res) => { release = res; }); let asked = 0;
+        await page.route(/\/v1\/library\/tracks\/\d+\/file/, async (r) => {
+          const id = Number(/tracks\/(\d+)\/file/.exec(r.request().url())[1]);
+          if (id <= 6) { asked++; await held; }
+          const b = id === 101 ? short : long;
+          return r.fulfill({ status: 200, contentType: 'audio/wav', headers: { 'content-length': String(b.length) }, body: b }).catch(() => {});
+        });
+        let again = false;
+        try {
+          await page.addInitScript(watchSpins);
+          await fx.go(page, `/shared/${KEY}/${ID}`);
+          await page.locator('#shplay').waitFor({ timeout: 5000 });
+          await page.evaluate(() => pmPlayer.play([{ uri: 'track:101', title: 'Old 1' }, { uri: 'track:102', title: 'Old 2' }]));
+          await page.waitForFunction(() => !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0, null, { timeout: 5000 });
+          await page.evaluate(() => { window.__spins = []; });
+          const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/[1-6]$/.test(h.v) && h.at >= t0).length;
+          await page.click('#shplay');
+          // (Old 2 playing, before the reads are all in: a slow runner whose Old 1 ended late tries again)
+          const old2 = await page.waitForFunction(() => /\/tracks\/102\/file/.test(document.querySelector('audio').getAttribute('src') || '') && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0, null, { timeout: 4000 }).then(() => true, () => false);
+          const mid = await page.evaluate(() => ({ spin: document.querySelector('#shplay').classList.contains('starting'), wait: document.querySelector('.player .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
+          const early = !asked;
+          if (!old2 || !early) { if (n < 3) { again = true; continue; } }
+          check(old2 && early, `${at}: Old 2 plays while the songs are still read (${Date.now() - t0} ms, ${reads()} read, collection ${early ? 'not started yet' : 'started'})`);
+          if (width === 1280) await page.screenshot({ path: path.join(SHOTS, `old-queue-next-${width}.png`) });
+          check(mid.spin, `${at}: Play still spins once Old 2 started by itself (${JSON.stringify(mid)})`);
+          check(/^Starting on This browser/.test(mid.wait || '') && mid.sub === tracks[0].title, `${at}: the bar still says it is starting the collection (${JSON.stringify(mid)})`);
+          // (the start went: the collection's first file is asked for)
+          let went = false; for (let k = 0; k < 120 && !went; k++) { went = asked > 0; if (!went) await page.waitForTimeout(50); }
+          check(went, `${at}: the collection starts once its songs are read (${Date.now() - t0} ms)`);
+          await page.waitForTimeout(300);
+          const after = await page.evaluate(() => ({ spin: document.querySelector('#shplay').classList.contains('starting'), wait: !!document.querySelector('.player .np-wait'), src: document.querySelector('audio').getAttribute('src') || '' }));
+          check(after.spin && after.wait && /\/tracks\/1\/file/.test(after.src), `${at}: the start's own wait spins the same Play (${JSON.stringify(after)})`);
+          release();
+          const done = await page.waitForFunction(() => !document.querySelector('#shplay').classList.contains('starting') && !document.querySelector('.player .np-wait') && /\/tracks\/1\/file/.test(document.querySelector('audio').getAttribute('src') || ''), null, { timeout: 8000 }).then(() => true, () => false);
+          check(done, `${at}: the spin and "Starting" end once the collection plays`);
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+        } finally { release(); await context.close(); }
+        if (!again) break;
+      }
+    }
+    // Shuffle on your collection whose songs are read first (This browser, 900 ms each): the bar names
+    // no song under "Starting on This browser…", a random one starts
+    for (const [where, zone] of [['This browser', 'browser'], ['a node zone', 'kitchen']]) {
+      const at = `1280 Shuffle while the songs are read, ${where}`;
+      const fixtures = { ...fx.twoSongs };
+      if (zone === 'kitchen') Object.assign(fixtures, { '/zones': { body: [kitchen] }, '/outputs': { body: kitchenOut }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } } });
+      const { page, context, state } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], zone, fixtures, delay: (v) => (/^\/library\/tracks\/\d+$/.test(v) ? 900 : 0) });
+      if (zone === 'kitchen') await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
+      try {
+        await fx.go(page, '/playlist/c1');
+        const found = await page.locator('#plshuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(found, `${at}: Shuffle is there`);
+        if (!found) continue;
+        if (zone === 'kitchen') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/\d+$/.test(h.v) && h.at >= t0).length;
+        await page.click('#plshuffle');
+        const shown = await page.locator('.player .np-wait').waitFor({ timeout: 700 }).then(() => true, () => false);
+        const b = await page.evaluate(() => ({ wait: document.querySelector('#np .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
+        check(shown && reads() > 0, `${at}: the songs are read first and the bar says it is starting (${reads()} read, ${JSON.stringify(b)})`);
+        check(b.sub === '', `${at}: no song named under it while they are read (${JSON.stringify(b)})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }

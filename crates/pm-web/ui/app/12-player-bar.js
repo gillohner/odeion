@@ -427,8 +427,12 @@
   // after the wait said it failed (before, the 20 s said "did not start" and the songs replaced the
   // queue when they came); a big collection whose reads keep coming in is not cut (`read()`, after
   // each one), and its turn's 60 s still is
+  // `reads` (on the wait): the old queue playing on meanwhile is not this start. Its next song
+  // starting by itself, a `playing` or `pause` of its own, or its song's error leave the wait as it
+  // is (before, they ended it, so Play stopped spinning while the songs were still read and spun
+  // nothing when they started); a Play pressed meanwhile still takes over
   const readWait = (zoneId, title, turnSignal) => {
-    startWait('play', zoneId, title, true, true); const s = state.starting; const p = s.anchor ? state.startAnchor : null;
+    startWait('play', zoneId, title, true, true); const s = state.starting; s.reads = true; const p = s.anchor ? state.startAnchor : null;
     let signal = turnSignal || null; let cut = null; let read = () => {};
     if (zoneId === BROWSER) {
       const ac = new AbortController(); ac.signal.why = new Error('The songs did not load in 20 seconds'); signal = ac.signal;
@@ -460,8 +464,9 @@
     renderBar(); setTimeout(renderBar, 10500);
   };
   // The browser's own player: it starts (or fails) by itself
-  audio.addEventListener('playing', () => { if (state.starting && state.starting.zone === BROWSER) startDone(); if (state.startError && state.startError.zone === BROWSER) { state.startError = null; renderBar(); } });
-  audio.addEventListener('pause', () => { if (state.starting && state.starting.zone === BROWSER) startDone(); });
+  // (not a wait whose songs are still read: `reads`, readWait)
+  audio.addEventListener('playing', () => { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startDone(); if (state.startError && state.startError.zone === BROWSER) { state.startError = null; renderBar(); } });
+  audio.addEventListener('pause', () => { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startDone(); });
   // The first Tab stop: past the menu and the top bar, to the page
   { const sk = $('#skip'); if (sk) sk.onclick = () => { main.focus({ preventScroll: true }); }; }
   // (not a Ctrl/⌘-click on its artist's link: that opens the artist in a new tab, the bar stays as it is)
