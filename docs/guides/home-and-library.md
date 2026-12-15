@@ -65,7 +65,8 @@ A TIDAL or Qobuz song's, album's or collection's ⋯ has **Download to this phon
 node) or **Download to your library** (a node's owner).
 
 - Each song is saved as a file at the best quality your account streams: FLAC (or MP3 where that is
-  what Qobuz sends) with its title, artist, album, number, year and cover. TIDAL hi-res that comes
+  what Qobuz sends) with its title, artist, album, number (and disc, for an album of several), year
+  and cover. TIDAL hi-res that comes
   as an MP4 stream is saved as FLAC at CD quality, so it can carry its tags. A song the service
   sends in another format (AAC) is kept as it comes, as `.m4a`, without tags.
 - In the app: the songs join your songs on the phone and play in airplane mode. With **Keep added
