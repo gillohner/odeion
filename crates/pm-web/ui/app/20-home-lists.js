@@ -85,11 +85,14 @@
     // zone has them (nor when it refused them), not for songs found after a later press on This browser
     // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
     // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
-    // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews)
+    // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews). When the
+    // zone in use changed while they went in, it names the one that plays them, as Start radio does
+    // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
     if (pf && plan.items.length) {
       const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+      const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
       const ok = await playSourceItems(plan.items, replace, at, o);
-      if (ok && says && toast.said === n) toast(`Playing from ${pf.label}`);
+      if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
       return ok;
     }
     const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
