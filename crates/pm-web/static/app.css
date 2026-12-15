@@ -249,11 +249,11 @@ html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
 
 /* position: the page scrolls inside .main, so screen-reader-only text (absolute) is placed in it too
    instead of past the end of the document, which made the whole document scrollable on Search */
-/* (--connbar-room: the phone's connection bar over the page's foot, see placeConnbar) */
+/* (--connbar-room: the phone's connection bar and an open YouTube/TIDAL panel over the page's foot, see placeConnbar) */
 .main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) calc(var(--sp-6) + var(--connbar-room, 0px)); scroll-behavior: smooth; }
 /* A control reached by Tab (or a part scrolled to) stops a little inside the page's edge, so its whole
    focus ring shows; on a page with the compact header (stickyhead) it stops below that header */
-/* (and over the phone's low connection bar: --connbar-room) */
+/* (and over the phone's low connection bar and an open YouTube/TIDAL panel: --connbar-room) */
 .main { scroll-padding-block: 8px calc(8px + var(--connbar-room, 0px)); }
 .main:has(> .stickyhead) { scroll-padding-top: 60px; }
 .main > * + * { margin-top: 28px; }

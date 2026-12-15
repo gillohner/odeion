@@ -14,7 +14,8 @@
 //     the bar sits 8 px above the selection's bar, and the page's foot makes room for both.
 // With the YouTube panel open on a long page, a toast on screen follows the bar, Retry now takes taps at
 // its top and bottom edges too, and the page's foot makes room for the panel. Now playing (its sheet covers the panel) keeps the
-// bar at the top. A mini player that grows moves the bar at once (not on its next 1 s update), and
+// bar at the top. With the node there (no bar), an open YouTube or TIDAL panel also gets its room at the page's foot (its last
+// song and last control scroll out from under the panel), not on Now playing, and the room goes when the panel closes. A mini player that grows moves the bar at once (not on its next 1 s update), and
 // a control scrolled into view at the page's foot stops above the bar (scroll padding), not under it.
 // On a short screen (560×320, 320×480, 320×568) the bar does not fit above the panel: it goes to the top, whole.
 // With the node there, a toast follows a mini player that grows.
@@ -159,34 +160,45 @@ const r0 = (n) => (n == null ? n : Math.round(n));
     // goes 8 px above the panel and Retry now takes its taps (the panel covered the bar and most of
     // Retry now); opened while the bar shows, the bar moves up at once; YouTube's smaller video moves it
     // with the panel's top; the panel closed, the bar is back 8 px above the mini player. ("At once":
-    // read two frames after the change, before the bar's once-a-second update places it anyway)
+    // the change is made just after one of the bar's once-a-second updates and read two frames later;
+    // a check passes only if no update came in between, which would have placed the bar anyway)
     for (const width of [360, 412]) for (const q of ['#ytpanel', '#embedpanel']) {
       const tag = `${width} ${q === '#ytpanel' ? 'YouTube' : 'TIDAL'} panel`;
       const { page, context, net } = await open(browser, width, { mobile: true });
-      // (do `act` to the panel, then read the bar two frames later: { panel top, bar, Retry now's hit, player top })
+      // (do `act` to the panel, then read the bar two frames later: { panel top, bar, Retry now's hit, player
+      // top, updated: the bar's text was set again between the act and the read })
       const after = (act) => page.evaluate(async ([q, act]) => {
-        const p = document.querySelector(q);
+        const p = document.querySelector(q); const cb = document.querySelector('#connbar');
+        // (the bar's update sets its text each second while it shows: act just after one)
+        const text = cb.querySelector('.connbar-text'); let updates = 0;
+        const mo = new MutationObserver(() => { updates++; }); mo.observe(text, { childList: true, characterData: true, subtree: true });
+        if (act && !cb.hidden) { const end = Date.now() + 1500; while (!updates && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
+        const before = updates;
         if (act === 'show') p.hidden = false; else if (act === 'hide') p.hidden = true; else if (act === 'min') document.querySelector('#ytmin').click();
         if (act) await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        const cb = document.querySelector('#connbar'); const b = cb.getBoundingClientRect();
+        mo.takeRecords().forEach(() => { updates++; }); mo.disconnect();
+        const b = cb.getBoundingClientRect();
         const r = document.querySelector('#connretry').getBoundingClientRect(); const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         const pl = document.querySelector('.player'); const top = document.querySelector('.topbar').getBoundingClientRect();
-        return { panel: p.hidden ? null : p.getBoundingClientRect().top, bar: b.bottom, barTop: b.top, topbar: top.bottom, player: pl && pl.getClientRects().length ? pl.getBoundingClientRect().top : null, retry: !!at && !!at.closest('#connretry'), low: cb.classList.contains('low') };
+        return { panel: p.hidden ? null : p.getBoundingClientRect().top, bar: b.bottom, barTop: b.top, topbar: top.bottom, player: pl && pl.getClientRects().length ? pl.getBoundingClientRect().top : null, retry: !!at && !!at.closest('#connretry'), low: cb.classList.contains('low'), updated: updates > before };
       }, [q, act]);
       const above = (v) => v.panel != null && near(v.bar, v.panel - 8) && v.retry && v.low && v.barTop >= v.topbar;
+      // (a retry of the node lands at a random time and sets the text too: if one came in between, undo
+      // the act and do it again, up to 3 times)
+      const atOnce = async (act, undo) => { let v; for (let i = 0; i < 3; i++) { v = await after(act); if (!v.updated) return v; await after(undo); } return v; };
       await after('show');
       net.drop();
       await barShown(page);
       const a = await until(async () => { const v = await after(null); return above(v) ? v : null; }, 3000);
       check(!!a, `${tag}: the bar sits 8 px above the panel, below the top bar, and Retry now takes its taps (${JSON.stringify(a || await after(null))})`);
       await page.screenshot({ path: path.join(SHOTS, `panel-${q.slice(1)}-${width}.png`) });
-      const back = await after('hide');
-      check(back.player != null && back.low && near(back.bar, back.player - 8), `${tag}: the panel closed: the bar is back 8 px above the mini player at once (${JSON.stringify(back)})`);
-      const up = await after('show');
-      check(above(up), `${tag}: the panel opened while the bar shows: the bar moves above it at once (${JSON.stringify(up)})`);
+      const back = await atOnce('hide', 'show');
+      check(!back.updated && back.player != null && back.low && near(back.bar, back.player - 8), `${tag}: the panel closed: the bar is back 8 px above the mini player at once (${JSON.stringify(back)})`);
+      const up = await atOnce('show', 'hide');
+      check(!up.updated && above(up), `${tag}: the panel opened while the bar shows: the bar moves above it at once (${JSON.stringify(up)})`);
       if (q === '#ytpanel' && width === 412) {
-        const small = await after('min');
-        check(small.panel > up.panel + 4 && above(small), `${tag}: YouTube's smaller video: the bar moves down with the panel's top at once (${up.panel} → ${small.panel}; ${JSON.stringify(small)})`);
+        const small = await atOnce('min', 'min');
+        check(!small.updated && small.panel > up.panel + 4 && above(small), `${tag}: YouTube's smaller video: the bar moves down with the panel's top at once (${up.panel} → ${small.panel}; ${JSON.stringify(small)})`);
       }
       await context.close();
     }
@@ -239,6 +251,47 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       check(near(grown.bar, grown.player - 8), `${tag}: a mini player that grows moves the bar up with it at once (bar ${r0(grown.bar)}, the mini player at ${r0(grown.player)})`);
       await context.close();
     }
+    // The node there (no bar), a long page and a YouTube or TIDAL panel open over the mini player: the
+    // page's foot makes room for the panel (its last song scrolled out from under it, and a control
+    // scrolled into view stops above it); Now playing (its sheet covers the panel) and the panel closed
+    // leave the foot at 28 px; the node dropping then counts the bar on top of the panel
+    for (const width of [360, 412]) for (const q of ['#ytpanel', '#embedpanel']) {
+      const tag = `${width} ${q === '#ytpanel' ? 'YouTube' : 'TIDAL'} panel, no bar`;
+      const { page, context, net } = await open(browser, width, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
+      check(!!(await until(() => page.evaluate(() => document.querySelectorAll('#plsongs .srow').length >= 30))), `${tag}: the 30 songs are drawn`);
+      const foot = () => page.evaluate((q) => {
+        const main = document.querySelector('#main'); const p = document.querySelector(q); const pl = document.querySelector('.player');
+        const cs = getComputedStyle(main); const rows = main.querySelectorAll('#plsongs .srow');
+        main.scrollTop = main.scrollHeight;
+        const last = [...main.querySelectorAll('a[href], button:not([disabled])')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().width).pop();
+        main.scrollTop = 0; last.scrollIntoView({ block: 'nearest' });
+        const lastB = last.getBoundingClientRect().bottom;
+        main.scrollTop = main.scrollHeight;
+        return { pad: parseFloat(cs.paddingBottom), spad: parseFloat(cs.scrollPaddingBottom), row: rows[rows.length - 1].getBoundingClientRect().bottom, ctl: lastB, panel: p.hidden ? null : p.getBoundingClientRect().top, player: pl && pl.getClientRects().length ? pl.getBoundingClientRect().top : null, hidden: document.querySelector('#connbar').hidden };
+      }, q);
+      const f0 = await foot();
+      check(f0.hidden && near(f0.pad, 28), `${tag}: no panel: the page's foot is 28 px (${f0.pad})`);
+      await page.evaluate((q) => { document.querySelector(q).hidden = false; }, q);
+      const f1 = await until(async () => { const v = await foot(); return v.panel != null && near(v.pad, 28 + (v.player - v.panel) + 8, 1) ? v : null; }, 3000) || await foot();
+      check(f1.hidden && near(f1.pad, 28 + (f1.player - f1.panel) + 8, 1), `${tag}: the panel opened: the page's foot makes room for it (padding ${f1.pad} = 28 + ${r0(f1.player - f1.panel)} + 8)`);
+      check(f1.row <= f1.panel - 8 + 0.5, `${tag}: …the last song scrolls out from under the panel (its bottom ${r0(f1.row)}, the panel at ${r0(f1.panel)})`);
+      check(f1.ctl <= f1.panel + 0.5 && near(f1.spad, 8 + (f1.player - f1.panel) + 8, 1), `${tag}: …and the last control, scrolled into view, stops above the panel (its bottom ${r0(f1.ctl)}, the panel at ${r0(f1.panel)}; scroll padding ${f1.spad})`);
+      await page.screenshot({ path: path.join(SHOTS, `nobar-${q.slice(1)}-${width}.png`) });
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      check(!!(await until(async () => { const v = await foot(); return v.player == null && near(v.pad, 28) ? v : null; }, 3000)), `${tag}: Now playing (over the panel): no room kept for the panel`);
+      await page.keyboard.press('Escape');
+      check(!!(await until(async () => { const v = await foot(); return v.player != null && near(v.pad, 28 + (v.player - v.panel) + 8, 1) ? v : null; }, 3000)), `${tag}: …Now playing closed: the room is back`);
+      net.drop();
+      await barShown(page);
+      const both = await until(() => page.evaluate((q) => { const b = document.querySelector('#connbar'); const p = document.querySelector(q).getBoundingClientRect().top; const pl = document.querySelector('.player').getBoundingClientRect().top; const pad = parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom); return b.classList.contains('low') && Math.abs(pad - (28 + b.offsetHeight + 8 + pl - p)) <= 1 ? { pad } : null; }, q), 3000);
+      check(!!both, `${tag}: the node dropped: the foot makes room for the bar and the panel`);
+      net.back();
+      await page.evaluate(() => document.querySelector('#connretry').click());
+      check(!!(await until(async () => { const v = await foot(); return v.hidden && near(v.pad, 28 + (v.player - v.panel) + 8, 1) ? v : null; }, 8000)), `${tag}: the node is back: the room for the panel stays, the bar's goes`);
+      await page.evaluate((q) => { document.querySelector(q).hidden = true; }, q);
+      check(!!(await until(async () => { const v = await foot(); return v.panel == null && near(v.pad, 28) ? v : null; }, 3000)), `${tag}: the panel closed: the page's foot is 28 px again`);
+      await context.close();
+    }
     // A short screen (a phone on its side, a small phone): the bar does not fit between the YouTube
     // panel and the top bar; it goes to the top, whole, and Retry now takes its taps (above the panel
     // it went off the top of the screen, or over the search field)
@@ -255,6 +308,8 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
       check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
       check(hits.every(Boolean), `${tag}: …and Retry now takes its taps (${hits.join(', ')})`);
+      const room = await page.evaluate(() => { const main = document.querySelector('#main'); return { room: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--connbar-room')) || 0, page: main.clientHeight }; });
+      check(room.room <= room.page - 48 + 0.5, `${tag}: …and the page's foot's room for the panel is at most the page's height less 48 px (${r0(room.room)}, the page ${room.page})`);
       await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
       await context.close();
     }
