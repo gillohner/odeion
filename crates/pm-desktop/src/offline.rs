@@ -23,8 +23,10 @@ struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// The running local server's origin and key, for the page it opens (read as the page loads).
-type PageKey = Option<(String, String)>;
+/// The running local server's origin and key, for the page it opens (read as the page loads),
+/// and which opening of the page it is (raised by every [`Offline::page`], a server used again
+/// too: a stop meant for an earlier opening leaves it alone).
+type PageKey = Option<(String, String, u64)>;
 
 pub struct Offline {
     /// `offline/` in the app's data folder; each node's store is in a folder under it.
@@ -241,8 +243,16 @@ impl Offline {
             .store(node_id)
             .ok_or("Nothing is downloaded from this node")?;
         let mut server = self.server.lock().await;
+        let reused = server
+            .as_ref()
+            .is_some_and(|s| s.node_id == node_id && !s.task.is_finished());
         let origin = match server.as_ref() {
-            Some(s) if s.node_id == node_id && !s.task.is_finished() => s.origin.clone(),
+            Some(s) if reused => {
+                if let Some(pk) = self.page_key.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    pk.2 += 1;
+                }
+                s.origin.clone()
+            }
             _ => {
                 if let Some(old) = server.take() {
                     old.task.abort();
@@ -251,7 +261,10 @@ impl Offline {
                     .await
                     .map_err(|e| format!("Can't start offline playback: {e}"))?;
                 let origin = format!("http://{}", served.addr);
-                *self.page_key.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.clone(), served.key));
+                let mut pk = self.page_key.lock().unwrap_or_else(|e| e.into_inner());
+                let opened = pk.as_ref().map_or(0, |p| p.2) + 1;
+                *pk = Some((origin.clone(), served.key, opened));
+                drop(pk);
                 *server = Some(Server {
                     node_id: node_id.to_string(),
                     origin: origin.clone(),
@@ -272,30 +285,31 @@ impl Offline {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(o, _)| o == origin)
-            .map(|(_, k)| k.clone())
+            .filter(|(o, ..)| o == origin)
+            .map(|(_, k, _)| k.clone())
     }
 
-    /// The running local server's key, if one runs (for [`Offline::stop_page`]).
-    pub fn running(&self) -> Option<String> {
+    /// The running local server's key and which opening of the page it is, if one runs (for
+    /// [`Offline::stop_page`]).
+    pub fn running(&self) -> Option<(String, u64)> {
         self.page_key
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|(_, k)| k.clone())
+            .map(|(_, k, n)| (k.clone(), *n))
     }
 
-    /// Back on the node (or on the connect page): the local server started with `key` stops, its
-    /// key with it, so nothing else on the device reads the downloads through it meanwhile. A
-    /// server started since (another key) keeps running. The next [`Offline::page`] starts a new
-    /// one.
-    pub async fn stop_page(&self, key: &str) {
+    /// Back on the node (or on the connect page): the local server stops, its key with it, so
+    /// nothing else on the device reads the downloads through it meanwhile; only if it is still
+    /// the one [`Offline::running`] gave (`key`, opening `opened`): a page opened since (a new
+    /// server, or this one again) keeps it. The next [`Offline::page`] starts a new one.
+    pub async fn stop_page(&self, (key, opened): (String, u64)) {
         // (Under the server's lock, as `page` sets both)
         let mut server = self.server.lock().await;
         let origin = {
             let mut pk = self.page_key.lock().unwrap_or_else(|e| e.into_inner());
             match pk.as_ref() {
-                Some((_, k)) if k == key => pk.take().map(|(o, _)| o),
+                Some((_, k, n)) if *k == key && *n == opened => pk.take().map(|(o, ..)| o),
                 _ => None,
             }
         };
@@ -645,7 +659,7 @@ mod tests {
         assert!(o.running().is_none());
         let page = url::Url::parse(&o.page("node-1").await.unwrap()).unwrap();
         let here = page.origin().ascii_serialization();
-        let key = o.running().expect("a server runs");
+        let (key, opened) = o.running().expect("a server runs");
         assert_eq!(key.len(), 64);
         assert_eq!(o.key_for(&here).as_deref(), Some(key.as_str()));
         assert_eq!(o.key_for("http://127.0.0.1:1"), None, "only for its own origin");
@@ -663,10 +677,16 @@ mod tests {
         };
         assert_eq!(get(None).await.unwrap(), 401);
         assert_eq!(get(Some(key.clone())).await.unwrap(), 200);
-        // A stop for an older start leaves this one alone
-        o.stop_page("not-this-one").await;
-        assert_eq!(o.running().as_deref(), Some(key.as_str()));
-        o.stop_page(&key).await;
+        // A stop for another server leaves this one alone, and so does one for an earlier opening
+        // of this page (it was opened again since)
+        o.stop_page(("not-this-one".into(), opened)).await;
+        o.page("node-1").await.unwrap();
+        let again = o.running().unwrap();
+        assert_eq!(again.0, key, "the same server, used again");
+        o.stop_page((key.clone(), opened)).await;
+        assert_eq!(o.running(), Some(again.clone()), "still running");
+        assert_eq!(get(Some(key.clone())).await.unwrap(), 200);
+        o.stop_page(again).await;
         assert!(o.running().is_none() && o.key_for(&here).is_none());
         assert!(
             origin.lock().unwrap().is_none(),
@@ -676,7 +696,7 @@ mod tests {
         assert!(get(Some(key.clone())).await.is_err(), "the server is gone");
         // Opened again: a new key
         o.page("node-1").await.unwrap();
-        assert_ne!(o.running().unwrap(), key);
+        assert_ne!(o.running().unwrap().0, key);
         let _ = std::fs::remove_dir_all(dir);
     }
 

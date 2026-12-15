@@ -310,9 +310,9 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
     if let Some(o) = &state.offline {
         let app = app.clone();
         o.spawn_sync(move || app.state::<AppState>().current());
-        if let Some(key) = o.running() {
+        if let Some(open) = o.running() {
             let o = o.clone();
-            tauri::async_runtime::spawn(async move { o.stop_page(&key).await });
+            tauri::async_runtime::spawn(async move { o.stop_page(open).await });
         }
     }
     // The player service keeps the app playing in the background (from Android 12 a cached app
@@ -410,8 +410,8 @@ async fn open_offline(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
                         tracing::info!("back from offline: the node asks for a new sign-in");
                         // (the offline page goes: its server stops too)
                         if let Some(o) = &state.offline {
-                            if let Some(key) = o.running() {
-                                o.stop_page(&key).await;
+                            if let Some(open) = o.running() {
+                                o.stop_page(open).await;
                             }
                         }
                         if let Some(w) = app.get_webview_window(MAIN) {
