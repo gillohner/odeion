@@ -34,14 +34,79 @@ pub(crate) async fn page(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Page> {
     let kind =
-        Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists or playlists"))?;
+        Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists, playlists or new"))?;
     let who = asking();
-    let page = match source.as_str() {
+    // New releases take many calls (up to ~150 on TIDAL's official API): one read at a time per
+    // person and service (a second ask waits for it and takes its answer), kept a while; one that
+    // failed answers the same for a few minutes
+    // (per TIDAL account too: after a sign-out or another sign-in, the last one's are not shown)
+    let account = if source == "tidal" {
+        tidal::load_user(&s, &who)
+            .and_then(|u| u.user_id)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let new_key = format!("{source}|{}|{account}", who.tag());
+    let _new_turn = if kind == Kind::New {
+        let turn = new_turn(&new_key).lock_owned().await;
+        if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
+            if at.elapsed() < NEW_TTL {
+                return Ok(Json(p.clone()));
+            }
+        }
+        if let Some((at, status, message)) = new_failed().lock().expect("new failed").get(&new_key).cloned() {
+            if at.elapsed() < NEW_RETRY {
+                return Err(ApiError::new(status, message));
+            }
+        }
+        Some(turn)
+    } else {
+        None
+    };
+    let page = page_from(&s, &who, &source, kind, &q).await;
+    if kind == Kind::New {
+        // (a missing or refused sign-in is not kept: signing in shows the row at once)
+        if let Err(e) = &page {
+            if !matches!(e.status.as_u16(), 401 | 403 | 412) {
+                let mut failed = new_failed().lock().expect("new failed");
+                failed.retain(|_, (at, _, _)| at.elapsed() < NEW_RETRY);
+                failed.insert(
+                    new_key.clone(),
+                    (std::time::Instant::now(), e.status, e.message.clone()),
+                );
+            }
+        }
+    }
+    let page = page?;
+    let lib = s.library.lock().expect("library poisoned");
+    let mut page = page;
+    for h in page.items.iter_mut() {
+        crate::streaming::mark_library(&lib, h);
+    }
+    if kind == Kind::New {
+        new_cache()
+            .lock()
+            .expect("new cache")
+            .insert(new_key, (std::time::Instant::now(), page.clone()));
+    }
+    Ok(Json(page))
+}
+
+/// One page of the person's music on `source`, read live.
+async fn page_from(
+    s: &NodeState,
+    who: &crate::accounts::Who,
+    source: &str,
+    kind: Kind,
+    q: &PageQuery,
+) -> Result<Page, ApiError> {
+    Ok(match source {
         "tidal" => {
-            if tidal::load_user(&s, &who).is_some() {
-                official_page(&s, kind, q.offset, q.limit).await?
-            } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
-                let v1 = tidal::endpoints(&s).v1_base;
+            if tidal::load_user(s, who).is_some() {
+                official_page(s, kind, q.offset, q.limit).await?
+            } else if let Some(sess) = crate::tidal_unofficial::session_of(s, who).await {
+                let v1 = tidal::endpoints(s).v1_base;
                 pm_sources::tidal::library::page(&s.http_client(), &v1, &sess, kind, q.offset, q.limit)
                     .await
                     .map_err(ApiError::from)?
@@ -53,19 +118,152 @@ pub(crate) async fn page(
             }
         }
         "qobuz" => {
-            let (app, sess) = crate::qobuz::ready(&s, &who)?;
+            let (app, sess) = crate::qobuz::ready(s, who)?;
             pm_sources::qobuz::library::page(&s.http_client(), &app, &sess.token, kind, q.offset, q.limit)
                 .await
-                .map_err(|e| crate::qobuz::failed(&s, e))?
+                .map_err(|e| crate::qobuz::failed(s, e))?
         }
         _ => return Err(ApiError::not_found("a library is read from TIDAL or Qobuz")),
-    };
-    let lib = s.library.lock().expect("library poisoned");
-    let mut page = page;
-    for h in page.items.iter_mut() {
-        crate::streaming::mark_library(&lib, h);
+    })
+}
+
+/// How long new releases are kept per person and service.
+const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+type NewCache = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Page)>>;
+
+/// How long a failed "new" read answers the same without asking the service again.
+const NEW_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+type NewFailed =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, StatusCode, String)>>;
+
+fn new_failed() -> &'static NewFailed {
+    static F: std::sync::OnceLock<NewFailed> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// The turn for one person's "new" read on one service.
+fn new_turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static T: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+        .lock()
+        .expect("new turns")
+        .entry(key.to_string())
+        .or_default()
+        .clone()
+}
+
+fn new_cache() -> &'static NewCache {
+    static C: std::sync::OnceLock<NewCache> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// How many releases of one saved artist "new" looks at (official API).
+const NEW_RELEASES_PER_ARTIST: usize = 100;
+
+/// An album resource's id and release day.
+fn release_of(al: &Value) -> Option<(SourceHit, i64)> {
+    let id = al["id"].as_str()?;
+    let day = al["attributes"]["releaseDate"]
+        .as_str()
+        .and_then(pm_sources::library::day_of)?;
+    Some((
+        SourceHit {
+            id: id.to_string(),
+            ..Default::default()
+        },
+        day,
+    ))
+}
+
+/// Albums of the artists the person saved (official API), released lately, newest first.
+async fn official_new(s: &NodeState, limit: u32) -> Result<Page, ApiError> {
+    let cc = tidal::country(s);
+    let (artists, _) = ids_page(
+        s,
+        "/userCollectionArtists/me/relationships/items",
+        0,
+        pm_sources::library::NEW_ARTISTS as u32,
+    )
+    .await?;
+    let mut releases: Vec<(SourceHit, i64)> = Vec::new();
+    for a in artists {
+        // (one artist TIDAL won't list is skipped, not the row)
+        let Ok(v) = tidal::get_json(
+            s,
+            &format!("/artists/{a}/relationships/albums"),
+            &[("countryCode", cc.clone()), ("include", "albums".into())],
+        )
+        .await
+        else {
+            continue;
+        };
+        let mut dated = std::collections::HashSet::new();
+        for al in v["included"].as_array().into_iter().flatten() {
+            if let Some(r) = release_of(al) {
+                dated.insert(r.0.id.clone());
+                releases.push(r);
+            }
+        }
+        // TIDAL lists an artist's albums in no date order, 20 a page: the pages after the first
+        // too (up to NEW_RELEASES_PER_ARTIST), then their dates 20 at a time. A page that doesn't
+        // answer ends it with what came
+        let mut listed = v["data"].as_array().map_or(0, Vec::len);
+        let mut undated = Vec::new();
+        let mut next = v["links"]["next"].as_str().map(str::to_string);
+        for _ in 0..NEW_RELEASES_PER_ARTIST / 20 {
+            let Some(link) = next.take().filter(|_| listed < NEW_RELEASES_PER_ARTIST) else {
+                break;
+            };
+            let Ok(p) = tidal::get_json(s, &link, &[]).await else {
+                break;
+            };
+            for id in p["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["id"].as_str())
+            {
+                listed += 1;
+                if !dated.contains(id) {
+                    undated.push(id.to_string());
+                }
+            }
+            next = p["links"]["next"].as_str().map(str::to_string);
+        }
+        for chunk in undated.chunks(20) {
+            let mut q: Vec<(&str, String)> = vec![("countryCode", cc.clone())];
+            for id in chunk {
+                q.push(("filter[id]", id.clone()));
+            }
+            let Ok(d) = tidal::get_json(s, "/albums", &q).await else {
+                break;
+            };
+            releases.extend(d["data"].as_array().into_iter().flatten().filter_map(release_of));
+        }
     }
-    Ok(Json(page))
+    let ids: Vec<String> =
+        pm_sources::library::newest(releases, pm_sources::library::today(), limit as usize)
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+    let mut items = Vec::new();
+    for chunk in ids.chunks(20) {
+        items.extend(tidal::album_hits(s, chunk).await?);
+    }
+    in_order_of(&ids, &mut items, |h| {
+        h.id.split_once(':').map(|(_, id)| id.to_string())
+    });
+    Ok(Page {
+        source: "tidal".into(),
+        kind: Kind::New.as_str().into(),
+        items,
+        total: None,
+        next: None,
+    })
 }
 
 /// The ids of a `userCollection*` relationship from `offset`, `limit` of them, and whether more
@@ -102,6 +300,7 @@ async fn official_page(
 ) -> Result<Page, ApiError> {
     let (offset, limit) = bounds(offset, limit);
     let path = match kind {
+        Kind::New => return official_new(s, limit).await,
         Kind::Tracks => "/userCollectionTracks/me/relationships/items",
         Kind::Albums => "/userCollectionAlbums/me/relationships/items",
         Kind::Artists => "/userCollectionArtists/me/relationships/items",
@@ -115,6 +314,7 @@ async fn official_page(
             Kind::Albums => tidal::album_hits(s, chunk).await?,
             Kind::Artists => tidal::artist_hits(s, chunk).await?,
             Kind::Playlists => playlist_hits(s, chunk).await?,
+            Kind::New => Vec::new(),
         };
         items.extend(hits);
     }

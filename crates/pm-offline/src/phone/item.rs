@@ -16,8 +16,12 @@ use std::sync::Arc;
 /// Which service item a page id names: `(service, kind, id)` with kind `track`, `album` or
 /// `artist`.
 pub(crate) fn service_item(kind: &str, id: &str) -> Option<(&'static str, &'static str, String)> {
-    let url = url_of_page(kind, id)?;
-    let u = url::Url::parse(&url).ok()?;
+    service_item_of_url(&url_of_page(kind, id)?)
+}
+
+/// Which service item a TIDAL or Qobuz page link names (`(service, kind, id)`).
+pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static str, String)> {
+    let u = url::Url::parse(url).ok()?;
     let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
     let (svc, k, n) = match (u.host_str()?, segs.as_slice()) {
         ("tidal.com" | "listen.tidal.com" | "www.tidal.com", [k, n] | ["browse", k, n]) => ("tidal", *k, *n),

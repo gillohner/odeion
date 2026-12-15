@@ -109,3 +109,102 @@
     SVC_LIB.forEach(([svc]) => { const lib = svcLibKept(svc); const box = $(`[data-svclib="${svc}"]`, main); if (box && svcLibHas(lib)) bindSvcLib(box, svc, lib); });
     loadSvcLib(main, view, onDone);
   };
+  // ---- Home rows from your own services (Home on a node and in phone mode) ----
+  // "New from artists you like" (GET /sources/{svc}/library/new: albums of the artists saved on the
+  // service, released lately) and your collections there (/library/playlists), both services
+  // merged. A row with nothing in it is not shown (no empty or greyed row); the last answer (per
+  // person) paints first. Mixes and "recently played" are left out: no endpoint answers them for
+  // these sign-ins.
+  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-lists', 'Your collections on your services', 'playlists']];
+  const svcHomeKey = (k) => `pm.svchome.${k}.${(state.me && state.me.key) || 'owner'}`;
+  const svcHomeKept = (k) => { try { const v = JSON.parse(localStorage.getItem(svcHomeKey(k)) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
+  const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
+  const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
+  const svcHomeBody = (k, items) => itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums');
+  // A row with nothing kept yet is only an empty hidden place (no section, no skeleton): it becomes
+  // the row when its first answer has music in it
+  const svcHomeSec = (k, items = svcHomeKept(k)) => (items && items.length
+    ? `<section class="section" id="h-${k}"><div class="section-head"><h3>${esc(svcHomeTitle(k, items))}</h3></div><div class="hbody">${svcHomeBody(k, items)}</div></section>`
+    : `<div id="h-${k}" hidden></div>`);
+  // Open an album or collection of the service; Play plays it at once
+  const bindSvcHome = (box, items) => {
+    $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const t = items[Number(b.dataset.tile)]; if (t) setView('source-item', { source: t._svc, id: t.id }); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      const t = items[Number(b.dataset.tileplay)];
+      return t ? playSvcItem(t._svc, t.id, b) : undefined;
+    });
+  };
+  // The services' answers, one after the other's first (TIDAL's first, then Qobuz's, alternating)
+  const interleave = (lists) => { const out = []; for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]); return out; };
+  const loadSvcHome = (main, view, rows = SVC_HOME_ROWS.map(([k]) => k), done) => {
+    if (!offers('service-library') || isOffline()) { if (done) done(); return; }
+    const all = [];
+    for (const [k, , kind] of SVC_HOME_ROWS) {
+      if (!rows.includes(k)) continue;
+      const el = $(`#h-${k}`, main);
+      if (!el) continue;
+      const kept = svcHomeKept(k);
+      if (kept && kept.length) bindSvcHome(el, kept);
+      const key = svcHomeKey(k);
+      all.push(Promise.all(SVC_LIB.map(([svc]) => api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc })), () => null))).then((lists) => {
+        // (an answer after a logout, or another person's login, is not kept for them)
+        if (key !== svcHomeKey(k)) return;
+        const items = interleave(lists.filter(Boolean)).slice(0, 12);
+        // The same as the kept row, already drawn and bound: left as it is (focus stays)
+        const same = JSON.stringify(items) === JSON.stringify(svcHomeKept(k) || []);
+        try { if (items.length) localStorage.setItem(key, JSON.stringify(items)); else localStorage.removeItem(key); } catch { /* blocked store */ }
+        if (state.view !== view) return;
+        const box = $(`#h-${k}`, main);
+        if (!box || (same && items.length && !box.hidden)) return;
+        if (!items.length || box.tagName !== 'SECTION') {
+          const t = document.createElement('div'); t.innerHTML = svcHomeSec(k, items);
+          const row = t.firstElementChild; box.replaceWith(row);
+          if (items.length) bindSvcHome(row, items);
+          return;
+        }
+        $('h3', box).textContent = svcHomeTitle(k, items);
+        $('.hbody', box).innerHTML = svcHomeBody(k, items);
+        bindSvcHome(box, items);
+      }));
+    }
+    if (done) Promise.all(all).then(done);
+  };
+  // ---- Home in phone mode: your services' rows, then Pinakes' music rows the phone serves ----
+  const PHONE_HOME_PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'new'];
+  const drawPhoneHome = (main) => {
+    const pubky = (name) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(HOME_TITLES[name] || name)}</h3></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, 160)}px"></div></div></section>`;
+    // With nothing to show (no service signed in here yet), one line says how to fill it, never
+    // an empty page
+    const none = '<div class="empty" id="h-none" hidden>' + icon('disc') + '<h3>Your music shows here</h3><p>Sign in to TIDAL or Qobuz in Settings to see your music and what people play.</p><button class="btn primary" id="h-none-go">Settings</button></div>';
+    main.innerHTML = pageHead('Home', null) + none + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
+    const go = $('#h-none-go', main); if (go) go.onclick = () => setView('settings');
+    const anyShown = () => !!$('main section.section:not([hidden])', document);
+    const settle = () => { const n = $('#h-none', main); if (n && state.view === 'home') n.hidden = anyShown(); };
+    loadSvcHome(main, 'home', undefined, settle);
+    const rows = PHONE_HOME_PUBKY.map((name) =>
+      loadHomeSection(name, name.startsWith('trending') ? '7d' : null).then((sc) => {
+        if (state.view !== 'home') return;
+        const el = $(`#h-${name}`, main);
+        if (!el) return;
+        // A row that didn't answer, or has nothing playable here, is not shown
+        const ok = !sc.error && sc.items && sc.items.length;
+        homeCount('f:' + name, ok ? 0 : 1);
+        el.hidden = !ok;
+        if (!ok) return;
+        $('.hbody', el).innerHTML = homeBody(sc, name, false);
+        homeCount('h:' + name, $('.hbody', el).offsetHeight);
+        bindHome(el, sc);
+      }));
+    Promise.all(rows).then(settle);
+  };
+  // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
+  const playItemPage = async (it, anchor) => {
+    if (it.kind === 'artist') return openDiscovered(it);
+    const kind = it.kind === 'track' ? 'song' : it.kind;
+    try {
+      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`);
+      if (!pg.songs || !pg.songs.length) return toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error');
+      return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image });
+    } catch (e) { return toast(e.message, 'error'); }
+  };

@@ -14,6 +14,9 @@ pub enum Kind {
     Albums,
     Artists,
     Playlists,
+    /// Albums of the artists they saved, released lately, newest first (Home's "New from artists
+    /// you like"): not their own music, so it pages no further than one page.
+    New,
 }
 
 impl Kind {
@@ -23,6 +26,7 @@ impl Kind {
             "albums" => Some(Self::Albums),
             "artists" => Some(Self::Artists),
             "playlists" => Some(Self::Playlists),
+            "new" => Some(Self::New),
             _ => None,
         }
     }
@@ -33,6 +37,7 @@ impl Kind {
             Self::Albums => "albums",
             Self::Artists => "artists",
             Self::Playlists => "playlists",
+            Self::New => "new",
         }
     }
 }
@@ -75,6 +80,54 @@ pub fn bounds(offset: Option<u32>, limit: Option<u32>) -> (u32, u32) {
     )
 }
 
+/// How many saved artists a "new" page looks at, how many of each one's releases, and how far
+/// back a release counts as new.
+pub const NEW_ARTISTS: usize = 15;
+pub const NEW_PER_ARTIST: u32 = 10;
+pub const NEW_DAYS: i64 = 180;
+
+/// A release date (`2026-11-28`, or with a time after it) as days since 1970, for "released
+/// lately"; `None` when it isn't one.
+pub fn day_of(date: &str) -> Option<i64> {
+    let d = date.get(..10)?;
+    let mut it = d.split('-');
+    let (y, m, dd): (i64, i64, i64) = (
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    );
+    if !(1..=12).contains(&m) || !(1..=31).contains(&dd) {
+        return None;
+    }
+    // Days from civil (Howard Hinnant's algorithm)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + dd - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// The newest of `releases` (hit, release day) released within [`NEW_DAYS`] of `today` (and not
+/// after it), one per id, newest first, at most `limit`.
+pub fn newest(mut releases: Vec<(SourceHit, i64)>, today: i64, limit: usize) -> Vec<SourceHit> {
+    releases.retain(|(_, d)| *d <= today && today - *d <= NEW_DAYS);
+    releases.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+    let mut seen = std::collections::HashSet::new();
+    releases
+        .into_iter()
+        .filter(|(h, _)| seen.insert(h.id.clone()))
+        .map(|(h, _)| h)
+        .take(limit)
+        .collect()
+}
+
+/// Today as days since 1970.
+pub fn today() -> i64 {
+    crate::now_unix().div_euclid(86_400)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +144,30 @@ mod tests {
         assert_eq!(bounds(None, Some(500)), (0, PAGE));
         assert_eq!(Kind::parse("albums"), Some(Kind::Albums));
         assert_eq!(Kind::parse("../x"), None);
+    }
+
+    #[test]
+    fn new_releases_are_the_latest_once_each() {
+        assert_eq!(day_of("1970-01-02"), Some(1));
+        assert_eq!(day_of("2026-12-14T00:00:00Z"), Some(20_801));
+        assert_eq!(day_of("2026-13-01"), None);
+        let hit = |id: &str| SourceHit {
+            id: id.into(),
+            ..Default::default()
+        };
+        let today = day_of("2026-12-14").unwrap();
+        let got = newest(
+            vec![
+                (hit("album:old"), today - 400),
+                (hit("album:a"), today - 3),
+                (hit("album:b"), today - 1),
+                (hit("album:a"), today - 3),
+                (hit("album:future"), today + 30),
+            ],
+            today,
+            10,
+        );
+        let ids: Vec<&str> = got.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["album:b", "album:a"]);
     }
 }

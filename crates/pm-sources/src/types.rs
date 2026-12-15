@@ -13,7 +13,7 @@ pub struct SourceInfo {
 }
 
 /// One search result of a streaming source: an album-like item or a single track.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SourceHit {
     pub id: String,
     pub title: String,

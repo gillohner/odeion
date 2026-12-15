@@ -2599,8 +2599,9 @@ body.offline [data-bnav="home"] { display: none; }
 body.offline .bottomnav { grid-template-columns: repeat(2, 1fr); }
 /* Phone mode (the app's own backend, no node): only what the phone lists (app.js PHONE_CAPS; a
    body.no-<capability> class for each one it doesn't), never a greyed-out teaser */
-body.phone .nav-label, body.phone .nav-item:is([data-view="home"], [data-view="library"], [data-view="radio"], [data-view="zones"]),
-body.phone :is([data-bnav="home"], [data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone),
+body.phone .nav-label, body.phone .nav-item:is([data-view="library"], [data-view="radio"], [data-view="zones"]),
+body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone),
+body.no-home :is(.nav-item[data-view="home"], [data-bnav="home"]),
 body.no-search :is(.topbar .search, [data-bnav="search"]), body.no-sources .nav-item[data-view="sources"],
 body.no-library :is(.nav-item:is([data-view="albums"], [data-view="artists"], [data-view="genres"], [data-view="tracks"])),
 body.no-library.no-songs [data-bnav="library"],
