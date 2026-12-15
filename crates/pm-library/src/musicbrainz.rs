@@ -9,9 +9,10 @@ use crate::error::{LibraryError, Result};
 use pm_model::{Isrc, Mbid, MusicEntity, MusicUri};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 /// The longest a 503's Retry-After holds every caller back.
 const MAX_BACK_OFF: Duration = Duration::from_secs(60);
@@ -21,10 +22,22 @@ struct Gate {
     next: Option<Instant>,
 }
 
+/// A host's gate, with what waits for it.
+struct Host {
+    gate: Arc<Mutex<Gate>>,
+    /// The node's own callers waiting for a turn ([`take_turn`]); spare turns wait while any do.
+    waiting: AtomicUsize,
+    /// Told when `waiting` falls to 0.
+    idle: Notify,
+    /// One [`take_spare_turn`] caller at a time waits for the gate, so the node's own callers
+    /// never queue behind more than one of them.
+    spare: Arc<Mutex<()>>,
+}
+
 /// One gate per host (and port) for the whole process: MusicBrainz counts requests per IP, and
 /// the node asks it from many places (identify, discovery, artist pages, new releases, the
 /// proxy), each with its own client.
-static GATES: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<Gate>>>>> =
+static GATES: LazyLock<std::sync::Mutex<HashMap<String, Arc<Host>>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// The right to send one request to a MusicBrainz host. Nobody else asks that host while it is
@@ -34,6 +47,8 @@ pub struct Turn {
     gate: tokio::sync::OwnedMutexGuard<Gate>,
     min_interval: Duration,
     started: Instant,
+    /// A spare turn's place ([`take_spare_turn`]), held until this turn ends.
+    _spare: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Turn {
@@ -57,9 +72,7 @@ impl Drop for Turn {
     }
 }
 
-/// Wait for the turn to ask `url`'s host: one request at a time, `min_interval` apart, for
-/// every caller in the process. Hold the turn until the answer is in.
-pub async fn take_turn(url: &str, min_interval: Duration) -> Turn {
+fn host_of(url: &str) -> Arc<Host> {
     let host = url::Url::parse(url)
         .ok()
         .map(|u| {
@@ -70,13 +83,27 @@ pub async fn take_turn(url: &str, min_interval: Duration) -> Turn {
             )
         })
         .unwrap_or_default();
-    let gate = GATES
+    GATES
         .lock()
         .expect("musicbrainz gates")
         .entry(host)
-        .or_insert_with(|| Arc::new(Mutex::new(Gate { next: None })))
-        .clone();
-    let gate = gate.lock_owned().await;
+        .or_insert_with(|| {
+            Arc::new(Host {
+                gate: Arc::new(Mutex::new(Gate { next: None })),
+                waiting: AtomicUsize::new(0),
+                idle: Notify::new(),
+                spare: Arc::new(Mutex::new(())),
+            })
+        })
+        .clone()
+}
+
+/// Waits out the gate's spacing and makes the turn.
+async fn turn_at(
+    gate: tokio::sync::OwnedMutexGuard<Gate>,
+    min_interval: Duration,
+    spare: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Turn {
     if let Some(next) = gate.next {
         let now = Instant::now();
         if next > now {
@@ -87,6 +114,55 @@ pub async fn take_turn(url: &str, min_interval: Duration) -> Turn {
         gate,
         min_interval,
         started: Instant::now(),
+        _spare: spare,
+    }
+}
+
+/// Counts a [`take_turn`] caller as waiting until it has the gate (or gave up waiting).
+struct Waiting<'a>(&'a Host);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if self.0.waiting.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+/// Wait for the turn to ask `url`'s host: one request at a time, `min_interval` apart, for
+/// every caller in the process. Hold the turn until the answer is in. The node's own lookups
+/// take this; they go before [`take_spare_turn`]'s callers.
+pub async fn take_turn(url: &str, min_interval: Duration) -> Turn {
+    let host = host_of(url);
+    let gate = {
+        host.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&host);
+        host.gate.clone().lock_owned().await
+    };
+    turn_at(gate, min_interval, None).await
+}
+
+/// [`take_turn`] for requests that are not the node's own (the MusicBrainz proxy's callers):
+/// it waits while any [`take_turn`] caller waits for this host, and only one such request waits
+/// for the gate at a time, so the node's own lookups are held up by one of them at most.
+pub async fn take_spare_turn(url: &str, min_interval: Duration) -> Turn {
+    let host = host_of(url);
+    let spare = host.spare.clone().lock_owned().await;
+    loop {
+        // Nobody of the node's own waits: try for the gate (and step back if one came meanwhile)
+        let idle = host.idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        if host.waiting.load(Ordering::SeqCst) > 0 {
+            idle.await;
+            continue;
+        }
+        let gate = host.gate.clone().lock_owned().await;
+        if host.waiting.load(Ordering::SeqCst) > 0 {
+            drop(gate);
+            continue;
+        }
+        return turn_at(gate, min_interval, Some(spare)).await;
     }
 }
 
@@ -714,4 +790,53 @@ mod tests {
     }
 
     const LIVE_GET_LUCKY_MBID: &str = "833f00e1-781f-4edd-90e4-e52712618862";
+
+    /// Spare turns (the proxy's callers) go after the node's own: with five of them queued, a
+    /// lookup of the node's own waits for one at most, and the spare ones still get their turns.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn spare_turns_wait_for_the_nodes_own() {
+        let url = "http://spare-turns.invalid:1/ws/2/x";
+        let gap = Duration::from_millis(100);
+        let order: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let first = take_turn(url, gap).await;
+        let spares: Vec<_> = (0..5)
+            .map(|i| {
+                let order = order.clone();
+                tokio::spawn(async move {
+                    let _t = take_spare_turn(url, gap).await;
+                    order.lock().unwrap().push(format!("spare{i}"));
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let own = {
+            let order = order.clone();
+            tokio::spawn(async move {
+                let t = Instant::now();
+                let _t = take_turn(url, gap).await;
+                order.lock().unwrap().push("own".into());
+                t.elapsed()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(first);
+        let waited = own.await.unwrap();
+        assert!(
+            waited < Duration::from_millis(350),
+            "the node's own waited {waited:?}"
+        );
+        for h in spares {
+            tokio::time::timeout(Duration::from_secs(3), h)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let order = order.lock().unwrap().clone();
+        let own_at = order.iter().position(|o| o == "own").unwrap();
+        assert!(
+            own_at <= 1,
+            "the node's own went first, or after one spare: {order:?}"
+        );
+        assert_eq!(order.len(), 6, "every spare turn came: {order:?}");
+    }
 }

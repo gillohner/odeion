@@ -27,8 +27,9 @@ pub mod vault;
 #[cfg(test)]
 mod stalled;
 
+use crate::server::new_key;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -156,13 +157,6 @@ struct Life {
 
 /// The phone backends alive now, one per person's folder ([`Phone::open`]).
 static OPEN: std::sync::Mutex<Vec<(PathBuf, std::sync::Weak<Phone>)>> = std::sync::Mutex::new(Vec::new());
-
-/// 32 random bytes as hex.
-fn new_key() -> String {
-    let mut b = [0u8; 32];
-    getrandom::fill(&mut b).expect("the system's random source");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
 
 /// Where the phone notes the set-aside copies the person was told of ([`Phone::set_aside_seen`]).
 const SET_ASIDE_TOLD: &str = "phone.set_aside_told";
@@ -357,20 +351,7 @@ impl Phone {
 /// Whether a request carries the server's key: `Authorization: Bearer <key>`, or `token=<key>`
 /// in the query (the audio element and the app's player fetch streams by address).
 fn has_key(headers: &HeaderMap, query: Option<&str>, key: &str) -> bool {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| same(t, key));
-    let in_query = query.is_some_and(|q| {
-        url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "token" && same(&v, key))
-    });
-    bearer || in_query
-}
-
-/// Compares in the same time whatever the text (a key is never guessed byte by byte).
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    crate::server::has_key(headers, query, key, true)
 }
 
 /// The routes, over a phone.
@@ -754,6 +735,7 @@ async fn sync_loop(weak: std::sync::Weak<Phone>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
 
     #[tokio::test]
     async fn writes_in_between_dont_put_off_the_whole_sync() {

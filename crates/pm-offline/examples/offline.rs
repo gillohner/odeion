@@ -5,7 +5,7 @@
 //! cargo run -p pm-offline --example offline -- <dir> serve
 //! ```
 //! `sync` keeps the given albums (if any) and syncs; `serve` runs the offline web UI and prints
-//! its address.
+//! its address (its key goes to `<dir>/serve-key`).
 
 use pm_offline::{Keep, Node, Store, SyncOptions};
 use std::sync::Arc;
@@ -37,9 +37,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         "serve" => {
-            let (addr, task) = pm_offline::server::serve(store).await?;
-            println!("http://{addr}/");
-            task.await?;
+            let served = pm_offline::server::serve(store).await?;
+            // (The page asks `/v1` with the key it keeps as `pm.token`, as the app hands it over)
+            println!(
+                "http://{}/ (set localStorage pm.token to the key in this file: {})",
+                served.addr,
+                key_file(dir, &served.key)?
+            );
+            served.task.await?;
         }
         other => {
             eprintln!("unknown command {other}");
@@ -47,4 +52,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// Writes the server's key to `<dir>/serve-key` (0600 on Unix), never to the terminal.
+fn key_file(dir: &str, key: &str) -> std::io::Result<String> {
+    let path = std::path::Path::new(dir).join("serve-key");
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(&path)?, key.as_bytes())?;
+    Ok(path.display().to_string())
 }

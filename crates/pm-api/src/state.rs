@@ -190,7 +190,7 @@ pub struct NodeState {
         std::collections::HashMap<
             String,
             (
-                pm_pubky::homeserver::LoginFlow,
+                Arc<pm_pubky::homeserver::LoginFlow>,
                 std::time::Instant,
                 String,
                 crate::accounts::NewSignIn,
@@ -257,6 +257,8 @@ pub struct NodeState {
     pub acoustid: std::sync::RwLock<crate::identify::AcoustIdSettings>,
     /// MusicBrainz ws/2 origin for identification suggestions (tests: a mock).
     pub mb_base: std::sync::RwLock<String>,
+    /// The MusicBrainz proxy's cache and queue (`/mb/ws/2`, mbproxy.rs).
+    pub mb_proxy: crate::mbproxy::Proxy,
     /// OpenStreetMap Nominatim origin for the Home city (tests: a mock).
     pub nominatim_base: std::sync::RwLock<String>,
     /// The library identification job's progress.
@@ -578,6 +580,7 @@ impl NodeState {
                 configured: settings.acoustid_key.clone(),
             }),
             mb_base: std::sync::RwLock::new("https://musicbrainz.org/ws/2".into()),
+            mb_proxy: Default::default(),
             nominatim_base: std::sync::RwLock::new("https://nominatim.openstreetmap.org".into()),
             identify: Mutex::new(Default::default()),
             identify_waiting: Default::default(),

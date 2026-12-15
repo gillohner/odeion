@@ -375,9 +375,17 @@ async fn avatar_bytes(s: &NodeState, id: &str) -> Option<(Vec<u8>, &'static str)
     if !fresh {
         let d = s.discovery()?;
         match tokio::time::timeout(Duration::from_secs(5), d.nexus().avatar(id)).await {
-            Ok(Ok((bytes, _))) if !bytes.is_empty() => {
+            // Kept only when it is a picture (read with a cap, nexus.rs `avatar`)
+            Ok(Ok((bytes, _))) if pm_library::image_type(&bytes).is_some() => {
                 let _ = tokio::fs::create_dir_all(&dir).await;
                 let _ = tokio::fs::write(&path, &bytes).await;
+            }
+            // Not a picture, or too large: none for a day (an empty file in its place, so it is
+            // not asked for again at every request, and an older picture no longer shows)
+            Ok(Ok(_)) | Ok(Err(NexusError::TooLarge(_))) => {
+                let _ = tokio::fs::create_dir_all(&dir).await;
+                let _ = tokio::fs::write(&path, b"").await;
+                return None;
             }
             Ok(Err(NexusError::NotFound)) => return None,
             // Keep serving the old one when Nexus doesn't answer
