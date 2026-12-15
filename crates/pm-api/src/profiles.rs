@@ -380,6 +380,13 @@ async fn avatar_bytes(s: &NodeState, id: &str) -> Option<(Vec<u8>, &'static str)
                 let _ = tokio::fs::create_dir_all(&dir).await;
                 let _ = tokio::fs::write(&path, &bytes).await;
             }
+            // Not a picture, or too large: none for a day (an empty file in its place, so it is
+            // not asked for again at every request, and an older picture no longer shows)
+            Ok(Ok(_)) | Ok(Err(NexusError::TooLarge(_))) => {
+                let _ = tokio::fs::create_dir_all(&dir).await;
+                let _ = tokio::fs::write(&path, b"").await;
+                return None;
+            }
             Ok(Err(NexusError::NotFound)) => return None,
             // Keep serving the old one when Nexus doesn't answer
             _ if path.is_file() => {}

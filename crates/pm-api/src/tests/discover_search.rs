@@ -3071,3 +3071,67 @@ async fn a_song_put_back_is_found_by_search_at_once_without_a_scan() {
     assert_eq!(found(app.clone()).await, (false, one));
     drop(slot);
 }
+
+/// A person's avatar from Nexus is kept only when it is a picture: anything else answers "no
+/// picture", replaces an older one, and is not asked for again for a day.
+#[tokio::test]
+async fn an_avatar_that_is_no_picture_is_not_kept() {
+    const A: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a2 = asked.clone();
+    let mock = Router::new().route(
+        "/nexus/static/avatar/{id}",
+        get(move || {
+            a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    // An older picture kept a day ago
+    let kept = s.art_dir.join("people").join(A);
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1]).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&kept)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let app = router(s.clone());
+    for _ in 0..2 {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/profiles/{A}/avatar"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "no picture");
+    }
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "asked once in the day"
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), b"", "the older picture is gone");
+}
