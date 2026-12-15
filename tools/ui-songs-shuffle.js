@@ -10,8 +10,8 @@
 //   * a switch of zone while a big library loads leaves the songs on the zone pressed (before, they
 //     replaced the queue of the zone switched to);
 //   * with a filter typed, Shuffle shuffles the matches shown, as Play all plays them;
-//   * a phone's head keeps the filter, Play all and Add music on one row (its player has Shuffle):
-//     no Shuffle there.
+//   * a phone's head has it too, a 44 px icon beside Play all while the filter keeps room to type
+//     (tools/ui-phone-songs-shuffle.js checks where it steps out).
 // At 1280, 1024 and 768 px, and the phone shell at 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-songs-shuffle.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -176,7 +176,7 @@ const shuffleIs = (page, on) => page.waitForFunction((on) => { const b = documen
         } finally { await context.close(); }
       }
     }
-    // ---- A phone: its head keeps the filter, Play all and Add music; no Shuffle there -------------
+    // ---- A phone: Shuffle's icon beside Play all, the head on one row (ui-phone-songs-shuffle.js) --
     for (const width of [412, 360]) {
       const { page, context } = await fx.create(browser, width, { mobile: true, tracks: many(30), fixtures: stats(30) });
       try {
@@ -184,7 +184,7 @@ const shuffleIs = (page, on) => page.waitForFunction((on) => { const b = documen
         await page.locator('#shuffle').waitFor({ timeout: 5000 }).catch(() => {});
         const h = await head(page);
         await page.screenshot({ path: path.join(SHOTS, `songs-phone-${width}.png`) });
-        check(!!h.play && !h.shuffle, `${width} phone: Play all, no Shuffle in the head (the player has it)`);
+        check(!!h.play && !!h.shuffle && h.shuffle.icon === '#i-shuffle' && !h.shuffle.words && Math.abs(h.play.mid - h.shuffle.mid) < 4 && h.play.right <= h.shuffle.left, `${width} phone: Play all, then Shuffle's icon on its row`);
         check(h.sw <= h.iw, `${width} phone: nothing wider than the screen`);
       } finally { await context.close(); }
     }
