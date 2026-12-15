@@ -29,6 +29,7 @@
   // Play an album or collection of a service at once (in the zone's turn, as every Play: a later
   // press is never replaced by an earlier one's late answer)
   const playSvcItem = async (svc, id, anchor, o = {}) => {
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the service is read: a late answer never replaces a newer queue)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSvcItem(svc, id, anchor, o2));
     let it;
     try { it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(id)}`, undefined, { signal: o.turn && o.turn.signal }); } catch (e) { return toast(e.message, 'error'); }
@@ -213,10 +214,11 @@
   const playItemPage = async (it, anchor) => {
     if (it.kind === 'artist') return openDiscovered(it);
     const kind = it.kind === 'track' ? 'song' : it.kind;
+    const ask = pressAsk(); // (the press's number, before the page is read: a late answer never replaces a newer queue)
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`);
       if (!pg.songs || !pg.songs.length) return toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error');
-      return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image });
+      return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask });
     } catch (e) { return toast(e.message, 'error'); }
   };
   // ---- Shuffle my music (Home): your own songs and the songs you saved on your services ----
@@ -234,6 +236,7 @@
   };
   // In the zone's turn, as every Play (a second press while it gathers is taken once)
   const shuffleAllMine = async (o = {}) => {
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the songs are gathered: a late answer never replaces a newer queue)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => shuffleAllMine(o2));
     const sig = { signal: o.turn && o.turn.signal };
     const own = await (phoneMode() ? api('GET', '/offline', undefined, sig).then((d) => d.tracks || []) : libraryPick(sig)).catch(() => []);

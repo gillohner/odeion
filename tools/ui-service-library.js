@@ -9,6 +9,9 @@
 //   * drawn again with TIDAL answering nothing: the kept section shows at once, and when TIDAL then
 //     says it is not connected the section goes and "No songs on this phone yet" shows;
 //   * node, its owner: My music has "Your TIDAL" too (a listener's page asks for none).
+//   * a Play whose list is still on its way when a newer Play goes starts nothing once it comes
+//     (a Your TIDAL collection's Play, a Home album tile's Play, Shuffle my music; the press numbers
+//     of every other Play), and Shuffle my music's button stops spinning;
 //   * Home (phase 2): "New from artists you like" and "Your collections on TIDAL" on top, on the
 //     node and in phone mode; phone mode opens on Home, with the Pinakes rows the phone serves
 //     (a trending song plays from TIDAL; a row with nothing is not shown).
@@ -43,7 +46,10 @@ const run = async (browser, w, info, role) => {
   await r.context.route((u) => u.origin === fx.ORIGIN && u.pathname.startsWith('/v1/'), async (route) => {
     const req = route.request(); const u = new URL(req.url()); const v = u.pathname.slice(3);
     r.reqs.push(`${req.method()} ${decodeURIComponent(v)}${u.search}`);
-    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    // (a list held until the test lets it go, its songs then other ones: track 9)
+    const late = r.late && r.late.re.test(decodeURIComponent(v)) ? r.late : null;
+    if (late) { late.asked++; await late.wait; }
+    const json = async (body, status = 200) => { await route.fulfill({ status, contentType: 'application/json', body: late ? JSON.stringify(body).replace(/tidal:track:[23]\b/g, 'tidal:track:9') : JSON.stringify(body) }); if (late) late.served++; };
     if (v === '/info') return json(info);
     if (v === '/me') return json({ role, key: 'k-fixture', zones: [] });
     if (v === '/zones') return json([]);
@@ -267,6 +273,44 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(nodeOrder[0] === 'New from artists you like', `${at} node Home: your services' rows on top (${nodeOrder.slice(0, 3).join(' | ')})`);
     await p.screenshot({ path: path.join(SHOTS, `node-home-${w}.png`) });
     await r.context.close();
+  }
+  // ---- A late answer starts nothing over a newer Play (phone mode: This browser) ----
+  {
+    const w = 412;
+    const cases = [
+      ["a Your TIDAL collection tile's Play", '/downloads', '[data-svckind="playlists"] [data-tileplay]', /^\/sources\/tidal\/items\//, '[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]'],
+      ["a Home album tile's Play", '/', '#h-trending-albums [data-tileplay]', /^\/item\/album\//, '#h-trending-songs [data-srow]'],
+      ['Shuffle my music', '/', '#hshufmine', /^\/sources\/tidal\/library\/tracks$/, '#h-trending-songs [data-srow]'],
+    ];
+    for (const [what, where, first, re, newer] of cases) {
+      const at = `${w}px phone, ${what} answering after a newer Play`;
+      const r = await run(browser, w, PHONE_INFO, 'owner'); const p = r.page;
+      try {
+        await fx.go(p, where);
+        const there = await p.waitForSelector(first, { timeout: 5000 }).then(() => true, () => false) && await p.waitForSelector(newer, { timeout: 5000 }).then(() => true, () => false);
+        check(there, `${at}: both Plays are there`);
+        if (!there) continue;
+        await sleep(300);
+        let release = null; r.late = { re, wait: new Promise((ok) => { release = ok; }), asked: 0, served: 0 };
+        await p.evaluate(() => { window.__audioPlays = []; });
+        await p.click(first);
+        for (let k = 0; k < 60 && !r.late.asked; k++) await sleep(50);
+        await p.click(newer);
+        await sleep(800);
+        const mid = await p.evaluate(() => window.__audioPlays.slice());
+        check(r.late.asked > 0 && mid.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at}: the newer song plays at once while the first list is held (${r.late.asked} held; ${mid.join(', ')})`);
+        release();
+        for (let k = 0; k < 60 && !r.late.served; k++) await sleep(50);
+        await sleep(1500);
+        const all = await p.evaluate(() => window.__audioPlays.slice());
+        check(r.late.served > 0 && !all.some((x) => x.includes('/v1/sources/tidal/stream/9')), `${at}: once it answers it starts nothing (${r.late.served} answered; ${all.join(', ')})`);
+        if (first === '#hshufmine') {
+          const b = await p.evaluate(() => { const x = document.querySelector('#hshufmine'); return x && { busy: x.getAttribute('aria-busy'), spin: x.classList.contains('is-spinning') }; });
+          check(!!b && b.busy !== 'true' && !b.spin, `${at}: its button stops spinning (${JSON.stringify(b)})`);
+        }
+        check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
+      } finally { await r.context.close(); }
+    }
   }
   await browser.close();
   if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

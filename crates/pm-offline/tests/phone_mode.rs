@@ -74,6 +74,7 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
             {"id": 2, "title": "Fixture Song", "streamReady": true, "album": album()},
             {"id": 5, "title": "Near Song", "duration": 61, "artists": [{"id": 9, "name": "Fixture Band"}], "streamReady": true, "album": album()}]}),
         "users/42/favorites/albums" => json!({"items": [{"item": album()}], "totalNumberOfItems": 1}),
+        "users/42/favorites/artists" => json!({"items": [], "totalNumberOfItems": 0}),
         "users/42/playlistsAndFavoritePlaylists" => {
             json!({"totalNumberOfItems": 1, "items": [{"type": "USER_PLAYLIST",
             "playlist": {"uuid": "abcd-1234", "title": "Evening", "numberOfTracks": 1, "squareImage": "dead-beef",
@@ -862,6 +863,26 @@ async fn your_tidal_songs_albums_and_collections_are_listed_live_and_open() {
         .as_array()
         .unwrap()
         .contains(&json!("service-library")));
+}
+
+/// New releases are kept a while per TIDAL account, and only while signed in: signed out, the kept
+/// ones are not answered (they were, for 30 minutes)
+#[tokio::test]
+async fn new_releases_kept_are_not_answered_once_signed_out() {
+    let f = Fixture::new().await;
+    let (st, v) = f.json("/v1/sources/tidal/library/new").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["kind"], "new", "{v}");
+    let r = f
+        .http
+        .delete(format!("{}/v1/sources/tidal/signin", f.base))
+        .bearer_auth(f.phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let (st, v) = f.json("/v1/sources/tidal/library/new").await;
+    assert!(st >= 400, "signed out: none of the kept releases ({st} {v})");
 }
 
 #[tokio::test]

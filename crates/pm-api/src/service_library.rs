@@ -39,16 +39,15 @@ pub(crate) async fn page(
     // New releases take many calls (up to ~150 on TIDAL's official API): one read at a time per
     // person and service (a second ask waits for it and takes its answer), kept a while; one that
     // failed answers the same for a few minutes
-    // (per TIDAL account too: after a sign-out or another sign-in, the last one's are not shown)
-    let account = if source == "tidal" {
-        tidal::load_user(&s, &who)
-            .and_then(|u| u.user_id)
-            .unwrap_or_default()
+    // (per service account too, the sign-in looked at first: after a sign-out none are shown, after
+    // another sign-in not the last account's)
+    let account = if kind == Kind::New {
+        signed_in_account(&s, &who, &source).await
     } else {
-        String::new()
+        None
     };
-    let new_key = format!("{source}|{}|{account}", who.tag());
-    let _new_turn = if kind == Kind::New {
+    let new_key = new_key(&source, &who.tag(), account.as_deref()).unwrap_or_default();
+    let _new_turn = if kind == Kind::New && account.is_some() {
         let turn = new_turn(&new_key).lock_owned().await;
         if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
             if at.elapsed() < NEW_TTL {
@@ -65,7 +64,7 @@ pub(crate) async fn page(
         None
     };
     let page = page_from(&s, &who, &source, kind, &q).await;
-    if kind == Kind::New {
+    if kind == Kind::New && account.is_some() {
         // (a missing or refused sign-in is not kept: signing in shows the row at once)
         if let Err(e) = &page {
             if !matches!(e.status.as_u16(), 401 | 403 | 412) {
@@ -84,13 +83,36 @@ pub(crate) async fn page(
     for h in page.items.iter_mut() {
         crate::streaming::mark_library(&lib, h);
     }
-    if kind == Kind::New {
+    if kind == Kind::New && account.is_some() {
         new_cache()
             .lock()
             .expect("new cache")
             .insert(new_key, (std::time::Instant::now(), page.clone()));
     }
     Ok(Json(page))
+}
+
+/// What new releases are kept under: per service, person and service account (`account`: the id
+/// signed in with, `None` when not signed in, which keeps nothing).
+fn new_key(source: &str, who: &str, account: Option<&str>) -> Option<String> {
+    account.map(|a| format!("{source}|{who}|{a}"))
+}
+
+/// The account `who` is signed in to `source` with (its id; empty when the service names none), or
+/// `None` when not signed in: what new releases are kept under.
+async fn signed_in_account(s: &NodeState, who: &crate::accounts::Who, source: &str) -> Option<String> {
+    match source {
+        "tidal" => match tidal::load_user(s, who) {
+            Some(u) => Some(u.user_id.unwrap_or_default()),
+            None => crate::tidal_unofficial::session_of(s, who)
+                .await
+                .map(|sess| sess.user_id.unwrap_or_default()),
+        },
+        "qobuz" => crate::qobuz::ready(s, who)
+            .ok()
+            .map(|(_, sess)| sess.user_id.unwrap_or_default()),
+        _ => None,
+    }
 }
 
 /// One page of the person's music on `source`, read live.
@@ -636,6 +658,36 @@ fn in_order_of<T>(ids: &[String], items: &mut [T], id_of: impl Fn(&T) -> Option<
 
 #[cfg(test)]
 mod tests {
+    /// New releases are kept per service account, and nothing is kept or answered from the cache
+    /// while not signed in (for Qobuz and a TIDAL full-tracks sign-in the last account's showed for
+    /// 30 minutes after a sign-out or another sign-in)
+    #[test]
+    fn new_releases_are_kept_per_signed_in_account() {
+        assert_eq!(
+            super::new_key("qobuz", "owner", None),
+            None,
+            "signed out: nothing kept"
+        );
+        assert_eq!(super::new_key("tidal", "owner", None), None);
+        let a = super::new_key("qobuz", "owner", Some("1001"));
+        assert!(a.is_some());
+        assert_ne!(
+            a,
+            super::new_key("qobuz", "owner", Some("2002")),
+            "another account"
+        );
+        assert_ne!(
+            a,
+            super::new_key("tidal", "owner", Some("1001")),
+            "another service"
+        );
+        assert_ne!(
+            a,
+            super::new_key("qobuz", "listener-1", Some("1001")),
+            "another person"
+        );
+    }
+
     #[test]
     fn hits_keep_the_order_tidal_listed_them_in() {
         let ids: Vec<String> = ["3", "1", "2"].iter().map(|s| s.to_string()).collect();

@@ -262,6 +262,14 @@ fn tidal_name(id: &str, quality: &str, user: Option<&str>) -> String {
     format!("tidal-{id}-{}-{}", only(quality), only(user.unwrap_or("")))
 }
 
+/// The app's player asking for the next song while one plays (`x-pm-ahead: 1`, its gapless early
+/// open): such an open waits for the account's download under way however long. Any other open (a
+/// song started by hand) is not early, so a TIDAL or Qobuz download running on the phone holds it at
+/// most [`pm_sources::readahead::URGENT_WAIT`], well inside the player's own wait for an answer.
+fn early_ask(headers: &HeaderMap) -> bool {
+    headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1")
+}
+
 /// `GET /v1/sources/tidal/stream/{id}`: the full track. Whole in the cache: with ranges. Still on
 /// its way after [`WHOLE_WITHIN_MS`]: as it arrives.
 pub(crate) async fn tidal(
@@ -302,9 +310,12 @@ pub(crate) async fn tidal(
     }
     let p2 = p.clone();
     let id2 = id.clone();
+    let ahead = early_ask(&headers);
     let rx = p.streams.fetch(&name.clone(), move |tx, stop| {
-        // Waits for the account's track before it to be whole, until nobody wants this one
-        let r = pm_sources::readahead::with_context(Some(stop.clone()), true, || {
+        // The player's early ask for the next song waits for the account's track before it to be
+        // whole, until nobody wants this one; any other open (a song started by hand) waits at most
+        // `URGENT_WAIT` for it, or for a download of the account under way
+        let r = pm_sources::readahead::with_context(Some(stop.clone()), ahead, || {
             pm_sources::tidal::full::open_as(blocking_client(), &tidal::endpoints(&p2), &sess, quality, &id2)
         })
         .map(Some);
@@ -428,13 +439,15 @@ pub(crate) async fn qobuz(
         return crate::server::send_file(&f, &headers).await;
     }
     let (p2, id2, n2) = (p.clone(), id.clone(), name.clone());
+    let ahead = early_ask(&headers);
     let rx = p.streams.fetch(&name, move |tx, stop| {
         let (ext, mime) = match pm_sources::qobuz::content_type_for(format) {
             "audio/mpeg" => ("mp3", "audio/mpeg"),
             _ => ("flac", "audio/flac"),
         };
-        let end = pm_sources::readahead::with_context(Some(stop.clone()), true, || {
-            // The account's turn first: its track before this one is whole
+        let end = pm_sources::readahead::with_context(Some(stop.clone()), ahead, || {
+            // The account's turn first: its track before this one is whole (an open by hand waits
+            // at most `URGENT_WAIT` for it, as on the node)
             let hold = pm_sources::readahead::acquire(&pm_sources::qobuz::gate_account(&sess))
                 .map_err(|e| Fetch::Failed(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
             let url = pm_sources::qobuz::file_url_blocking(p2.store.as_ref(), qobuz_client(), app, &sess.token, &id2, format)
@@ -545,6 +558,55 @@ mod tests {
             .expect("the fetch ends by itself")
             .unwrap();
         assert!(r.is_err(), "cut short, not whole");
+    }
+
+    /// Only the player's early ask for the next song waits for the account's download however long;
+    /// a song started by hand while a TIDAL or Qobuz download runs waits at most `URGENT_WAIT` (it
+    /// used to wait for the download's song to be whole, past the player's 30 s, and fail).
+    #[test]
+    fn only_the_players_early_ask_waits_for_a_download() {
+        use pm_sources::readahead::{account, acquire, set_urgent_wait_for_tests, with_context};
+        let mut h = HeaderMap::new();
+        assert!(!early_ask(&h), "a song started by hand is not early");
+        h.insert("x-pm-ahead", "0".parse().unwrap());
+        assert!(!early_ask(&h));
+        h.insert("x-pm-ahead", "1".parse().unwrap());
+        assert!(early_ask(&h), "the player's next song is");
+        // With a download holding the account's turn (busy, not idle), an open by hand goes on
+        // beside it after the (here short) urgent wait; the early ask still waits
+        set_urgent_wait_for_tests(std::time::Duration::from_millis(200));
+        let gate = account("tidal-early-ask-test", "1");
+        let download = acquire(&gate).unwrap();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let b2 = busy.clone();
+        let d2 = std::thread::spawn(move || {
+            while b2.load(std::sync::atomic::Ordering::Relaxed) {
+                download.touch();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        let (g2, by_hand) = (gate.clone(), HeaderMap::new());
+        let t0 = std::time::Instant::now();
+        let hand =
+            std::thread::spawn(move || with_context(None, early_ask(&by_hand), || acquire(&g2).is_ok()));
+        let (g3, mut early) = (gate.clone(), HeaderMap::new());
+        early.insert("x-pm-ahead", "1".parse().unwrap());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let ahead =
+            std::thread::spawn(move || with_context(Some(c2), early_ask(&early), || acquire(&g3).is_ok()));
+        assert!(hand.join().unwrap(), "the song started by hand goes on");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(3),
+            "within the urgent wait ({:?})",
+            t0.elapsed()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!ahead.is_finished(), "the early ask still waits for the download");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = ahead.join();
+        d2.join().unwrap();
     }
 
     #[test]

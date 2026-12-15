@@ -28,36 +28,56 @@ pub(crate) async fn page(
             "tracks, albums, artists, playlists or new",
         ));
     };
-    // New releases take many calls: kept a while per person and service
-    let new_key = format!("{}|{source}", p.dir.display());
-    if kind == Kind::New {
-        if let Some((at, page)) = new_kept().lock().expect("new kept").get(&new_key) {
-            if at.elapsed() < NEW_TTL {
-                return Json(page.clone()).into_response();
-            }
-        }
-    }
-    let r = match source.as_str() {
+    // New releases take many calls: kept a while per person, service and account (the sign-in
+    // first: none show once signed out, nor the last account's after another sign-in)
+    let kept = |account: Option<&str>| {
+        let key = format!("{}|{source}|{}", p.dir.display(), account.unwrap_or(""));
+        let page = (kind == Kind::New)
+            .then(|| new_kept().lock().expect("new kept").get(&key).cloned())
+            .flatten()
+            .filter(|(at, _)| at.elapsed() < NEW_TTL)
+            .map(|(_, page)| page);
+        (key, page)
+    };
+    let (new_key, r) = match source.as_str() {
         "tidal" => match tidal::session(&p).await {
-            Ok(sess) => {
-                pm_sources::tidal::library::page(&p.http, &p.tidal.v1_base, &sess, kind, q.offset, q.limit)
-                    .await
-            }
-            Err(e) => Err(e),
+            Ok(sess) => match kept(sess.user_id.as_deref()) {
+                (_, Some(page)) => return Json(page).into_response(),
+                (key, None) => (
+                    key,
+                    pm_sources::tidal::library::page(
+                        &p.http,
+                        &p.tidal.v1_base,
+                        &sess,
+                        kind,
+                        q.offset,
+                        q.limit,
+                    )
+                    .await,
+                ),
+            },
+            Err(e) => (String::new(), Err(e)),
         },
         "qobuz" => match qobuz::ready(&p) {
-            Ok((app, sess)) => {
-                pm_sources::qobuz::library::page(&p.http, &app, &sess.token, kind, q.offset, q.limit)
-                    .await
-                    .map_err(|e| qobuz::failed(&p, e))
-            }
-            Err(e) => Err(e),
+            Ok((app, sess)) => match kept(sess.user_id.as_deref()) {
+                (_, Some(page)) => return Json(page).into_response(),
+                (key, None) => (
+                    key,
+                    pm_sources::qobuz::library::page(&p.http, &app, &sess.token, kind, q.offset, q.limit)
+                        .await
+                        .map_err(|e| qobuz::failed(&p, e)),
+                ),
+            },
+            Err(e) => (String::new(), Err(e)),
         },
-        _ => Err(SourceError::not_found("phone mode has TIDAL and Qobuz")),
+        _ => (
+            String::new(),
+            Err(SourceError::not_found("phone mode has TIDAL and Qobuz")),
+        ),
     };
     match r {
         Ok(page) => {
-            if kind == Kind::New {
+            if kind == Kind::New && !new_key.is_empty() {
                 new_kept()
                     .lock()
                     .expect("new kept")
