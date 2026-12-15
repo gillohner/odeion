@@ -81,10 +81,17 @@
       try { const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, { signal: o.turn && o.turn.signal }))); return playTracks(tracks, replace, at, o); } catch (e) { return toast(e.message, 'error'); }
     }
     if (pf && pf.mode === 'connect') { spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor); return; }
-    // (on This browser, songs found after a later press start nothing (playSourceItems), so they don't
-    // say they play either: the same test as there. ownAsk is asked only on This browser, where it may
-    // note the press's number: a press for a zone must not set This browser's)
-    if (pf && plan.items.length) { const a = onBrowser(o) ? ownAsk(o, BROWSER) : null; if (!((replace || at === 'now') && a && !lastAsked(BROWSER, a))) toast(`Playing from ${pf.label}`); return playSourceItems(plan.items, replace, at, o); }
+    // "Playing from <service>" once the songs found start in place of the queue or now: not before a
+    // zone has them (nor when it refused them), not for songs found after a later press on This browser
+    // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
+    // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
+    // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews)
+    if (pf && plan.items.length) {
+      const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+      const ok = await playSourceItems(plan.items, replace, at, o);
+      if (ok && says && toast.said === n) toast(`Playing from ${pf.label}`);
+      return ok;
+    }
     const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
     if (plan.preview) options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
     if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');

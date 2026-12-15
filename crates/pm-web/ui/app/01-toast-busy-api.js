@@ -113,8 +113,10 @@
   // one if several came). Before, it took their place at once: an error was gone milliseconds
   // after it appeared when the page said something else next. One rule for every message, wherever
   // it comes from; an error, a toast with a button or a progress message ('wait': the answer to a
-  // press, "Moving to …") is shown at once, as before.
+  // press, "Moving to …") is shown at once, as before. (toast.said counts what was said: a message
+  // that would only follow up a press can tell whether something else was said meanwhile)
   const toast = (msg, kind = '', action = null) => {
+    toast.said = (toast.said || 0) + 1;
     const t = toastEl();
     const until = toast.keep && t.classList.contains('show') ? toast.keep : 0;
     if (!kind && !action && performance.now() < until) {

@@ -7,6 +7,12 @@
 // while the album is read: the row's song plays on Kitchen and says so, and the album, pressed before
 // anything on This browser, still starts there once read (the row's Play on Kitchen gave This browser
 // no number of its own, which would have made the album's songs count as late).
+// On Kitchen, "Playing from TIDAL" shows once Kitchen has the song (before: as soon as it was found,
+// while the queue was still on its way), not at all when Kitchen refuses it (before: "Playing from
+// TIDAL", then the error), not for YouTube Kitchen can't play (its menu opens; before, the toast said it
+// played), and not for a Home song's Add to queue (it says "Added to queue"; before, "Playing from
+// TIDAL" first, while the add was on its way). On This browser, a song found on Deezer keeps
+// Deezer's once-only note that it plays 30 s previews (no "Playing from Deezer" over it).
 // At 1280, 1024 and 768 px. Real candidate assets, isolated API fixtures; no node needed.
 //   node tools/ui-discover-late-toast.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -99,7 +105,7 @@ async function runKitchen(browser, width) {
     await tile.click();
     await play.click();
     const toKitchen = await page.waitForFunction(() => (window.__toasts || []).includes('Playing from TIDAL'), null, { timeout: 2000 }).then(() => true, () => false);
-    for (let k = 0; k < 20 && !sent(); k++) await page.waitForTimeout(50); // (the toast shows just before the queue is sent)
+    for (let k = 0; k < 20 && !sent(); k++) await page.waitForTimeout(50); // (the toast shows once the queue is in)
     check(toKitchen && sent() > 0, `${at}: the row's song is sent to Kitchen and says "Playing from TIDAL" (${sent()} sent, ${JSON.stringify(await page.evaluate(() => window.__toasts))})`);
     await page.click('#zonebtn');
     await page.click('#zonepop [data-zone="browser"]');
@@ -113,6 +119,69 @@ async function runKitchen(browser, width) {
   } finally { await context.close(); }
 }
 
+// What a song found on a service says on Kitchen: `how` is 'slow' (Kitchen answers the queue after
+// 1.5 s), 'refused' (it answers with an error), 'youtube' (found on YouTube, which Kitchen can't play)
+// or 'add' (a Home song's Add to queue, answered after 1.5 s); 'deezer' is the row's Play on This
+// browser for a song found on Deezer
+const YT = 'youtube:video:dQw4w9WgXcQ';
+async function runZoneSays(browser, width, how) {
+  const at = `${width} ${how === 'deezer' ? 'This browser' : 'Kitchen'}, ${{ slow: "the row's Play, Kitchen slow to take it", refused: "the row's Play, Kitchen refuses it", youtube: "the row's Play for a song on YouTube", add: "a Home song's Add to queue", deezer: "the row's Play for a song on Deezer" }[how]}`;
+  const kfix = { ...fixtures, ...kitchenFixtures, '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } } };
+  if (how === 'youtube') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: YT, title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } };
+  if (how === 'deezer') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'deezer', label: 'Deezer' }, items: [{ uri: 'deezer:track:77', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 30000, image: null }], track_ids: [], connect: [] } };
+  const slow = how === 'slow' || how === 'add';
+  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: how === 'deezer' ? 'browser' : 'kitchen', delay: (v, m) => (slow && m === 'POST' && v === '/zones/kitchen/queue' ? 1500 : 0) });
+  await kitchenEvents(context);
+  if (how === 'refused') await page.route('**/v1/zones/kitchen/queue', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Kitchen is not answering' }) }) : r.fallback()));
+  await logToasts(page);
+  let answered = 0; page.on('requestfinished', (r) => { const u = new URL(r.url()); if (u.pathname === '/v1/zones/kitchen/queue' && r.method() === 'POST') answered++; });
+  const said = () => page.evaluate(() => window.__toasts);
+  try {
+    await fx.go(page, how === 'add' ? '/home/trending-songs' : '/favourites');
+    const press = how === 'add' ? page.locator('[data-srow] [data-smore]').first() : page.locator('#favother .list-row [data-dplay]').first();
+    const there = await press.waitFor({ timeout: 5000 }).then(() => true, () => false);
+    check(there, `${at}: the ${how === 'add' ? "song's menu" : "row's Play"} is there`);
+    if (!there) return;
+    if (how !== 'deezer') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+    const t0 = Date.now();
+    const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue' && h.at >= t0).length;
+    await press.click();
+    if (how === 'deezer') {
+      const started = await page.waitForFunction(() => /deezer/.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 4000 }).then(() => true, () => false);
+      await page.waitForTimeout(400);
+      const all = await said();
+      await page.screenshot({ path: path.join(SHOTS, `browser-deezer-${width}.png`) });
+      check(started, `${at}: the song plays from Deezer (${await src(page)})`);
+      check(/30-second preview/.test(all[all.length - 1] || '') && !all.some((s) => /^Playing from/.test(s)), `${at}: Deezer's preview note stays, no "Playing from Deezer" over it (${JSON.stringify(all)})`);
+      check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      return;
+    }
+    if (how === 'add') await page.getByRole('menuitem', { name: 'Add to queue' }).click();
+    if (how === 'youtube') {
+      const menu = await page.getByText(/YouTube plays only/).first().waitFor({ timeout: 3000 }).then(() => true, () => false);
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: path.join(SHOTS, `kitchen-youtube-${width}.png`) });
+      check(menu, `${at}: the menu says YouTube plays only in this browser`);
+      check(!(await said()).some((s) => /^Playing from/.test(s)) && !sent(), `${at}: no "Playing from YouTube" and nothing sent to Kitchen (${sent()} sent, ${JSON.stringify(await said())})`);
+    } else {
+      for (let k = 0; k < 40 && !sent() && !answered; k++) await page.waitForTimeout(50); // (a refused POST is answered by its own route: not in state.hits)
+      if (slow) {
+        await page.waitForTimeout(700); // (Kitchen still has the queue: 1.5 s)
+        const before = await said();
+        check(sent() === 1 && !answered && !before.some((s) => /^Playing from/.test(s)), `${at}: while Kitchen takes the song, no "Playing from TIDAL" yet (${sent()} sent, ${answered} answered, ${JSON.stringify(before)})`);
+      }
+      for (let k = 0; k < 60 && !answered; k++) await page.waitForTimeout(50);
+      await page.waitForTimeout(400);
+      const all = await said();
+      await page.screenshot({ path: path.join(SHOTS, `kitchen-${how}-${width}.png`) });
+      if (how === 'slow') check(answered === 1 && all.includes('Playing from TIDAL'), `${at}: once Kitchen has it, the toast says "Playing from TIDAL" (${JSON.stringify(all)})`);
+      if (how === 'refused') check(answered === 1 && !all.some((s) => /^Playing from/.test(s)) && all.some((s) => /Kitchen is not answering/.test(s)), `${at}: only the error, no "Playing from TIDAL" (${JSON.stringify(all)})`);
+      if (how === 'add') check(answered === 1 && !all.some((s) => /^Playing from/.test(s)) && all.includes('Added to queue'), `${at}: only "Added to queue", no "Playing from TIDAL" (${JSON.stringify(all)})`);
+    }
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -121,6 +190,9 @@ async function runKitchen(browser, width) {
         try { await run(browser, width, later); } catch (e) { failed++; console.log(`FAIL ${width} ${later ? 'late' : 'alone'}: ${e.message}`); }
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
+      for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer']) {
+        try { await runZoneSays(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} kitchen ${how}: ${e.message}`); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);
