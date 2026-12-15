@@ -114,8 +114,9 @@
   const serviceOfUrl = (u) => { try { return SERVICE_HOSTS[new URL(u).hostname.replace(/^www\./, '')] || ''; } catch { return ''; } };
   // A Pubky key as people read it: no "pubky" prefix, shortened in the middle; the copy button
   // copies all of it (owner, 2026-10-22)
-  // (the prefix only before a whole key: a plain 52-letter key may itself start with "pubky")
-  const bareKey = (k) => { const s = String(k || '').replace(/^pk:/i, ''); const b = s.replace(/^pubky:?\/*/i, ''); return b.length === 52 || /^pubky:/i.test(s) ? b : s; };
+  // (the prefix only before a whole key: a plain 52-letter key may itself start with "pubky"; the key ends at
+  // the first /, ? or #, so `pubky<key>/pub/…` and `pubky<key>?…` lose the prefix too)
+  const bareKey = (k) => { const s = String(k || '').replace(/^pk:/i, ''); const b = s.replace(/^pubky:?\/*/i, ''); return b.split(/[/?#]/)[0].length === 52 || /^pubky:/i.test(s) ? b : s; };
   const shortKey = (k) => { const b = bareKey(k); return b.length > 20 ? `${b.slice(0, 6)}…${b.slice(-10)}` : b; };
   const keyHtml = (k) => `<span class="pkey"><code title="${esc(bareKey(k))}">${esc(shortKey(k))}</code><button class="icon-btn sm" data-copykey="${esc(bareKey(k))}" title="Copy the whole key" aria-label="Copy the whole key">${icon('copy')}</button></span>`;
   document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copylink]'); if (!b) return; e.preventDefault(); const v = b.dataset.copylink; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast('Copied')).catch(() => toast(v)); }, true);
