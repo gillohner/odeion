@@ -2534,3 +2534,131 @@ async fn radio_after_a_listeners_tidal_song_reads_their_radio_and_says_why() {
     crate::keep_playing::continue_after_service_song(s.clone(), zone.clone(), last, Vec::new()).await;
     assert_eq!(zone.queue().len(), 1, "{:?}", zone.queue());
 }
+
+/// Discover (official sign-in) against a stand-in TIDAL: every saved song is left out, also one
+/// saved long ago (on the third page of saved songs), the newest saved are the seeds, the week's
+/// copy is the account's own (another account gets its own picks), and signed out it answers 412.
+#[tokio::test]
+async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
+    use axum::extract::RawQuery;
+    use axum::http::HeaderMap;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    // Saved songs 2001..=2060, newest first, 20 to a page (TIDAL's page size)
+    let saved_page = |q: Option<String>| {
+        let q = q.unwrap_or_default();
+        let page = if q.contains("cursor=3") {
+            2
+        } else if q.contains("cursor=2") {
+            1
+        } else {
+            0
+        };
+        let ids: Vec<serde_json::Value> = (0..20)
+            .map(|i| serde_json::json!({"id": (2001 + page * 20 + i).to_string(), "type": "tracks"}))
+            .collect();
+        let mut v = serde_json::json!({"data": ids});
+        if page < 2 {
+            v["links"]["next"] =
+                format!("/userCollectionTracks/me/relationships/items?cursor={}", page + 2).into();
+        }
+        v
+    };
+    let mock = Router::new()
+        .route(
+            "/userCollectionTracks/{uid}/relationships/items",
+            get(move |RawQuery(q): RawQuery| async move { Json(saved_page(q)) }),
+        )
+        .route(
+            "/tracks",
+            get(|RawQuery(q): RawQuery| async move {
+                let q = q.unwrap_or_default();
+                let data: Vec<serde_json::Value> = q
+                    .split('&')
+                    .filter_map(|p| p.strip_prefix("filter%5Bid%5D="))
+                    .map(|id| serde_json::json!({"id": id, "type": "tracks", "attributes": {"title": format!("Song {id}"), "duration": "PT3M"}}))
+                    .collect();
+                Json(serde_json::json!({"data": data}))
+            }),
+        )
+        .route(
+            "/tracks/{id}/relationships/similarTracks",
+            get(|Path(id): Path<String>, h: HeaderMap| async move {
+                // The second account's songs are its own; the first one's similar songs include
+                // 2055 (saved, on the third page) and 2001 (saved, a seed)
+                let other = h.get("authorization").and_then(|v| v.to_str().ok()) == Some("Bearer token-b");
+                let ids: Vec<String> = if other {
+                    vec![format!("8{id}")]
+                } else {
+                    vec!["2055".into(), "2001".into(), format!("9{id}")]
+                };
+                Json(serde_json::json!({"data": ids.iter().map(|i| serde_json::json!({"id": i, "type": "tracks"})).collect::<Vec<_>>()}))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.login_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let sign_in = |token: &str, uid: &str| {
+        let lib = s.library.lock().unwrap();
+        let u = tidal::UserSession {
+            access_token: token.into(),
+            refresh_token: None,
+            expires_at: 4_000_000_000,
+            user_id: Some(uid.into()),
+            country: Some("DE".into()),
+            scope: "collection.read".into(),
+            access_tier: None,
+        };
+        lib.set_setting("tidal.user", &serde_json::to_string(&u).unwrap())
+            .unwrap();
+    };
+    let app = router(s.clone());
+    sign_in("token-a", "93001");
+    let (st, d) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    let uris: Vec<&str> = d["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["uri"].as_str())
+        .collect();
+    // The five newest saved songs are the seeds, one pick each, none saved
+    assert_eq!(
+        uris,
+        [
+            "tidal:track:92001",
+            "tidal:track:92002",
+            "tidal:track:92003",
+            "tidal:track:92004",
+            "tidal:track:92005"
+        ],
+        "{d}"
+    );
+    assert!(
+        !d.to_string().contains("tidal:track:2055"),
+        "saved long ago, still left out: {d}"
+    );
+    assert_eq!(d["reasons"][0], "Because you saved “Song 2001”", "{d}");
+    // Another account: its own picks, never the first account's week copy
+    sign_in("token-b", "93002");
+    let (st, d2) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::OK, "{d2}");
+    assert_eq!(d2["items"][0]["uri"], "tidal:track:82001", "{d2}");
+    // Signed out: no copy shows
+    s.library.lock().unwrap().delete_setting("tidal.user").unwrap();
+    let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+}

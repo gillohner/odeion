@@ -203,6 +203,11 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     const disc = await p.$eval('#h-svc-discover', (e) => e.textContent).catch(() => '');
     check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Home: Discover, each song with why (${disc.slice(0, 120)})`);
     check(!(await shown(p, '#h-new')), `${at} phone Home: a row with nothing is not shown`);
+    // The reason is a line of its own under the song's (inside its text), the artist line has no
+    // reason in it, and the song links to its own TIDAL song page
+    const why = await p.evaluate(() => { const r = document.querySelector('#h-svc-discover [data-srow]'); if (!r) return null; const subs = [...r.querySelectorAll('.grow .sub')].map((e) => e.textContent); const a = r.querySelector('.grow a.lnk'); return { subs, href: a && a.getAttribute('href'), outside: [...r.children].filter((c) => !c.classList.contains('grow')).some((c) => /Because you saved/.test(c.textContent)) }; });
+    check(!!why && why.subs.length >= 2 && /Because you saved/.test(why.subs[why.subs.length - 1]) && !/Because you saved/.test(why.subs[0]) && !why.outside, `${at} phone Home: Discover's reason is its own line under the song (${JSON.stringify(why)})`);
+    check(!!why && /^\/song\/tidal/.test(why.href || ''), `${at} phone Home: a Discover song opens its TIDAL song page (${why && why.href})`);
     check(await p.evaluate(() => [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')].every((t) => t.querySelector('img[src]'))), `${at} phone Home: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `phone-home-${w}.png`), fullPage: true });
     await p.click('#h-trending-songs [data-srow]').catch(() => {});

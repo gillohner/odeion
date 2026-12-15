@@ -549,11 +549,12 @@ fn discover_kept() -> &'static DiscoverKept {
 /// on this node's probe), nothing saved.
 async fn official_discover(s: &NodeState) -> Result<pm_sources::library::Picks, ApiError> {
     let cc = tidal::country(s);
-    let (saved, _) = ids_page(
+    // Every saved song (up to DISCOVER_KNOWN, newest first) is left out; the newest are the seeds
+    let saved = tidal::relationship_ids(
         s,
         "/userCollectionTracks/me/relationships/items",
-        0,
-        pm_sources::library::PAGE,
+        &[("countryCode", cc.clone()), ("sort", "-addedAt".into())],
+        pm_sources::library::DISCOVER_KNOWN,
     )
     .await?;
     let known: std::collections::HashSet<String> = saved

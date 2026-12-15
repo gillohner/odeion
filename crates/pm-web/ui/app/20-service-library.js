@@ -123,12 +123,13 @@
     : api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc }))));
   // A Discover song: its own page and artist (svcSong), and why it is there on a line of its own
   const svcDiscoverSongs = (items) => items.map(svcSong);
-  const svcWhy = (t) => (t._reason ? `<span class="muted small">${esc(t._reason)}</span>` : '');
+  // (opts.under: a line under the song's own, inside its text, so a narrow screen keeps the title)
+  const svcWhy = (t) => (t._reason ? `<div class="sub">${esc(t._reason)}</div>` : '');
   const svcHomeKey = (k) => `pm.svchome.${k}.${(state.me && state.me.key) || 'owner'}`;
   const svcHomeKept = (k) => { try { const v = JSON.parse(localStorage.getItem(svcHomeKey(k)) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
   const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
   const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
-  const svcHomeBody = (k, items) => (k === 'svc-discover' ? songRows(svcDiscoverSongs(items).slice(0, 8), { key: 'svc-discover', extra: svcWhy }) : itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums'));
+  const svcHomeBody = (k, items) => (k === 'svc-discover' ? songRows(svcDiscoverSongs(items).slice(0, 8), { key: 'svc-discover', under: svcWhy }) : itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums'));
   // A row with nothing kept yet is only an empty hidden place (no section, no skeleton): it becomes
   // the row when its first answer has music in it
   const svcHomeSec = (k, items = svcHomeKept(k)) => (items && items.length
