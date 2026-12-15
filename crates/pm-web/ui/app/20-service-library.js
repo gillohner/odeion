@@ -121,11 +121,11 @@
   const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
   const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
   const svcHomeBody = (k, items) => itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums');
-  const svcHomeSec = (k) => {
-    const kept = svcHomeKept(k);
-    const has = kept && kept.length;
-    return `<section class="section" id="h-${k}" ${has ? '' : 'hidden'}><div class="section-head"><h3>${esc(svcHomeTitle(k, kept))}</h3></div><div class="hbody">${has ? svcHomeBody(k, kept) : tileSkeleton(4)}</div></section>`;
-  };
+  // A row with nothing kept yet is only an empty hidden place (no section, no skeleton): it becomes
+  // the row when its first answer has music in it
+  const svcHomeSec = (k, items = svcHomeKept(k)) => (items && items.length
+    ? `<section class="section" id="h-${k}"><div class="section-head"><h3>${esc(svcHomeTitle(k, items))}</h3></div><div class="hbody">${svcHomeBody(k, items)}</div></section>`
+    : `<div id="h-${k}" hidden></div>`);
   // Open an album or collection of the service; Play plays it at once
   const bindSvcHome = (box, items) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const t = items[Number(b.dataset.tile)]; if (t) setView('source-item', { source: t._svc, id: t.id }); });
@@ -157,8 +157,12 @@
         if (state.view !== view) return;
         const box = $(`#h-${k}`, main);
         if (!box || (same && items.length && !box.hidden)) return;
-        box.hidden = !items.length;
-        if (!items.length) return;
+        if (!items.length || box.tagName !== 'SECTION') {
+          const t = document.createElement('div'); t.innerHTML = svcHomeSec(k, items);
+          const row = t.firstElementChild; box.replaceWith(row);
+          if (items.length) bindSvcHome(row, items);
+          return;
+        }
         $('h3', box).textContent = svcHomeTitle(k, items);
         $('.hbody', box).innerHTML = svcHomeBody(k, items);
         bindSvcHome(box, items);
