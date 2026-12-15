@@ -7,12 +7,13 @@
 //     1 px the hit test rounds);
 //   * real taps 6 px above and below what is drawn, and 4 px before it, retry at once (a GET /info
 //     before the retry that was due);
-//   * nothing drawn moves: Retry now is the same size, the bar 10 px under the top (no status bar
-//     inset here) and inside the screen, no sideways scroll;
-//   * the bar's place counts the status bar's inset (env(safe-area-inset-top)), as the top bar does:
-//     an installed app drawn under the status bar (viewport-fit=cover) put the bar behind the clock.
+//   * nothing drawn moves: Retry now is the same size, the bar inside the screen (on a phone it sits
+//     above the mini player: tools/ui-phone-connbar-place.js), no sideways scroll;
+//   * the bar's top place (wider screens, and Now playing on a phone) counts the status bar's inset
+//     (env(safe-area-inset-top)), as the top bar does: an installed app drawn under the status bar
+//     (viewport-fit=cover) put the bar behind the clock.
 // Before the bar shows (its first 2 s, a fade-in the fixture's reduced motion skips, so played here
-// at 360) it is hidden, not only see-through: taps where it will be reach the top bar's search field.
+// at 360) it is hidden, not only see-through: taps where it will be reach the page under it.
 // With a mouse (1280 px) Retry now has no reach: a point just above it is the bar's.
 //   node tools/ui-phone-connbar-reach.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -68,7 +69,6 @@ async function reach(page, k) {
       const k = await boxes(page);
       check(k.text === 'Retry now', `${tag}: the bar's button says Retry now (${k.text})`);
       check(Math.round(k.btn.h) === 27 && Math.round(k.btn.w) === 76, `${tag}: Retry now is drawn as before, 76×27 px (${Math.round(k.btn.w)}×${Math.round(k.btn.h)})`);
-      check(Math.abs(k.bar.t - 10) < 0.5, `${tag}: the bar is 10 px under the top with no status bar inset (${k.bar.t})`);
       check(k.bar.l >= 16 - 0.5 && k.bar.r <= k.vw - 16 + 0.5 && k.over <= 0, `${tag}: the bar is inside the screen, no sideways scroll (${Math.round(k.bar.l)}–${Math.round(k.bar.r)} of ${k.vw}, overflow ${k.over})`);
       const r = await reach(page, k);
       check(r.h >= 44, `${tag}: Retry now takes taps over 44 px or more of height (${r.h} px, ${r.top}–${r.bottom})`);
@@ -110,17 +110,17 @@ async function reach(page, k) {
       await context.close();
     }
     // The 2 s before the bar shows (a short drop doesn't flash it): see-through, it took the taps on
-    // the top bar's search field and help under it. Hidden now: they reach the top bar
+    // what is under it (at the top: the search field and help). Hidden now: they reach the page
     {
       const { page, context } = await dropped(browser, 360, { mobile: true, motion: true });
       const early = await until(() => page.evaluate(() => { const b = document.querySelector('#connbar'); return !!b && !b.hidden; }), 15000);
       const during = early && await page.evaluate(() => {
         const bar = document.querySelector('#connbar'), r = bar.getBoundingClientRect(), b = document.querySelector('#connretry').getBoundingClientRect();
-        const at = (x, y) => { const e = document.elementFromPoint(x, y); return !e ? 'none' : e.closest('#connbar') ? 'bar' : e.closest('.topbar') ? 'topbar' : 'other'; };
+        const at = (x, y) => { const e = document.elementFromPoint(x, y); return !e ? 'none' : e.closest('#connbar') ? 'bar' : 'page'; };
         return { opacity: getComputedStyle(bar).opacity, vis: getComputedStyle(bar).visibility, mid: at((r.left + r.right) / 2, (r.top + r.bottom) / 2), retry: at((b.left + b.right) / 2, (b.top + b.bottom) / 2) };
       });
       check(early && during.opacity === '0', `360 with motion: the bar waits unseen before it shows (opacity ${during && during.opacity})`);
-      check(early && during.vis === 'hidden' && during.mid === 'topbar' && during.retry === 'topbar', `360 with motion: meanwhile taps where it will be reach the top bar under it, not the unseen bar (${JSON.stringify(during)})`);
+      check(early && during.vis === 'hidden' && during.mid === 'page' && during.retry === 'page', `360 with motion: meanwhile taps where it will be reach the page under it, not the unseen bar (${JSON.stringify(during)})`);
       const shown = await until(() => page.evaluate(() => getComputedStyle(document.querySelector('#connbar')).opacity === '1'), 6000);
       const k = shown && await boxes(page);
       check(shown && await hitAt(page, (k.btn.l + k.btn.r) / 2, (k.btn.t + k.btn.b) / 2) === 'retry', '360 with motion: once shown, Retry now takes the tap');

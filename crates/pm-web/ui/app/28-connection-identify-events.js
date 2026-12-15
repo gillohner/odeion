@@ -48,7 +48,14 @@
     $('.node-text', c).textContent = text + ms;
     c.title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
     const bar = $('#connbar');
-    if (bar) { bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind; $('.connbar-text', bar).textContent = text; }
+    if (bar) {
+      const was = bar.hidden;
+      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); $('.connbar-text', bar).textContent = text;
+      // (on a phone it sits above the mini player: placed each time, and a toast on screen moves
+      // above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
+      placeConnbar();
+      if (was !== bar.hidden && toastBox.classList.contains('show')) placeToast(toastBox);
+    }
   };
   const whenConnected = () => {
     if (!link.ever || link.up) return Promise.resolve();
