@@ -219,6 +219,7 @@
         const transport = !cur ? 'stopped' : browserTransport();
         // Pause here first: the node may take seconds to open the track, and both would play meanwhile
         if (transport === 'playing') { browserPause(); resume = true; }
+        askQueue(target); // (a new queue there: a late start asked before it starts nothing)
         const zs = await zoneOp(target, (t) => api('POST', `/zones/${encodeURIComponent(target)}/load`, { items, index: index >= 0 ? index : null, position_ms: Math.round((browserTime() || 0) * 1000), transport, repeat: browserRepeat(), shuffle: browserShuffle(), radio: false }, { signal: t.signal }));
         state.zones[zs.id] = zs;
         if (transport !== 'stopped' && zs.transport === 'stopped' && zs.error) throw new Error(zs.error);

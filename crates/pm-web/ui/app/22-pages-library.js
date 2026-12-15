@@ -803,9 +803,11 @@
               const slow = setTimeout(() => toast(loading, 'wait'), 400);
               const onPage = (n) => { const t = toastBox; const was = loading; loading = `Loading ${countOf(total, 'songs')}… ${fmtCount(n)} so far`; if (t.classList.contains('show') && t.textContent === was) toast(loading, 'wait'); };
               // (on the zone pressed: a switch of zone while they load can't send them to the other one; the
-              // load itself runs outside the zone's turn, a big library can take longer than a turn's 60 s)
-              const zid = state.zone;
-              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => playTracks(ts, true, 'end', { shuffle, turn })); } catch (e) { toast(e.message, 'error'); }
+              // load itself runs outside the zone's turn, a big library can take longer than a turn's 60 s.
+              // An album played or a song added on that zone while they load is the last word: the songs
+              // then start nothing; before, they replaced that queue)
+              const zid = state.zone; const ask = askQueue(zid);
+              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false)); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
             };

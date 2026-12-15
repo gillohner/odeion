@@ -229,6 +229,11 @@
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
     rememberTracks(tracks);
+    // (songs that came late, in This browser's turn: a shared collection's, read before they play, or
+    // Shuffle my music's. Its other changes don't wait for that turn, so one asked since the press, an
+    // album's Play, an add or that Play again, is the last word: these start nothing)
+    if (o.ask && o.turn && o.turn.zid === BROWSER && !lastAsked(BROWSER, o.ask)) return false;
+    if (!o.ask) askQueue(onBrowser(o) ? BROWSER : zoneOf(o));
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
@@ -264,7 +269,8 @@
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
     if ((shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid)) || (zid === BROWSER && zoneBusy.get(BROWSER))) return Promise.resolve();
-    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn }); });
+    const ask = askQueue(zid);
+    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); });
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
     return run.finally(() => { if (shuffling.get(zid) === mine) shuffling.delete(zid); });
   };
@@ -347,12 +353,13 @@
   const playStation = async (st) => {
     if (isBrowser()) {
       if (location.protocol === 'https:' && /^http:\/\//i.test(st.url)) { toast(`This page is served over HTTPS, so ${hereName().toLowerCase()} will not play an http:// stream. Pick a node zone, or a station with an https stream.`, 'error'); return; }
+      askQueue(BROWSER);
       state.browserQueue = [{ id: Date.now(), uri: st.url, stream: st.url, title: st.name, artist: [st.country, (st.tags || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '), album: 'Internet radio', duration_ms: 0 }];
       browserPlay(0, 0, true); toast(`Tuning to ${st.name}`); return;
     }
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
-    const zid = state.zone;
+    const zid = state.zone; askQueue(zid);
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
@@ -416,7 +423,7 @@
       }
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
-      const zid = state.zone;
+      const zid = state.zone; askQueue(zid);
       const wait = startWait('play', zid, (state.playlists.find((x) => x.id === id) || {}).name || '', true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -506,6 +513,14 @@
     run.then(done, done);
     zoneOps.set(zid, run.catch(() => {})); return run;
   };
+  // The last change of each zone's queue asked here (a new queue, an add, Play next), by number. A start
+  // whose songs come only later (a shared collection's songs read on This browser, Songs' whole library
+  // for Play all or Shuffle) goes only if nothing was asked for that zone after its press: an album
+  // played, or a song added, while they came is the last word (before, the late songs replaced that
+  // queue, and an add was lost). `o.ask`: the press's number, carried into its turn and what it loads
+  const queueAsks = new Map();
+  const askQueue = (zid) => { const n = (queueAsks.get(zid) || 0) + 1; queueAsks.set(zid, n); return n; };
+  const lastAsked = (zid, n) => (queueAsks.get(zid) || 0) === n;
   // The zone a change goes to: its turn's when it runs inside one (the zone in use may have changed
   // meanwhile), else the zone in use. `onBrowser(o)` likewise
   const zoneOf = (o) => (o && o.turn ? o.turn.zid : state.zone);
@@ -517,7 +532,8 @@
   const doneMode = (map, zid, token) => { if (map.get(zid) === token) { map.delete(zid); renderModes(); } };
   // A page's Play or Shuffle on a node zone: its mode is asked for when its turn is, and goes with the
   // turn to what it loads (the library read, the finding of songs, the load itself)
-  const withTurn = (zid, o, fn) => { const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  // (the press is a change asked for that zone: `ask`, from now)
+  const withTurn = (zid, o, fn) => { const ask = o.ask || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };
