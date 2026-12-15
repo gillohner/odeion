@@ -63,7 +63,11 @@
     if (!list.length) { toast('Nothing here plays on your services', 'error'); return false; }
     // (Spotify plays it on its own device, not in the zone's queue: no turn to hold)
     if (pf && pf.mode === 'connect') { spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl); return; }
-    if (list.every((t) => t.track_id != null)) { try { const tr = await readTracks(list.map((t) => t.track_id), o.turn && o.turn.signal); return how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o); } catch (e) { toast(e.message, 'error'); return false; } }
+    if (list.every((t) => t.track_id != null)) {
+      // (songs still to read for a new queue: the Play pressed spins from now, readWait)
+      const rw = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id)) ? readWait(zoneOf(o), list[0].title || '') : null;
+      try { const tr = await readTracks(list.map((t) => t.track_id), o.turn && o.turn.signal); if (rw) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+    }
     // In a mixed queue a library row has track_id, not a provider URI.
     // Keep every playable row (and duplicates) in its original position.
     const items = list.map((t) => qOf(t, fallback));

@@ -7,6 +7,11 @@
 //   * someone's shared collection of six songs in your library: Play spins (it has no Shuffle);
 //   * Bookmarks and a genre, the same (they already did: kept as the same check);
 //   * the press spins only the button pressed (not its neighbour).
+//   * a shared collection whose library songs are read one by one before they play (a big one, a
+//     slow node: past the 1.5 s a press lasts), on a node zone and on This browser: Play spins at
+//     once while they are read, and still after the start goes; a read that fails ends the spin
+//     (the error said, nothing queued, the bar not left "Starting"), and one never answered on This
+//     browser ends in 20 s. Before, nothing spun.
 // At 1280, 1024 and 768 px, and the phone shell at 412 and 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-head-play-spins.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -77,6 +82,68 @@ const watchSpins = () => {
           } finally { await context.close(); }
         }
       }
+    }
+    // The shared collection's songs read slowly (900 ms each, four at a time: about 1.8 s for six)
+    const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+    const kitchenOut = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }];
+    for (const width of [1280, 768, 412]) {
+      for (const [where, zone, failing] of [['a node zone', 'kitchen', false], ['This browser', 'browser', false], ['a node zone', 'kitchen', true], ['This browser', 'browser', true]]) {
+        const at = `${width} slow reads, ${where}${failing ? ', one read fails' : ''}`;
+        const fixtures = shared(tracks);
+        if (failing) fixtures['/library/tracks/4'] = { status: 500, body: { error: 'The library is busy' } };
+        if (zone === 'kitchen') Object.assign(fixtures, { '/zones': { body: [kitchen] }, '/outputs': { body: kitchenOut }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } } });
+        const { page, context, state } = await fx.create(browser, width, { tracks, mobile: width < 600, zone, fixtures, delay: (v) => (/^\/library\/tracks\/\d+$/.test(v) ? 900 : 0) });
+        // (the node's events name the zone too, or the app falls back to This browser)
+        if (zone === 'kitchen') await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
+        try {
+          await page.addInitScript(watchSpins);
+          await fx.go(page, `/shared/${KEY}/${ID}`);
+          const found = await page.locator('#shplay').waitFor({ timeout: 5000 }).then(() => true, () => false);
+          check(found, `${at}: Play is there`);
+          if (!found) continue;
+          if (zone === 'kitchen') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          await page.evaluate(() => { window.__spins = []; });
+          const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/\d+$/.test(h.v) && h.at >= t0).length;
+          const queued = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue' && h.at >= t0);
+          await page.click('#shplay');
+          const early = await page.waitForFunction(() => window.__spins.includes('shplay'), null, { timeout: 700 }).then(() => true, () => false);
+          check(early && reads() > 0 && !queued().length, `${at}: Play spins at once, while its songs are read (${Date.now() - t0} ms, ${reads()} read, ${queued().length} queued)`);
+          if (width === 1280 && !failing) await page.screenshot({ path: path.join(SHOTS, `slow-reads-${zone}-${width}.png`) });
+          if (failing) {
+            const toast = await page.locator('.toast', { hasText: 'The library is busy' }).first().waitFor({ timeout: 4000 }).then(() => true, () => false);
+            check(toast, `${at}: the error is said`);
+            await page.waitForTimeout(2200); // every read answered
+            check(!(await page.locator('#shplay').evaluate((b) => b.classList.contains('starting'))), `${at}: the spin ends`);
+            check(!queued().length && !(await page.evaluate(() => { try { return (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length; } catch { return 0; } })), `${at}: nothing is queued`);
+            check(!(await page.locator('.player .np-wait').count()), `${at}: the bar is not left "Starting"`);
+          } else {
+            const went = zone === 'kitchen'
+              ? await (async () => { for (let k = 0; k < 80 && !queued().length; k++) await page.waitForTimeout(50); return queued().length > 0; })()
+              : await page.waitForFunction((n) => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === n, tracks.length, { timeout: 4000 }).then(() => true, () => false);
+            check(went && Date.now() - t0 > 1500, `${at}: the start goes once the songs are in (${Date.now() - t0} ms)`);
+            if (zone === 'kitchen') { const ids = (() => { try { return JSON.parse(queued()[0].body).track_ids; } catch { return null; } })(); check(Array.isArray(ids) && ids.length === tracks.length, `${at}: the six songs are sent (${JSON.stringify(ids)})`); }
+            await page.waitForTimeout(150);
+            check(await page.locator('#shplay').evaluate((b) => b.classList.contains('starting')), `${at}: Play still spins after the start goes, past the press's 1.5 s`);
+            check(await page.locator('.player .np-wait').count() === 1, `${at}: the bar says it is starting`);
+          }
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+        } finally { await context.close(); }
+      }
+    }
+    // This browser, one song's read never answered: the wait doesn't spin on for good, it ends in its 20 s
+    {
+      const at = '1280 This browser, a read never answered';
+      const { page, context, state } = await fx.create(browser, 1280, { tracks, zone: 'browser', fixtures: shared(tracks), delay: (v) => (v === '/library/tracks/3' ? 40000 : /^\/library\/tracks\/\d+$/.test(v) ? 300 : 0) });
+      try {
+        await page.addInitScript(watchSpins);
+        await fx.go(page, `/shared/${KEY}/${ID}`);
+        await page.locator('#shplay').waitFor({ timeout: 5000 });
+        await page.click('#shplay');
+        check(await page.waitForFunction(() => window.__spins.includes('shplay'), null, { timeout: 700 }).then(() => true, () => false), `${at}: Play spins while its songs are read`);
+        const ended = await page.waitForFunction(() => !document.querySelector('#shplay').classList.contains('starting') && !document.querySelector('.player .np-wait'), null, { timeout: 23000 }).then(() => true, () => false);
+        check(ended, `${at}: the spin and "Starting" end within about 20 s`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);

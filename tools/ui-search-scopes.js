@@ -469,6 +469,31 @@ const noOwnerReads = run => {
         } finally { run.tags.release(); run.sources.release(); await context.close(); }
       });
     }
+    // A link's ?in= as someone typed or pasted it (?in=TIDAL, ?in=Everywhere, ?in=Library): the
+    // same source as in lower case. Before, it was compared as written: the app with no node said
+    // "TIDAL isn’t searched here" and "Everywhere isn’t searched here", and no chip was pressed.
+    // The app with no node then names it in lower case in the address (Everywhere: no in= at all);
+    // a node keeps the address as it came
+    for (const [as, scope, phone] of [['TIDAL', 'tidal', true], ['Everywhere', 'everywhere', true], ['Qobuz', 'qobuz', true], ['TIDAL', 'tidal', false], ['EVERYWHERE', 'everywhere', false], ['Library', 'library', false]]) {
+      for (const width of phone ? [1280, 360] : [1280]) {
+        await check(`${width} ${phone ? 'phone mode' : 'node'}: in=${as} searches ${scope}`, async () => {
+          const run = await fixture(browser, width, 'owner', false, phone), { page, context } = run;
+          try {
+            await fx.go(page, `/search?q=Review&in=${as}`);
+            await settled(page, scope);
+            await page.locator('#scopechips [data-scope-in="tidal"]').waitFor();
+            await selected(page, scope);
+            assert.equal(run.requests.at(-1)?.scope, scope, `the search went to ${scope}: ${JSON.stringify(run.requests)}`);
+            const why = (await page.locator('#sresults').innerText()).replace(/\s+/g, ' ');
+            assert.ok(!why.includes('isn’t searched here') && !why.includes('Nothing on'), `no "not searched here": ${why}`);
+            const inParam = await page.evaluate(() => new URLSearchParams(location.search).get('in'));
+            if (phone) assert.equal(inParam, scope === 'everywhere' ? null : scope, `the address names it in lower case: ${inParam}`);
+            if (SHOTS && width === 360 && as === 'TIDAL') await page.screenshot({ path: path.join(SHOTS, `${process.env.SHOT_PREFIX || 'after'}-phone-mode-in-TIDAL-${width}.png`) });
+            assert.deepEqual(run.state.errors, []);
+          } finally { run.tags.release(); run.sources.release(); await context.close(); }
+        });
+      }
+    }
     assert.equal(failures, 0, `${failures} source-control cases failed`);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

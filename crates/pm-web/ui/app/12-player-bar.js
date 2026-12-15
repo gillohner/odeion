@@ -417,6 +417,16 @@
     renderBar();
     return at;
   };
+  // A Play whose songs are read before it can start (a shared collection's library songs, one by
+  // one): its wait begins at the press, so the Play pressed spins while they are read, not only once
+  // they are in (past the 1.5 s a press lasts, nothing spun). `keep()` just before the start goes:
+  // the press stands anew, so the start's own wait spins the same Play on. `drop()`: no start came
+  // (the read failed), this wait ends. Both only while this wait is still the one in hand. (On This
+  // browser its 20 s run starts now: its reads have no zone turn to cut them short)
+  const readWait = (zoneId, title) => {
+    startWait('play', zoneId, title, true, zoneId !== BROWSER); const s = state.starting; const p = s.anchor ? state.startAnchor : null;
+    return { keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { if (state.starting === s) startDone(); } };
+  };
   const armStart = (at, zoneId) => setTimeout(() => { if (state.starting && state.starting.at === at) { const zn = state.zones[zoneId]; startFail(`${zn ? zn.name : 'The zone'} did not start playing in 20 seconds`); } }, 20000);
   // The node took the replace: from now on the zone playing another song ends the wait (it may
   // already be playing it)
