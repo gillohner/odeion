@@ -12,6 +12,13 @@
 //     Retry now takes its taps; it follows the panel opening, closing and getting smaller;
 //   * a row's ⋯ sheet and Play to open over the bar (the bar was over their lowest items); while selecting songs
 //     the bar sits 8 px above the selection's bar, and the page's foot makes room for both.
+// With the YouTube panel open on a long page, a toast on screen follows the bar, Retry now takes taps at
+// its top and bottom edges too, and the page's foot makes room for the panel. Now playing (its sheet covers the panel) keeps the
+// bar at the top. A mini player that grows moves the bar at once (not on its next 1 s update), and
+// a control scrolled into view at the page's foot stops above the bar (scroll padding), not under it.
+// On a short screen (560×320, 320×480, 320×568) the bar does not fit above the panel: it goes to the top, whole.
+// With the node there, a toast follows a mini player that grows.
+// A toast on screen also follows the bar when a selection's bar opens under it.
 // With motion (360): the bar's fade-in plays once: not again each second as its text updates, nor
 // when it moves to the top for Now playing and back. Until it shows (its 2 s wait, so a short drop
 // doesn't flash it) a toast stays where it is and the page's foot is unchanged.
@@ -37,6 +44,11 @@ const summary = { ...fx.summary, items: tracks.length };
 const detail = { summary, playlist: { ...summary, items: tracks.map((t) => ({ uri: t.canonical_uri })) }, tracks, entries: tracks.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] };
 const playFrom = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: tracks.map((t, index) => ({ index, uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) };
 const fixtures = { '/playlists/c1': { body: detail }, '/playlists/c1/play-from': { body: playFrom } };
+// (and one of 30 songs, so the page scrolls under the bar)
+const many = Array.from({ length: 30 }, (_, i) => ({ ...fx.track, id: 100 + i, mbid: uri(i + 10).split('/').pop(), canonical_uri: uri(i + 10), title: `Long song ${i + 1}` }));
+const manySummary = { ...fx.summary, id: 'c2', items: many.length };
+const manyDetail = { summary: manySummary, playlist: { ...manySummary, items: many.map((t) => ({ uri: t.canonical_uri })) }, tracks: many, entries: many.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] };
+const manyFixtures = { '/playlists/c2': { body: manyDetail } };
 
 // A page whose node is there until net.drop(), then gone until net.back()
 async function open(browser, width, opts = {}) {
@@ -131,10 +143,13 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       check(!!zp && zp.under && zp.over && !zp.bar, `${tag}: Play to's sheet is drawn over the bar, not under it (${JSON.stringify(zp)})`);
       await page.keyboard.press('Escape');
       await until(() => page.evaluate(() => !document.querySelector('#zonepop:not([hidden])')));
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      check(!!(await until(async () => { const v = await measure(page); return v.toast && near(v.toast.b, v.bar.t - 8) ? v : null; })), `${tag}: a toast sits 8 px above the bar`);
       await page.click('#plsongs [data-selstart]');
       const sel = await until(async () => { const v = await page.evaluate(() => { const s = document.querySelector('.selbar'); const b = document.querySelector('#connbar'); if (!s) return null; return { sel: s.getBoundingClientRect().top, bar: b.getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), selH: s.offsetHeight, barH: b.offsetHeight }; }); return v && near(v.bar, v.sel - 8) ? v : null; }, 3000);
       check(!!sel, `${tag}: while selecting, the bar sits 8 px above the selection's bar (${JSON.stringify(sel)})`);
       check(!!sel && near(sel.pad, 32 + 14 + sel.selH + sel.barH + 8, 1), `${tag}: …and the page's foot makes room for both (${sel && sel.pad})`);
+      { const v = await measure(page); check(!!v.toast && near(v.toast.b, v.bar.t - 8), `${tag}: …and the toast on screen moved up with the bar, 8 px above it (toast ${v.toast && r0(v.toast.b)}, the bar at ${r0(v.bar.t)})`); }
       await page.keyboard.press('Escape');
       const gone = await until(async () => { const v = await measure(page); return !(await page.evaluate(() => !!document.querySelector('.selbar'))) && v.player && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000);
       check(!!gone, `${tag}: selection ended: the bar is back 8 px above the mini player`);
@@ -175,6 +190,89 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       }
       await context.close();
     }
+    // With a long page: the page's foot scrolled into view; the YouTube panel opened under a toast (the
+    // toast follows the bar, the foot makes room for the panel, Retry now takes taps top to bottom); Now
+    // playing over the panel; a mini player that grows (the panel's own open, close and smaller cases are above)
+    for (const width of [360, 412]) {
+      const tag = `${width}`;
+      const { page, context, net } = await open(browser, width, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      check(!!(await until(() => page.evaluate(() => document.querySelectorAll('#plsongs .srow').length >= 30))), `${tag}: the 30 songs are drawn`);
+      const panel = (q) => page.evaluate((q) => { const e = document.querySelector(q); if (!e || e.hidden) return null; const b = e.getBoundingClientRect(); return { t: b.top, b: b.bottom }; }, q);
+      const retryHit = () => page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, (b.top + b.bottom) / 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
+      const above = async (q) => until(async () => { const v = await measure(page); const p = await panel(q); return p && v.low && near(v.bar.b, p.t - 8) ? { ...v, p } : null; }, 3000);
+      // A control scrolled into view at the page's foot stops above the bar (scroll padding; as a
+      // keyboard's focus does where the browser scrolls it only as far as needed)
+      const foc = await page.evaluate(() => { const main = document.querySelector('#main'); main.scrollTop = 0; const els = [...main.querySelectorAll('a[href], button:not([disabled])')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().width); const el = els[els.length - 1]; el.scrollIntoView({ block: 'nearest' }); const b = document.querySelector('#connbar').getBoundingClientRect(); return { scrolls: main.scrollHeight > main.clientHeight + 100, el: el.getBoundingClientRect().bottom, bar: b.top, pad: parseFloat(getComputedStyle(main).scrollPaddingBottom), h: b.height }; });
+      check(foc.scrolls && foc.el <= foc.bar + 0.5, `${tag}: the last control on the page, scrolled into view, stops above the bar, not under it (its bottom ${r0(foc.el)}, the bar at ${r0(foc.bar)})`);
+      check(near(foc.pad, 8 + foc.h + 8, 1), `${tag}: …the page's scroll padding counts the bar (${foc.pad} = 8 + ${foc.h} + 8)`);
+      await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
+      // A toast, then the YouTube panel opens (as playing a YouTube song in this browser does)
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      await until(async () => (await measure(page)).toast);
+      await page.evaluate(() => { const p = document.querySelector('#ytpanel'); document.querySelector('#yttitle').textContent = 'A video'; p.hidden = false; });
+      const yt = await above('#ytpanel');
+      check(!!yt, `${tag}: the YouTube panel opened: the bar sits 8 px above it (${yt && `bar ${r0(yt.bar.b)}, panel ${r0(yt.p.t)}`})`);
+      const hits = await retryHit();
+      check(hits.every(Boolean), `${tag}: …Retry now takes taps at its top, middle and bottom (${hits.join(', ')})`);
+      check(!!yt && !!yt.toast && near(yt.toast.b, yt.bar.t - 8), `${tag}: …and the toast on screen moved 8 px above the bar (${yt && yt.toast && r0(yt.toast.b)}, the bar at ${yt && r0(yt.bar.t)})`);
+      check(!!yt && yt.bar.t >= yt.topbar.b && yt.search === 'it', `${tag}: …and the top bar is still uncovered`);
+      check(!!yt && near(yt.pad, 28 + yt.bar.h + 8 + (yt.player.t - yt.p.t), 1), `${tag}: …and the page's foot makes room for the bar and the panel (${yt && yt.pad} = 28 + ${yt && yt.bar.h} + 8 + ${yt && r0(yt.player.t - yt.p.t)})`);
+      await page.screenshot({ path: path.join(SHOTS, `youtube-${tag}.png`) });
+      // Now playing covers the panel: the bar is at the top there
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      const np = await until(async () => { const v = await measure(page); return v.player == null && !v.low ? v : null; });
+      check(!!np && near(np.bar.t, 10), `${tag}: with the panel open, Now playing keeps the bar at the top (${np && np.bar.t})`);
+      await page.keyboard.press('Escape');
+      check(!!(await above('#ytpanel')), `${tag}: …and Now playing closed puts it above the panel again`);
+      await page.evaluate(() => { document.querySelector('#ytpanel').hidden = true; });
+      check(!!(await until(async () => { const v = await measure(page); return v.player && v.low && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000)), `${tag}: the panel closed: the bar is back 8 px above the mini player`);
+      // A mini player that grows (the first song's is taller): the bar moves at once, before its next update
+      const grown = await page.evaluate(async () => {
+        const pl = document.querySelector('.player'); const cb = document.querySelector('#connbar');
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        pl.style.minHeight = `${pl.offsetHeight + 24}px`;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { bar: cb.getBoundingClientRect().bottom, player: pl.getBoundingClientRect().top };
+      });
+      check(near(grown.bar, grown.player - 8), `${tag}: a mini player that grows moves the bar up with it at once (bar ${r0(grown.bar)}, the mini player at ${r0(grown.player)})`);
+      await context.close();
+    }
+    // A short screen (a phone on its side, a small phone): the bar does not fit between the YouTube
+    // panel and the top bar; it goes to the top, whole, and Retry now takes its taps (above the panel
+    // it went off the top of the screen, or over the search field)
+    for (const [w, h] of [[560, 320], [320, 480], [320, 568]]) {
+      const tag = `${w}×${h}`;
+      const { page, context, net } = await open(browser, 360, { mobile: true });
+      await page.setViewportSize({ width: w, height: h });
+      check(!!(await until(() => page.evaluate(() => document.documentElement.dataset.shell === 'phone'))), `${tag}: the phone layout`);
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      await page.evaluate(() => { document.querySelector('#ytpanel').hidden = false; });
+      await sleep(300);
+      const m = await measure(page);
+      const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
+      check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
+      check(hits.every(Boolean), `${tag}: …and Retry now takes its taps (${hits.join(', ')})`);
+      await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
+      await context.close();
+    }
+    // The node there (no bar): a toast on screen moves up with a mini player that grows
+    {
+      const { page, context } = await open(browser, 360, { mobile: true });
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      const t0 = await until(async () => { const v = await measure(page); return v.toast && near(v.toast.b, v.player.t - 8) ? v : null; });
+      check(!!t0 && t0.hidden, '360: a toast 8 px above the mini player, no bar');
+      const g = await page.evaluate(async () => {
+        const pl = document.querySelector('.player');
+        pl.style.minHeight = `${pl.offsetHeight + 24}px`;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { toast: document.querySelector('#toast').getBoundingClientRect().bottom, player: pl.getBoundingClientRect().top };
+      });
+      check(near(g.toast, g.player - 8), `360: the mini player grew: the toast moved up with it at once (toast ${r0(g.toast)}, the mini player at ${r0(g.player)})`);
+      await context.close();
+    }
     // With motion: the fade-in plays once, not again each second while the node stays gone, nor when
     // Now playing moves it to the top and back. Before it shows, a toast stays put.
     {
@@ -197,11 +295,11 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       const seen = await watch(3000);
       check(seen.every((o) => o === '1'), `360 with motion: over 3 s of updates it stays shown, its fade-in not started again (${[...new Set(seen)].join(', ')})`);
       await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
-      await until(async () => !(await measure(page)).low);
+      check(!!(await until(async () => !(await measure(page)).low)), '360 with motion: Now playing opened and the bar went to the top');
       const npSeen = await watch(1500);
       check(npSeen.every((o) => o === '1'), `360 with motion: Now playing moves it to the top without fading it out and in again (${[...new Set(npSeen)].join(', ')})`);
       await page.keyboard.press('Escape');
-      await until(async () => (await measure(page)).low);
+      check(!!(await until(async () => (await measure(page)).low)), '360 with motion: Now playing closed and the bar came back down');
       const backSeen = await watch(1500);
       check(backSeen.every((o) => o === '1'), `360 with motion: …nor back down when Now playing closes (${[...new Set(backSeen)].join(', ')})`);
       await context.close();

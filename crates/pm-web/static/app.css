@@ -253,7 +253,8 @@ html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
 .main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) calc(var(--sp-6) + var(--connbar-room, 0px)); scroll-behavior: smooth; }
 /* A control reached by Tab (or a part scrolled to) stops a little inside the page's edge, so its whole
    focus ring shows; on a page with the compact header (stickyhead) it stops below that header */
-.main { scroll-padding-block: 8px; }
+/* (and over the phone's low connection bar: --connbar-room) */
+.main { scroll-padding-block: 8px calc(8px + var(--connbar-room, 0px)); }
 .main:has(> .stickyhead) { scroll-padding-top: 60px; }
 .main > * + * { margin-top: 28px; }
 /* A page drawn again keeps its height below until its later parts are back (app.js keepPlace) */
@@ -2392,7 +2393,7 @@ html[data-shell="phone"] .selbar :is(.btn, .icon-btn) { min-height: 44px; min-wi
 /* While selecting, the page scrolls on past the bar: the last songs come out from under it, and a
    control reached by Tab stops above the bar instead of under it (the bar's 14 px over the page's
    bottom edge and 8 px to spare; a little more on phones, whose bar sits lower). */
-.main:has(.selecting) { padding-bottom: calc(32px + 14px + var(--selbar, 0px) + var(--connbar-room, 0px)); scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px)); }
+.main:has(.selecting) { padding-bottom: calc(32px + 14px + var(--selbar, 0px) + var(--connbar-room, 0px)); scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px) + var(--connbar-room, 0px)); }
 .selecting .srow:has(.selbox input:checked) { background: var(--accent-soft); }
 /* (on the tint the secondary colour falls under 4.5:1 on a card) */
 .selecting .srow:has(.selbox input:checked) :is(.sub, .muted, .vmark:not(:hover, :focus-visible)), .selecting .srow.unavail:has(.selbox input:checked) .grow .name, .selecting .srow.unavail:has(.selbox input:checked) .grow .name .lnk:not(:hover) { color: var(--fg-2); }
