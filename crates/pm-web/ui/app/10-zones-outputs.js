@@ -191,6 +191,9 @@
   const moveTo = async (target) => {
     const from = state.zone;
     if (target === from || moving) return;
+    // (a new queue there and none here, whichever way it moves: a late start asked on either zone
+    // before the move's write starts nothing; a move refused before it writes changes nothing)
+    const moved = () => { askQueue(target); askQueue(from); };
     moving = true; moveTarget = target; $$('[data-move]', zonePop).forEach((b) => { b.disabled = true; });
     // Zone to zone can take a while (the node opens the track first): say so at once when the menu is closed
     // (the message goes when the node answers: the menu opened meanwhile is drawn again instead of a
@@ -219,6 +222,7 @@
         const transport = !cur ? 'stopped' : browserTransport();
         // Pause here first: the node may take seconds to open the track, and both would play meanwhile
         if (transport === 'playing') { browserPause(); resume = true; }
+        moved();
         const zs = await zoneOp(target, (t) => api('POST', `/zones/${encodeURIComponent(target)}/load`, { items, index: index >= 0 ? index : null, position_ms: Math.round((browserTime() || 0) * 1000), transport, repeat: browserRepeat(), shuffle: browserShuffle(), radio: false }, { signal: t.signal }));
         state.zones[zs.id] = zs;
         if (transport !== 'stopped' && zs.transport === 'stopped' && zs.error) throw new Error(zs.error);
@@ -232,6 +236,7 @@
         // Refused before the zone empties: the song in hand must be one this browser can play
         const cur = index >= 0 ? z.queue[index] : null;
         if (cur && z.transport !== 'stopped' && !browserCanPlay(cur)) throw new Error(`“${itemName(cur)}” plays on the node’s zones only; it stays on ${z.name}`);
+        moved();
         await api('DELETE', `/zones/${encodeURIComponent(from)}/queue`);
         if (state.zones[from]) { state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' }; }
         state.browserQueue = z.queue.map((it, k) => { const m = /^track:(\d+)$/.exec(it.uri || ''); return { id: Date.now() + k, uri: it.uri, track_id: m ? Number(m[1]) : undefined, stream: m ? null : streamUrlFor(it.uri) || it.uri, title: it.title, artist: it.artist, album: it.album, duration_ms: it.duration_ms, image: it.image || null, limit: it.limit || null }; });
@@ -241,6 +246,7 @@
         if (index >= 0 && index < state.browserQueue.length && z.transport !== 'stopped') browserResumeAt(index, pos, z.transport === 'paused'); else state.browserIndex = -1;
       } else {
         const was = state.zones[from];
+        moved();
         const zs = await api('POST', `/zones/${encodeURIComponent(from)}/transfer`, { to: target });
         state.zones[zs.id] = zs;
         if (state.zones[from]) state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' };

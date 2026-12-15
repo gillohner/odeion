@@ -48,7 +48,14 @@
     $('.node-text', c).textContent = text + ms;
     c.title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
     const bar = $('#connbar');
-    if (bar) { bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind; $('.connbar-text', bar).textContent = text; }
+    if (bar) {
+      const was = bar.hidden;
+      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); $('.connbar-text', bar).textContent = text;
+      // (on a phone it sits above the mini player: placed each time, and a toast on screen moves
+      // above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
+      placeConnbar();
+      if (was !== bar.hidden && toastBox.classList.contains('show')) placeToast(toastBox);
+    }
   };
   const whenConnected = () => {
     if (!link.ever || link.up) return Promise.resolve();
@@ -466,7 +473,8 @@
         if (ev.seq > link.seq + 1) ws.send(JSON.stringify({ type: 'resync' }));
         if (ev.seq > link.seq) link.seq = ev.seq;
       }
-      if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && state.starting && ev.zone === state.starting.zone) startFail(ev.event.message, true);
+      // (the old queue's error while a Play's songs are still read is not that start's: readWait)
+      if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && state.starting && ev.zone === state.starting.zone && !state.starting.reads) startFail(ev.event.message, true);
       // (another zone's event the bar has already heard of changes nothing it shows; the dashboard may be on that zone)
       let barSame = false;
       if (ev.type === 'zone') {
@@ -477,7 +485,8 @@
           const fresh = state.starting.oldItem == null || (ev.state.now_playing && ev.state.now_playing.item.id !== state.starting.oldItem);
           if (state.starting.sent !== false && ((ev.state.transport === 'playing' && fresh) || (state.starting.what === 'move' && ev.state.transport !== 'stopped'))) startDone(true);
           // Only an error that is new fails the start: the engine keeps the last error until a track starts
-          else if (ev.state.transport === 'stopped' && ev.state.error && ev.state.error !== (old && old.error)) startFail(ev.state.error);
+          // (not the old queue's, while a Play's songs are still read: readWait)
+          else if (ev.state.transport === 'stopped' && ev.state.error && ev.state.error !== (old && old.error) && !state.starting.reads) startFail(ev.state.error);
         }
         // A start that failed says so until the zone starts playing (from stopped or paused) something
         // other than the song it was already playing: that song going on, or the next one of its queue, is not that start

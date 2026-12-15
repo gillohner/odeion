@@ -60,6 +60,7 @@
     const now = shellFor(window.innerWidth, layoutPref());
     const changed = document.documentElement.dataset.shell !== now;
     document.documentElement.dataset.shell = now;
+    if (changed) placeConnbar(); // (the connection bar: above the phone's mini player, or at the top)
     if (changed && state.view) markTabs();
     if (changed) $$('.srow [data-ssong], .srow [data-salbum], .srow:not(.card-row) .sub [data-artist-credit], .track .main-col .lnk, .track .album-col .lnk').forEach((a) => { if (now === 'phone') a.tabIndex = -1; else a.removeAttribute('tabindex'); });
     if (changed) { const pb = $('#peoplebox'); if (pb && pb.reshell) pb.reshell(); }

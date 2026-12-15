@@ -362,11 +362,13 @@
           // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before
           const playAll = async (shuffle, anchorEl) => {
             // A listener's: what the library has of each item, albums as their songs, on any zone
+            // (its number at the press, before its albums are read: queueAsks)
             if (mine) {
+              const ask = pressAsk();
               const { songs: list, out } = await listenerSongs(d);
               if (!list.length) return toast('None of its songs is in this library', 'error');
               if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle });
+              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ask });
             }
             const all = [...playable(songs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
             if (!list.length) return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');

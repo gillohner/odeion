@@ -49,6 +49,8 @@
   // Play a list of item songs from index k: library tracks, streamed items, or Spotify Connect.
   // (library songs: true once in, false when it failed and said so, as playTracks)
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
+    // (the press's number, before any song is read: queueAsks)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); if (!ownAsk(o, z)) o = { ...o, ask: askQueue(z) }; }
     // (a node zone's turn first: the library read and the finding wait inside it, and it goes to the
     // zone it was asked on)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
@@ -65,13 +67,14 @@
     // (Spotify plays it on its own device, not in the zone's queue: no turn to hold)
     if (pf && pf.mode === 'connect') { spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl); return; }
     if (list.every((t) => t.track_id != null)) {
-      // (songs still to read for a new queue: the Play pressed spins from now, readWait)
+      // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
+      // no song under "Starting on…": a random one starts, not the first)
       const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
       // (This browser's too are read in its own turn, so a switch of zone while they are read can't
       // send them to the zone switched to; before, they went there)
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-      const rw = reads ? readWait(zoneOf(o), list[0].title || '', o.turn && o.turn.signal) : null;
-      try { const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null); if (rw) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+      const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
+      try { const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null); if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     }
     // In a mixed queue a library row has track_id, not a provider URI.
     // Keep every playable row (and duplicates) in its original position.
@@ -370,7 +373,8 @@
   let selBar = null;
   // While selecting, the page ends the bar's height lower (--selbar), so the last songs scroll out
   // from under it and can be ticked too, and a song reached by Tab stops above the bar (app.css).
-  const endSelect = () => { if (selBar) { selBar.ro.disconnect(); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); };
+  // (a phone's connection bar goes above it while it shows: placeConnbar)
+  const endSelect = () => { if (selBar) { selBar.ro.disconnect(); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); placeConnbar(); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
@@ -384,7 +388,7 @@
     head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
     const draw = () => {
-      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); document.body.appendChild(selBar); const bar = selBar; bar.ro = new ResizeObserver(() => { if (bar.isConnected) document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); }); bar.ro.observe(bar); }
+      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); document.body.appendChild(selBar); const bar = selBar; bar.ro = new ResizeObserver(() => { if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeConnbar(); } }); bar.ro.observe(bar); }
       const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
       selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><button class="btn sm primary" data-sel="play" ${sel.size ? '' : 'disabled'}>${icon('play')} Play</button><button class="btn sm" data-sel="queue" ${sel.size ? '' : 'disabled'}>${icon('plus')} Add to queue</button><button class="btn sm" data-sel="playlist" ${sel.size ? '' : 'disabled'}>${icon('playlist')} Add to collection…</button><button class="btn sm" data-sel="tag" ${sel.size ? '' : 'disabled'}>Tag…</button>${opts.remove ? `<button class="btn sm danger" data-sel="remove" ${sel.size ? '' : 'disabled'}>${icon('trash')} Remove</button>` : ''}<button class="btn sm ghost" data-sel="all">${sel.size === shown().length ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       $$('[data-sel]', selBar).forEach((b) => b.onclick = async () => {
@@ -534,7 +538,7 @@
   const itemRowList = (tiles) => `<div class="list compact">${tiles.map((a, k) => { const badge = coverBadge(coverSvc(a), true); const from = coverFrom(coverSvc(a)).replace(/<[^>]*>/g, ''); return `<div class="list-row clickable" data-tile="${k}" tabindex="0" role="link" title="${esc(a.title)}" aria-label="${esc(a.title)}${a.year ? `, ${esc(a.year)}` : ''}${from}">${mosaic([a.image], a.title, `pl-thumb${badge ? ' badged' : ''}`).replace(/<\/div>$/, `${badge}</div>`)}<div class="grow"><div class="name">${esc(a.title)}</div>${a.year ? `<div class="sub">${esc(a.year)}</div>` : ''}</div><button class="icon-btn" data-tileplay="${k}" title="Play" aria-label="Play ${esc(a.title)}">${icon('play')}</button></div>`; }).join('')}</div>`;
   const bindItemTiles = (box, tiles, kind) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; setView('item', { kind, id: tiles[Number(b.dataset.tile)].id }); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = async (e) => { e.stopPropagation(); try { const pg = await api('GET', `/item/${kind}/${encodeURIComponent(tiles[Number(b.dataset.tileplay)].id)}`); playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }); } catch (er) { toast(er.message, 'error'); } });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = async (e) => { e.stopPropagation(); const ask = pressAsk(); try { const pg = await api('GET', `/item/${kind}/${encodeURIComponent(tiles[Number(b.dataset.tileplay)].id)}`); playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask }); } catch (er) { toast(er.message, 'error'); } });
   };
 
   // An artist's releases (owner's report on /artist/tidal-4805908: one "Albums" grid of every

@@ -1,0 +1,198 @@
+// Where the connection bar sits on a phone. Real candidate assets on the fixture origin
+// (tools/ui-fixture.js): no node, no network. The node's event socket drops when the check says so
+// and every later one is refused until it says the node is back. At 360 and 412 px, in a browser
+// and in the Android app:
+//   * the bar ("Reconnecting…", Retry now) sits 8 px above the mini player, 16 px from each side,
+//     as the toast does; at the top it covered the search field and Help: both take their taps now;
+//   * the page's foot gets the bar's room: its last row still scrolls out from under the bar;
+//   * a toast on screen moves 8 px above the bar when the node drops, and back down when it is back;
+//   * Now playing hides the mini player and the tabs: there the bar is at the top (between Close
+//     and Queue) as before, and above the mini player again once Now playing closes.
+//   * a row's ⋯ sheet and Play to open over the bar (the bar was over their lowest items); while selecting songs
+//     the bar sits 8 px above the selection's bar, and the page's foot makes room for both.
+// With motion (360): the bar's fade-in plays once: not again each second as its text updates, nor
+// when it moves to the top for Now playing and back. Until it shows (its 2 s wait, so a short drop
+// doesn't flash it) a toast stays where it is and the page's foot is unchanged.
+// A desktop window (1280 px): the bar stays at the top, in the middle; the page's foot is unchanged.
+// Turning a phone page into a wide one (resize to 1280) puts the bar at the top at once, its own
+// height (a phone's bottom place left behind stretched it from the top to above the mini player).
+//   node tools/ui-phone-connbar-place.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-connbar-place-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(50); } };
+const snapshot = JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] });
+
+// A collection of four songs (Select shows from two)
+const uri = (n) => `https://musicbrainz.org/recording/00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const tracks = [1, 2, 3, 4].map((id) => ({ ...fx.track, id, mbid: uri(id).split('/').pop(), canonical_uri: uri(id), title: `Song ${id}` }));
+const summary = { ...fx.summary, items: tracks.length };
+const detail = { summary, playlist: { ...summary, items: tracks.map((t) => ({ uri: t.canonical_uri })) }, tracks, entries: tracks.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] };
+const playFrom = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: tracks.map((t, index) => ({ index, uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) };
+const fixtures = { '/playlists/c1': { body: detail }, '/playlists/c1/play-from': { body: playFrom } };
+
+// A page whose node is there until net.drop(), then gone until net.back()
+async function open(browser, width, opts = {}) {
+  const { page, context, state } = await fx.create(browser, width, opts);
+  if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  if (opts.motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const net = { up: true, sock: null };
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { if (!net.up) { ws.close(); return; } net.sock = ws; ws.send(snapshot); });
+  net.drop = () => { net.up = false; if (net.sock) net.sock.close(); net.sock = null; };
+  net.back = () => { net.up = true; };
+  await fx.go(page, opts.path || '/album/lib-7');
+  await until(() => net.sock);
+  return { page, context, state, net };
+}
+const barShown = (page) => until(() => page.evaluate(() => { const b = document.querySelector('#connbar'); return !!b && !b.hidden && getComputedStyle(b).opacity === '1'; }), 15000);
+const measure = (page) => page.evaluate(() => {
+  const r = (q) => { const e = document.querySelector(q); if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, h: b.height }; };
+  const bar = document.querySelector('#connbar'); const main = document.querySelector('#main');
+  const t = document.querySelector('#toast');
+  const hit = (q) => { const e = document.querySelector(q); if (!e || !e.getClientRects().length) return 'none'; const b = e.getBoundingClientRect(); const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return at && at.closest(q) ? 'it' : at && at.closest('#connbar') ? 'bar' : 'other'; };
+  return {
+    vw: innerWidth, over: document.documentElement.scrollWidth - innerWidth,
+    hidden: bar.hidden, low: bar.classList.contains('low'), bar: r('#connbar'), player: r('.player'), topbar: r('.topbar'),
+    toast: t.classList.contains('show') ? r('#toast') : null,
+    pad: parseFloat(getComputedStyle(main).paddingBottom), main: r('#main'),
+    search: hit('#search'), help: hit('.topbar .fb-help'),
+  };
+});
+const near = (a, b, d = 0.6) => Math.abs(a - b) <= d;
+const r0 = (n) => (n == null ? n : Math.round(n));
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of [360, 412]) for (const android of [false, true]) {
+      const tag = `${width}${android ? '-android' : ''}`;
+      const { page, context, net } = await open(browser, width, { mobile: true, android });
+      const base = await measure(page);
+      check(base.hidden && near(base.pad, 28), `${tag}: with the node there no bar shows and the page's foot is 28 px (${base.pad})`);
+      // A toast first (Play with an empty queue: "The queue is empty", 8 s): above the mini player
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      const t1 = await until(async () => { const m = await measure(page); return m.toast ? m : null; });
+      check(!!t1 && near(t1.toast.b, t1.player.t - 8), `${tag}: a toast sits 8 px above the mini player (${t1 && r0(t1.toast.b)}, the mini player at ${t1 && r0(t1.player.t)})`);
+      // The node drops: the bar comes, above the mini player
+      net.drop();
+      const low = await until(async () => { const m = await measure(page); return !m.hidden && m.low ? m : null; });
+      check(!!low && low.toast && near(low.toast.b, low.bar.t - 8), `${tag}: when the node drops the toast moves 8 px above the bar (${low && low.toast && r0(low.toast.b)}, the bar at ${low && r0(low.bar.t)})`);
+      const shown = await barShown(page);
+      const m = await measure(page);
+      check(shown && m.low, `${tag}: the node dropped and the bar shows, placed low`);
+      check(near(m.bar.b, m.player.t - 8), `${tag}: the bar sits 8 px above the mini player (its bottom ${m.bar.b}, the mini player at ${m.player.t})`);
+      check(near(m.bar.l, 16) && near(m.bar.r, m.vw - 16) && m.over <= 0, `${tag}: 16 px from each side, no sideways scroll (${r0(m.bar.l)}–${r0(m.bar.r)} of ${m.vw}, overflow ${m.over})`);
+      check(m.bar.t >= m.topbar.b && m.search === 'it' && m.help === 'it', `${tag}: the top bar is uncovered: the search field and Help take their taps (bar from ${r0(m.bar.t)}, top bar to ${r0(m.topbar.b)}; search ${m.search}, help ${m.help})`);
+      check(near(m.pad, 28 + m.bar.h + 8, 1) && m.main.b - m.pad + 28 <= m.bar.t + 1, `${tag}: the page's foot makes room for the bar: its end scrolls out from under it (padding ${m.pad} = 28 + ${m.bar.h} + 8)`);
+      await page.screenshot({ path: path.join(SHOTS, `low-${tag}.png`) });
+      // Now playing: no mini player, no tabs; the bar goes to the top, and comes back down on close
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      const np = await until(async () => { const v = await measure(page); return v.player == null && !v.low ? v : null; });
+      check(!!np && near(np.bar.t, 10) && near((np.bar.l + np.bar.r) / 2, np.vw / 2, 1) && np.bar.r - np.bar.l < np.vw - 32, `${tag}: in Now playing the bar is at the top, in the middle, as before (${np && `${r0(np.bar.l)}–${r0(np.bar.r)}, top ${np.bar.t}`})`);
+      check(!!np && !np.low, `${tag}: …not placed low there`);
+      await page.screenshot({ path: path.join(SHOTS, `nowplaying-${tag}.png`) });
+      await page.keyboard.press('Escape');
+      const back = await until(async () => { const v = await measure(page); return v.player && v.low ? v : null; });
+      check(!!back && near(back.bar.b, back.player.t - 8), `${tag}: Now playing closed: the bar is above the mini player again (${back && r0(back.bar.b)}, the mini player at ${back && r0(back.player.t)})`);
+      // The node is back: the bar goes, a toast on screen moves back down, the foot is 28 px again
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      const t2 = await until(async () => { const v = await measure(page); return v.toast && near(v.toast.b, v.bar.t - 8) ? v : null; });
+      check(!!t2, `${tag}: a toast raised while the bar shows sits 8 px above it`);
+      net.back();
+      await page.evaluate(() => document.querySelector('#connretry').click());
+      const up = await until(async () => { const v = await measure(page); return v.hidden ? v : null; }, 8000);
+      check(!!up && up.toast && near(up.toast.b, up.player.t - 8), `${tag}: the node is back: the bar goes and the toast moves back down, 8 px above the mini player (${up && up.toast && r0(up.toast.b)}, the mini player at ${up && r0(up.player.t)})`);
+      check(!!up && near(up.pad, 28) && !up.low, `${tag}: …and the page's foot is 28 px again (${up && up.pad})`);
+      await context.close();
+    }
+    // A row's ⋯ sheet opened while the bar shows: the sheet is over the bar (it was drawn over the
+    // sheet's lowest items), and a selection's bar: the connection bar goes 8 px above it
+    for (const width of [360, 412]) {
+      const tag = `${width}`;
+      const { page, context, net } = await open(browser, width, { mobile: true, fixtures, tracks, collections: [summary], path: '/playlist/c1' });
+      net.drop();
+      await barShown(page);
+      await page.locator('#plsongs [data-act="more"], #plsongs .srow [aria-label*="More"]').first().tap();
+      const sheet = await until(() => page.evaluate(() => { const s = document.querySelector('.popover.menu.sheet:not([hidden])'); const b = document.querySelector('#connbar'); if (!s) return null; const r = b.getBoundingClientRect(); const e = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return { over: !!e && !!e.closest('.popover.menu.sheet'), bar: !!e && !!e.closest('#connbar') }; }));
+      check(!!sheet && sheet.over && !sheet.bar, `${tag}: a row's ⋯ sheet is drawn over the bar, not under it (${JSON.stringify(sheet)})`);
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !document.querySelector('.popover.menu.sheet:not([hidden])')));
+      // (Play to: a sheet that comes before the bar in the page. Its button in the mini player shows
+      // with a song or a speaker; here it is pressed as a key press would)
+      await page.evaluate(() => document.querySelector('#zonebtn').click());
+      const zp = await until(() => page.evaluate(() => { const s = document.querySelector('#zonepop:not([hidden])'); if (!s) return null; const r = document.querySelector('#connbar').getBoundingClientRect(); const z = s.getBoundingClientRect(); const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; const e = document.elementFromPoint(x, y); return { under: z.top <= y && z.bottom >= y && z.left <= x && z.right >= x, over: !!e && !!e.closest('#zonepop'), bar: !!e && !!e.closest('#connbar') }; }));
+      check(!!zp && zp.under && zp.over && !zp.bar, `${tag}: Play to's sheet is drawn over the bar, not under it (${JSON.stringify(zp)})`);
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !document.querySelector('#zonepop:not([hidden])')));
+      await page.click('#plsongs [data-selstart]');
+      const sel = await until(async () => { const v = await page.evaluate(() => { const s = document.querySelector('.selbar'); const b = document.querySelector('#connbar'); if (!s) return null; return { sel: s.getBoundingClientRect().top, bar: b.getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), selH: s.offsetHeight, barH: b.offsetHeight }; }); return v && near(v.bar, v.sel - 8) ? v : null; }, 3000);
+      check(!!sel, `${tag}: while selecting, the bar sits 8 px above the selection's bar (${JSON.stringify(sel)})`);
+      check(!!sel && near(sel.pad, 32 + 14 + sel.selH + sel.barH + 8, 1), `${tag}: …and the page's foot makes room for both (${sel && sel.pad})`);
+      await page.keyboard.press('Escape');
+      const gone = await until(async () => { const v = await measure(page); return !(await page.evaluate(() => !!document.querySelector('.selbar'))) && v.player && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000);
+      check(!!gone, `${tag}: selection ended: the bar is back 8 px above the mini player`);
+      await context.close();
+    }
+    // With motion: the fade-in plays once, not again each second while the node stays gone, nor when
+    // Now playing moves it to the top and back. Before it shows, a toast stays put.
+    {
+      const { page, context, net } = await open(browser, 360, { mobile: true, motion: true });
+      const opacity = () => page.evaluate(() => getComputedStyle(document.querySelector('#connbar')).opacity);
+      const watch = async (ms) => { const seen = []; for (let i = 0; i < ms / 100; i++) { seen.push(await opacity()); await sleep(100); } return seen; };
+      await page.evaluate(() => document.querySelector('#toggle').click());
+      await until(async () => (await measure(page)).toast);
+      await sleep(500); // (its own slide up is done)
+      const t0 = await measure(page);
+      net.drop();
+      await until(() => page.evaluate(() => !document.querySelector('#connbar').hidden));
+      await sleep(600);
+      const wait = await measure(page);
+      check(await opacity() === '0' && !!t0.toast && wait.toast && near(wait.toast.b, t0.toast.b) && near(wait.pad, 28), `360 with motion: during the bar's 2 s wait the toast stays put and the page's foot is unchanged (toast ${wait.toast && r0(wait.toast.b)} was ${t0 && r0(t0.toast.b)}, foot ${wait.pad})`);
+      const shown = await barShown(page);
+      check(!!shown, '360 with motion: the bar fades in and shows');
+      const shownM = await measure(page);
+      check(near(shownM.pad, 28 + shownM.bar.h + 8, 1), `360 with motion: once it shows the page's foot makes room (${shownM.pad})`);
+      const seen = await watch(3000);
+      check(seen.every((o) => o === '1'), `360 with motion: over 3 s of updates it stays shown, its fade-in not started again (${[...new Set(seen)].join(', ')})`);
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      await until(async () => !(await measure(page)).low);
+      const npSeen = await watch(1500);
+      check(npSeen.every((o) => o === '1'), `360 with motion: Now playing moves it to the top without fading it out and in again (${[...new Set(npSeen)].join(', ')})`);
+      await page.keyboard.press('Escape');
+      await until(async () => (await measure(page)).low);
+      const backSeen = await watch(1500);
+      check(backSeen.every((o) => o === '1'), `360 with motion: …nor back down when Now playing closes (${[...new Set(backSeen)].join(', ')})`);
+      await context.close();
+    }
+    // A phone page turned wide: at the top at once, its own height
+    {
+      const { page, context, net } = await open(browser, 360, { mobile: true });
+      net.drop();
+      await barShown(page);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await until(() => page.evaluate(() => document.documentElement.dataset.shell !== 'phone'));
+      const m = await measure(page);
+      check(!m.low && near(m.bar.t, 10) && m.bar.h < 60, `360 → 1280: the bar is at the top at once, its own height (top ${m.bar.t}, ${r0(m.bar.h)} px tall)`);
+      check(!(await page.evaluate(() => document.documentElement.style.getPropertyValue('--connbar-room'))), "360 → 1280: the page's foot has no bar room left");
+      await context.close();
+    }
+    // A desktop window: at the top in the middle, the page's foot unchanged
+    {
+      const { page, context, net } = await open(browser, 1280, {});
+      const padBefore = (await measure(page)).pad;
+      net.drop();
+      const shown = await barShown(page);
+      const m = await measure(page);
+      check(!!shown && !m.low && near(m.bar.t, 10) && near((m.bar.l + m.bar.r) / 2, m.vw / 2, 1), `1280: the bar is at the top, in the middle (${r0(m.bar.l)}–${r0(m.bar.r)}, top ${m.bar.t})`);
+      check(near(m.pad, padBefore), `1280: the page's foot is unchanged (${padBefore} → ${m.pad})`);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

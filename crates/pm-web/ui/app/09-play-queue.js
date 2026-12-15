@@ -29,18 +29,20 @@
     state.browserRetry.gaveUp = null;
     // (the wait goes on only for this same song, as a retry; another song started while one still
     // loads gets its own, so the bar names the song now starting, not the one before)
+    // (nor a song of the old queue nobody pressed for, while a Play's songs are still read: that
+    // wait stays, readWait)
     const sw = state.starting;
-    if (!(sw && sw.zone === BROWSER && sw.it === it)) { startWait('play', BROWSER, it.title || '', false, false, press); state.starting.it = it; }
+    if (!(sw && sw.zone === BROWSER && (sw.it === it || (sw.reads && !press)))) { startWait('play', BROWSER, it.title || '', false, false, press); state.starting.it = it; }
     nativeAhead();
     audio.play().catch(async (e) => {
       // (the app's own player says its failures through its events: nativefailed, nativerefused)
-      if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && (audio.paused || state.ytOn)) startDone(); return; }
+      if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads && (audio.paused || state.ytOn)) startDone(); return; }
       // (the bar says it in the message's plain words, not the browser's "Failed to load because
       // no supported source was found"; each step below puts its words there too)
       let why = `its source sent no audio ${hereName().toLowerCase()} can play`;
       const was = state.startError;
       // (only this player's start: another zone's start pressed meanwhile isn't failed with this reason)
-      if (state.starting && state.starting.zone === BROWSER) startFail(e.name === 'NotSupportedError' ? why[0].toUpperCase() + why.slice(1) : e.message, true);
+      if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(e.name === 'NotSupportedError' ? why[0].toUpperCase() + why.slice(1) : e.message, true);
       const se = state.startError !== was ? state.startError : null;
       const barSays = (msg) => { if (!se || state.startError !== se) return; se.msg = msg; se.at = Date.now(); renderBar(); setTimeout(renderBar, 10500); };
       if (e.name !== 'NotSupportedError') { toast(`Playback: ${e.message}`, 'error'); return; }
@@ -155,7 +157,7 @@
     if (state.nativeRetry.n < 1 && state.browserIndex === i) { state.nativeRetry.n++; toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (state.browserIndex !== i || state.browserQueue[i] !== it || (state.natOn && nat.held)) return; it.moved = true; browserPlay(i, at); }, 2000); return; }
     toast(`“${itemName(it)}” can't play here: ${why}.`, 'error');
   };
-  nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
+  nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
   // Opened, then found unplayable by the app (the song handed ahead): the page plays it itself
   nat.addEventListener('nativerefused', () => { const i = state.browserIndex; const it = state.browserQueue[i]; if (!it || !state.natOn) return; it.nativeNo = true; browserPlay(i); });
   // The Zones page's card for this device is drawn again too: it says playing or paused, and why
@@ -227,6 +229,11 @@
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
     rememberTracks(tracks);
+    // (a new queue on This browser whose songs came late, fetched or read after its press (a shared
+    // collection's, Shuffle my music's, a collection's from the list): This browser's changes don't
+    // wait for each other, so one asked since that press, an album's Play, an add or that Play again,
+    // is the last word and these start nothing. An add always goes)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z); }
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
@@ -262,7 +269,8 @@
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
     if ((shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid)) || (zid === BROWSER && zoneBusy.get(BROWSER))) return Promise.resolve();
-    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn }); });
+    const ask = askQueue(zid);
+    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); });
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
     return run.finally(() => { if (shuffling.get(zid) === mine) shuffling.delete(zid); });
   };
@@ -345,12 +353,13 @@
   const playStation = async (st) => {
     if (isBrowser()) {
       if (location.protocol === 'https:' && /^http:\/\//i.test(st.url)) { toast(`This page is served over HTTPS, so ${hereName().toLowerCase()} will not play an http:// stream. Pick a node zone, or a station with an https stream.`, 'error'); return; }
+      askQueue(BROWSER);
       state.browserQueue = [{ id: Date.now(), uri: st.url, stream: st.url, title: st.name, artist: [st.country, (st.tags || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '), album: 'Internet radio', duration_ms: 0 }];
       browserPlay(0, 0, true); toast(`Tuning to ${st.name}`); return;
     }
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
-    const zid = state.zone;
+    const zid = state.zone; askQueue(zid);
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
@@ -375,13 +384,15 @@
   };
 
   const playPlaylist = async (id) => {
+    // (This browser's: its number at the press, before the list and where it plays from are read)
+    const ask = isBrowser() ? pressAsk() : 0;
     try {
       if (isBrowser() && isListener()) {
         const d = await api('GET', `/playlists/${encodeURIComponent(id)}`);
         const { songs, out } = await listenerSongs(d);
         if (!songs.length) return toast('None of its songs is in this library', 'error');
         if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false });
+        await playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
         return;
       }
       if (isBrowser()) {
@@ -409,12 +420,12 @@
         if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false });
+        await playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
         return;
       }
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
-      const zid = state.zone;
+      const zid = state.zone; askQueue(zid);
       const wait = startWait('play', zid, (state.playlists.find((x) => x.id === id) || {}).name || '', true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -504,6 +515,20 @@
     run.then(done, done);
     zoneOps.set(zid, run.catch(() => {})); return run;
   };
+  // The last change of each zone's queue asked here (a new queue, an add, Play next), by number. A start
+  // whose songs come only later (a shared collection's songs read on This browser, Songs' whole library
+  // for Play all or Shuffle) goes only if nothing was asked for that zone after its press: an album
+  // played, or a song added, while they came is the last word (before, the late songs replaced that
+  // queue, and an add was lost). `o.ask`: the press's number, carried into its turn and what it loads
+  // (a number is its zone's: one taken for another zone, the zone in use having changed while the songs
+  // were fetched, is no number here, and the zone they land on takes its own then: ownAsk)
+  const queueAsks = new Map();
+  const askQueue = (zid) => { const n = (queueAsks.get(zid) || 0) + 1; queueAsks.set(zid, n); return { zid, n }; };
+  const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
+  const ownAsk = (o, zid) => (o && o.ask && o.ask.zid === zid ? o.ask : null);
+  // (a press whose songs are fetched first takes its number at once, for the zone in use: an earlier
+  // press's songs that come after a later press's are not the last word)
+  const pressAsk = () => askQueue(isBrowser() ? BROWSER : state.zone);
   // The zone a change goes to: its turn's when it runs inside one (the zone in use may have changed
   // meanwhile), else the zone in use. `onBrowser(o)` likewise
   const zoneOf = (o) => (o && o.turn ? o.turn.zid : state.zone);
@@ -515,7 +540,8 @@
   const doneMode = (map, zid, token) => { if (map.get(zid) === token) { map.delete(zid); renderModes(); } };
   // A page's Play or Shuffle on a node zone: its mode is asked for when its turn is, and goes with the
   // turn to what it loads (the library read, the finding of songs, the load itself)
-  const withTurn = (zid, o, fn) => { const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  // (the press is a change asked for that zone: `ask`, from now)
+  const withTurn = (zid, o, fn) => { const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };
