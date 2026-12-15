@@ -70,7 +70,7 @@
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
   const discoverPlay = async (it, v, anchor, o = {}) => {
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); if (!ownAsk(o, z)) o = { ...o, ask: askQueue(z) }; } // (the press's number: queueAsks)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
