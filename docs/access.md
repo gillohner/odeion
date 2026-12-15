@@ -134,7 +134,7 @@ a tunnel or a proxy that marks what it forwards, it needs a sign-in sent as
 `Authorization: Bearer …` (the API token, an app password or a person's sign-in, not a party guest's; never in the
 address, which would go on to MusicBrainz). Its calls to MusicBrainz wait for the node's own
 lookups (identify, Discover), at most 8 requests wait at once and 2 of them from one address (an
-IPv6 /64 counts as one); more get 503 with `Retry-After`, as does one that waited 30 s. When its cache is full it lets the oldest
+IPv6 /64 counts as one) or, from outside the home network, from one sign-in; more get 503 with `Retry-After`, as does one that waited 30 s. When its cache is full it lets the oldest
 answers go.
 
 ## The apps' own servers
