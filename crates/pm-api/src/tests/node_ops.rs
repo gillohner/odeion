@@ -206,3 +206,229 @@ fn a_replaced_sync_is_a_conflict() {
         StatusCode::BAD_GATEWAY
     );
 }
+
+/// A stand-in for musicbrainz.org that answers every path after `delay`; its port.
+async fn musicbrainz_mock_after(delay: std::time::Duration) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new().fallback(move || async move {
+        tokio::time::sleep(delay).await;
+        Json(serde_json::json!({"ok": true}))
+    });
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    port
+}
+
+/// [`musicbrainz_mock_after`] that answers at once.
+async fn musicbrainz_mock() -> u16 {
+    musicbrainz_mock_after(std::time::Duration::ZERO).await
+}
+
+/// A proxy request from `from` (an address on the LAN, as the node's listener sees it), or with
+/// no connection address at all (as through a tunnel).
+fn mb_request(path: &str, from: Option<&str>, bearer: Option<&str>) -> Request<Body> {
+    let mut b = Request::builder().uri(path);
+    if let Some(t) = bearer {
+        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let mut req = b.body(Body::empty()).unwrap();
+    if let Some(ip) = from {
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            format!("{ip}:50000").parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    }
+    req
+}
+
+/// The proxy's upstream calls wait for the node's one MusicBrainz turn a second. Anyone on the
+/// LAN can ask it, so only a few may wait at once (more are told to come back later, 503 with
+/// Retry-After), and one address only a small share of those.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_musicbrainz_proxy_caps_its_waiting_requests() {
+    // (Slow answers: no request ends, and frees its place, before the others are sent)
+    let port = musicbrainz_mock_after(std::time::Duration::from_secs(3)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{port}/ws/2");
+    let app = router(s.clone());
+    let send = |path: String, ip: String| {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let r = app.oneshot(mb_request(&path, Some(&ip), None)).await.unwrap();
+            (r.status(), r.headers().get(header::RETRY_AFTER).cloned())
+        })
+    };
+    // One address: two wait, the third is turned away at once
+    let one: Vec<_> = (0..3)
+        .map(|i| send(format!("/mb/ws/2/recording/same-{i}"), "192.168.1.50".into()))
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let mut statuses = Vec::new();
+    for h in one {
+        if h.is_finished() {
+            statuses.push(h.await.unwrap());
+        } else {
+            h.abort();
+        }
+    }
+    assert!(
+        statuses
+            .iter()
+            .any(|(st, ra)| *st == StatusCode::SERVICE_UNAVAILABLE && ra.is_some()),
+        "the address's third request is told to come back later: {statuses:?}"
+    );
+    // (the address's two given up: their places come free)
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Many addresses: the requests over the cap are turned away at once
+    let many: Vec<_> = (0..12)
+        .map(|i| {
+            send(
+                format!("/mb/ws/2/recording/many-{i}"),
+                format!("192.168.2.{}", 10 + i),
+            )
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let mut turned_away = 0;
+    for h in many {
+        if h.is_finished() {
+            let (st, ra) = h.await.unwrap();
+            if st == StatusCode::SERVICE_UNAVAILABLE {
+                assert!(ra.is_some(), "a 503 says when to come back");
+                turned_away += 1;
+            }
+        } else {
+            h.abort();
+        }
+    }
+    assert_eq!(turned_away, 4, "the requests over the cap were turned away");
+}
+
+/// The node's own MusicBrainz lookups (identify, discovery) are not held up behind the proxy's
+/// queue: proxy requests wait while the node has one waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_nodes_own_lookups_go_before_the_proxys_queue() {
+    let port = musicbrainz_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    s.set_contact("test@example.org").unwrap();
+    let base = format!("http://127.0.0.1:{port}/ws/2");
+    *s.mb_base.write().unwrap() = base.clone();
+    let app = router(s.clone());
+    let queued: Vec<_> = (0..8)
+        .map(|i| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.oneshot(mb_request(
+                    &format!("/mb/ws/2/recording/q-{i}"),
+                    Some(&format!("192.168.3.{}", 10 + i)),
+                    None,
+                ))
+                .await
+                .unwrap()
+                .status()
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let t = std::time::Instant::now();
+    let turn = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        pm_library::musicbrainz::take_turn(
+            &format!("{base}/recording/own"),
+            std::time::Duration::from_secs(1),
+        ),
+    )
+    .await;
+    assert!(
+        turn.is_ok() && t.elapsed() < std::time::Duration::from_millis(2600),
+        "the node's own lookup waited {:?} behind the proxy's queue",
+        t.elapsed()
+    );
+    drop(turn);
+    for h in queued {
+        h.abort();
+    }
+}
+
+/// On the LAN the proxy stays open (the owner's tools use it as is); through a tunnel or a
+/// proxy it needs a sign-in, as the rest of the node does.
+#[tokio::test]
+async fn the_musicbrainz_proxy_needs_a_sign_in_from_outside_the_lan() {
+    let port = musicbrainz_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("secret")).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{port}/ws/2");
+    let app = router(s.clone());
+    let status = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    let path = "/mb/ws/2/artist/lan";
+    assert_eq!(
+        status(mb_request(path, Some("192.168.1.7"), None)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(mb_request(path, None, None)).await,
+        StatusCode::UNAUTHORIZED,
+        "through a tunnel, no sign-in"
+    );
+    assert_eq!(
+        status(mb_request(path, None, Some("wrong"))).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut forwarded = mb_request(path, Some("127.0.0.1"), None);
+    forwarded
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    assert_eq!(
+        status(forwarded).await,
+        StatusCode::UNAUTHORIZED,
+        "through a proxy on this machine, no sign-in"
+    );
+    assert_eq!(
+        status(mb_request(path, None, Some("secret"))).await,
+        StatusCode::OK,
+        "through a tunnel, signed in"
+    );
+    // A party guest's sign-in is for its party only
+    let (_, zones) = call_auth(&app, "GET", "/v1/zones", "secret").await;
+    let zone = zones[0]["id"].as_str().unwrap().to_string();
+    let (st, made) = as_who(
+        &app,
+        "POST",
+        "/v1/party".into(),
+        "secret",
+        Some(serde_json::json!({"zone": zone})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let code = made["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let join = Request::builder()
+        .method("POST")
+        .uri("/v1/party/join")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"code": code, "name": "Guest"}).to_string(),
+        ))
+        .unwrap();
+    let r = app.clone().oneshot(join).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let b = r.into_body().collect().await.unwrap().to_bytes();
+    let guest: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let guest = guest["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        status(mb_request(path, None, Some(&guest))).await,
+        StatusCode::UNAUTHORIZED,
+        "through a tunnel, a party guest's sign-in"
+    );
+}
