@@ -260,8 +260,11 @@
   // zone, from the note, Get started or anywhere else: nothing, its songs are coming; before, a node
   // zone's second one replaced the first's. With a change asked after it, an album's Play say, the
   // new press is the last word and goes in its turn, as that Play did. This browser's also waits for
-  // any other change of its own on its way, a shared collection's songs still read say. Either way the
-  // press says the songs are on their way; before, it said nothing)
+  // any other start of its own on its way that is still the last change asked there, a shared
+  // collection's songs still read say. There a song's Play starts at once, with no turn: a start (its
+  // own shuffle too) that such a Play has overtaken will start nothing, so the press goes in its turn
+  // (before, it was dropped and said the songs were on their way). Either way the dropped press says
+  // the songs are on their way; before, it said nothing)
   const shuffling = new Map(); // (zone → the zone's last change asked when its shuffle was)
   // (offered with a library that has songs, and not offline: the downloads have no list of the
   // library's songs to shuffle)
@@ -269,9 +272,9 @@
   const hasSongs = () => !!(state.info && state.info.library && state.info.library.tracks > 0);
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
-    if ((shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid)) || (zid === BROWSER && zoneBusy.get(BROWSER))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
+    if (zid === BROWSER ? startComing(BROWSER) : (shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
     const ask = askQueue(zid);
-    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); });
+    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); }, undefined, ask);
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
     return run.finally(() => { if (shuffling.get(zid) === mine) shuffling.delete(zid); });
   };
@@ -497,12 +500,16 @@
   // a page's Play or Shuffle, a playlist's shuffle off): the last one asked is the node's last word
   const zoneOps = new Map();
   const zoneBusy = new Map(); // (per zone: how many of them are asked and not done yet)
+  // (per zone: the queue change each of those turns was asked as, `ask`, when it says: queueAsks; one
+  // that doesn't say counts as the last word)
+  const turnAsks = new Map();
+  const startComing = (zid) => [...(turnAsks.get(zid) || [])].some((a) => !a.zid || lastAsked(zid, a));
   // `fn(turn)` runs when the ones asked before it are done. What it goes on to load (discovery finding
   // songs, the library read for a page's rows) runs inside its turn, given `turn`, rather than waiting
   // on itself. A turn over 60 s is cut: its requests take `turn.signal`, so none of its answers lands
   // here after the ones that follow (the node may still act on one; its next event says)
   const TURN_MS = 60000;
-  const zoneOp = (zid, fn, turn) => {
+  const zoneOp = (zid, fn, turn, ask) => {
     if (turn && turn.zid === zid && turn.open) return Promise.resolve().then(() => fn(turn));
     const mine = { zid, open: false, signal: null };
     const run = (zoneOps.get(zid) || Promise.resolve()).then(() => {
@@ -512,7 +519,8 @@
       return Promise.resolve().then(() => fn(mine)).finally(() => { clearTimeout(t); mine.open = false; });
     });
     zoneBusy.set(zid, (zoneBusy.get(zid) || 0) + 1);
-    const done = () => { const n = zoneBusy.get(zid) - 1; if (n > 0) zoneBusy.set(zid, n); else zoneBusy.delete(zid); };
+    const asks = turnAsks.get(zid) || new Set(); turnAsks.set(zid, asks); const mark = ask || {}; asks.add(mark);
+    const done = () => { const n = zoneBusy.get(zid) - 1; if (n > 0) zoneBusy.set(zid, n); else zoneBusy.delete(zid); asks.delete(mark); };
     run.then(done, done);
     zoneOps.set(zid, run.catch(() => {})); return run;
   };
@@ -556,7 +564,7 @@
   // A page's Play or Shuffle on a node zone: its mode is asked for when its turn is, and goes with the
   // turn to what it loads (the library read, the finding of songs, the load itself)
   // (the press is a change asked for that zone: `ask`, from now)
-  const withTurn = (zid, o, fn) => { const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  const withTurn = (zid, o, fn) => { const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode }), undefined, ask).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };
