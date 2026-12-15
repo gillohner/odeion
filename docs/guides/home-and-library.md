@@ -26,7 +26,8 @@ Home starts with your services' rows, then what people on Pubky play:
 - **New from artists you like**: albums and singles from the last six months by the artists you
   saved (the 15 you saved most recently), newest first.
 - **Discover**: songs in the vein of the songs you saved on TIDAL that you haven't saved, each with
-  why it is there ("Because you saved “Says”"). It is the same all week and changes the next.
+  why it is there on the line under it ("Because you saved “Says”"); none of the songs you saved
+comes up. It is the same all week and changes the next.
 - **Your collections on TIDAL** (or Qobuz).
 - On a node: Listening now, Recently played and the rest of Home as before, then the Pinakes rows
   (trending songs, albums and artists, people you follow, tags, concerts, podcasts).
@@ -37,8 +38,8 @@ A row with nothing in it is not shown. A service's own mixes and "recently playe
 by the services' interfaces Odeion uses, so there are no such rows. With no service signed in, the
 app's Home says where to sign in.
 
-**Shuffle my music** (top of Home) plays your own songs and the songs you saved on TIDAL and Qobuz,
-shuffled.
+**Shuffle my music** (top of Home, beside Edit Home; on a phone the shuffle icon) plays your own
+songs and the songs you saved on TIDAL and Qobuz, shuffled.
 
 ## Shuffle and radio
 
