@@ -4,6 +4,9 @@
 //     and a focus on Shuffle stays on Shuffle (it went to the page when Shuffle was dropped);
 //   * an album page first drawn while its link is still being read, with one song, drawn again with
 //     its two songs: Shuffle is there from the start, so ⋯ doesn't move when the second song comes;
+//   (where the buttons stay is the claim at 1280 px only: under 600 px the phone layout pins Play on… and
+//   ⋯ to the right of the row, so those checks hold there with or without Shuffle; at phone widths
+//   "Shuffle stays" is what they test)
 //   * a Smart collection's Play and Shuffle spin while the music starts, as every other page's do;
 //   * no page errors.
 // Real candidate assets, isolated responses: node tools/ui-shuffle-row-stays.js [repo] [shots]
@@ -56,7 +59,7 @@ const noErrors = (state, at) => check(state.errors.length === 0, `${at}: no page
         const focus = await page.evaluate(() => (document.activeElement && document.activeElement.id) || document.activeElement.tagName);
         check(gone, `${at}: the song goes (${gone ? 'one song left' : 'still two'})`);
         check(ids1.includes('plshuffle'), `${at}: Shuffle stays (${ids0.join(' ')} → ${ids1.join(' ')})`);
-        check(zone1 != null && Math.abs(zone1 - zone0) < 1 && Math.abs(more1 - more0) < 1, `${at}: Play on… and ⋯ where they were (Play on ${zone0} → ${zone1}, ⋯ ${more0} → ${more1} px)`);
+        check(zone1 != null && Math.abs(zone1 - zone0) < 1 && Math.abs(more1 - more0) < 1, `${at}: Play on… and ⋯ where they were (Play on ${zone0} → ${zone1}, ⋯ ${more0} → ${more1} px${phone ? '; pinned right on a phone, the 1280 px case tests this' : ''})`);
         check(focus === 'plshuffle', `${at}: the focus stays on Shuffle (${focus})`);
         await page.screenshot({ path: path.join(SHOTS, `after-collection-song-removed-${tag}.png`) });
         noErrors(state, at);
@@ -72,7 +75,7 @@ const noErrors = (state, at) => check(state.errors.length === 0, `${at}: no page
         const came = await page.waitForFunction(() => document.querySelectorAll('#isongs .srow').length === 2, null, { timeout: 9000 }).then(() => true, () => false);
         await page.waitForTimeout(300);
         const ids1 = await ids(page); const more1 = await leftOf(page, 'imore');
-        check(came && ids1.includes('ishuffle') && Math.abs(more1 - more0) < 1, `${at}: Shuffle stays, ⋯ where it was (${ids0.join(' ')} → ${ids1.join(' ')}; ⋯ ${more0} → ${more1} px${came ? '' : '; the second song never came'})`);
+        check(came && ids1.includes('ishuffle') && Math.abs(more1 - more0) < 1, `${at}: Shuffle stays, ⋯ where it was (${ids0.join(' ')} → ${ids1.join(' ')}; ⋯ ${more0} → ${more1} px${came ? '' : '; the second song never came'}${phone ? '; ⋯ is pinned right on a phone, the 1280 px case tests where it is' : ''})`);
         if (phone) await page.screenshot({ path: path.join(SHOTS, `after-album-read-${tag}.png`) });
         noErrors(state, at);
         await context.close();
