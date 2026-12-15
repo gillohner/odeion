@@ -3,7 +3,7 @@
 //! The node's stream routes keep whole tracks (with a length and byte ranges, so the player seeks
 //! in them like a file), and used to answer only once the whole track was in: tens of seconds
 //! before the first sound of a big hi-res file. Now the fetch runs on its own, one per track and
-//! person however many asks join it, and an ask that waited [`WHOLE_WITHIN`] for it to finish is
+//! person however many asks join it, and an ask that waited `WHOLE_WITHIN` for it to finish is
 //! answered from the start as it comes (no length: that one play can't seek; the next, from the
 //! whole track, can).
 
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// How long an ask waits for the whole track before it is answered as it comes.
 pub(crate) const WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// [`WHOLE_WITHIN`] in ms for tests (0: the real one).
+/// `WHOLE_WITHIN` in ms for tests (0: the real one).
 pub static WHOLE_WITHIN_MS_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn whole_within() -> std::time::Duration {
