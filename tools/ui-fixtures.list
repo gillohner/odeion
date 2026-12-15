@@ -325,3 +325,4 @@ ui-smart-summary.js smart-summary-shots
 ui-songs-shuffle.js songs-shuffle-shots
 ui-late-start.js late-start-shots
 ui-phone-songs-shuffle.js phone-songs-shuffle-shots
+ui-songs-load-focus.js songs-load-focus-shots

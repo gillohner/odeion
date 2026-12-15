@@ -795,6 +795,10 @@
             const playAll = (shuffle) => async () => {
               if (state.playAllLoading) return;
               if ((f && f.value.trim()) || shown.length >= total) return playTracks(shown, true, 'end', { shuffle });
+              // (the pressed button is disabled while they load, which drops its focus to the page: it
+              // gets it back when they have loaded, its copy if the page was drawn again meanwhile, unless
+              // the focus has gone somewhere else by then)
+              const pressed = shuffle ? 'allshuffle' : 'shuffle'; const had = document.activeElement?.id === pressed;
               // (the message stays while a big library loads, and goes when the songs play; a quick load
               // shows none, as Which song is this?'s lookup)
               // It counts up as each thousand comes (unless another message replaced it), and gives up
@@ -810,6 +814,8 @@
               try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false)); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
+              const a = document.activeElement;
+              if (had && state.view === 'tracks' && state.drawnPage === 'tracks' && (!a || a === document.body)) $(`#${pressed}`)?.focus({ preventScroll: true });
             };
             if (sh) sh.onclick = playAll(false);
             if (ash) ash.onclick = playAll(true);
