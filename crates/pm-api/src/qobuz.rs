@@ -420,6 +420,17 @@ pub fn file_url_blocking(
     id: &str,
     who: &Who,
 ) -> Result<String, StreamError> {
+    file_url_in_blocking(library, id, who, None)
+}
+
+/// [`file_url_blocking`] in the quality `format` when given (the one read when the play was
+/// asked for), else the one set now.
+fn file_url_in_blocking(
+    library: &pm_library::LibraryLock,
+    id: &str,
+    who: &Who,
+    format: Option<u32>,
+) -> Result<String, StreamError> {
     let (app, st) = {
         let lib = library.lock().map_err(|_| StreamError::Track("library".into()))?;
         (app_of(&lib), load(&lib, who))
@@ -436,7 +447,7 @@ pub fn file_url_blocking(
         app,
         &sess.token,
         id,
-        format_id(&st),
+        format.unwrap_or_else(|| format_id(&st)),
     )
 }
 
@@ -544,20 +555,27 @@ pub(crate) async fn stream(
             use std::io::Read;
             // (the status to answer, then the words)
             let fail = |code: u16, m: String| format!("{code} {m}");
-            let account = {
+            let (account, on) = {
                 let lib = s2.library.lock().map_err(|_| fail(502, "library".into()))?;
                 let st = load(&lib, &who2);
-                st.session
-                    .clone()
-                    .filter(|_| st.enabled)
-                    .map(|sess| pm_sources::qobuz::gate_account(&sess))
+                (
+                    st.session.as_ref().map(pm_sources::qobuz::gate_account),
+                    st.enabled,
+                )
             };
+            if !on {
+                return Err(fail(
+                    404,
+                    "Qobuz is off: switch it on under Sources › Qobuz".into(),
+                ));
+            }
             let Some(account) = account else {
                 return Err(fail(404, not_connected(&who2)));
             };
             // The account's turn first (another download of it goes first)
             let hold = pm_sources::readahead::acquire(&account).map_err(|e| fail(502, e.to_string()))?;
-            let r = file_url_blocking(&s2.library, &id2, &who2);
+            // (in the quality the answer names, however long the turn took)
+            let r = file_url_in_blocking(&s2.library, &id2, &who2, Some(format));
             record(&s2.library, &who2, &r);
             let url = r.map_err(|e| match e {
                 StreamError::Mode(m) => fail(502, m),
@@ -567,6 +585,10 @@ pub(crate) async fn stream(
             let (mut reader, len) =
                 pm_sources::qobuz::open_file_sized_blocking(crate::sources::http_client(), &url, hold)
                     .map_err(|e| fail(502, e))?;
+            // (one too big to hold is refused before it is downloaded)
+            if len.is_some_and(|n| n > STREAM_MAX_BYTES as u64) {
+                return Err(fail(502, "track larger than the node relays".into()));
+            }
             f.set_total(len);
             let mut buf = vec![0u8; 256 << 10];
             let mut n = 0usize;

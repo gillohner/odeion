@@ -1507,7 +1507,8 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
 /// The node's Qobuz route (the web page's zone, and the app's player as a speaker of the node):
 /// a song is fetched at full speed however slowly its player reads it, so the next song's early
 /// ask (`x-pm-ahead`, the app's gapless next song) gets the account's turn once the song before
-/// is in, long before that song is played; and Qobuz never sends two files to the account at once.
+/// is in, long before that song is played; Qobuz never sends two files to the account at once; and
+/// a song started by hand starts with its first part, not after the whole track or a wait.
 #[tokio::test]
 async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_plays() {
     let _api_guard = qobuz::API_TEST_LOCK.lock().await;
@@ -1534,11 +1535,13 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
                 }
             }
         }))
-        // 16 MiB in 64 KiB parts, a little apart (more than the sockets hold; about a second in all)
+        // 16 MiB in 64 KiB parts, a little apart (more than the sockets hold; about a second in all;
+        // song 103 about five seconds)
         .route("/file/{id}", get({
             let (now, most) = (now.clone(), most.clone());
-            move || {
+            move |Path(id): Path<String>| {
                 let (now, most) = (now.clone(), most.clone());
+                let gap = if id == "103" { 20 } else { 5 };
                 async move {
                     let n = now.fetch_add(1, SeqCst) + 1;
                     most.fetch_max(n, SeqCst);
@@ -1548,7 +1551,7 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
                             if i == 256 {
                                 return None;
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
                             // (the last part handed over: this file is sent, its reader has it all)
                             if i == 255 {
                                 now.fetch_sub(1, SeqCst);
@@ -1600,5 +1603,18 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
     assert_eq!(body.len(), 256 * (64 << 10));
     assert_eq!(most.load(SeqCst), 1, "one file at a time for the account");
     drop(playing);
+    // A song started by hand starts as soon as its first part is in, with its length (no wait
+    // for more of it), and comes whole
+    let started = std::time::Instant::now();
+    let slow = tokio::time::timeout(std::time::Duration::from_secs(2), ask("103", false))
+        .await
+        .expect("a song started by hand starts at once")
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(slow.status(), StatusCode::OK);
+    assert_eq!(slow.headers()["content-length"], (256 * (64 << 10)).to_string());
+    assert_eq!(slow.headers()["accept-ranges"], "bytes");
+    let body = slow.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), 256 * (64 << 10));
     server.abort();
 }

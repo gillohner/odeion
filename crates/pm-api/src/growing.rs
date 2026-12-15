@@ -49,6 +49,9 @@ pub(crate) struct Fetch {
     ahead: bool,
 }
 
+/// The most room made at once for a track of a known length.
+const RESERVE_MAX: u64 = 1 << 30;
+
 /// How long a fetch nobody waits for goes on (a skip lets the account's next fetch go soon).
 const UNWANTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -107,8 +110,14 @@ impl Fetch {
         whole
     }
 
-    /// The whole track's length in bytes, once the fetch knows it (before its first bytes).
+    /// The whole track's length in bytes, once the fetch knows it (before its first bytes); room
+    /// for it is made at once (no doubling while it comes), up to `RESERVE_MAX`.
     pub(crate) fn set_total(&self, total: Option<u64>) {
+        if let Some(t) = total.filter(|t| *t <= RESERVE_MAX) {
+            let mut b = self.bytes.lock().expect("fetch bytes");
+            let have = b.0.len();
+            b.0.reserve_exact((t as usize).saturating_sub(have));
+        }
         *self.total.lock().expect("fetch total") = total;
     }
 
@@ -199,8 +208,10 @@ pub(crate) enum Answer {
     Failed(String),
 }
 
-/// Wait for `f`: the whole track within [`whole_within`]; else, for an ask from the start (no
-/// range, or `bytes=0-`), the track as it comes; a range elsewhere waits for the whole track.
+/// Wait for `f`: with the track's length known, its first bytes (then it comes with its length
+/// and ranges, as a file would); else the whole track within [`whole_within`], or after that, for
+/// an ask from the start (no range, or `bytes=0-`), the track as it comes. A range elsewhere
+/// waits for the whole track unless the length is known (an open range, or one to the end).
 pub(crate) async fn answer(
     f: Arc<Fetch>,
     mut rx: tokio::sync::watch::Receiver<Progress>,
@@ -208,12 +219,17 @@ pub(crate) async fn answer(
 ) -> Answer {
     // Where the ask starts: the start, or an open range (`bytes=N-`, a seek or a song resumed
     // where it was); any other range waits for the whole track
-    let from = match headers.get(header::RANGE).map(|r| r.to_str().unwrap_or("")) {
-        None => Some(0),
-        Some(r) => r
-            .strip_prefix("bytes=")
-            .and_then(|r| r.strip_suffix('-'))
-            .and_then(|n| n.parse::<u64>().ok()),
+    // (`bytes=N-M`: from N to M; M is said only for a range that stops before the end)
+    let (from, to) = match headers.get(header::RANGE).map(|r| r.to_str().unwrap_or("")) {
+        None => (Some(0), None),
+        Some(r) => match r.strip_prefix("bytes=").and_then(|r| r.split_once('-')) {
+            Some((a, "")) => (a.parse::<u64>().ok(), None),
+            Some((a, b)) => match (a.parse::<u64>(), b.parse::<u64>()) {
+                (Ok(a), Ok(b)) => (Some(a), Some(b)),
+                _ => (None, None),
+            },
+            None => (None, None),
+        },
     };
     let deadline = tokio::time::sleep(whole_within());
     tokio::pin!(deadline);
@@ -231,11 +247,13 @@ pub(crate) async fn answer(
                 None => return Answer::Failed("the track went missing".into()),
             },
             Progress::Failed(e) => return Answer::Failed(e),
-            Progress::Running(n) if n > 0 && deadline.is_elapsed() => {
+            // With the length known nothing is gained by waiting (the answer says it, with
+            // ranges); else a moment for the whole track first
+            Progress::Running(n) if n > 0 && (deadline.is_elapsed() || f.total().is_some()) => {
                 // From the start always; from elsewhere only with a known length to say it in
-                match (from, f.total()) {
-                    (Some(0), total) => return Answer::Now(following(f, rx, 0, total)),
-                    (Some(at), Some(total)) if at < total => {
+                match (from, to, f.total()) {
+                    (Some(0), None, total) => return Answer::Now(following(f, rx, 0, total)),
+                    (Some(at), to, Some(total)) if at < total && to.is_none_or(|end| end + 1 == total) => {
                         return Answer::Now(following(f, rx, at, Some(total)))
                     }
                     _ => {}
@@ -430,5 +448,49 @@ mod tests {
         let body = r.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body.len(), 35_000);
         assert_eq!(body[0], 5, "from byte 5000");
+    }
+
+    /// With the length known, the first bytes are enough to answer (no wait for more), and a range
+    /// to the track's end (`bytes=N-<last>`, as Safari asks) is taken as an open one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_known_length_is_answered_at_its_first_bytes_and_a_range_to_the_end_too() {
+        let fetch = |key: &str| {
+            join_or_start(
+                key,
+                "audio/flac",
+                false,
+                |f| {
+                    f.set_total(Some(40_000));
+                    for i in 0..40u8 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        f.push(&[i; 1000]);
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+        };
+        // (4 s in all: longer than any wait for the whole track, the real 3 s or a test's)
+        let started = std::time::Instant::now();
+        let (f, rx) = fetch("t/known-first-bytes");
+        let Answer::Now(r) = answer(f, rx, &axum::http::HeaderMap::new()).await else {
+            panic!("not answered as it comes");
+        };
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(r.headers()[header::CONTENT_LENGTH], "40000");
+        let (f, rx) = fetch("t/known-range-to-end");
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::RANGE, "bytes=1000-39999".parse().unwrap());
+        let Answer::Now(r) = answer(f, rx, &h).await else {
+            panic!("a range to the end not answered as it comes");
+        };
+        assert_eq!(r.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 1000-39999/40000");
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!((body.len(), body[0]), (39_000, 1));
     }
 }
