@@ -26,7 +26,8 @@
   // and Retry now with it; the page's foot then makes room for the panel too. Not on Now playing,
   // whose sheet covers the panel: there it stays at the top. Nor where the bar would not fit between
   // the panel and the top bar (a short screen, a phone on its side: it went off the top or over the
-  // search field): there it goes to the top too)
+  // search field): there it goes to the top too. The page's foot makes room for an open panel
+  // whether or not the bar shows (its last songs were under the panel, out of reach): 8 px above it)
   const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
   const topOf = (el) => el.getBoundingClientRect().top;
   let connbarWas = '';
@@ -34,25 +35,27 @@
     const cb = document.getElementById('connbar'); if (!cb) return;
     const root = document.documentElement;
     if (cb.hidden) delete cb.dataset.seen;
-    const bars = root.dataset.shell === 'phone' && !cb.hidden ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
+    const bars = root.dataset.shell === 'phone' ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
     let bottom = null; let lift = 0;
     if (bars.length) {
       const low = Math.min(...bars.map(topOf));
       const top = Math.min(low, ...embedPanels().map(topOf));
-      bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
       lift = low - top;
-      if (lift > 0) {
+      if (!cb.hidden) bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
+      if (bottom != null && lift > 0) {
         const tb = document.querySelector('.topbar');
         const floor = tb && tb.getClientRects().length ? tb.getBoundingClientRect().bottom : 0;
         if (window.innerHeight - bottom - cb.offsetHeight < floor + 8) bottom = null;
       }
     }
-    if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); root.style.removeProperty('--connbar-room'); }
-    else {
-      cb.classList.add('low');
-      cb.style.setProperty('--connbar-bottom', `${bottom}px`);
-      if (connbarSeen(cb)) root.style.setProperty('--connbar-room', `${cb.offsetHeight + 8 + lift}px`); else root.style.removeProperty('--connbar-room');
-    }
+    if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); }
+    else { cb.classList.add('low'); cb.style.setProperty('--connbar-bottom', `${bottom}px`); }
+    // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone, at
+    // most the page's height less 48 px: on a short screen the panel covers nearly all of it, and a
+    // scroll padding taller than the page put a control scrolled into view off its top)
+    const main = document.getElementById('main');
+    const room = bottom != null && connbarSeen(cb) ? cb.offsetHeight + 8 + lift : lift > 0 ? Math.max(0, Math.min(lift + 8, (main ? main.clientHeight : 0) - 48)) : 0;
+    if (room) root.style.setProperty('--connbar-room', `${room}px`); else root.style.removeProperty('--connbar-room');
     // A toast on screen follows the bar when it moved or grew since it was last placed (a selection's
     // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it
     // grew: it stayed under them
