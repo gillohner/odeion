@@ -13,7 +13,7 @@ const path = require('node:path');
 const fx = require('./ui-fixture');
 const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'np-links-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
-let failed = 0;
+let failed = 0; let retried = 0; // (retried: setup loads done again, said in the last line)
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const WIDTHS = [1280, 1024, 768];
 
@@ -37,10 +37,30 @@ const npOpen = (page) => page.evaluate(() => !document.getElementById('nowplayin
 // (marked before a click: a full reload would lose the mark)
 const mark = (page) => page.evaluate(() => { window.__stayed = true; });
 const stayed = (page) => page.evaluate(() => window.__stayed === true);
-const toLibrary = async (page) => {
-  await fx.go(page, '/library/songs');
-  await page.waitForSelector('#np [data-np-album]', { timeout: 8000 }).catch(() => {});
+// What the bar shows: its title and line, whether the album link is there, and the page's path
+const barSays = (page) => page.evaluate(() => {
+  const np = document.querySelector('#np'); const t = np && np.querySelector('.np-title'); const sub = np && np.querySelector('.np-sub');
+  return `title "${t ? t.textContent.trim() : '-'}", line "${sub ? sub.textContent.trim() : '-'}", ${document.querySelector('#np [data-np-album]') ? 'album link' : 'no album link'}, at ${location.pathname}`;
+}).catch((e) => `unread (${e.message})`);
+// once: the page the checks below read (a bar not drawn there fails them). setup: a way back to the
+// library between clicks; a bar not drawn in 8 s is noted with what it showed and the page loaded once
+// more (a CI runner once had it undrawn for 15 s at 768 px, then the click's wait threw and every
+// check after it went unrun)
+const toLibrary = async (page, setup = true) => {
+  for (let k = 0; k < (setup ? 2 : 1); k++) {
+    await fx.go(page, '/library/songs');
+    const drawn = await page.waitForSelector('#np [data-np-album]', { timeout: 8000 }).then(() => true, () => false);
+    if (drawn) break;
+    if (setup && !k) retried++;
+    console.log(`note the bar has no album link 8 s after loading the library (${await barSays(page)})${setup && !k ? '; loading it once more' : ''}`);
+  }
   await page.waitForTimeout(400);
+};
+// a click on a bar or Now playing link that is drawn; one that isn't fails here, with what the bar shows
+const linkThere = async (page, sel, what) => {
+  const there = await page.locator(sel).count() > 0;
+  if (!there) check(false, `${what}: the link to click is drawn (${await barSays(page)})`);
+  return there;
 };
 const openNp = async (page) => {
   await page.locator('#np .np-art').click(); // the cover opens Now playing
@@ -50,6 +70,8 @@ const openNp = async (page) => {
 // A click the browser takes to a new tab: the tab's address, and this page as it was
 async function newTab(context, page, sel, how, at) {
   const before = where(page); const wasOpen = await npOpen(page);
+  // (a link not drawn: no tab, so the check fails, as the rest still run)
+  if (!await page.locator(sel).count()) { console.log(`note ${at}: ${sel} is not drawn (${await barSays(page)})`); return { got: null, same: false, before, wasOpen }; }
   await mark(page);
   const popup = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
   if (how === 'middle') await page.locator(sel).first().click({ button: 'middle', position: NEAR_START });
@@ -69,7 +91,7 @@ async function newTab(context, page, sel, how, at) {
     for (const w of WIDTHS) {
       const at = `${w}px`;
       const { context, page, state } = await open(browser, w);
-      await toLibrary(page);
+      await toLibrary(page, false);
       // the bar's names: links with the page's address, in the box the buttons had
       const bar = await page.evaluate(() => {
         const s = document.querySelector('#np [data-np-song]'); const a = document.querySelector('#np [data-np-album]');
@@ -117,6 +139,7 @@ async function newTab(context, page, sel, how, at) {
       // a plain click: the page inside the app, no reload
       for (const [sel, want, name] of barLinks) {
         await toLibrary(page); await mark(page);
+        if (!await linkThere(page, sel, `${at}: a click on the bar's ${name}`)) continue;
         await page.locator(sel).first().click({ position: NEAR_START });
         await page.waitForFunction((p) => location.pathname === p, want, { timeout: 3000 }).catch(() => {});
         check(where(page) === want && await stayed(page) && !await npOpen(page), `${at}: a click on the bar's ${name} opens ${want} inside the app (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
@@ -139,10 +162,12 @@ async function newTab(context, page, sel, how, at) {
         check(r.got === want && r.same && r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on Now playing's ${name} opens ${want} in a new tab, Now playing stays open (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
       }
       await mark(page);
-      await page.locator('#nowplaying [data-np-album]').first().click({ position: NEAR_START });
-      await page.waitForFunction((p) => location.pathname === p, ALBUM_PATH, { timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(300);
-      check(where(page) === ALBUM_PATH && await stayed(page) && !await npOpen(page), `${at}: a click on Now playing's album name closes Now playing and opens the album inside the app (${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      if (await linkThere(page, '#nowplaying [data-np-album]', `${at}: a click on Now playing's album name`)) {
+        await page.locator('#nowplaying [data-np-album]').first().click({ position: NEAR_START });
+        await page.waitForFunction((p) => location.pathname === p, ALBUM_PATH, { timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        check(where(page) === ALBUM_PATH && await stayed(page) && !await npOpen(page), `${at}: a click on Now playing's album name closes Now playing and opens the album inside the app (${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
+      }
 
       check(state.errors.length === 0, `${at}: no script errors (${state.errors.join(' | ')})`);
       await context.close();
@@ -170,6 +195,6 @@ async function newTab(context, page, sel, how, at) {
       await context.close();
     }
   } finally { await browser.close(); }
-  console.log(failed ? `${failed} FAIL` : 'all ok');
+  console.log(`${failed ? `${failed} FAIL` : 'all ok'}${retried ? ` (${retried} library load${retried === 1 ? '' : 's'} done again: the bar had no album link in 8 s)` : ''}`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

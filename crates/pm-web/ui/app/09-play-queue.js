@@ -521,11 +521,25 @@
   // played, or a song added, while they came is the last word (before, the late songs replaced that
   // queue, and an add was lost). `o.ask`: the press's number, carried into its turn and what it loads
   // (a number is its zone's: one taken for another zone, the zone in use having changed while the songs
-  // were fetched, is no number here, and the zone they land on takes its own then: ownAsk)
+  // were fetched, is no number here, and the zone they land on takes its own then: ownAsk. The numbers
+  // are one sequence for every zone, so they also tell which came first across zones)
   const queueAsks = new Map();
-  const askQueue = (zid) => { const n = (queueAsks.get(zid) || 0) + 1; queueAsks.set(zid, n); return { zid, n }; };
+  let askSeq = 0;
+  const askQueue = (zid) => { const n = ++askSeq; queueAsks.set(zid, n); return { zid, n }; };
   const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
-  const ownAsk = (o, zid) => (o && o.ask && o.ask.zid === zid ? o.ask : null);
+  // (songs pressed on another zone that land on This browser, the zone in use having changed while they
+  // were fetched: when This browser was asked anything after that press, they are not the last word
+  // there, so they get a number of This browser's that is never the last (n 0) and a new queue of
+  // theirs starts nothing; before, they took a fresh number and replaced the later press's queue.
+  // Else they keep their press's own number there, so of two such presses still on their way the
+  // later one is the last word whichever answers first)
+  const ownAsk = (o, zid) => {
+    const a = o && o.ask; if (!a) return null;
+    if (a.zid === zid) return a;
+    if (zid !== BROWSER) return null;
+    if ((queueAsks.get(BROWSER) || 0) > a.n) return { zid, n: 0 };
+    queueAsks.set(BROWSER, a.n); return { zid, n: a.n };
+  };
   // (a press whose songs are fetched first takes its number at once, for the zone in use: an earlier
   // press's songs that come after a later press's are not the last word)
   const pressAsk = () => askQueue(isBrowser() ? BROWSER : state.zone);

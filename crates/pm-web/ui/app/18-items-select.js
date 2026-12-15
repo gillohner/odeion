@@ -50,7 +50,8 @@
   // (library songs: true once in, false when it failed and said so, as playTracks)
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
     // (the press's number, before any song is read: queueAsks)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); if (!ownAsk(o, z)) o = { ...o, ask: askQueue(z) }; }
+    // (a number from another zone that is stale on This browser stays stale here: ownAsk)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; }
     // (a node zone's turn first: the library read and the finding wait inside it, and it goes to the
     // zone it was asked on)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));

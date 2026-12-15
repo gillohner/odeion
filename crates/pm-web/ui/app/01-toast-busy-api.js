@@ -21,12 +21,16 @@
   // from under it. Called whenever it shows, the shell changes or the bars may have moved.
   // (its bottom is --connbar-bottom, which only the phone's .low rule reads: a switch to the wider
   // shell before this runs again leaves no stretched bar)
+  const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length);
   const connbarSeen = (cb) => cb.dataset.seen === '1' || getComputedStyle(cb).animationName === 'none';
   const placeConnbar = () => {
     const cb = document.getElementById('connbar'); if (!cb) return;
     const root = document.documentElement;
     if (cb.hidden) delete cb.dataset.seen;
     const bars = root.dataset.shell === 'phone' && !cb.hidden ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
+    // (the YouTube or TIDAL player's panel, over the mini player: the bar goes above it too, or the panel
+    // covered it and most of Retry now. Not in Now playing, where the bar is at the top)
+    if (bars.length) bars.push(...embedPanels());
     if (!bars.length) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); root.style.removeProperty('--connbar-room'); return; }
     const top = Math.min(...bars.map((el) => el.getBoundingClientRect().top));
     cb.classList.add('low');
@@ -37,6 +41,8 @@
   { const cb = document.getElementById('connbar');
     if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); }); }
   window.addEventListener('resize', placeConnbar);
+  // (a player's panel opening, closing or changing size moves the bar with it, and a toast over the bar)
+  if (window.ResizeObserver) { const ro = new ResizeObserver(() => { placeConnbar(); const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); }); document.querySelectorAll('.embedpanel').forEach((p) => ro.observe(p)); }
   // The soft keyboard (Android WebView, iOS): how much of the screen's bottom it covers, for the
   // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it
   if (window.visualViewport) {
