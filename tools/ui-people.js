@@ -2,7 +2,8 @@
 // the whole screen against fixtures: tools/ui-people-access.js):
 // - Add someone is three radio cards, one line each, and only the chosen one's details show;
 // - someone added by their key: the page says what to send them (this node's address, log in with Pubky Ring);
-// - the key field takes a paste or a scanned QR code in any spelling Pubky apps show, and says so at the field when it isn't a key;
+// - the key field takes a paste or a scanned QR code in any spelling Pubky apps show (also `pubky<key>/…`, `pubky<key>?…`), and says so
+//   at the field when it isn't a key;
 //   other clipboard text never lands in the field, and a browser that can't read QR codes turns the camera off and says so;
 // - on phones each section folds (its title still a heading), what was open stays open when the page reloads after an action,
 //   and the folds follow a phone turned into a tablet and back, keeping what was typed;
@@ -87,6 +88,17 @@ const PEOPLE = { homeserver: { configured: true, reachable: true, version: '0.6.
       await box.locator('#pinvpaste').click();
       await valueBecomes(key, KEY);
       assert.equal(await box.locator('#pinvkeyerr').isVisible(), false);
+      // The same with the pubky prefix and no "://" (as Pubky apps copy a link), and a key with a query or a slash after it
+      for (const pasted of [`pubky${KEY2}/pub/social/v1/profile.json`, `pubky${KEY2}/`, `pubky${KEY2}?from=ring`, `pubky${KEY2}#top`]) {
+        await key.fill('');
+        await page.evaluate((t) => navigator.clipboard.writeText(t), pasted);
+        await box.locator('#pinvpaste').click();
+        await valueBecomes(key, KEY2);
+        assert.equal(await box.locator('#pinvkeyerr').isVisible(), false, `no error for ${pasted.slice(0, 12)}…${pasted.slice(57)}`);
+      }
+      // Typed in by hand, the same form is taken as a key, not said to be wrong
+      await key.fill(`pubky${KEY}/pub/social/v1/profile.json`); await key.dispatchEvent('change');
+      assert.equal(await box.locator('#pinvkeyerr').isVisible(), false, 'a typed pubky<key>/… is a key');
       // Scan, in a browser that can't read QR codes: the camera goes off and it says why
       await key.fill('');
       await page.evaluate(() => { window.__detectorThrows = true; });
