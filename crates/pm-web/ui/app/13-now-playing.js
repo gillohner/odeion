@@ -10,6 +10,8 @@
     overlay.hidden = !open;
     document.body.classList.toggle('np-open', open);
     // (a toast on screen moves with the bars: Now playing hides the mini player and the tabs)
+    // (and the connection bar: above them, or at the top while they are hidden)
+    placeConnbar();
     { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     // (what it covers is out of reach for Tab and screen readers while it is open: the side bar, the
     // page and the phone's tabs; a desktop's player bar is not under it and stays)

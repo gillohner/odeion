@@ -303,6 +303,7 @@ ui-phone-copy-totals.js phone-copy-totals-shots
 ui-select-one-row.js select-one-row-shots
 ui-search-top-once.js search-top-once-shots
 ui-phone-connbar-reach.js phone-connbar-reach-shots
+ui-phone-connbar-place.js phone-connbar-place-shots
 ui-np-along-leave.js np-along-leave-shots
 ui-np-more-name.js np-more-name-shots
 ui-np-more-dashboard.js np-more-dashboard-shots

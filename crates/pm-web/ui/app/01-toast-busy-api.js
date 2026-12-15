@@ -1,13 +1,42 @@
   // One place for the toast on a phone (owner's recording, 2026-11-08: it floated mid-screen): 8 px
   // above the highest bar at the bottom (the mini player, the tabs) or the keyboard, whichever is
   // higher; 16 px above the screen's bottom when none shows (Now playing). Wider screens: the CSS.
+  // (the connection bar, when it sits above those bars, counts as one: the toast goes 8 px above it)
+  const bottomBars = () => ['.player', '#bottomnav'].map((q) => document.querySelector(q)).filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const kbHeight = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
   const placeToast = (t) => {
     if ((document.documentElement.dataset.shell || 'desktop') !== 'phone') { t.style.bottom = ''; return; }
-    const bars = ['.player', '#bottomnav'].map((q) => document.querySelector(q)).filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-    const top = Math.min(window.innerHeight, ...bars.map((el) => el.getBoundingClientRect().top));
-    const kb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
-    t.style.bottom = `${Math.max(window.innerHeight - top + 8, kb + 8, 16)}px`;
+    let top = Math.min(window.innerHeight, ...bottomBars().map((el) => el.getBoundingClientRect().top));
+    // (its place, not its drawn box: that slides 6 px while it fades in; and only once it shows: a
+    // drop shorter than its 2 s wait moved the toast up and back for nothing)
+    const cb = document.getElementById('connbar');
+    if (cb && !cb.hidden && cb.classList.contains('low') && connbarSeen(cb)) top = Math.min(top, window.innerHeight - parseFloat(cb.style.getPropertyValue('--connbar-bottom')) - cb.offsetHeight);
+    t.style.bottom = `${Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16)}px`;
   };
+  // The connection bar on a phone (node gone: "Reconnecting…" and Retry now): 8 px above the mini
+  // player and the tabs (and a selection's bar), or the keyboard, the width of the screen less 16 px,
+  // as the toast. At the top it covered the search field and Help. Now playing hides those bars:
+  // there it stays at the top, in the gap between Close and Queue. Once it shows (its fade-in has
+  // begun: seen) the page's foot gets its room (--connbar-room), so the last row still scrolls out
+  // from under it. Called whenever it shows, the shell changes or the bars may have moved.
+  // (its bottom is --connbar-bottom, which only the phone's .low rule reads: a switch to the wider
+  // shell before this runs again leaves no stretched bar)
+  const connbarSeen = (cb) => cb.dataset.seen === '1' || getComputedStyle(cb).animationName === 'none';
+  const placeConnbar = () => {
+    const cb = document.getElementById('connbar'); if (!cb) return;
+    const root = document.documentElement;
+    if (cb.hidden) delete cb.dataset.seen;
+    const bars = root.dataset.shell === 'phone' && !cb.hidden ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
+    if (!bars.length) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); root.style.removeProperty('--connbar-room'); return; }
+    const top = Math.min(...bars.map((el) => el.getBoundingClientRect().top));
+    cb.classList.add('low');
+    cb.style.setProperty('--connbar-bottom', `${Math.max(window.innerHeight - top + 8, kbHeight() + 8)}px`);
+    if (connbarSeen(cb)) root.style.setProperty('--connbar-room', `${cb.offsetHeight + 8}px`); else root.style.removeProperty('--connbar-room');
+  };
+  // (its fade-in begins after the 2 s wait: from then the toast and the page's foot make room)
+  { const cb = document.getElementById('connbar');
+    if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); }); }
+  window.addEventListener('resize', placeConnbar);
   // The soft keyboard (Android WebView, iOS): how much of the screen's bottom it covers, for the
   // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it
   if (window.visualViewport) {
@@ -21,6 +50,7 @@
       const a = document.activeElement;
       if (kbH !== kbWas && a && a.matches && a.matches('input, textarea') && a.closest('.np-bsheet')) requestAnimationFrame(() => a.scrollIntoView({ block: 'center' }));
       kbWas = kbH;
+      placeConnbar();
       const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
     };
     vv.addEventListener('resize', kbMove); vv.addEventListener('scroll', kbMove);

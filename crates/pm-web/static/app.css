@@ -206,7 +206,7 @@ html { -webkit-tap-highlight-color: transparent; }
   position: fixed; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: var(--z-sheet); width: max-content; max-width: calc(100vw - 32px);
   display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3h); border-radius: var(--r-lg);
   background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); font-size: var(--fs-sm);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); animation: connbar-in var(--dur-base) ease 2s both;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); animation: connbar-in var(--dur-base) ease 2s both; --connbar-from: -6px;
 }
 .connbar[hidden] { display: none; }
 .connbar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
@@ -215,7 +215,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .connbar-text { min-width: 0; }
 .connbar-retry { flex: none; font: inherit; font-size: var(--fs-xs); color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: var(--r-pill); padding: var(--sp-1) var(--sp-2h); cursor: pointer; }
 .connbar-retry:hover { border-color: var(--fg-2); }
-@keyframes connbar-in { from { opacity: 0; transform: translate(-50%, -6px); visibility: hidden; } to { opacity: 1; transform: translate(-50%, 0); visibility: visible; } }
+/* (one animation for both places, the slide by --connbar-from: a change of place does not start it again) */
+@keyframes connbar-in { from { opacity: 0; translate: 0 var(--connbar-from); visibility: hidden; } to { opacity: 1; translate: 0 0; visibility: visible; } }
+/* On a phone it sits 8 px above the mini player and the tabs (or a selection's bar), the width of
+   the screen less 16 px, as the toast (--connbar-bottom from placeConnbar); it rises 6 px as it fades
+   in. Under the menus and sheets (they open over it), over the page */
+html[data-shell="phone"] .connbar.low { top: auto; bottom: var(--connbar-bottom, 16px); left: 16px; right: 16px; width: auto; max-width: none; transform: none; --connbar-from: 6px; z-index: var(--z-overlay); }
+html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { grid-area: content; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -243,7 +249,8 @@ html { -webkit-tap-highlight-color: transparent; }
 
 /* position: the page scrolls inside .main, so screen-reader-only text (absolute) is placed in it too
    instead of past the end of the document, which made the whole document scrollable on Search */
-.main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) var(--sp-6); scroll-behavior: smooth; }
+/* (--connbar-room: the phone's connection bar over the page's foot, see placeConnbar) */
+.main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) calc(var(--sp-6) + var(--connbar-room, 0px)); scroll-behavior: smooth; }
 /* A control reached by Tab (or a part scrolled to) stops a little inside the page's edge, so its whole
    focus ring shows; on a page with the compact header (stickyhead) it stops below that header */
 .main { scroll-padding-block: 8px; }
@@ -876,7 +883,7 @@ html[data-shell="phone"] .zone-card .zc-now > [data-zsel], html[data-shell="phon
 }
 @media (max-width: 720px) {
   .topbar { padding: 0 var(--sp-3h); }
-  .main { padding: 18px var(--sp-3h) 28px; }
+  .main { padding: 18px var(--sp-3h) calc(28px + var(--connbar-room, 0px)); }
   .quality .qtext { display: none; }
   .zone-btn span { max-width: 120px; }
   .hero { grid-template-columns: 1fr; }
@@ -2359,7 +2366,7 @@ html[data-shell="phone"] .selbar :is(.btn, .icon-btn) { min-height: 44px; min-wi
 /* While selecting, the page scrolls on past the bar: the last songs come out from under it, and a
    control reached by Tab stops above the bar instead of under it (the bar's 14 px over the page's
    bottom edge and 8 px to spare; a little more on phones, whose bar sits lower). */
-.main:has(.selecting) { padding-bottom: calc(32px + 14px + var(--selbar, 0px)); scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px)); }
+.main:has(.selecting) { padding-bottom: calc(32px + 14px + var(--selbar, 0px) + var(--connbar-room, 0px)); scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px)); }
 .selecting .srow:has(.selbox input:checked) { background: var(--accent-soft); }
 /* (on the tint the secondary colour falls under 4.5:1 on a card) */
 .selecting .srow:has(.selbox input:checked) :is(.sub, .muted, .vmark:not(:hover, :focus-visible)), .selecting .srow.unavail:has(.selbox input:checked) .grow .name, .selecting .srow.unavail:has(.selbox input:checked) .grow .name .lnk:not(:hover) { color: var(--fg-2); }
