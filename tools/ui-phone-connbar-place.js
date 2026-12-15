@@ -8,6 +8,8 @@
 //   * a toast on screen moves 8 px above the bar when the node drops, and back down when it is back;
 //   * Now playing hides the mini player and the tabs: there the bar is at the top (between Close
 //     and Queue) as before, and above the mini player again once Now playing closes.
+//   * a YouTube song's panel (or TIDAL's player) over the mini player: the bar sits 8 px above it and
+//     Retry now takes its taps; it follows the panel opening, closing and getting smaller;
 //   * a row's ⋯ sheet and Play to open over the bar (the bar was over their lowest items); while selecting songs
 //     the bar sits 8 px above the selection's bar, and the page's foot makes room for both.
 // With motion (360): the bar's fade-in plays once: not again each second as its text updates, nor
@@ -136,6 +138,41 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       await page.keyboard.press('Escape');
       const gone = await until(async () => { const v = await measure(page); return !(await page.evaluate(() => !!document.querySelector('.selbar'))) && v.player && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000);
       check(!!gone, `${tag}: selection ended: the bar is back 8 px above the mini player`);
+      await context.close();
+    }
+    // A YouTube song playing in this browser (its panel over the mini player), or TIDAL's player: the bar
+    // goes 8 px above the panel and Retry now takes its taps (the panel covered the bar and most of
+    // Retry now); opened while the bar shows, the bar moves up at once; YouTube's smaller video moves it
+    // with the panel's top; the panel closed, the bar is back 8 px above the mini player
+    for (const width of [360, 412]) for (const q of ['#ytpanel', '#embedpanel']) {
+      const tag = `${width} ${q === '#ytpanel' ? 'YouTube' : 'TIDAL'} panel`;
+      const { page, context, net } = await open(browser, width, { mobile: true });
+      const show = (on) => page.evaluate(([q, on]) => { document.querySelector(q).hidden = !on; }, [q, on]);
+      const geo = () => page.evaluate((q) => {
+        const p = document.querySelector(q); const pr = p.getBoundingClientRect(); const b = document.querySelector('#connbar').getBoundingClientRect();
+        const r = document.querySelector('#connretry').getBoundingClientRect(); const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        const top = document.querySelector('.topbar').getBoundingClientRect();
+        return { panel: p.hidden ? null : pr.top, bar: b.bottom, barTop: b.top, topbar: top.bottom, retry: !!at && !!at.closest('#connretry'), low: document.querySelector('#connbar').classList.contains('low') };
+      }, q);
+      const above = (v) => v.panel != null && near(v.bar, v.panel - 8) && v.retry && v.low && v.barTop >= v.topbar;
+      await show(true);
+      net.drop();
+      await barShown(page);
+      const a = await until(async () => { const v = await geo(); return above(v) ? v : null; }, 3000);
+      check(!!a, `${tag}: the bar sits 8 px above the panel, below the top bar, and Retry now takes its taps (${JSON.stringify(a || await geo())})`);
+      await page.screenshot({ path: path.join(SHOTS, `panel-${q.slice(1)}-${width}.png`) });
+      await show(false);
+      const back = await until(async () => { const v = await measure(page); return v.player && v.low && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000);
+      check(!!back, `${tag}: the panel closed: the bar is back 8 px above the mini player`);
+      await show(true);
+      const up = await until(async () => { const v = await geo(); return above(v) ? v : null; }, 3000);
+      check(!!up, `${tag}: the panel opened while the bar shows: the bar moves above it at once (${JSON.stringify(up || await geo())})`);
+      if (q === '#ytpanel' && width === 412) {
+        const before = await geo();
+        await page.evaluate(() => document.querySelector('#ytmin').click());
+        const small = await until(async () => { const v = await geo(); return v.panel > before.panel + 4 && above(v) ? v : null; }, 3000);
+        check(!!small, `${tag}: YouTube's smaller video: the bar moves down with the panel's top (${before.panel} → ${small && small.panel})`);
+      }
       await context.close();
     }
     // With motion: the fade-in plays once, not again each second while the node stays gone, nor when
