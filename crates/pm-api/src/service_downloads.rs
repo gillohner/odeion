@@ -116,6 +116,7 @@ pub(crate) fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
                 album: album.clone(),
                 album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
                 track_no: (!collection && !single).then_some(t.track_no).flatten(),
+                disc_no: (!collection && !single).then_some(t.disc_no).flatten(),
                 year: (!collection).then_some(it.year).flatten(),
                 isrc: None,
                 cover: (!collection).then(|| it.image.clone()).flatten(),
@@ -356,6 +357,7 @@ fn one(
     } else {
         Meta {
             track_no: None,
+            disc_no: None,
             ..meta.clone()
         }
     };
@@ -430,6 +432,7 @@ mod tests {
         let t = |n: u32| SourceTrack {
             title: format!("Song {n}"),
             track_no: Some(n),
+            disc_no: None,
             duration_ms: None,
             format: "FLAC".into(),
             url: format!("tidal:track:{n}"),
@@ -445,10 +448,17 @@ mod tests {
             licence: None,
             image: Some("https://img/1.jpg".into()),
             url: String::new(),
-            tracks: vec![t(1), t(2)],
+            tracks: vec![
+                t(1),
+                SourceTrack {
+                    disc_no: Some(2),
+                    ..t(2)
+                },
+            ],
             library_album_id: None,
         };
         let songs = songs_of(&album);
+        assert_eq!(songs[1].1.disc_no, Some(2), "its disc too");
         assert_eq!(songs[1].1.album.as_deref(), Some("Spaces"));
         assert_eq!(songs[1].1.track_no, Some(2));
         assert_eq!(songs[1].1.artist.as_deref(), Some("Nils Frahm"));

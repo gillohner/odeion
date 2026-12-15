@@ -684,6 +684,7 @@ fn source_track(
     SourceTrack {
         title: a["title"].as_str().unwrap_or("").to_string(),
         track_no,
+        disc_no: None,
         duration_ms: a["duration"].as_str().and_then(duration_ms),
         format: format_label(t),
         url: track_uri(&id),
@@ -955,7 +956,10 @@ impl StreamingService for Tidal {
                     .to_string(),
                 creator: track.artist.clone(),
                 year: album.and_then(|a| year_of(a["attributes"]["releaseDate"].as_str())),
-                description: None,
+                // (the album it is from, as the full-tracks page says it: a download tags it so)
+                description: album
+                    .and_then(|a| a["attributes"]["title"].as_str())
+                    .map(|t| format!("From {t}")),
                 licence: None,
                 image: album.and_then(|a| artwork_url(&inc, a)),
                 url: tidal_url("track", tid),
@@ -1017,7 +1021,9 @@ impl StreamingService for Tidal {
                 continue;
             };
             let no = meta["trackNumber"].as_u64().map(|n| n as u32);
-            tracks.push(source_track(&all_inc, t, no, creator.as_deref()));
+            let mut track = source_track(&all_inc, t, no, creator.as_deref());
+            track.disc_no = meta["volumeNumber"].as_u64().map(|n| n as u32);
+            tracks.push(track);
         }
         let library_album_id = album["attributes"]["barcodeId"]
             .as_str()

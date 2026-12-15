@@ -314,6 +314,6 @@
   const showSvcDl = (main) => {
     const box = $('#svcdl', main);
     if (!box) return;
-    api('GET', '/sources/downloads').then((jobs) => { updateSvcDl(box, jobs); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
+    api('GET', '/sources/downloads').then((jobs) => { updateSvcDl(box, jobs); if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) { jobs.filter((j) => j.state === 'running' || j.state === 'queued').forEach((j) => svcDlJobsSeen.add(j.id)); watchSvcDl(); } }, () => {});
   };
 

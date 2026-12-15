@@ -465,6 +465,10 @@ async fn tidal_searches_signs_in_and_lists_albums() {
     assert_eq!(tracks[0]["format"], "FLAC hi-res (TIDAL)");
     let (st, _) = call(&app, "GET", "/v1/sources/tidal/items/nope", None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // One song's page names its album (a download tags the song with it)
+    let (st, one) = call(&app, "GET", "/v1/sources/tidal/items/track:20115564", None).await;
+    assert_eq!(st, StatusCode::OK, "{one}");
+    assert_eq!(one["description"], "From Random Access Memories", "{one}");
     // Unified search: the library answer carries TIDAL hits, flagged when the
     // library already has the same ISRC or UPC.
     {

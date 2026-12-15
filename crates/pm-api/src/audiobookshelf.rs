@@ -376,6 +376,7 @@ impl StreamingService for Audiobookshelf {
                 .map(|(i, p)| SourceTrack {
                     title: part_title(&it, p, i + 1),
                     track_no: Some(i as u32 + 1),
+                    disc_no: None,
                     duration_ms: Some(p.duration_ms),
                     format: format_of(&it, &p.ino),
                     url: track_uri(raw, &p.ino),

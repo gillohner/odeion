@@ -378,6 +378,7 @@ mod tests {
             tracks: vec![pm_sources::types::SourceTrack {
                 title: "One".into(),
                 track_no: Some(1),
+                disc_no: None,
                 duration_ms: Some(1000),
                 format: "FLAC (Qobuz)".into(),
                 url: "qobuz:track:55".into(),

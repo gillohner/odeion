@@ -67,7 +67,7 @@ const run = async (browser, w, info, role) => {
     if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
     // Downloads: a job, then done at the next look
     if (v === '/sources/tidal/downloads' && req.method() === 'POST') { r.dlAsked = JSON.parse(req.postData() || '{}'); r.dlLooks = 0; return json({ id: 'j1', source: 'tidal', item: r.dlAsked.id, title: 'Evening', total: 1, done: 0, failed: 0, state: 'queued' }, 202); }
-    if (v === '/sources/downloads' && req.method() === 'GET') { r.dlLooks = (r.dlLooks || 0) + 1; return json(r.dlAsked ? [{ id: 'j1', source: 'tidal', item: r.dlAsked.id, title: 'Evening', total: 3, done: r.dlLooks > 1 ? 3 : Math.max(0, r.dlLooks + 5) % 3, failed: 0, state: r.dlLooks > 1 ? 'done' : 'running', current: `Song ${r.dlLooks}` }] : []); }
+    if (v === '/sources/downloads' && req.method() === 'GET') { r.dlLooks = (r.dlLooks || 0) + 1; const old = r.dlOld ? [{ id: 'j0', source: 'tidal', item: 'album:9', title: 'Earlier', total: 1, done: 1, failed: 0, state: 'done' }] : []; return json(r.dlAsked ? [...old, { id: 'j1', source: 'tidal', item: r.dlAsked.id, title: 'Evening', total: 3, done: r.dlLooks > 1 ? 3 : Math.max(0, r.dlLooks + 5) % 3, failed: 0, state: r.dlLooks > 1 ? 'done' : 'running', current: `Song ${r.dlLooks}` }] : old); }
     if (v.startsWith('/sources/tidal/stream/')) return route.fulfill({ status: 200, contentType: 'audio/flac', body: Buffer.alloc(8) });
     return json({ error: 'Not available here' }, 503);
   });
@@ -137,7 +137,8 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded/.test(t.textContent)), null, { timeout: 8000 }).catch(() => {});
     check(await p.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded “Evening”/.test(t.textContent))), `${at} phone: a toast says when it is downloaded`);
     // While it runs, My songs lists it with a named Cancel that keeps the focus as songs go by
-    r.dlAsked = { id: 'playlist:abcd-1234' }; r.dlLooks = -1000;
+    // (with one that ended before: its message is not said again)
+    r.dlAsked = { id: 'playlist:abcd-1234' }; r.dlLooks = -1000; r.dlOld = true;
     await fx.go(p, '/downloads');
     await p.waitForSelector('[data-svcdlcancel]', { timeout: 5000 }).catch(() => {});
     const label = await p.$eval('[data-svcdlcancel]', (b) => b.getAttribute('aria-label')).catch(() => '');
@@ -145,7 +146,8 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.focus('[data-svcdlcancel]').catch(() => {});
     await sleep(2500);
     check(await p.evaluate(() => !!document.activeElement && document.activeElement.matches('[data-svcdlcancel]')), `${at} phone: the Cancel keeps the focus while the download goes on`);
-    r.dlAsked = null;
+    check(!(await p.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Earlier/.test(t.textContent)))), `${at} phone: a download that ended before is not said again`);
+    r.dlAsked = null; r.dlOld = false;
     // Kept from last time: shown at once while TIDAL is slow
     r.tidal = 'hold';
     await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/downloads'); await sleep(300);

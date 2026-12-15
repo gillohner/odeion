@@ -21,6 +21,8 @@ pub struct Meta {
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub track_no: Option<u32>,
+    /// Which disc of the album (its track numbers start again on each).
+    pub disc_no: Option<u32>,
     pub year: Option<i32>,
     pub isrc: Option<String>,
     /// The cover picture's address (https).
@@ -72,7 +74,11 @@ pub fn file_name_copy(meta: &Meta, ext: &str, copy: u32) -> String {
         title = format!("{title} ({copy})");
     }
     match (meta.track_no, meta.artist.as_deref()) {
-        (Some(n), _) => format!("{n:02} {title}.{ext}"),
+        // (a later disc's songs after the first's: `2-01 Title`)
+        (Some(n), _) => match meta.disc_no.filter(|d| *d > 1) {
+            Some(d) => format!("{d}-{n:02} {title}.{ext}"),
+            None => format!("{n:02} {title}.{ext}"),
+        },
         (None, Some(a)) => format!("{} - {title}.{ext}", safe_name(a)),
         (None, None) => format!("{title}.{ext}"),
     }
@@ -223,6 +229,7 @@ pub fn tag_flac(path: &Path, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> 
     set("ALBUM", meta.album.clone());
     set("ALBUMARTIST", meta.album_artist.clone());
     set("TRACKNUMBER", meta.track_no.map(|n| n.to_string()));
+    set("DISCNUMBER", meta.disc_no.map(|n| n.to_string()));
     set("DATE", meta.year.map(|y| y.to_string()));
     set("ISRC", meta.isrc.clone());
     if let Some((data, mime)) = cover {
@@ -279,6 +286,9 @@ pub fn tag_mp3(path: &Path, meta: &Meta, cover: Option<&(Vec<u8>, String)>) -> R
     if let Some(n) = meta.track_no {
         tag.set_track(n);
     }
+    if let Some(n) = meta.disc_no {
+        tag.set_disc(n);
+    }
     if let Some(y) = meta.year {
         tag.set_year(y);
     }
@@ -329,6 +339,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(file_name(&m, "flac"), "03 Says.flac");
+        // A later disc's songs come after the first's (track numbers start again on each disc)
+        let disc2 = Meta {
+            disc_no: Some(2),
+            ..m.clone()
+        };
+        assert_eq!(file_name(&disc2, "flac"), "2-03 Says.flac");
+        let disc1 = Meta {
+            disc_no: Some(1),
+            ..m.clone()
+        };
+        assert_eq!(file_name(&disc1, "flac"), "03 Says.flac");
         assert_eq!(
             folder_of(&m),
             std::path::PathBuf::from("Nils Frahm").join("Spaces")
@@ -425,6 +446,7 @@ mod tests {
             artist: Some("Nils Frahm".into()),
             album: Some("Spaces".into()),
             track_no: Some(3),
+            disc_no: Some(2),
             ..Default::default()
         };
         let cover = (vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3], "image/jpeg".to_string());
@@ -432,6 +454,7 @@ mod tests {
         let t = metaflac::Tag::read_from_path(&path).unwrap();
         assert_eq!(t.get_vorbis("TITLE").unwrap().next(), Some("Says"));
         assert_eq!(t.get_vorbis("TRACKNUMBER").unwrap().next(), Some("3"));
+        assert_eq!(t.get_vorbis("DISCNUMBER").unwrap().next(), Some("2"));
         assert_eq!(t.pictures().count(), 1);
         assert_eq!(audio_len(&path), before, "the audio is all there, as it was");
         assert!(!path.with_extension("tagging").exists());

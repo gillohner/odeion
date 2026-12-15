@@ -263,6 +263,7 @@ pub(crate) fn parse_item(id: &str, v: &serde_json::Value, base: &str) -> Option<
                 title,
                 track_no: str_or_first(&f["track"])
                     .and_then(|t| t.split('/').next()?.trim().parse::<u32>().ok()),
+                disc_no: None,
                 duration_ms: str_or_first(&f["length"])
                     .and_then(|l| parse_duration_secs(&l))
                     .map(|s| (s * 1000.0) as u64),

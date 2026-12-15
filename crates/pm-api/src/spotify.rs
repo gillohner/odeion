@@ -690,6 +690,7 @@ fn source_track(t: &Value, n: u32) -> Option<SourceTrack> {
     Some(SourceTrack {
         title: t["name"].as_str()?.to_string(),
         track_no: t["track_number"].as_u64().map(|x| x as u32).or(Some(n)),
+        disc_no: None,
         duration_ms: t["duration_ms"].as_u64(),
         format: "Spotify (plays on a Spotify device)".into(),
         url: format!("spotify:track:{}", t["id"].as_str().unwrap_or("")),

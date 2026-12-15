@@ -119,6 +119,7 @@ fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
                 album: album.clone(),
                 album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
                 track_no: (!collection && !single).then_some(t.track_no).flatten(),
+                disc_no: (!collection && !single).then_some(t.disc_no).flatten(),
                 year: (!collection).then_some(it.year).flatten(),
                 isrc: None,
                 cover: (!collection).then(|| it.image.clone()).flatten(),
@@ -356,6 +357,7 @@ async fn one(
         } else {
             Meta {
                 track_no: None,
+                disc_no: None,
                 ..meta.clone()
             }
         };

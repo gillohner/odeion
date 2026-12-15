@@ -66,6 +66,9 @@ pub struct SourceTrack {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_no: Option<u32>,
+    /// Which disc of the album (track numbers start again on each), when the service says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_no: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// The archive's format label (`Flac`, `VBR MP3`, …).

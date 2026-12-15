@@ -159,6 +159,7 @@ fn track(v: &Value, n: u32, artist: Option<&str>) -> Option<SourceTrack> {
     Some(SourceTrack {
         title: v["title"].as_str()?.to_string(),
         track_no: v["track_position"].as_u64().map(|p| p as u32).or(Some(n)),
+        disc_no: None,
         duration_ms: v["duration"].as_u64().map(|d| d.min(PREVIEW_SECS) * 1000),
         format: "MP3 preview (30 s)".into(),
         url: track_uri(&id),

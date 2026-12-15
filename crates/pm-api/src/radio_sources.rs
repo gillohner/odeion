@@ -410,6 +410,7 @@ impl StreamingService for Radio {
             tracks: vec![SourceTrack {
                 title: st.name.clone(),
                 track_no: None,
+                disc_no: None,
                 duration_ms: None,
                 format,
                 url: st.url.clone(),
