@@ -2331,3 +2331,96 @@ async fn tidal_sign_out_during_the_browser_exchange_is_not_undone() {
     let (_, si) = call(&app, "GET", signin, None).await;
     assert!(si["in_use"].is_null(), "{si}");
 }
+
+/// Radio after a TIDAL song a listener queued: TIDAL's track radio is read with that listener's
+/// own sign-in (never the owner's), each pick is theirs (`by`) with one reason; and once the zone
+/// has moved on (another queue) nothing is added.
+#[tokio::test]
+async fn radio_after_a_listeners_tidal_song_reads_their_radio_and_says_why() {
+    use axum::extract::RawQuery;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen2 = seen.clone();
+    let mock = Router::new()
+        .route(
+            "/tracks/{id}/relationships/radio",
+            get(move |Path(id): Path<String>, h: HeaderMap| {
+                let seen = seen2.clone();
+                async move {
+                    let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    seen.lock().unwrap().push(format!("radio {id} {auth}"));
+                    Json(serde_json::json!({"data": [{"id": "mix-1", "type": "playlists"}]}))
+                }
+            }),
+        )
+        .route(
+            "/playlists/{id}/relationships/items",
+            get(|| async {
+                Json(serde_json::json!({"data": [{"id": "111", "type": "tracks"}, {"id": "201", "type": "tracks"}, {"id": "202", "type": "tracks"}]}))
+            }),
+        )
+        .route(
+            "/tracks",
+            get(|RawQuery(q): RawQuery| async move {
+                let q = q.unwrap_or_default();
+                let data: Vec<serde_json::Value> = q
+                    .split('&')
+                    .filter_map(|p| p.strip_prefix("filter%5Bid%5D="))
+                    .map(|id| serde_json::json!({"id": id, "type": "tracks", "attributes": {"title": format!("Song {id}"), "duration": "PT3M"}}))
+                    .collect();
+                Json(serde_json::json!({"data": data}))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    let zone = s.create_zone("Radio", Arc::new(NullOutput::new()));
+    zone.set_radio(true);
+    // Anna's song ended the queue
+    let mut last = pm_zones::QueueItem::new("tidal:track:111");
+    last.title = Some("Says".into());
+    last.by = Some(anna.to_string());
+    zone.enqueue(vec![last], pm_zones::Insert::End);
+    let last = zone.queue().last().cloned().unwrap();
+    crate::keep_playing::continue_after_service_song(
+        s.clone(),
+        zone.clone(),
+        last.clone(),
+        vec![last.uri.clone()],
+    )
+    .await;
+    let q = zone.queue();
+    // (this round's picks; the zone then plays on)
+    let added: Vec<&pm_zones::QueueItem> = q.iter().skip(1).take(2).collect();
+    assert_eq!(
+        added.iter().map(|i| i.uri.as_str()).collect::<Vec<_>>(),
+        ["tidal:track:201", "tidal:track:202"],
+        "the radio's songs, not the one that ended: {q:?}"
+    );
+    assert!(added.iter().all(|i| i.by.as_deref() == Some(anna)), "{q:?}");
+    assert!(
+        added
+            .iter()
+            .all(|i| i.reason.as_deref() == Some("TIDAL radio after “Says”")),
+        "{q:?}"
+    );
+    // (the zone plays on, so later rounds may follow: each with Anna's sign-in too)
+    let asked = seen.lock().unwrap().clone();
+    assert_eq!(
+        asked.first().map(String::as_str),
+        Some("radio 111 Bearer anna-token")
+    );
+    assert!(
+        asked.iter().all(|a| a.ends_with("Bearer anna-token")),
+        "{asked:?}"
+    );
+    zone.stop();
+    // The zone moved on (a new queue) while the radio was being read: nothing is added
+    zone.clear();
+    let mut other = pm_zones::QueueItem::new("tidal:track:300");
+    other.by = Some(anna.to_string());
+    zone.enqueue(vec![other], pm_zones::Insert::End);
+    crate::keep_playing::continue_after_service_song(s.clone(), zone.clone(), last, Vec::new()).await;
+    assert_eq!(zone.queue().len(), 1, "{:?}", zone.queue());
+}

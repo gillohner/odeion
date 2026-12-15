@@ -61,6 +61,7 @@ const run = async (browser, w, info, role) => {
       if (r.tidal === 'hold') return; // (never answers: the kept section is what shows)
       if (r.tidal === 'off') return json({ error: 'Sign in to TIDAL first' }, 412);
       if (r.slow && lib[2] === 'new') await sleep(r.slow);
+      if (r.slowTracks && lib[2] === 'tracks') await sleep(r.slowTracks);
       return json({ source: 'tidal', kind: lib[2], items: PAGES[lib[2]], total: PAGES[lib[2]].length });
     }
     if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
@@ -201,9 +202,14 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await fx.go(p, '/');
     await p.waitForSelector('#hshufmine', { timeout: 5000 }).catch(() => {});
     await p.evaluate(() => { window.__audioPlays = []; });
-    // (pressed twice: one shuffle)
+    // (pressed twice: one shuffle; the saved songs slow to come: the button says it is at work)
+    r.slowTracks = 900;
     await p.evaluate(() => { const b = document.querySelector('#hshufmine'); b.click(); b.click(); });
-    await sleep(800);
+    await sleep(350);
+    const working = await p.evaluate(() => { const b = document.querySelector('#hshufmine'); return { busy: b.getAttribute('aria-busy'), spin: b.classList.contains('is-spinning') }; });
+    check(working.busy === 'true' && working.spin, `${at} phone Home: Shuffle my music shows it is at work at once (${JSON.stringify(working)})`);
+    await sleep(1400);
+    r.slowTracks = 0;
     check(r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length === 1, `${at} phone Home: Shuffle my music pressed twice gathers once`);
     check(r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')), `${at} phone Home: Shuffle my music reads your saved songs`);
     const shufPlays = await p.evaluate(() => window.__audioPlays);
