@@ -317,24 +317,26 @@ async fn one(
         let format = pm_sources::qobuz::format_id(&qobuz::state(p));
         let store = p.store.clone();
         Box::new(move || {
-            let url = pm_sources::qobuz::file_url_blocking(
-                store.as_ref(),
+            // (in the account's turn, as a play: one fetch of an account at a time)
+            let resp = pm_sources::download::qobuz_file_in_turn(
                 tidal_client(),
-                app,
-                &sess.token,
-                &tid,
-                format,
-            )
-            .map_err(|e| match e {
-                pm_sources::qobuz::StreamError::Mode(m)
-                | pm_sources::qobuz::StreamError::Track(m)
-                | pm_sources::qobuz::StreamError::Unavailable(m) => m,
-            })?;
-            let resp = tidal_client()
-                .get(&url)
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| format!("Qobuz: {}", e.without_url()))?;
+                &pm_sources::qobuz::gate_account(&sess),
+                || {
+                    pm_sources::qobuz::file_url_blocking(
+                        store.as_ref(),
+                        tidal_client(),
+                        app,
+                        &sess.token,
+                        &tid,
+                        format,
+                    )
+                    .map_err(|e| match e {
+                        pm_sources::qobuz::StreamError::Mode(m)
+                        | pm_sources::qobuz::StreamError::Track(m)
+                        | pm_sources::qobuz::StreamError::Unavailable(m) => m,
+                    })
+                },
+            )?;
             let ext = if pm_sources::qobuz::content_type_for(format) == "audio/mpeg" {
                 "mp3"
             } else {

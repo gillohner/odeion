@@ -326,16 +326,19 @@ fn one(
     } else {
         let st = crate::qobuz::load(&*s.library.lock().map_err(|_| "library")?, who);
         let format = pm_sources::qobuz::format_id(&st);
-        let url = crate::qobuz::file_url_blocking(&s.library, &tid, who).map_err(|e| match e {
-            pm_sources::qobuz::StreamError::Mode(m)
-            | pm_sources::qobuz::StreamError::Track(m)
-            | pm_sources::qobuz::StreamError::Unavailable(m) => m,
-        })?;
-        let resp = crate::sources::http_client()
-            .get(&url)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("Qobuz: {}", e.without_url()))?;
+        // (in the account's turn, as a play: one fetch of an account at a time)
+        let (_, sess) = crate::qobuz::ready(s, who).map_err(|e| e.message)?;
+        let resp = download::qobuz_file_in_turn(
+            crate::sources::http_client(),
+            &pm_sources::qobuz::gate_account(&sess),
+            || {
+                crate::qobuz::file_url_blocking(&s.library, &tid, who).map_err(|e| match e {
+                    pm_sources::qobuz::StreamError::Mode(m)
+                    | pm_sources::qobuz::StreamError::Track(m)
+                    | pm_sources::qobuz::StreamError::Unavailable(m) => m,
+                })
+            },
+        )?;
         let ext = if pm_sources::qobuz::content_type_for(format) == "audio/mpeg" {
             "mp3"
         } else {

@@ -307,6 +307,25 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
         if (first === '#hshufmine') {
           const b = await p.evaluate(() => { const x = document.querySelector('#hshufmine'); return x && { busy: x.getAttribute('aria-busy'), spin: x.classList.contains('is-spinning') }; });
           check(!!b && b.busy !== 'true' && !b.spin, `${at}: its button stops spinning (${JSON.stringify(b)})`);
+          // Pressed, then a newer Play, then Home opened again in the app (its button drawn afresh)
+          // and pressed again while the first still gathers: the last press is the shuffle (it was
+          // the first gathering again, whose songs then started nothing)
+          let again = null; r.late = { re, wait: new Promise((ok) => { again = ok; }), asked: 0, served: 0 };
+          await p.evaluate(() => { window.__audioPlays = []; });
+          await p.click(first);
+          for (let k = 0; k < 60 && !r.late.asked; k++) await sleep(50);
+          await p.click(newer); await sleep(500);
+          await p.evaluate(() => document.querySelector('.nav-item[data-view="queue"]').click()); await sleep(300);
+          await p.evaluate(() => document.querySelector('.nav-item[data-view="home"]').click());
+          const free = await p.waitForSelector(`${first}:not([disabled])`, { timeout: 5000 }).then(() => true, () => false);
+          check(free, `${at}: Home opened again, Shuffle my music can be pressed again while the first one gathers`);
+          if (free) await p.click(first);
+          for (let k = 0; k < 60 && r.late.asked < 2; k++) await sleep(50);
+          again();
+          for (let k = 0; k < 60 && r.late.served < 2; k++) await sleep(50);
+          await sleep(1500);
+          const last = await p.evaluate(() => window.__audioPlays.slice());
+          check(r.late.asked === 2 && last.length > 0 && last[last.length - 1].includes('/v1/sources/tidal/stream/9'), `${at}: pressed again after the newer Play, the shuffle plays (${r.late.asked} gathered; ${last.join(', ')})`);
         }
         check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
       } finally { await r.context.close(); }

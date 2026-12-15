@@ -865,6 +865,49 @@ async fn your_tidal_songs_albums_and_collections_are_listed_live_and_open() {
         .contains(&json!("service-library")));
 }
 
+/// A TIDAL song started by hand while a download of the account holds its turn plays beside it
+/// after the urgent wait (it waited for the download's song to be whole, past the player's 30 s);
+/// the player's early ask for the next song (`x-pm-ahead: 1`) still waits its turn.
+#[tokio::test]
+async fn a_song_by_hand_plays_beside_a_download_and_the_next_songs_early_ask_waits() {
+    let f = Fixture::new().await;
+    pm_sources::readahead::set_urgent_wait_for_tests(std::time::Duration::from_millis(300));
+    // A download of the fixture's TIDAL account (user 42) under way: its turn held, busy
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let b2 = busy.clone();
+    let download = std::thread::spawn(move || {
+        let hold = pm_sources::readahead::acquire(&pm_sources::readahead::account("tidal", "42")).unwrap();
+        while b2.load(Ordering::SeqCst) {
+            hold.touch();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let by_hand = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        f.get("/v1/sources/tidal/stream/2").send(),
+    )
+    .await;
+    let ok = matches!(&by_hand, Ok(Ok(r)) if r.status() == 200);
+    let early = tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        f.get("/v1/sources/tidal/stream/4")
+            .header("x-pm-ahead", "1")
+            .send(),
+    )
+    .await;
+    busy.store(false, Ordering::SeqCst);
+    download.join().unwrap();
+    assert!(
+        ok,
+        "the song started by hand plays beside the download: {by_hand:?}"
+    );
+    assert!(
+        early.is_err(),
+        "the early ask waits for the download's turn: {early:?}"
+    );
+}
+
 /// New releases are kept a while per TIDAL account, and only while signed in: signed out, the kept
 /// ones are not answered (they were, for 30 minutes)
 #[tokio::test]

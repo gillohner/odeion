@@ -248,13 +248,18 @@
     if (!q.length) return toast('Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error');
     return playSourceItems(q, true, 'end', { ...o, shuffle: true });
   };
-  // One gathering at a time: a second press while it gathers is the same one (the button keeps
-  // its spinner until the music starts)
+  // One gathering at a time: a second press while it gathers, on the same zone with nothing asked
+  // there since, is the same one (the button keeps its spinner until the music starts); after a
+  // newer Play, or on another zone, it is a press of its own (the first one's songs then start
+  // nothing: its number is no longer the last)
   let shufMineRun = null;
   const shuffleMineOnce = () => {
-    if (shufMineRun) return shufMineRun;
-    shufMineRun = shuffleAllMine().finally(() => { shufMineRun = null; });
-    return shufMineRun;
+    const zid = isBrowser() ? BROWSER : state.zone;
+    if (shufMineRun && shufMineRun.zid === zid && lastAsked(zid, shufMineRun.ask)) return shufMineRun.run;
+    const me = { zid, ask: askQueue(zid), run: null };
+    me.run = shuffleAllMine({ ask: me.ask }).finally(() => { if (shufMineRun === me) shufMineRun = null; });
+    shufMineRun = me;
+    return me.run;
   };
   const bindShuffleMine = (main) => { const b = $('#hshufmine', main); if (b) b.onclick = () => shuffleMineOnce(); };
   // ---- Download from TIDAL and Qobuz as files (phone mode: into this phone's songs; a node: into

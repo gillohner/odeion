@@ -318,9 +318,71 @@ pub fn is_flac(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flac"))
 }
 
+/// A Qobuz song's file for a download, in its account's turn (`gate`: `qobuz::gate_account`), as a
+/// play's: the turn is taken before the file's address is asked for (`url`) and held by the
+/// read-ahead until the file is in, so a play and a download of one account never fetch at once (a
+/// play started by hand goes on beside it after `readahead::URGENT_WAIT`).
+pub fn qobuz_file_in_turn(
+    client: &reqwest::blocking::Client,
+    gate: &str,
+    url: impl FnOnce() -> Result<String, String>,
+) -> Result<crate::readahead::ReadAhead, String> {
+    let hold = crate::readahead::acquire(gate).map_err(|e| e.to_string())?;
+    let url = url()?;
+    crate::qobuz::open_file_blocking(client, &url, hold)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Qobuz download holds its account's turn while its file comes (it used to fetch beside the
+    /// account's plays): the next song's early open waits for it.
+    #[test]
+    fn a_qobuz_download_holds_its_accounts_turn() {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/track.flac", l.local_addr().unwrap());
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((c, _)) = l.accept() {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                let mut c = c;
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nfLaC");
+                let _ = stop_rx.recv(); // (the rest never comes until the test ends)
+            }
+        });
+        let gate = crate::readahead::account("qobuz", "download-turn-test");
+        let client = reqwest::blocking::Client::new();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let file = qobuz_file_in_turn(&client, &gate, || {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(at.clone())
+        })
+        .expect("the file opens");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
+        // The next song's early open of the same account waits while the download's file comes
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (c2, g2) = (cancel.clone(), gate.clone());
+        let next = std::thread::spawn(move || {
+            crate::readahead::with_context(Some(c2), true, || crate::readahead::acquire(&g2).is_ok())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            !next.is_finished(),
+            "the early open waits for the download's turn"
+        );
+        drop(file);
+        assert!(
+            next.join().unwrap(),
+            "and goes once the download gave its turn back"
+        );
+        let _ = stop_tx.send(());
+    }
 
     #[test]
     fn names_never_leave_their_folder() {
