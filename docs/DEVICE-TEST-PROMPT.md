@@ -266,11 +266,12 @@ Qobuz account with saved songs, albums, artists and playlists.
 3. Home › Shuffle my music: your added songs and your saved songs play shuffled; no artist twice in a
    row where another is near.
 4. A TIDAL album's ⋯ › Download to this phone: "Downloading" shows under My songs with Cancel; when it
-   is done a message says so and the songs are in My songs with title, artist, album and cover.
+   is done a message says so and the songs are in My songs with title, artist, album and cover (a
+   song TIDAL sends as AAC is kept untagged, `.m4a`).
    Airplane mode: they play. Start another download and Cancel it: it stops, nothing half-written stays.
 5. A long 24-bit TIDAL or Qobuz song: it starts within a few seconds; seek in it; no stall on mobile data.
-6. Sign out of TIDAL (Settings › Streaming services): Library and Home show no TIDAL rows; with no
-   service at all, Home says where to sign in.
+6. Sign out of TIDAL (Settings › Streaming services): Library and Home show no TIDAL rows ("New from
+   artists you like" may stay up to 30 minutes); with no service at all, Home says where to sign in.
 7. With a node (as its owner): Your library › My music has "Your TIDAL"; Home's first rows are the same;
    a TIDAL song played to the end of a queue with radio on goes on with TIDAL radio, each new song saying
    "TIDAL radio after …" in the queue; ⋯ › Download to your library puts the album into the library.

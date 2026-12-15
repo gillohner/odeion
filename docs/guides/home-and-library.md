@@ -3,7 +3,8 @@
 What Odeion shows and plays from your own TIDAL and Qobuz accounts, on a node and in the app without
 a node (phone mode). Everything here uses your own sign-in for each service (Sources › TIDAL,
 Sources › Qobuz; in the app: Settings › Streaming services). Nothing is shown for a service you
-haven't signed in to.
+haven't signed in to (after a sign-out, "New from artists you like" can stay for up to 30 minutes:
+it is kept that long).
 
 ## Library: your TIDAL and Qobuz music
 
@@ -26,8 +27,8 @@ Home starts with your services' rows, then what people on Pubky play:
 - **New from artists you like**: albums and singles from the last six months by the artists you
   saved (the 15 you saved most recently), newest first.
 - **Discover**: songs in the vein of the songs you saved on TIDAL that you haven't saved, each with
-  why it is there on the line under it ("Because you saved “Says”"); none of the songs you saved
-comes up. It is the same all week and changes the next.
+  why it is there on the line under it ("Because you saved “Says”"); none of your latest 1000 saved
+songs comes up. It is the same all week and changes the next.
 - **Your collections on TIDAL** (or Qobuz).
 - On a node: Listening now, Recently played and the rest of Home as before, then the Pinakes rows
   (trending songs, albums and artists, people you follow, tags, concerts, podcasts).
@@ -65,11 +66,15 @@ node) or **Download to your library** (a node's owner).
 
 - Each song is saved as a file at the best quality your account streams: FLAC (or MP3 where that is
   what Qobuz sends) with its title, artist, album, number, year and cover. TIDAL hi-res that comes
-  as an MP4 stream is saved as FLAC at CD quality, so it can carry its tags.
-- In the app: the songs join your songs on the phone and play in airplane mode.
+  as an MP4 stream is saved as FLAC at CD quality, so it can carry its tags. A song the service
+  sends in another format (AAC) is kept as it comes, as `.m4a`, without tags.
+- In the app: the songs join your songs on the phone and play in airplane mode. With **Keep added
+  songs on my homeserver** on (it is, by default, when the homeserver is your own one installed with
+  your node), they are copied to your homeserver like songs you add.
 - On a node: they go into the library folder `service-downloads` in the node's data folder
   (`Artist/Album/NN Title.flac`), which is added to the library and scanned when a download ends.
-  TIDAL downloads on a node need TIDAL's full tracks switched on.
+  TIDAL downloads on a node need both TIDAL sign-ins: the official one (it lists the album's or
+  collection's songs) and full tracks (it sends the files).
 - My songs and My music list the downloads under way, with Cancel; a message says when one is done.
 - Only what the service sends unencrypted is saved; nothing is decrypted.
 
