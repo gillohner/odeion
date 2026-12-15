@@ -763,6 +763,9 @@ impl NodeState {
         tokio::spawn(async move {
             // A song left early for another one (Next, a row picked) is a skip, kept apart from plays
             let mut skips = SkipWatch::default();
+            // The queue item that last really started (radio after a streaming song goes on only
+            // from one that played, never from picks that all failed to open)
+            let mut last_started: Option<u64> = None;
             loop {
                 match ev_rx.recv().await {
                     Ok(event) => {
@@ -772,6 +775,7 @@ impl NodeState {
                             }
                         }
                         if let pm_zones::ZoneEvent::TrackStarted { item, .. } = &event {
+                            last_started = Some(item.id);
                             record_play(&library, &id, &item.uri);
                             // A listen only when the play is the owner's (listens.rs)
                             if let Some(n) = node.upgrade() {
@@ -805,7 +809,7 @@ impl NodeState {
                         // Radio carries on when the queue ran out, not after a Stop (also the one
                         // before a queue is replaced, cleared or moved to another zone) or an error
                         if matches!(event, pm_zones::ZoneEvent::Stopped { queue_ended: true }) {
-                            continue_radio(&library, &zone_for_radio, &node);
+                            continue_radio(&library, &zone_for_radio, &node, last_started);
                         }
                         let _ = events.send(ApiEvent::ZoneEvent {
                             zone: id.clone(),
@@ -2775,7 +2779,12 @@ pub(crate) fn was_skipped(duration_ms: Option<u64>, played: std::time::Duration)
 
 /// Library radio: when a zone with `radio` on runs out of queue, add tracks
 /// similar to the last library track it played and keep going.
-fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>, node: &std::sync::Weak<NodeState>) {
+fn continue_radio(
+    library: &pm_library::LibraryLock,
+    zone: &Arc<Zone>,
+    node: &std::sync::Weak<NodeState>,
+    last_started: Option<u64>,
+) {
     let state = zone.state();
     if !state.radio || state.queue.is_empty() || state.repeat != pm_zones::Repeat::Off {
         return;
@@ -2787,6 +2796,11 @@ fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>, node: &st
     if last.uri.starts_with(crate::tidal::TRACK_URI_PREFIX)
         || last.uri.starts_with(crate::qobuz::TRACK_URI_PREFIX)
     {
+        // (a last song that never started, say every pick of the last round refused by the
+        // service: no new round, or a lapsed subscription would ask the service for ever)
+        if last_started != Some(last.id) {
+            return;
+        }
         if let Some(n) = node.upgrade() {
             let queued = state.queue.iter().map(|q| q.uri.clone()).collect();
             tokio::spawn(crate::keep_playing::continue_after_service_song(

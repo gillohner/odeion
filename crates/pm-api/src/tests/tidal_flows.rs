@@ -2332,6 +2332,112 @@ async fn tidal_sign_out_during_the_browser_exchange_is_not_undone() {
     assert!(si["in_use"].is_null(), "{si}");
 }
 
+/// Radio after a TIDAL song goes on only from a song that really played: with TIDAL refusing
+/// playback (a lapsed plan) while its catalogue and radio still answer, a queue that ends on a
+/// TIDAL song that failed to open ends there, and TIDAL's radio is never asked (it was, and each
+/// round's picks failed and started another, for ever).
+#[tokio::test]
+async fn radio_after_tidal_songs_that_never_played_does_not_go_on() {
+    use axum::extract::RawQuery;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let radio_asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asks = radio_asks.clone();
+    let mock = Router::new()
+        .route(
+            "/tracks/{id}/relationships/radio",
+            get(move || {
+                let asks = asks.clone();
+                async move {
+                    asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Json(serde_json::json!({"data": [{"id": "mix-1", "type": "playlists"}]}))
+                }
+            }),
+        )
+        .route(
+            "/playlists/{id}/relationships/items",
+            get(|| async { Json(serde_json::json!({"data": [{"id": "601", "type": "tracks"}, {"id": "602", "type": "tracks"}]})) }),
+        )
+        .route(
+            "/tracks",
+            get(|RawQuery(q): RawQuery| async move {
+                let q = q.unwrap_or_default();
+                let data: Vec<serde_json::Value> = q
+                    .split('&')
+                    .filter_map(|p| p.strip_prefix("filter%5Bid%5D="))
+                    .map(|id| serde_json::json!({"id": id, "type": "tracks", "attributes": {"title": format!("Song {id}"), "duration": "PT3M"}}))
+                    .collect();
+                Json(serde_json::json!({"data": data}))
+            }),
+        )
+        // Playback refused
+        .route(
+            "/trackManifests/{id}",
+            get(|| async { (StatusCode::FORBIDDEN, Json(serde_json::json!({"errors": [{"detail": "no plan"}]}))) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("music")).unwrap();
+    write_wav(&dir.path().join("music/short.wav"), 4410);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    for _ in 0..500 {
+        if !s.is_scanning() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, tracks) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
+    let own = tracks["tracks"][0]["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("no song: {tracks}"));
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+        let u = tidal::UserSession {
+            access_token: "token-lapsed".into(),
+            refresh_token: None,
+            expires_at: 4_000_000_000,
+            user_id: Some("95001".into()),
+            country: Some("DE".into()),
+            scope: "playback".into(),
+            access_tier: None,
+        };
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting("tidal.user", &serde_json::to_string(&u).unwrap())
+            .unwrap();
+    }
+    let zone = s.create_zone("Lapsed", Arc::new(NullOutput::new()));
+    zone.set_radio(true);
+    // A song of your own plays, then a TIDAL song TIDAL refuses: the queue ends on it
+    let mut song = pm_zones::QueueItem::new("tidal:track:600");
+    song.title = Some("Never plays".into());
+    zone.enqueue(
+        vec![pm_zones::QueueItem::new(format!("track:{own}")), song],
+        pm_zones::Insert::End,
+    );
+    zone.play();
+    let st = zone.wait_stopped().await;
+    // (time for a radio round to be asked, had one started)
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        radio_asks.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "radio asked after a song that never played ({st:?})"
+    );
+    assert_eq!(zone.queue().len(), 2, "{:?}", zone.queue());
+    zone.set_radio(false);
+}
+
 /// Radio after a TIDAL song a listener queued: TIDAL's track radio is read with that listener's
 /// own sign-in (never the owner's), each pick is theirs (`by`) with one reason; and once the zone
 /// has moved on (another queue) nothing is added.
