@@ -19,7 +19,8 @@ works today. To install it, start from the [README](../../README.md#get-started)
   OneDrive), files on your Pubky homeserver, internet radio and podcasts, and streaming services:
   TIDAL, Qobuz, Spotify, Deezer, the Internet Archive, Audius, Jamendo, SoundCloud, Bandcamp,
   YouTube, and your own Jellyfin, Plex, Subsonic or Audiobookshelf server. What each one needs:
-  [Streaming services](../STREAMING-PROVIDERS.md).
+  [Streaming services](../STREAMING-PROVIDERS.md). Your own TIDAL and Qobuz music in Library and on
+  Home, Discover, shuffle, radio and downloads as files: [Home, Library, radio and downloads](home-and-library.md).
 - **Pubky** is your identity and your storage. You sign in with the Pubky Ring app. Collections,
   bookmarks, tags and listening history are written to your Pubky homeserver and follow you to a
   new node, and the app uses it to find and reach your node from anywhere.

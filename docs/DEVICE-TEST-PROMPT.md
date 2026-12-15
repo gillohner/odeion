@@ -246,6 +246,38 @@ APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a T
    Android version.
 ```
 
+## Home, Library, shuffle, radio and downloads from your services (Android, phone mode and node)
+
+Your TIDAL and Qobuz music in Library, Home rows from your services (New from artists you like,
+Discover, your collections), Pinakes rows in the app without a node, Shuffle my music, radio after a
+streaming song, downloads as files, and big songs that start sooner. Checked without a phone: the
+backends in `crates/pm-offline/tests/phone_mode.rs` and pm-api's tests, the pages at 360/412/1280 px in
+`tools/ui-service-library.js`. Not checked there: the real TIDAL and Qobuz answers (the dev node had no
+full-tracks or Qobuz sign-in), a real phone's network, airplane mode and storage.
+
+```
+APK of the top PR of the stack (or edge, once merged). A TIDAL account (full tracks signed in) and a
+Qobuz account with saved songs, albums, artists and playlists.
+1. App without a node, TIDAL and Qobuz signed in: open the app. It opens on Home. The first rows are
+   "New from artists you like", "Discover" (each song says "Because you saved …") and "Your
+   collections on TIDAL and Qobuz", with covers; then Trending songs/albums/artists. No empty row.
+2. Library (My songs): "Your TIDAL" and "Your Qobuz" show your saved songs, albums, artists and
+   collections. Tap a song: it plays. Open a collection: its songs show and play.
+3. Home › Shuffle my music: your added songs and your saved songs play shuffled; no artist twice in a
+   row where another is near.
+4. A TIDAL album's ⋯ › Download to this phone: "Downloading" shows under My songs with Cancel; when it
+   is done a message says so and the songs are in My songs with title, artist, album and cover (a
+   song TIDAL sends as AAC is kept untagged, `.m4a`).
+   Airplane mode: they play. Start another download and Cancel it: it stops, nothing half-written stays.
+5. A long 24-bit TIDAL or Qobuz song: it starts within a few seconds; seek in it; no stall on mobile data.
+6. Sign out of TIDAL (Settings › Streaming services): Library and Home show no TIDAL rows ("New from
+   artists you like" may stay up to 30 minutes); with no service at all, Home says where to sign in.
+7. With a node (as its owner): Your library › My music has "Your TIDAL"; Home's first rows are the same;
+   a TIDAL song played to the end of a queue with radio on goes on with TIDAL radio, each new song saying
+   "TIDAL radio after …" in the queue; ⋯ › Download to your library puts the album into the library.
+Report per step OK / not OK with the phone model and Android version.
+```
+
 ## The Android app's screens (the owner's recording, 2026-11-06)
 
 Checked here with a phone's viewport rules in Chromium (tools/ui-android-first.js at 360, 390 and
