@@ -641,9 +641,11 @@ async function shuffleWhileSharedRead(browser, width) {
   } } };
   const { page, context, state } = await fx.create(browser, width, { fixtures: { ...fixtures, ...shared, '/me/first-steps': { body: firstSteps } } });
   try {
+    // (from the start: the rows' own reads of each song, for its artists, are slow too; one answered
+    // before the Play would make its songs known, and the Play would start at once with nothing read)
+    state.delay = (v, m) => (/^\/library\/tracks\/\d+$/.test(v) && m === 'GET' ? 6000 : 0);
     await fx.go(page, `/shared/${KEY}/${ID}`);
     await page.locator('#shplay').waitFor();
-    state.delay = (v, m) => (/^\/library\/tracks\/\d+$/.test(v) && m === 'GET' ? 6000 : 0);
     const asked = state.hits.length;
     await page.click('#shplay');
     await page.click('.sidebar .nav-item[data-view="home"]');
