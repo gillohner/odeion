@@ -51,10 +51,20 @@
     if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); }
     else { cb.classList.add('low'); cb.style.setProperty('--connbar-bottom', `${bottom}px`); }
     // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone, at
-    // most the page's height less 48 px: on a short screen the panel covers nearly all of it, and a
-    // scroll padding taller than the page put a control scrolled into view off its top)
+    // most what leaves 48 px between the page's scroll paddings: on a short screen the panel covers
+    // nearly all of it, and scroll paddings taller than the page put a control scrolled into view off
+    // its top. The page's height is from its top to the bars at the bottom, not its own box: that grew
+    // with its padding and let the room grow on, past the tabs. Its scroll paddings are the top one, a
+    // sticky header's or Library's taller, and the bottom one less this room, a selection's taller)
     const main = document.getElementById('main');
-    const room = bottom != null && connbarSeen(cb) ? cb.offsetHeight + 8 + lift : lift > 0 ? Math.max(0, Math.min(lift + 8, (main ? main.clientHeight : 0) - 48)) : 0;
+    let cap = 0;
+    if (lift > 0 && main) {
+      const cs = getComputedStyle(main);
+      const was = parseFloat(root.style.getPropertyValue('--connbar-room')) || 0;
+      const high = Math.min(window.innerHeight, ...bottomBars().map(topOf)) - main.getBoundingClientRect().top;
+      cap = high - (parseFloat(cs.scrollPaddingTop) || 0) - ((parseFloat(cs.scrollPaddingBottom) || 0) - was) - 48;
+    }
+    const room = bottom != null && connbarSeen(cb) ? cb.offsetHeight + 8 + lift : lift > 0 ? Math.max(0, Math.min(lift + 8, cap)) : 0;
     if (room) root.style.setProperty('--connbar-room', `${room}px`); else root.style.removeProperty('--connbar-room');
     // A toast on screen follows the bar when it moved or grew since it was last placed (a selection's
     // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it

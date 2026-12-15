@@ -18,6 +18,10 @@
 // song and last control scroll out from under the panel), not on Now playing, and the room goes when the panel closes. A mini player that grows moves the bar at once (not on its next 1 s update), and
 // a control scrolled into view at the page's foot stops above the bar (scroll padding), not under it.
 // On a short screen (560×320, 320×480, 320×568) the bar does not fit above the panel: it goes to the top, whole.
+// With the node there on a short screen (560×320, 320×480) and the YouTube panel open, the page's foot's room for it
+// leaves 48 px between the page's scroll paddings (a sticky header's and Library's taller top one, a selection's
+// taller bottom one), counted again when the page changes; after a selection ends the page keeps its height (it grew
+// past the tabs, whose top edge took no taps), and a control focused at the page's end is not put under its sticky header or chips.
 // With the node there, a toast follows a mini player that grows.
 // A toast on screen also follows the bar when a selection's bar opens under it.
 // With motion (360): the bar's fade-in plays once: not again each second as its text updates, nor
@@ -80,6 +84,24 @@ const measure = (page) => page.evaluate(() => {
 });
 const near = (a, b, d = 0.6) => Math.abs(a - b) <= d;
 const r0 = (n) => (n == null ? n : Math.round(n));
+// The page's foot's room and what it should be with no bar placed low: the panel's lift + 8, at most
+// what leaves 48 px between the page's scroll paddings, the page's height taken from its top to the
+// bars at the bottom (and the bottom scroll padding less the room itself). tabs: a tap at the top
+// edge of the bottom tabs reaches them
+const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
+  const main = document.querySelector('#main'); const cs = getComputedStyle(main);
+  const room = parseFloat(document.documentElement.style.getPropertyValue('--connbar-room')) || 0;
+  const tb = (e) => e.getBoundingClientRect().top;
+  const shown = (e) => e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+  const low = Math.min(innerHeight, ...['.player', '#bottomnav'].map((x) => document.querySelector(x)).filter(shown).map(tb));
+  const sel = document.querySelector('.selbar'); const lowAll = shown(sel) ? Math.min(low, tb(sel)) : low;
+  const pnl = document.querySelector(q); const lift = pnl && !pnl.hidden ? Math.max(0, lowAll - tb(pnl)) : 0;
+  const mt = tb(main); const spt = parseFloat(cs.scrollPaddingTop); const spb = parseFloat(cs.scrollPaddingBottom);
+  const cap = Math.max(0, low - mt - spt - (spb - room) - 48);
+  const nav = document.querySelector('#bottomnav'); let tabs = null;
+  if (shown(nav)) { const b = nav.getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 4, b.top + 1); tabs = !!e && !!e.closest('#bottomnav'); }
+  return { room, lift, cap, want: lift > 0 ? Math.min(lift + 8, cap) : 0, spt, spb, high: low - mt, mainB: main.getBoundingClientRect().bottom, low, tabs, libnav: !!main.querySelector(':scope > .libnav') };
+}, q);
 
 (async () => {
   const browser = await chromium.launch();
@@ -308,9 +330,51 @@ const r0 = (n) => (n == null ? n : Math.round(n));
       const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
       check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
       check(hits.every(Boolean), `${tag}: …and Retry now takes its taps (${hits.join(', ')})`);
-      const room = await page.evaluate(() => { const main = document.querySelector('#main'); return { room: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--connbar-room')) || 0, page: main.clientHeight }; });
-      check(room.room <= room.page - 48 + 0.5, `${tag}: …and the page's foot's room for the panel is at most the page's height less 48 px (${r0(room.room)}, the page ${room.page})`);
+      const room = await roomRead(page);
+      if (m.low) check(true, `${tag}: …(the bar fits low here: its room is the bar's)`);
+      else check(near(room.room, room.want, 1) && (room.cap < 1 || room.room > 0), `${tag}: …and the page's foot's room for the panel is its lift + 8, at most what leaves 48 px between the page's scroll paddings (${r0(room.room)}, want ${r0(room.want)}: lift ${r0(room.lift)}, cap ${r0(room.cap)})`);
       await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
+      await context.close();
+    }
+    // The node there (no bar) on a short screen, the YouTube panel open: the page's foot's room for the
+    // panel leaves 48 px between the page's scroll paddings, on a collection, while selecting and after,
+    // and on Library (its chips' taller top padding), counted again when the page changes. After a
+    // selection the page keeps its height: it grew past the tabs, whose top edge took no taps
+    for (const [w, h] of [[560, 320], [320, 480]]) {
+      const tag = `${w}×${h} YouTube panel, no bar`;
+      const { page, context } = await open(browser, 360, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
+      await page.setViewportSize({ width: w, height: h });
+      check(!!(await until(() => page.evaluate(() => document.documentElement.dataset.shell === 'phone' && document.querySelectorAll('#plsongs .srow').length >= 30))), `${tag}: the phone layout, the 30 songs drawn`);
+      await page.evaluate(() => { document.querySelector('#ytpanel').hidden = false; });
+      const ok = (v) => v.lift > 0 && near(v.room, v.want, 1) && (v.cap < 1 || v.room > 0);
+      const c1 = await until(async () => { const v = await roomRead(page); return ok(v) ? v : null; }, 3000) || await roomRead(page);
+      check(ok(c1), `${tag}: a collection: the room is the panel's lift + 8, at most what leaves 48 px between the scroll paddings (${r0(c1.room)}, want ${r0(c1.want)}: lift ${r0(c1.lift)}, page ${r0(c1.high)}, scroll paddings ${c1.spt}/${c1.spb})`);
+      check(c1.spt + c1.spb + 48 <= c1.high + 1 && c1.mainB <= c1.low + 0.5, `${tag}: …so the scroll paddings leave 48 px of the page (${c1.spt} + ${c1.spb} of ${r0(c1.high)}), and the page ends at the mini player (${r0(c1.mainB)}, the bars at ${r0(c1.low)})`);
+      // (the last control drawn in the page (the last song's ⋯ here), focused as Tab would: scrolled
+      // into view below the page's top scroll padding (a sticky header, Library's chips), not under it)
+      const focusLast = (q) => page.evaluate(async (q) => {
+        const main = document.querySelector('#main'); main.scrollTop = 0;
+        const b = [...main.querySelectorAll(q)].filter((e) => e.getBoundingClientRect().width).pop();
+        b.focus(); await new Promise((r) => setTimeout(r, 400));
+        const out = { t: b.getBoundingClientRect().top, b: b.getBoundingClientRect().bottom, mt: main.getBoundingClientRect().top, spt: parseFloat(getComputedStyle(main).scrollPaddingTop), focused: document.activeElement === b };
+        b.blur(); return out;
+      }, q);
+      const foc = await focusLast('#plsongs .srow button:not([disabled])');
+      check(foc.focused && foc.t >= foc.mt + foc.spt - 1, `${tag}: …and a control focused at the page's end is scrolled into view below the sticky header (${r0(foc.t)}–${r0(foc.b)}, the page from ${r0(foc.mt)} + ${foc.spt})`);
+      await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+      const c2 = await until(async () => { const v = await roomRead(page); return (await page.evaluate(() => !!document.querySelector('.selbar'))) && ok(v) ? v : null; }, 3000) || await roomRead(page);
+      check(ok(c2), `${tag}: while selecting, the selection's taller scroll padding is counted (${r0(c2.room)}, want ${r0(c2.want)}; scroll paddings ${c2.spt}/${c2.spb})`);
+      await page.keyboard.press('Escape');
+      const c3 = await until(async () => { const v = await roomRead(page); return !(await page.evaluate(() => !!document.querySelector('.selbar, .selecting'))) && ok(v) && near(v.room, c1.room, 1) ? v : null; }, 3000) || await roomRead(page);
+      check(ok(c3) && near(c3.room, c1.room, 1), `${tag}: selection ended: the room is as before it (${r0(c3.room)}, was ${r0(c1.room)}, want ${r0(c3.want)})`);
+      check(c3.mainB <= c3.low + 0.5 && c3.tabs !== false, `${tag}: …the page ends at the mini player again, not over the tabs (${r0(c3.mainB)}, the bars at ${r0(c3.low)}), and the tabs' top edge takes taps (${c3.tabs})`);
+      await page.screenshot({ path: path.join(SHOTS, `short-nobar-${w}x${h}.png`) });
+      await page.evaluate(() => document.querySelector('.bnav[data-bnav="library"]').click());
+      const c4 = await until(async () => { const v = await roomRead(page); return v.libnav && ok(v) ? v : null; }, 3000) || await roomRead(page);
+      check(c4.libnav && ok(c4), `${tag}: Library (its chips' taller top scroll padding): the room is counted again (${r0(c4.room)}, want ${r0(c4.want)}; scroll paddings ${c4.spt}/${c4.spb})`);
+      check(c4.spt + c4.spb + 48 <= c4.high + 1 && c4.mainB <= c4.low + 0.5, `${tag}: …so its scroll paddings leave 48 px of the page (${c4.spt} + ${c4.spb} of ${r0(c4.high)}), and the page ends at the mini player (${r0(c4.mainB)}, the bars at ${r0(c4.low)})`);
+      const foc4 = await focusLast('a[href], button:not([disabled])');
+      check(foc4.focused && foc4.t >= foc4.mt + foc4.spt - 1, `${tag}: …and a control focused at Library's end is scrolled into view below its chips (${r0(foc4.t)}–${r0(foc4.b)}, the page from ${r0(foc4.mt)} + ${foc4.spt})`);
       await context.close();
     }
     // The node there (no bar): a toast on screen moves up with a mini player that grows
