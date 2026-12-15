@@ -122,12 +122,31 @@ the routes the node serves). Each hands out nothing private, or checks a key or 
 | `/v1/outputs/pull/{name}/{file}`, `/v1/art/{id}` | a stream or a cover for a speaker or TV, with that stream's or cover's own key |
 | `/v1/upnp/events/{token}` | a speaker's volume events, from the home network only |
 | `/upnp/node.xml` | discovery: the node's name, id and version |
-| `/mb/ws/2/{*path}` | the MusicBrainz caching proxy: public data only, one upstream request a second |
+| `/mb/ws/2/{*path}` | the MusicBrainz caching proxy: public data only, one upstream request a second; open on the home network only (below) |
 
 The web page's own pages and files (`crates/pm-web`, a party's link `/party/{code}` among them)
 and the UPnP renderer (above) need no sign-in either. A Subsonic app signs
 in with an app password or the API token as its password (`/rest`). A node without an API token answers only its own
 machine.
+
+The MusicBrainz proxy answers devices on the home network without a sign-in. Through remote access,
+a tunnel or a proxy that marks what it forwards, it needs a sign-in sent as
+`Authorization: Bearer …` (the API token, an app password or a person's sign-in, not a party guest's; never in the
+address, which would go on to MusicBrainz). Its calls to MusicBrainz wait for the node's own
+lookups (identify, Discover), at most 8 requests wait at once and 2 of them from one address (an
+IPv6 /64 counts as one); more get 503 with `Retry-After`, as does one that waited 30 s. When its cache is full it lets the oldest
+answers go.
+
+## The apps' own servers
+
+The apps serve the web page from a server on `127.0.0.1` when they play without the node: the
+offline page (what the device keeps, `pm-offline` `server.rs`) and phone mode (`pm-offline`
+`phone`). Other apps on the device, and other people on a shared computer, can reach `127.0.0.1`
+too, so each server makes a random 256-bit key when it starts and answers `/v1` only with it
+(`Authorization: Bearer <key>`, compared in constant time; the offline page takes it as `?token=` only
+for a song's file and an album's cover, which the page loads by address). The app hands the key
+to the page it opens, as it hands a node's token to the node's page. The page and its own files
+load without it. The offline page's server stops when the app is back on the node.
 
 ## Adding a route
 
