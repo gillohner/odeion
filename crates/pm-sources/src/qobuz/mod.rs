@@ -700,12 +700,22 @@ pub fn open_file_blocking(
     url: &str,
     hold: crate::readahead::Hold,
 ) -> Result<crate::readahead::ReadAhead, String> {
+    open_file_sized_blocking(client, url, hold).map(|(r, _)| r)
+}
+
+/// [`open_file_blocking`], with the file's length when Qobuz says it.
+pub fn open_file_sized_blocking(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    hold: crate::readahead::Hold,
+) -> Result<(crate::readahead::ReadAhead, Option<u64>), String> {
     let resp = client
         .get(url)
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("the Qobuz stream did not open: {}", e.without_url()))?;
-    Ok(crate::readahead::ReadAhead::new(Box::new(resp), Some(hold)))
+    let len = resp.content_length();
+    Ok((crate::readahead::ReadAhead::new(Box::new(resp), Some(hold)), len))
 }
 
 pub fn hex(b: &[u8]) -> String {
