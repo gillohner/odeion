@@ -57,6 +57,7 @@ pub mod gpodder;
 pub mod groups;
 pub mod growing;
 pub mod health;
+pub mod keep_playing;
 pub use pm_sources::hls;
 pub mod home;
 pub mod identify;

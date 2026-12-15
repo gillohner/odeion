@@ -452,7 +452,7 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
 
 /// The track ids of a playlist (official API), in its order, at most 1000; other items (videos)
 /// left out.
-async fn playlist_track_ids(s: &NodeState, id: &str, cc: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) async fn playlist_track_ids(s: &NodeState, id: &str, cc: &str) -> Result<Vec<String>, ApiError> {
     let mut out = Vec::new();
     let mut page = tidal::get_json(
         s,

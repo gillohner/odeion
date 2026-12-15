@@ -35,6 +35,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (19, include_str!("migrations/0019_identify_recheck.sql")),
 ];
 
+/// The setting that keeps how often songs were skipped by hand (a map of queue URI to count).
+pub const SKIPS_KEY: &str = "shuffle.skips";
+/// How many songs' skips are kept (the most skipped).
+pub const SKIPS_KEPT: usize = 5_000;
+
 pub struct Library {
     conn: Mutex<Connection>,
     /// Answers about the whole library, kept until the database changes ([`Summaries`]).
@@ -2777,6 +2782,19 @@ impl Library {
         Ok(out)
     }
 
+    /// When each track that ever played last started (unix seconds), in one read.
+    pub fn last_played_all(&self) -> Result<std::collections::HashMap<i64, i64>> {
+        let conn = self.lock();
+        let mut q = conn.prepare("SELECT track_id, MAX(played_at) FROM plays GROUP BY track_id")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for r in rows {
+            let (t, at) = r?;
+            out.insert(t, at);
+        }
+        Ok(out)
+    }
+
     /// When a track last started (unix seconds), if ever.
     pub fn last_played(&self, track: TrackId) -> Result<Option<i64>> {
         Ok(self.lock().query_row(
@@ -2784,6 +2802,36 @@ impl Library {
             params![track.0],
             |r| r.get::<_, Option<i64>>(0),
         )?)
+    }
+
+    /// A song skipped by hand before its end (by its queue URI: a library track or a service's).
+    /// Counted apart from plays; the [`SKIPS_KEPT`] most skipped songs are kept.
+    pub fn record_skip(&self, uri: &str) -> Result<()> {
+        let mut map = self.skip_map()?;
+        *map.entry(uri.to_string()).or_insert(0) += 1;
+        if map.len() > SKIPS_KEPT {
+            let mut v: Vec<(String, u32)> = map.into_iter().collect();
+            v.sort_by_key(|e| std::cmp::Reverse(e.1));
+            v.truncate(SKIPS_KEPT);
+            map = v.into_iter().collect();
+        }
+        self.set_setting(SKIPS_KEY, &serde_json::to_string(&map).unwrap_or_default())
+    }
+
+    /// How many times each of `uris` was skipped by hand (those never skipped are left out).
+    pub fn skip_counts(&self, uris: &[&str]) -> Result<std::collections::HashMap<String, u32>> {
+        let map = self.skip_map()?;
+        Ok(uris
+            .iter()
+            .filter_map(|u| map.get(*u).map(|n| ((*u).to_string(), *n)))
+            .collect())
+    }
+
+    fn skip_map(&self) -> Result<std::collections::HashMap<String, u32>> {
+        Ok(self
+            .get_setting(SKIPS_KEY)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
     }
 
     pub fn record_play(&self, track: TrackId, zone: Option<&str>) -> Result<i64> {
@@ -8665,5 +8713,23 @@ mod keep_copy_tests {
         drop(kept);
         let blocked = dir.path().join("no such folder").join("library.db.bak");
         assert!(lib.keep_copy(&blocked).is_err());
+    }
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use super::*;
+
+    #[test]
+    fn skips_are_counted_per_song_apart_from_plays() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.record_skip("tidal:track:1").unwrap();
+        lib.record_skip("tidal:track:1").unwrap();
+        lib.record_skip("track:7").unwrap();
+        let n = lib.skip_counts(&["tidal:track:1", "track:7", "track:8"]).unwrap();
+        assert_eq!(n.get("tidal:track:1"), Some(&2));
+        assert_eq!(n.get("track:7"), Some(&1));
+        assert_eq!(n.get("track:8"), None, "never skipped");
+        assert_eq!(lib.play_count(TrackId(7)).unwrap(), 0, "a skip is not a play");
     }
 }

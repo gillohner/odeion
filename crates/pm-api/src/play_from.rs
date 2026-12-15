@@ -158,6 +158,7 @@ fn link_candidate(l: ServiceLink, a: Access, it: &DiscoverItem) -> Candidate {
             image: it.image.clone(),
             limit: None,
             by: None,
+            reason: None,
         });
     Candidate {
         service: l.service.to_string(),

@@ -761,10 +761,21 @@ impl NodeState {
         let zone_for_radio = zone.clone();
         let node = Arc::downgrade(self);
         tokio::spawn(async move {
+            // A song left early for another one (Next, a row picked) is a skip, kept apart from plays
+            let mut skips = SkipWatch::default();
+            // The queue item that last really started (radio after a streaming song goes on only
+            // from one that played, never from picks that all failed to open)
+            let mut last_started: Option<u64> = None;
             loop {
                 match ev_rx.recv().await {
                     Ok(event) => {
+                        if let Some(uri) = skips.seen(&event, std::time::Instant::now()) {
+                            if let Ok(lib) = library.lock() {
+                                let _ = lib.record_skip(&uri);
+                            }
+                        }
                         if let pm_zones::ZoneEvent::TrackStarted { item, .. } = &event {
+                            last_started = Some(item.id);
                             record_play(&library, &id, &item.uri);
                             // A listen only when the play is the owner's (listens.rs)
                             if let Some(n) = node.upgrade() {
@@ -798,7 +809,7 @@ impl NodeState {
                         // Radio carries on when the queue ran out, not after a Stop (also the one
                         // before a queue is replaced, cleared or moved to another zone) or an error
                         if matches!(event, pm_zones::ZoneEvent::Stopped { queue_ended: true }) {
-                            continue_radio(&library, &zone_for_radio);
+                            continue_radio(&library, &zone_for_radio, &node, last_started);
                         }
                         let _ = events.send(ApiEvent::ZoneEvent {
                             zone: id.clone(),
@@ -2717,9 +2728,63 @@ struct SavedQueue {
     order: Vec<usize>,
 }
 
+/// Watches one zone's events for songs left early for another ([`was_skipped`]).
+#[derive(Default)]
+pub(crate) struct SkipWatch {
+    /// The song playing, since when, and whether it played to its end.
+    playing: Option<(pm_zones::QueueItem, std::time::Instant, bool)>,
+}
+
+impl SkipWatch {
+    /// The URI of a song skipped, when `event` (at `now`) shows one was.
+    pub(crate) fn seen(&mut self, event: &pm_zones::ZoneEvent, now: std::time::Instant) -> Option<String> {
+        match event {
+            pm_zones::ZoneEvent::TrackStarted { item, .. } => {
+                let skipped = match self.playing.take() {
+                    Some((prev, at, false))
+                        if prev.id != item.id && was_skipped(prev.duration_ms, now - at) =>
+                    {
+                        Some(prev.uri)
+                    }
+                    _ => None,
+                };
+                self.playing = Some((item.clone(), now, false));
+                skipped
+            }
+            pm_zones::ZoneEvent::TrackEnded { item, .. } => {
+                if let Some(p) = self.playing.as_mut().filter(|p| p.0.id == item.id) {
+                    p.2 = true;
+                }
+                None
+            }
+            // (a stop is not a skip)
+            pm_zones::ZoneEvent::Stopped { .. } => {
+                self.playing = None;
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether a song left for another after `played` of it was skipped: before half of it (or its
+/// first 30 s, when its length isn't known), and not in its last 30 s.
+pub(crate) fn was_skipped(duration_ms: Option<u64>, played: std::time::Duration) -> bool {
+    let ms = played.as_millis() as u64;
+    match duration_ms {
+        Some(d) if d > 0 => ms < d / 2 && ms + 30_000 < d,
+        _ => ms < 30_000,
+    }
+}
+
 /// Library radio: when a zone with `radio` on runs out of queue, add tracks
 /// similar to the last library track it played and keep going.
-fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>) {
+fn continue_radio(
+    library: &pm_library::LibraryLock,
+    zone: &Arc<Zone>,
+    node: &std::sync::Weak<NodeState>,
+    last_started: Option<u64>,
+) {
     let state = zone.state();
     if !state.radio || state.queue.is_empty() || state.repeat != pm_zones::Repeat::Off {
         return;
@@ -2727,6 +2792,26 @@ fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>) {
     let Some(last) = state.queue.last() else {
         return;
     };
+    // After a TIDAL or Qobuz song: the service's radio (or more by its artist), asked off this task
+    if last.uri.starts_with(crate::tidal::TRACK_URI_PREFIX)
+        || last.uri.starts_with(crate::qobuz::TRACK_URI_PREFIX)
+    {
+        // (a last song that never started, say every pick of the last round refused by the
+        // service: no new round, or a lapsed subscription would ask the service for ever)
+        if last_started != Some(last.id) {
+            return;
+        }
+        if let Some(n) = node.upgrade() {
+            let queued = state.queue.iter().map(|q| q.uri.clone()).collect();
+            tokio::spawn(crate::keep_playing::continue_after_service_song(
+                n,
+                zone.clone(),
+                last.clone(),
+                queued,
+            ));
+        }
+        return;
+    }
     let Some(seed_id) = last
         .uri
         .strip_prefix(crate::sources::TRACK_SCHEME)
@@ -2741,12 +2826,15 @@ fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>) {
         .filter_map(|v| v.parse::<i64>().ok())
         .map(pm_model::TrackId)
         .collect();
-    let picks = {
+    let (picks, reason) = {
         let lib = library.lock().expect("library poisoned");
         let Ok(Some(seed)) = lib.get_track(pm_model::TrackId(seed_id)) else {
             return;
         };
-        lib.similar_tracks(&seed, &queued, 10).unwrap_or_default()
+        (
+            lib.similar_tracks(&seed, &queued, 10).unwrap_or_default(),
+            format!("Like “{}”", seed.title),
+        )
     };
     // Queued for whoever queued the song they continue from: a listener's radio is never the
     // owner's listens (listens.rs). They are library songs, so no one's sign-in plays them
@@ -2755,6 +2843,7 @@ fn continue_radio(library: &pm_library::LibraryLock, zone: &Arc<Zone>) {
         .filter_map(crate::sources::NodeSources::item_for)
         .map(|mut it| {
             it.by = last.by.clone();
+            it.reason = Some(reason.clone());
             it
         })
         .collect();

@@ -198,6 +198,11 @@ pub trait Processor: Send {
 /// Opens queue items and plans chains. Shared by every zone of a node.
 pub trait SourceFactory: Send + Sync {
     fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError>;
+    /// What shuffle weighs for each of `items`, in their order (play history, skips); nothing
+    /// known by default.
+    fn shuffle_hints(&self, items: &[QueueItem]) -> Vec<crate::queue::ShuffleHint> {
+        vec![crate::queue::ShuffleHint::default(); items.len()]
+    }
     /// Plan the chain from `source` to `output` (per-zone DSP keys on the
     /// output; the source supplies its format and ReplayGain).
     fn plan(
