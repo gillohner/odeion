@@ -89,8 +89,10 @@
   const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
   const uriOf = (seg, id) => { if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
   const pathFor = (v, arg) => {
-    if (v === 'item' && arg && arg.kind && arg.id) return `/${arg.kind}/${arg.id}`;
-    if (v === 'releases' && arg && arg.id && arg.section) return `/artist/${arg.id}/releases/${arg.section}${arg.page > 1 ? `?page=${arg.page}` : ''}`;
+    // (an item id is one segment of the address, as it is of the node's /v1/item/ ask: an id with a `/`
+    // or `../` in it can't make the address another page's, for Reload, Back or a copied link)
+    if (v === 'item' && arg && arg.kind && arg.id) return `/${arg.kind}/${encodeURIComponent(arg.id)}`;
+    if (v === 'releases' && arg && arg.id && arg.section) return `/artist/${encodeURIComponent(arg.id)}/releases/${arg.section}${arg.page > 1 ? `?page=${arg.page}` : ''}`;
     if (v === 'library' && (arg === 'node' || arg === 'import')) return `/library/${arg}`;
     if (v === 'home-section' && arg && arg.section) return `/home/${arg.section}${arg.window && arg.window !== '7d' ? `?window=${arg.window}` : ''}`;
     if (v === 'tag' && arg) return `/tag/${String(arg).split(',').map(encodeURIComponent).join(',')}`;
@@ -121,10 +123,12 @@
     if (p === '/library/import' || p === '/settings/import') return { v: 'library', arg: 'import' };
     const st = p.match(/^\/settings\/([a-z]+)$/);
     if (st && SETTINGS_TABS.some(([k]) => k === st[1])) return { v: 'settings', arg: st[1] };
-    let m = p.match(/^\/artist\/([^/]+)\/releases\/(albums|eps-singles|other)$/);
-    if (m && (m[1].startsWith('lib-') || uriOf('artist', m[1]))) { const pg = Number(new URLSearchParams(location.search).get('page')) || 1; return { v: 'releases', arg: pg > 1 ? { id: m[1], section: m[2], page: pg } : { id: m[1], section: m[2] } }; }
-    m = p.match(/^\/(song|album|artist)\/([^/]+)$/);
-    if (m && (m[2].startsWith('lib-') || uriOf(m[1], m[2]))) return { v: 'item', arg: { kind: m[1], id: m[2] } };
+    // (an item id as pathFor wrote it, encoded; one that doesn't decode is no page)
+    const seg = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
+    let m = p.match(/^\/artist\/([^/]+)\/releases\/(albums|eps-singles|other)$/); let id = m && seg(m[1]);
+    if (id && (id.startsWith('lib-') || uriOf('artist', id))) { const pg = Number(new URLSearchParams(location.search).get('page')) || 1; return { v: 'releases', arg: pg > 1 ? { id, section: m[2], page: pg } : { id, section: m[2] } }; }
+    m = p.match(/^\/(song|album|artist)\/([^/]+)$/); id = m && seg(m[2]);
+    if (id && (id.startsWith('lib-') || uriOf(m[1], id))) return { v: 'item', arg: { kind: m[1], id } };
     m = p.match(/^\/home\/([a-z-]+)$/);
     if (m) { const w = new URLSearchParams(location.search).get('window'); return { v: 'home-section', arg: w ? { section: m[1], window: w } : { section: m[1] } }; }
     m = p.match(/^\/(?:tag|discover\/tag)\/([^/]+)$/);
@@ -191,6 +195,8 @@
         ['item', { kind: 'song', id: 'lib-3' }], ['item', { kind: 'album', id: 'lib-1' }], ['item', { kind: 'artist', id: 'mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3' }],
         ['item', { kind: 'album', id: idOf('https://tidal.com/album/199574241') }], ['item', { kind: 'song', id: 'isrc-GBUM71029604' }],
         ['releases', { id: 'tidal-4805908', section: 'albums' }], ['releases', { id: 'lib-3', section: 'eps-singles', page: 2 }], ['releases', { id: 'mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3', section: 'other' }],
+        // (an id with `/`, `../` or `%` in it stays one segment of the address: its page, not another)
+        ['item', { kind: 'album', id: 'mb-x/../../playlists' }], ['item', { kind: 'song', id: 'mb-100%/x' }], ['releases', { id: 'mb-x/../../y', section: 'albums' }],
         ['home-section', { section: 'trending-songs' }], ['home-section', { section: 'trending-albums', window: '30d' }], ['tag', 'hip-hop,german'],
         ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['sources', { source: 'tidal' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
       const saved = location.pathname + location.search;

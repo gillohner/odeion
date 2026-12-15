@@ -11,6 +11,9 @@
 //     taken back (before, Play all took it again once the songs had loaded);
 //   * another page opened during the load: the focus stays where that page put it;
 //   * on a node zone (Kitchen), and on a phone (360 px): the focus is back on the button, as above.
+//   * on a touch screen (768 px): a finger scrolling the list during the load is no let-go, the focus
+//     is back on the button (before, any press on the page counted, a scroll too); a tap on the side
+//     bar's empty foot still lets it go.
 // At 1280, 1024 and 768 px (Kitchen at 1280, the phone at 360). Isolated API fixtures; no node needed.
 //   node tools/ui-songs-load-focus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -35,9 +38,9 @@ const disabled = (page, id) => page.waitForFunction((id) => document.getElementB
 // (kitchen: the node zone Kitchen is picked, its queue is sent there)
 const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
 const kitchenFixtures = { '/zones': { body: [kitchen] }, '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }] }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } }, '/zones/kitchen/load': { body: kitchen } };
-async function songs(browser, width, { fail = false, onKitchen = false } = {}) {
+async function songs(browser, width, { fail = false, onKitchen = false, touch = false } = {}) {
   let release = null; const held = new Promise((r) => { release = r; }); let socket = null;
-  const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), ...(onKitchen ? { zone: 'kitchen' } : {}), fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...(onKitchen ? kitchenFixtures : {}) } });
+  const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), ...(touch ? { touch: true } : {}), ...(onKitchen ? { zone: 'kitchen' } : {}), fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...(onKitchen ? kitchenFixtures : {}) } });
   await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: onKitchen ? [kitchen] : [] })); });
   await context.route('**/v1/library/tracks?*', async (r) => {
     const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
@@ -193,6 +196,46 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
           } else check(false, `${at}, another page: the library is drawn`);
         } finally { await s.context.close(); }
       }
+    }
+    // ---- A touch screen (768): a finger scrolling the list is no let-go; a tap on the page is ------------
+    for (const how of ['a finger scrolling the list', "a tap on the side bar's empty foot"]) {
+      const at = `768 touch, ${how} during the load`;
+      const s = await songs(browser, 768, { touch: true });
+      try {
+        if (s.there) {
+          await s.page.evaluate(() => { window.__seen = []; for (const t of ['pointerdown', 'click']) document.addEventListener(t, (e) => window.__seen.push(`${t}:${e.pointerType || ''}`), true); });
+          await press(s.page, 'shuffle'); const waited = await disabled(s.page, 'shuffle');
+          // (from here: the press's own click is not the case's)
+          const top0 = await s.page.evaluate(() => { window.__seen = []; return document.querySelector('#main').scrollTop; });
+          if (how.startsWith('a finger')) {
+            const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('#main').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height * 0.7]; });
+            // (a finger down on a row, moved up 300 px, lifted: the list scrolls)
+            const cdp = await s.context.newCDPSession(s.page);
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - i * 30 }] }); await sleep(16); }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          } else {
+            const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.bottom - 60]; });
+            await s.page.touchscreen.tap(x, y);
+          }
+          await sleep(200);
+          const seen = await s.page.evaluate(() => window.__seen.slice());
+          const top1 = await s.page.evaluate(() => document.querySelector('#main').scrollTop);
+          s.release(); const queued = await queuedIs(s.page, TOTAL); const back = await enabled(s.page); await sleep(300);
+          const now = await focused(s.page);
+          check(waited && queued && back, `${at}: Play all waited, then queued all ${TOTAL} songs (${waited}, ${queued}, ${back})`);
+          if (how.startsWith('a finger')) {
+            // (a real touch press that scrolled the list and ended in no click: else the case shows nothing)
+            check(seen.includes('pointerdown:touch') && !seen.some((e) => e.startsWith('click')) && top1 > top0, `${at}: the finger pressed and scrolled the list, no click (${seen.join(' ')}; scrollTop ${top0} -> ${top1})`);
+            check(now === '#shuffle', `${at}: the focus is on Play all again (${now})`);
+          } else {
+            check(seen.includes('click:touch') || seen.includes('click:'), `${at}: the tap ended in a click (${seen.join(' ')})`);
+            check(now === 'body', `${at}: Play all does not take the focus back (${now})`);
+          }
+          if (how.startsWith('a finger')) await s.page.screenshot({ path: path.join(SHOTS, 'touch-scroll-768.png') });
+          check(!s.state.errors.length, `${at}: no page errors ${s.state.errors.join(' | ')}`);
+        } else check(false, `${at}: the library is drawn`);
+      } finally { await s.context.close(); }
     }
     // ---- On Kitchen (1280) and on a phone (360): Play all from the keyboard has the focus back -----------
     for (const [width, onKitchen, where] of [[1280, true, 'Kitchen'], [360, false, 'phone']]) {
