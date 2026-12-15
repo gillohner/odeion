@@ -93,6 +93,24 @@ fn new_cache() -> &'static NewCache {
     C.get_or_init(Default::default)
 }
 
+/// How many releases of one saved artist "new" looks at (official API).
+const NEW_RELEASES_PER_ARTIST: usize = 100;
+
+/// An album resource's id and release day.
+fn release_of(al: &Value) -> Option<(SourceHit, i64)> {
+    let id = al["id"].as_str()?;
+    let day = al["attributes"]["releaseDate"]
+        .as_str()
+        .and_then(pm_sources::library::day_of)?;
+    Some((
+        SourceHit {
+            id: id.to_string(),
+            ..Default::default()
+        },
+        day,
+    ))
+}
+
 /// Albums of the artists the person saved (official API), released lately, newest first.
 async fn official_new(s: &NodeState, limit: u32) -> Result<Page, ApiError> {
     let cc = tidal::country(s);
@@ -115,22 +133,48 @@ async fn official_new(s: &NodeState, limit: u32) -> Result<Page, ApiError> {
         else {
             continue;
         };
+        let mut dated = std::collections::HashSet::new();
         for al in v["included"].as_array().into_iter().flatten() {
-            let (Some(id), Some(day)) = (
-                al["id"].as_str(),
-                al["attributes"]["releaseDate"]
-                    .as_str()
-                    .and_then(pm_sources::library::day_of),
-            ) else {
-                continue;
+            if let Some(r) = release_of(al) {
+                dated.insert(r.0.id.clone());
+                releases.push(r);
+            }
+        }
+        // TIDAL lists an artist's albums in no date order, 20 a page: the pages after the first
+        // too (up to NEW_RELEASES_PER_ARTIST), then their dates 20 at a time. A page that doesn't
+        // answer ends it with what came
+        let mut listed = v["data"].as_array().map_or(0, Vec::len);
+        let mut undated = Vec::new();
+        let mut next = v["links"]["next"].as_str().map(str::to_string);
+        for _ in 0..NEW_RELEASES_PER_ARTIST / 20 {
+            let Some(link) = next.take().filter(|_| listed < NEW_RELEASES_PER_ARTIST) else {
+                break;
             };
-            releases.push((
-                SourceHit {
-                    id: id.to_string(),
-                    ..Default::default()
-                },
-                day,
-            ));
+            let Ok(p) = tidal::get_json(s, &link, &[]).await else {
+                break;
+            };
+            for id in p["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["id"].as_str())
+            {
+                listed += 1;
+                if !dated.contains(id) {
+                    undated.push(id.to_string());
+                }
+            }
+            next = p["links"]["next"].as_str().map(str::to_string);
+        }
+        for chunk in undated.chunks(20) {
+            let mut q: Vec<(&str, String)> = vec![("countryCode", cc.clone())];
+            for id in chunk {
+                q.push(("filter[id]", id.clone()));
+            }
+            let Ok(d) = tidal::get_json(s, "/albums", &q).await else {
+                break;
+            };
+            releases.extend(d["data"].as_array().into_iter().flatten().filter_map(release_of));
         }
     }
     let ids: Vec<String> =

@@ -667,6 +667,101 @@ async fn tidal_searches_signs_in_and_lists_albums() {
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
 
+/// "New from artists you like" with TIDAL's official sign-in: an artist's albums come in no date
+/// order, 20 a page, so a new album on the second page is found too (its date read by id).
+#[tokio::test]
+async fn new_from_artists_you_like_reads_an_artists_later_album_pages() {
+    use axum::extract::RawQuery;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let recent = (time::OffsetDateTime::now_utc() - time::Duration::days(10))
+        .date()
+        .to_string();
+    let album = |id: &str, title: &str, day: &str| serde_json::json!({"id": id, "type": "albums", "attributes": {"title": title, "releaseDate": day}});
+    let (old, new) = (
+        album("501", "Old One", "2001-01-01"),
+        album("502", "New One", &recent),
+    );
+    let mock = Router::new()
+        .route(
+            "/userCollectionArtists/{uid}/relationships/items",
+            get(|| async { Json(serde_json::json!({"data": [{"id": "77", "type": "artists"}]})) }),
+        )
+        .route(
+            "/artists/{id}/relationships/albums",
+            get({
+                let old = old.clone();
+                move |RawQuery(q): RawQuery| {
+                    let old = old.clone();
+                    async move {
+                        if q.unwrap_or_default().contains("cursor=2") {
+                            Json(serde_json::json!({"data": [{"id": "502", "type": "albums"}]}))
+                        } else {
+                            Json(serde_json::json!({"data": [{"id": "501", "type": "albums"}], "included": [old],
+                                "links": {"next": "/artists/77/relationships/albums?cursor=2"}}))
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/albums",
+            get(move |RawQuery(q): RawQuery| {
+                let (old, new) = (old.clone(), new.clone());
+                async move {
+                    let q = q.unwrap_or_default();
+                    let data: Vec<serde_json::Value> = [("501", old), ("502", new)]
+                        .into_iter()
+                        .filter(|(id, _)| q.contains(&format!("filter%5Bid%5D={id}")))
+                        .map(|(_, a)| a)
+                        .collect();
+                    Json(serde_json::json!({"data": data}))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+        let u = tidal::UserSession {
+            access_token: "token-new".into(),
+            refresh_token: None,
+            expires_at: 4_000_000_000,
+            user_id: Some("94001".into()),
+            country: Some("DE".into()),
+            scope: "collection.read".into(),
+            access_tier: None,
+        };
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting("tidal.user", &serde_json::to_string(&u).unwrap())
+            .unwrap();
+    }
+    let app = router(s.clone());
+    let (st, p) = call(&app, "GET", "/v1/sources/tidal/library/new", None).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    let ids: Vec<&str> = p["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["album:502"],
+        "the new album from page 2, not the old one: {p}"
+    );
+}
+
 #[tokio::test]
 async fn tidal_tracks_play_through_the_manifest_and_hls_segments() {
     let flac = std::fs::read(concat!(
