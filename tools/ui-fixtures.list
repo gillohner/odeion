@@ -47,6 +47,7 @@ ui-usb-dac.js usb-dac-shots 1
 ui-native-player.js native-player-shots 3
 ui-app-downloads.js app-downloads-shots
 ui-offline-play.js offline-play-shots
+ui-offline-key.js offline-key-shots
 ui-downloads-rows.js downloads-rows-shots
 ui-android-media.js android-media-shots
 ui-phone-library-targets.js phone-library-targets-shots

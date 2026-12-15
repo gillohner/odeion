@@ -2,6 +2,11 @@
 //! few routes its offline mode uses, from the device's store. `GET /v1/info` says
 //! `offline: true`, and the UI then shows only what the device keeps (`GET /v1/offline`) and
 //! plays it itself. Plays and hearts go into the queue for the next sync.
+//!
+//! Other apps on the device (and other people on a shared computer) can reach `127.0.0.1` too,
+//! so every `/v1` route needs the key the server makes at its start ([`Served::key`]), as phone
+//! mode's does: the app hands it to the page it opens, as it hands a node's token to the node's
+//! page. The page and its own files load without it.
 
 use crate::store::{now, Event, Store};
 use axum::body::Body;
@@ -67,29 +72,81 @@ pub(crate) fn is_local(headers: &HeaderMap, port: u16) -> bool {
     host_ok && origin_ok
 }
 
-/// Serve on `127.0.0.1` (a free port). Returns the address and the server's task. Only requests
-/// addressed to this server by its own name are answered (403 otherwise).
-pub async fn serve(
-    store: Arc<Store>,
-) -> std::io::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
+/// 32 random bytes as hex: a server's key, made at its start and never stored.
+pub(crate) fn new_key() -> String {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).expect("the system's random source");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Compares in the same time whatever the text (a key is never guessed byte by byte).
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// Whether a request carries the server's key: `Authorization: Bearer <key>`, or (with
+/// `in_query`) `token=<key>` in the query.
+pub(crate) fn has_key(headers: &HeaderMap, query: Option<&str>, key: &str, in_query: bool) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| same(t, key));
+    let from_query = in_query
+        && query.is_some_and(|q| {
+            url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "token" && same(&v, key))
+        });
+    bearer || from_query
+}
+
+/// The routes the page loads by address, with no header of its own: a song's file (the audio
+/// element) and an album's cover (`<img>`). Only these take the key as `?token=`.
+fn loaded_by_address(path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        parts.as_slice(),
+        ["v1", "library", "tracks", _, "file"] | ["v1", "library", "albums", _, "cover"]
+    )
+}
+
+/// A running local server.
+pub struct Served {
+    pub addr: std::net::SocketAddr,
+    /// What every `/v1` request needs (`Authorization: Bearer <key>`; files and covers also take
+    /// `?token=<key>`). New at every start; never logged.
+    pub key: String,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+/// Serve on `127.0.0.1` (a free port), with a new key. Only requests addressed to this server by
+/// its own name are answered (403 otherwise), and `/v1` only with the key (401 otherwise).
+pub async fn serve(store: Arc<Store>) -> std::io::Result<Served> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
     let port = addr.port();
-    let app = router(store).layer(axum::middleware::from_fn(
-        move |req: Request, next: Next| async move {
-            if is_local(req.headers(), port) {
-                next.run(req).await
-            } else {
-                err(StatusCode::FORBIDDEN, "not for this address")
+    let key = new_key();
+    let ours = key.clone();
+    let app = router(store).layer(axum::middleware::from_fn(move |req: Request, next: Next| {
+        let key = ours.clone();
+        async move {
+            if !is_local(req.headers(), port) {
+                return err(StatusCode::FORBIDDEN, "not for this address");
             }
-        },
-    ));
+            let path = req.uri().path();
+            if path.starts_with("/v1/")
+                && !has_key(req.headers(), req.uri().query(), &key, loaded_by_address(path))
+            {
+                return err(StatusCode::UNAUTHORIZED, "offline: this needs the app's key");
+            }
+            next.run(req).await
+        }
+    }));
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             tracing::warn!("offline server stopped: {e}");
         }
     });
-    Ok((addr, task))
+    Ok(Served { addr, key, task })
 }
 
 async fn info(State(s): State<Arc<Store>>) -> Json<Value> {
@@ -430,8 +487,40 @@ async fn ui(State(s): State<Arc<Store>>, uri: Uri) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_local, parse_range};
+    use super::{has_key, is_local, loaded_by_address, new_key, parse_range};
     use axum::http::{header, HeaderMap};
+
+    #[test]
+    fn the_key_by_header_and_for_files_by_query() {
+        let key = new_key();
+        assert_eq!(key.len(), 64);
+        assert_ne!(key, new_key(), "a new key at every start");
+        let mut h = HeaderMap::new();
+        assert!(!has_key(&h, None, &key, true));
+        assert!(has_key(&h, Some(&format!("a=1&token={key}")), &key, true));
+        assert!(
+            !has_key(&h, Some(&format!("token={key}")), &key, false),
+            "only where it is taken"
+        );
+        assert!(!has_key(&h, Some("token=x"), &key, true));
+        assert!(!has_key(&h, Some(&format!("token={}", &key[..63])), &key, true));
+        h.insert(header::AUTHORIZATION, format!("Bearer {key}").parse().unwrap());
+        assert!(has_key(&h, None, &key, false));
+        h.insert(header::AUTHORIZATION, format!("Bearer {}x", key).parse().unwrap());
+        assert!(!has_key(&h, None, &key, false));
+        for p in ["/v1/library/tracks/3/file", "/v1/library/albums/7/cover"] {
+            assert!(loaded_by_address(p), "{p}");
+        }
+        for p in [
+            "/v1/offline",
+            "/v1/library/tracks/3",
+            "/v1/library/tracks/3/file/x",
+            "/v1/library/history",
+            "/v1/favourites",
+        ] {
+            assert!(!loaded_by_address(p), "{p}");
+        }
+    }
 
     #[test]
     fn only_requests_for_this_server() {

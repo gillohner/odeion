@@ -310,11 +310,12 @@ async fn a_device_syncs_then_plays_offline() {
     );
 
     // Offline: the local server
-    let (addr, _task) = pm_offline::server::serve(store.clone()).await.unwrap();
-    let local = format!("http://{addr}");
+    let served = pm_offline::server::serve(store.clone()).await.unwrap();
+    let (local, key) = (format!("http://{}", served.addr), served.key.clone());
     let http = reqwest::Client::new();
     let info: Value = http
         .get(format!("{local}/v1/info"))
+        .bearer_auth(&key)
         .send()
         .await
         .unwrap()
@@ -326,6 +327,7 @@ async fn a_device_syncs_then_plays_offline() {
     assert_eq!(info["library"]["tracks"], 2);
     let off: Value = http
         .get(format!("{local}/v1/offline"))
+        .bearer_auth(&key)
         .send()
         .await
         .unwrap()
@@ -342,7 +344,7 @@ async fn a_device_syncs_then_plays_offline() {
     );
     assert_eq!(off["favourites"]["track_ids"], json!([1]));
     let part = http
-        .get(format!("{local}/v1/library/tracks/2/file?token=x"))
+        .get(format!("{local}/v1/library/tracks/2/file?token={key}"))
         .header(header::RANGE, "bytes=0-9")
         .send()
         .await
@@ -355,6 +357,7 @@ async fn a_device_syncs_then_plays_offline() {
     assert_eq!(part.bytes().await.unwrap().as_ref(), &song(2)[..10]);
     let played = http
         .post(format!("{local}/v1/library/history"))
+        .bearer_auth(&key)
         .json(&json!({"track_id": 2, "zone": "browser"}))
         .send()
         .await
@@ -362,6 +365,7 @@ async fn a_device_syncs_then_plays_offline() {
     assert_eq!(played.status(), 200);
     let hearted = http
         .put(format!("{local}/v1/favourites"))
+        .bearer_auth(&key)
         .json(&json!({"track_id": 2}))
         .send()
         .await
@@ -377,6 +381,7 @@ async fn a_device_syncs_then_plays_offline() {
     );
     let away = http
         .post(format!("{local}/v1/zones/z/queue"))
+        .bearer_auth(&key)
         .send()
         .await
         .unwrap();
@@ -588,9 +593,17 @@ async fn a_kept_playlist_goes_only_when_deleted() {
 
 /// A raw request, to send any `Host` and path.
 async fn raw_get(addr: std::net::SocketAddr, path: &str, host: &str) -> String {
+    raw_get_keyed(addr, path, host, None).await
+}
+
+/// [`raw_get`] with the local server's key.
+async fn raw_get_keyed(addr: std::net::SocketAddr, path: &str, host: &str, key: Option<&str>) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let auth = key
+        .map(|k| format!("Authorization: Bearer {k}\r\n"))
+        .unwrap_or_default();
     let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
-    c.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())
+    c.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Connection: close\r\n\r\n").as_bytes())
         .await
         .unwrap();
     let mut out = String::new();
@@ -606,13 +619,20 @@ async fn the_local_server_answers_only_itself_and_its_files() {
     std::fs::write(dir.path().join("ui/app.js"), "console.log('app')").unwrap();
     std::fs::write(dir.path().join("ui/other.txt"), "not a UI file").unwrap();
     store.push(Event::Play { track_id: 1, at: 1 }).unwrap();
-    let (addr, _task) = pm_offline::server::serve(store).await.unwrap();
+    let served = pm_offline::server::serve(store).await.unwrap();
+    let addr = served.addr;
     let me = format!("127.0.0.1:{}", addr.port());
 
     let ok = raw_get(addr, "/app.js", &me).await;
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     assert!(ok.ends_with("console.log('app')"));
-    let local = raw_get(addr, "/v1/info", &format!("localhost:{}", addr.port())).await;
+    let local = raw_get_keyed(
+        addr,
+        "/v1/info",
+        &format!("localhost:{}", addr.port()),
+        Some(&served.key),
+    )
+    .await;
     assert!(local.starts_with("HTTP/1.1 200"), "{local}");
     // Only the UI's own files; anything else is the page
     for path in [
@@ -677,7 +697,7 @@ async fn the_offline_page_keeps_its_install_script() {
     std::fs::write(dir.path().join("ui/index.html"), "<html>the web UI</html>").unwrap();
     std::fs::write(dir.path().join("ui/pwa.js"), "console.log('pwa')").unwrap();
     std::fs::write(dir.path().join("ui/pwa.css"), ".install-btn{}").unwrap();
-    let (addr, _task) = pm_offline::server::serve(store).await.unwrap();
+    let addr = pm_offline::server::serve(store).await.unwrap().addr;
     let me = format!("127.0.0.1:{}", addr.port());
     for (path, body, mime) in [
         ("/pwa.js", "console.log('pwa')", "text/javascript"),
@@ -701,7 +721,7 @@ async fn the_offline_page_keeps_every_file_it_loads() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(dir.path()).unwrap());
     std::fs::write(dir.path().join("ui/index.html"), "<html>the web UI</html>").unwrap();
-    let (addr, _task) = pm_offline::server::serve(store).await.unwrap();
+    let addr = pm_offline::server::serve(store).await.unwrap().addr;
     let me = format!("127.0.0.1:{}", addr.port());
     let files = [
         ("/usage.js", "window.PM_USAGE = {}", "text/javascript"),
@@ -929,4 +949,127 @@ async fn final_progress_sees_the_downloaded_collection_metadata() {
     assert_eq!(done.len(), 1);
     let collection = done[0].items.iter().find(|i| i.kind == "playlist").unwrap();
     assert_eq!((collection.here, collection.songs), (1, 2));
+}
+
+/// Other apps on the device reach `127.0.0.1` too: every `/v1` route of the local server needs
+/// the key it made at its start, sent as `Authorization: Bearer <key>`; a song's file and a cover
+/// also take it as `?token=` (the audio element and `<img>` load them by address). The page itself
+/// loads without it.
+#[tokio::test]
+async fn the_local_server_needs_its_key() {
+    let base = start_node(Arc::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    store
+        .set_keep(Keep {
+            albums: vec![7],
+            ..Default::default()
+        })
+        .unwrap();
+    pm_offline::sync(&store, &Node::new(&base, "tok").unwrap(), &opts())
+        .await
+        .unwrap();
+    let served = pm_offline::server::serve(store.clone()).await.unwrap();
+    let (local, key) = (format!("http://{}", served.addr), served.key.clone());
+    let http = reqwest::Client::new();
+    let ask = |method: reqwest::Method, path: &str| {
+        let r = http.request(method.clone(), format!("{local}{path}"));
+        match method.as_str() {
+            "PUT" | "POST" => r.json(&json!({"track_id": 1})),
+            _ => r,
+        }
+    };
+    let routes = [
+        (reqwest::Method::GET, "/v1/offline"),
+        (reqwest::Method::GET, "/v1/info"),
+        (reqwest::Method::PUT, "/v1/favourites"),
+        (reqwest::Method::POST, "/v1/library/history"),
+        (reqwest::Method::GET, "/v1/library/tracks/1/file"),
+        (reqwest::Method::GET, "/v1/library/albums/7/cover"),
+        (reqwest::Method::GET, "/v1/zones/z/queue"),
+    ];
+    let queued = store.queued().len();
+    for (method, path) in &routes {
+        let none = ask(method.clone(), path).send().await.unwrap();
+        assert_eq!(none.status(), 401, "{method} {path} with no key");
+        let wrong = ask(method.clone(), path)
+            .bearer_auth("0".repeat(64))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401, "{method} {path} with a wrong key");
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let wrong_q = ask(method.clone(), &format!("{path}{sep}token=x"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_q.status(), 401, "{method} {path} with a wrong ?token=");
+    }
+    assert_eq!(store.queued().len(), queued, "nothing was queued for the node");
+    assert!(!store.index().is_favourite(1));
+    let page = http.get(format!("{local}/downloads")).send().await.unwrap();
+    assert_eq!(page.status(), 200, "the page loads without the key");
+    assert_eq!(page.text().await.unwrap(), "<html>the web UI</html>");
+
+    // With the key
+    let off = ask(reqwest::Method::GET, "/v1/offline")
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(off.status(), 200);
+    let off: Value = off.json().await.unwrap();
+    assert_eq!(off["albums"][0]["track_ids"], json!([1, 2]));
+    for path in ["/v1/library/tracks/1/file", "/v1/library/albums/7/cover"] {
+        let by_header = ask(reqwest::Method::GET, path)
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(by_header.status(), 200, "{path} with the key");
+        let by_address = ask(reqwest::Method::GET, &format!("{path}?token={key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(by_address.status(), 200, "{path} with ?token=");
+    }
+    assert_eq!(
+        song(1),
+        ask(
+            reqwest::Method::GET,
+            &format!("/v1/library/tracks/1/file?token={key}")
+        )
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap()
+        .as_ref()
+    );
+    // The key in the address only where the page loads by address
+    let in_query = ask(reqwest::Method::GET, &format!("/v1/offline?token={key}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(in_query.status(), 401, "?token= only for files and covers");
+    for (method, path) in [
+        (reqwest::Method::PUT, "/v1/favourites"),
+        (reqwest::Method::POST, "/v1/library/history"),
+    ] {
+        let r = ask(method.clone(), path).bearer_auth(&key).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{method} {path} with the key");
+    }
+    assert!(store.index().is_favourite(1));
+    assert_eq!(store.queued().len(), queued + 2);
+    // Another start, another key
+    let again = pm_offline::server::serve(store.clone()).await.unwrap();
+    assert_ne!(again.key, key);
+    let old_key = http
+        .get(format!("http://{}/v1/offline", again.addr))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_key.status(), 401, "the last start's key");
 }

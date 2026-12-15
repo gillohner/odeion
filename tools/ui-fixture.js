@@ -64,7 +64,7 @@ async function create(browser, width, opts={}) {
   const req=r.request(), u=new URL(req.url()), p=u.pathname;
   if(u.origin!==ORIGIN) return r.abort();
   if(!p.startsWith('/v1/')) {const f=path.join(STATIC, p==='/'||!path.extname(p)?'index.html':p.slice(1));return ui.has(STATIC,path.basename(f))&&(fs.existsSync(f)||p==='/app.js')?r.fulfill({body:ui.read(STATIC,path.basename(f)),contentType:({'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'})[path.extname(f)]||'application/octet-stream'}):r.fulfill({status:404,body:''});}
-  const v=p.slice(3), m=req.method();state.hits.push({v,m,q:u.search,body:req.postData(),at:Date.now()});
+  const v=p.slice(3), m=req.method();state.hits.push({v,m,q:u.search,body:req.postData(),at:Date.now(),auth:req.headers().authorization||''});
   // opts.delay: ms (or (path, method) => ms) before the answer, for loading states (ui-busy.js)
   const wait=typeof state.delay==='function'?state.delay(v,m):state.delay; if(wait) await new Promise(res=>setTimeout(res,wait));
   if(state.fixtures?.[v]) return json(r,state.fixtures[v].body,state.fixtures[v].status||200);

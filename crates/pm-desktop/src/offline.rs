@@ -23,6 +23,9 @@ struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// The running local server's origin and key, for the page it opens (read as the page loads).
+type PageKey = Option<(String, String)>;
+
 pub struct Offline {
     /// `offline/` in the app's data folder; each node's store is in a folder under it.
     base: PathBuf,
@@ -31,6 +34,9 @@ pub struct Offline {
     /// index).
     open: Mutex<HashMap<String, Arc<pm_offline::Store>>>,
     server: tokio::sync::Mutex<Option<Server>>,
+    /// The running server's origin and key ([`Offline::key_for`]): the page gets the key as a
+    /// node's page gets its token. A new one at every start; never logged.
+    page_key: Mutex<PageKey>,
     /// `http://127.0.0.1:<port>` while the local server runs; the navigation guard reads it.
     origin: Arc<Mutex<Option<String>>>,
     /// Raised by every [`Offline::spawn_sync`]: an older loop sees it and stops.
@@ -88,6 +94,7 @@ impl Offline {
             base,
             open: Mutex::default(),
             server: Default::default(),
+            page_key: Mutex::default(),
             origin,
             generation: Arc::default(),
             syncing: Default::default(),
@@ -240,14 +247,15 @@ impl Offline {
                 if let Some(old) = server.take() {
                     old.task.abort();
                 }
-                let (addr, task) = pm_offline::server::serve(store)
+                let served = pm_offline::server::serve(store)
                     .await
                     .map_err(|e| format!("Can't start offline playback: {e}"))?;
-                let origin = format!("http://{addr}");
+                let origin = format!("http://{}", served.addr);
+                *self.page_key.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.clone(), served.key));
                 *server = Some(Server {
                     node_id: node_id.to_string(),
                     origin: origin.clone(),
-                    task,
+                    task: served.task,
                 });
                 origin
             }
@@ -256,6 +264,53 @@ impl Offline {
             *cur = Some(origin.clone());
         }
         Ok(format!("{origin}/downloads"))
+    }
+
+    /// The key of the offline page at `origin`, if that is the running local server's.
+    pub fn key_for(&self, origin: &str) -> Option<String> {
+        self.page_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(o, _)| o == origin)
+            .map(|(_, k)| k.clone())
+    }
+
+    /// The running local server's key, if one runs (for [`Offline::stop_page`]).
+    pub fn running(&self) -> Option<String> {
+        self.page_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, k)| k.clone())
+    }
+
+    /// Back on the node (or on the connect page): the local server started with `key` stops, its
+    /// key with it, so nothing else on the device reads the downloads through it meanwhile. A
+    /// server started since (another key) keeps running. The next [`Offline::page`] starts a new
+    /// one.
+    pub async fn stop_page(&self, key: &str) {
+        // (Under the server's lock, as `page` sets both)
+        let mut server = self.server.lock().await;
+        let origin = {
+            let mut pk = self.page_key.lock().unwrap_or_else(|e| e.into_inner());
+            match pk.as_ref() {
+                Some((_, k)) if k == key => pk.take().map(|(o, _)| o),
+                _ => None,
+            }
+        };
+        let Some(origin) = origin else {
+            return;
+        };
+        if let Some(old) = server.take() {
+            old.task.abort();
+        }
+        drop(server);
+        if let Ok(mut cur) = self.origin.lock() {
+            if cur.as_deref() == Some(origin.as_str()) {
+                *cur = None;
+            }
+        }
     }
 
     /// Completed and partial song bytes for the other nodes on this device.
@@ -580,6 +635,51 @@ mod tests {
     }
 
     /// A folder of its own for one test.
+    /// The offline page's server has its own key, handed only for its origin; back on the node
+    /// it stops (a server started since keeps running).
+    #[tokio::test]
+    async fn the_offline_page_has_its_key_and_its_server_stops() {
+        let dir = tempfile_dir();
+        let origin: Arc<Mutex<Option<String>>> = Arc::default();
+        let o = Offline::open(dir.clone(), origin.clone()).unwrap();
+        assert!(o.running().is_none());
+        let page = url::Url::parse(&o.page("node-1").await.unwrap()).unwrap();
+        let here = page.origin().ascii_serialization();
+        let key = o.running().expect("a server runs");
+        assert_eq!(key.len(), 64);
+        assert_eq!(o.key_for(&here).as_deref(), Some(key.as_str()));
+        assert_eq!(o.key_for("http://127.0.0.1:1"), None, "only for its own origin");
+        assert_eq!(origin.lock().unwrap().as_deref(), Some(here.as_str()));
+        let info = format!("{here}/v1/info");
+        let get = |auth: Option<String>| {
+            let info = info.clone();
+            async move {
+                let mut r = reqwest::Client::new().get(&info);
+                if let Some(k) = auth {
+                    r = r.bearer_auth(k);
+                }
+                r.send().await.map(|r| r.status().as_u16())
+            }
+        };
+        assert_eq!(get(None).await.unwrap(), 401);
+        assert_eq!(get(Some(key.clone())).await.unwrap(), 200);
+        // A stop for an older start leaves this one alone
+        o.stop_page("not-this-one").await;
+        assert_eq!(o.running().as_deref(), Some(key.as_str()));
+        o.stop_page(&key).await;
+        assert!(o.running().is_none() && o.key_for(&here).is_none());
+        assert!(
+            origin.lock().unwrap().is_none(),
+            "the navigation guard forgets it"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(get(Some(key.clone())).await.is_err(), "the server is gone");
+        // Opened again: a new key
+        o.page("node-1").await.unwrap();
+        assert_ne!(o.running().unwrap(), key);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn tempfile_dir() -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
         std::env::temp_dir().join(format!(

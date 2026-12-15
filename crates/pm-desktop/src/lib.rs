@@ -305,10 +305,15 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
     #[cfg(any(desktop, target_os = "android"))]
     native::allow_page(app, &s.origin().unwrap_or_default(), native::Page::Node);
     show_node(app, &s)?;
-    // Keep this device's downloads in step with the current node (read again at every round)
+    // Keep this device's downloads in step with the current node (read again at every round);
+    // the offline page's server, if one ran, stops: the node's page is shown now
     if let Some(o) = &state.offline {
         let app = app.clone();
         o.spawn_sync(move || app.state::<AppState>().current());
+        if let Some(key) = o.running() {
+            let o = o.clone();
+            tauri::async_runtime::spawn(async move { o.stop_page(&key).await });
+        }
     }
     // The player service keeps the app playing in the background (from Android 12 a cached app
     // is frozen within seconds): the phone's own zone needs it, and so does the in-app player,
@@ -403,6 +408,12 @@ async fn open_offline(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
                     // connect page, which reconnects and signs in again (`open_saved`)
                     Err(e) if needs_new_sign_in(&e) => {
                         tracing::info!("back from offline: the node asks for a new sign-in");
+                        // (the offline page goes: its server stops too)
+                        if let Some(o) = &state.offline {
+                            if let Some(key) = o.running() {
+                                o.stop_page(&key).await;
+                            }
+                        }
                         if let Some(w) = app.get_webview_window(MAIN) {
                             if let Err(e) = w.navigate(connect_page()) {
                                 tracing::warn!("back from offline: {e}");
@@ -1049,6 +1060,14 @@ pub fn run() {
                         if let Some(m) = media_live::get() {
                             m.page_loaded();
                         }
+                        return;
+                    }
+                    // The offline page: its local server's key, the same way
+                    let offline_key = w
+                        .try_state::<AppState>()
+                        .and_then(|st| st.offline.as_ref()?.key_for(&here));
+                    if let Some(key) = offline_key {
+                        let _ = w.eval(token_sync_script(&key));
                         return;
                     }
                     let Some(s) = s else {
