@@ -7,8 +7,11 @@
 //   * also when the load failed (the message says why, the button can be pressed again);
 //   * the page drawn again in place meanwhile (the library changed): its new Play all/Shuffle gets it;
 //   * the focus moved somewhere else during the load (the filter): it stays there;
-//   * another page opened during the load: the focus stays where that page put it.
-// At 1280, 1024 and 768 px. Isolated API fixtures; no node needed.
+//   * the focus let go during the load (Escape in the filter, a click on the side bar's empty foot): it is not
+//     taken back (before, Play all took it again once the songs had loaded);
+//   * another page opened during the load: the focus stays where that page put it;
+//   * on a node zone (Kitchen), and on a phone (360 px): the focus is back on the button, as above.
+// At 1280, 1024 and 768 px (Kitchen at 1280, the phone at 360). Isolated API fixtures; no node needed.
 //   node tools/ui-songs-load-focus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -29,10 +32,13 @@ const disabled = (page, id) => page.waitForFunction((id) => document.getElementB
 
 // A library of TOTAL songs whose first screenful is drawn; the press reads it whole (parts of 1000), the
 // second part held until release() (or answered 500 with fail)
-async function songs(browser, width, { fail = false } = {}) {
+// (kitchen: the node zone Kitchen is picked, its queue is sent there)
+const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+const kitchenFixtures = { '/zones': { body: [kitchen] }, '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }] }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } }, '/zones/kitchen/load': { body: kitchen } };
+async function songs(browser, width, { fail = false, onKitchen = false } = {}) {
   let release = null; const held = new Promise((r) => { release = r; }); let socket = null;
-  const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } } } });
-  await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+  const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), ...(onKitchen ? { zone: 'kitchen' } : {}), fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...(onKitchen ? kitchenFixtures : {}) } });
+  await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: onKitchen ? [kitchen] : [] })); });
   await context.route('**/v1/library/tracks?*', async (r) => {
     const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
     if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
@@ -46,6 +52,16 @@ async function songs(browser, width, { fail = false } = {}) {
   const there = await page.locator('#allshuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
   return { page, context, state, release, there, changed: () => socket && socket.send(JSON.stringify({ type: 'library_changed' })) };
 }
+
+// Kitchen got a queue of n songs since t0 (polled up to 5 s)
+const sentToKitchen = async (state, t0, n) => {
+  for (let i = 0; i < 50; i++) {
+    const sizes = state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).map((h) => { try { const b = JSON.parse(h.body); return (b.items || b.track_ids || []).length; } catch { return -1; } });
+    if (sizes.includes(n)) return true;
+    await sleep(100);
+  }
+  return false;
+};
 
 // The button focused and pressed from the keyboard, as a keyboard user does (Enter on Play all, Space on Shuffle)
 const press = async (page, id) => { await page.focus(`#${id}`); await page.keyboard.press(id === 'shuffle' ? 'Enter' : 'Space'); };
@@ -71,6 +87,7 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
             await enabled(s.page); await sleep(100);
             const now = await focused(s.page);
             if (width === 1280) await s.page.screenshot({ path: path.join(SHOTS, `loaded-${id}-${width}.png`) });
+            check(during === 'body', `${at}: during the load the disabled button has let the focus go (${during})`);
             check(now === `#${id}`, `${at}: once they have loaded, the focus is on ${name} again (during the load: ${during}; after: ${now})`);
             await s.page.keyboard.press('Tab');
             const next = await focused(s.page);
@@ -88,6 +105,7 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
             const now = await focused(s.page);
             const msg = await s.page.evaluate(() => document.querySelector('#toast.show')?.textContent || '');
             check(now === `#${id}`, `${at}, failed: the focus is on ${name} again, to press it again (${now}; "${msg}")`);
+            check(/could not be read/.test(msg), `${at}, failed: the message shows the node's answer ("${msg}")`);
           } finally { await s.context.close(); }
         }
       }
@@ -137,6 +155,24 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
           } else check(false, `${at}, focus moved: the library is drawn`);
         } finally { await s.context.close(); }
       }
+      // ---- The focus let go during the load (Escape in the filter, a click on the side bar): not taken back
+      for (const how of ['Escape in the filter', "a click on the side bar's empty foot"]) {
+        const s = await songs(browser, width);
+        try {
+          if (s.there) {
+            await press(s.page, 'shuffle'); await disabled(s.page, 'shuffle');
+            if (how.startsWith('Escape')) { await s.page.focus('#filter'); await s.page.keyboard.press('Escape'); } else {
+              // (a spot of the side bar under its links: nothing there takes the focus)
+              const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.bottom - 60]; });
+              await s.page.mouse.click(x, y);
+            }
+            const gone = await focused(s.page);
+            s.release(); await queuedIs(s.page, TOTAL); await enabled(s.page); await sleep(300);
+            const now = await focused(s.page);
+            check(gone === 'body' && now === 'body', `${at}, ${how} during the load: Play all does not take the focus back (${gone} -> ${now})`);
+          } else check(false, `${at}, ${how}: the library is drawn`);
+        } finally { await s.context.close(); }
+      }
       // ---- Another page opened during the load: Songs takes no focus ------------------------------------
       {
         const s = await songs(browser, width);
@@ -153,6 +189,29 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
           } else check(false, `${at}, another page: the library is drawn`);
         } finally { await s.context.close(); }
       }
+    }
+    // ---- On Kitchen (1280) and on a phone (360): Play all from the keyboard has the focus back -----------
+    for (const [width, onKitchen, where] of [[1280, true, 'Kitchen'], [360, false, 'phone']]) {
+      const at = `${width} ${where}, Play all`;
+      const s = await songs(browser, width, { onKitchen });
+      try {
+        if (s.there) {
+          if (onKitchen) await s.page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          const t0 = Date.now();
+          await press(s.page, 'shuffle');
+          check(await disabled(s.page, 'shuffle'), `${at}: the button waits while the library loads`);
+          s.release();
+          const sent = onKitchen
+            ? await sentToKitchen(s.state, t0, TOTAL)
+            : await queuedIs(s.page, TOTAL);
+          check(sent, `${at}: the ${TOTAL} songs are queued ${onKitchen ? 'on Kitchen' : 'on This browser'}`);
+          await enabled(s.page); await sleep(100);
+          const now = await focused(s.page);
+          if (width === 360) await s.page.screenshot({ path: path.join(SHOTS, `loaded-shuffle-${width}.png`) });
+          check(now === '#shuffle', `${at}: once they have loaded, the focus is on Play all again (${now})`);
+        } else check(false, `${at}: the library is drawn`);
+        check(!s.state.errors.length, `${at}: no page errors ${s.state.errors.join(' | ')}`);
+      } finally { await s.context.close(); }
     }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
