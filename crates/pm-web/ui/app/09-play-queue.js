@@ -229,11 +229,11 @@
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
     rememberTracks(tracks);
-    // (songs that came late, in This browser's turn: a shared collection's, read before they play, or
-    // Shuffle my music's. Its other changes don't wait for that turn, so one asked since the press, an
-    // album's Play, an add or that Play again, is the last word: these start nothing)
-    if (o.ask && o.turn && o.turn.zid === BROWSER && !lastAsked(BROWSER, o.ask)) return false;
-    if (!o.ask) askQueue(onBrowser(o) ? BROWSER : zoneOf(o));
+    // (a new queue on This browser whose songs came late, fetched or read after its press (a shared
+    // collection's, Shuffle my music's, a collection's from the list): This browser's changes don't
+    // wait for each other, so one asked since that press, an album's Play, an add or that Play again,
+    // is the last word and these start nothing. An add always goes)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z); }
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
@@ -384,13 +384,15 @@
   };
 
   const playPlaylist = async (id) => {
+    // (This browser's: its number at the press, before the list and where it plays from are read)
+    const ask = isBrowser() ? pressAsk() : 0;
     try {
       if (isBrowser() && isListener()) {
         const d = await api('GET', `/playlists/${encodeURIComponent(id)}`);
         const { songs, out } = await listenerSongs(d);
         if (!songs.length) return toast('None of its songs is in this library', 'error');
         if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false });
+        await playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
         return;
       }
       if (isBrowser()) {
@@ -418,7 +420,7 @@
         if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false });
+        await playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
         return;
       }
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
@@ -518,9 +520,15 @@
   // for Play all or Shuffle) goes only if nothing was asked for that zone after its press: an album
   // played, or a song added, while they came is the last word (before, the late songs replaced that
   // queue, and an add was lost). `o.ask`: the press's number, carried into its turn and what it loads
+  // (a number is its zone's: one taken for another zone, the zone in use having changed while the songs
+  // were fetched, is no number here, and the zone they land on takes its own then: ownAsk)
   const queueAsks = new Map();
-  const askQueue = (zid) => { const n = (queueAsks.get(zid) || 0) + 1; queueAsks.set(zid, n); return n; };
-  const lastAsked = (zid, n) => (queueAsks.get(zid) || 0) === n;
+  const askQueue = (zid) => { const n = (queueAsks.get(zid) || 0) + 1; queueAsks.set(zid, n); return { zid, n }; };
+  const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
+  const ownAsk = (o, zid) => (o && o.ask && o.ask.zid === zid ? o.ask : null);
+  // (a press whose songs are fetched first takes its number at once, for the zone in use: an earlier
+  // press's songs that come after a later press's are not the last word)
+  const pressAsk = () => askQueue(isBrowser() ? BROWSER : state.zone);
   // The zone a change goes to: its turn's when it runs inside one (the zone in use may have changed
   // meanwhile), else the zone in use. `onBrowser(o)` likewise
   const zoneOf = (o) => (o && o.turn ? o.turn.zid : state.zone);
@@ -533,7 +541,7 @@
   // A page's Play or Shuffle on a node zone: its mode is asked for when its turn is, and goes with the
   // turn to what it loads (the library read, the finding of songs, the load itself)
   // (the press is a change asked for that zone: `ask`, from now)
-  const withTurn = (zid, o, fn) => { const ask = o.ask || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  const withTurn = (zid, o, fn) => { const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode })).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };

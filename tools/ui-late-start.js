@@ -5,7 +5,12 @@
 //     still the queue once the collection's songs are read;
 //   * Songs' Play all on a library bigger than the list on screen loads every song first; Bookmarks'
 //     Play pressed during the load, on This browser and on a node zone (Kitchen): Bookmarks' songs go
-//     at once, and once the library is in they are still the queue, nothing more sent to the zone.
+//     at once, and once the library is in they are still the queue, nothing more sent to the zone, and
+//     Play all works again;
+//   * the other way round, on This browser: a collection's Play from the Collections list (where its
+//     songs play from is read first, 1.5 s here) and then Songs' Play all: the collection's songs, in
+//     before the library, start nothing, and the library plays once it is in (the last press is the
+//     last word, whichever list comes first).
 // At 1280 px (the presses are the same on every layout). Isolated API fixtures; no node needed.
 //   node tools/ui-late-start.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -53,16 +58,18 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
         check(there, `${at}: Play is there`);
         if (there) {
           const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/\d+$/.test(h.v) && h.at >= t0).length;
+          let answered = 0; page.on('requestfinished', (r) => { if (/\/v1\/library\/tracks\/\d+$/.test(new URL(r.url()).pathname)) answered++; });
           await page.click('#shplay');
           await toBookmarks(page);
           const ms = Date.now() - t0; // (the reads take about 1.8 s)
           await page.click('#favplay');
           const first = await queuedIs(page, 2);
           check(first && ms < 1500 && JSON.stringify(await queue(page)) === '[21,22]', `${at}: Bookmarks' Play, pressed while the collection's songs are read (${ms} ms), plays Bookmarks' songs`);
-          await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - t0))); // every read answered (about 1.8 s)
+          for (let k = 0; k < 100 && answered < tracks.length; k++) await page.waitForTimeout(50); // (every read answered: about 1.8 s)
+          await page.waitForTimeout(2500); // (and what they would start, saved: This browser saves its queue every 2 s)
           const q = await queue(page);
           await page.screenshot({ path: path.join(SHOTS, `shared-${width}.png`) });
-          check(reads() === tracks.length && JSON.stringify(q) === '[21,22]', `${at}: once the collection's ${tracks.length} songs are read, Bookmarks' songs are still the queue (${JSON.stringify(q)}, ${reads()} read)`);
+          check(answered === tracks.length && reads() === tracks.length && JSON.stringify(q) === '[21,22]', `${at}: once the collection's ${tracks.length} songs are read, Bookmarks' songs are still the queue (${JSON.stringify(q)}, ${answered} read)`);
         }
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
@@ -79,11 +86,12 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
         if (zone === 'kitchen') await kitchenEvents(context);
         // (the page's own first read is a screenful; Play all reads the rest a thousand at a time, the
         // second thousand held until Bookmarks' Play went)
+        let served = 0; // (the held second thousand, answered)
         await context.route('**/v1/library/tracks?*', async (r) => {
           const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
           if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
           if (after) await held;
-          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) }); } catch { /* gone */ }
+          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) }); if (after) served++; } catch { /* gone */ }
         });
         await fx.go(page, '/tracks');
         const there = await page.locator('#shuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
@@ -102,15 +110,57 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
             ? await queuedIs(page, 2)
             : await (async () => { for (let k = 0; k < 60 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '[2]'; })();
           check(first, `${at}: Bookmarks' two songs go at once, while the library loads (${zone === 'browser' ? JSON.stringify(await queue(page)) : JSON.stringify(sent())})`);
-          hold(); await page.waitForTimeout(1500);
+          hold();
+          for (let k = 0; k < 100 && !served; k++) await page.waitForTimeout(50);
+          check(served === 1, `${at}: the library's second thousand was answered (${served})`);
+          // (Songs again, in the app: Play all can be pressed again once its load has played or been
+          // turned down, so what it did is in by then)
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          const again = await page.waitForFunction(() => { const b = document.querySelector('#shuffle'); return b && !b.disabled; }, null, { timeout: 5000 }).then(() => true, () => false);
+          check(again && !(await page.locator('.toast.show', { hasText: 'Loading' }).count()), `${at}: Play all works again, no "Loading" left`);
+          await page.waitForTimeout(2500); // (This browser saves its queue every 2 s)
           if (zone === 'browser') {
-            await queuedIs(page, TOTAL, 5000); // (up to 5 s more: what is queued once the library is in)
             const q = await queue(page);
             check(JSON.stringify(q) === '[2001,2002]', `${at}: once the library is in, Bookmarks' songs are still the queue (${q.length} queued: ${JSON.stringify(q.slice(0, 4))})`);
           } else {
             check(JSON.stringify(sent()) === '[2]', `${at}: once the library is in, nothing more is sent to Kitchen (${JSON.stringify(sent())})`);
           }
           await page.screenshot({ path: path.join(SHOTS, `songs-${zone}-${width}.png`) });
+        }
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
+    // ---- This browser: a collection's Play from the list, then Songs' Play all: the library plays ------
+    {
+      const at = `${width} This browser, a collection played from the list, then Songs' Play all`;
+      const TOTAL = 1500; const all = Array.from({ length: TOTAL }, (_, i) => song(i + 1, `Song ${i + 1}`));
+      let hold = null; const held = new Promise((r) => { hold = r; });
+      const fixtures = { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } } };
+      const { page, context, state } = await fx.create(browser, width, { tracks: all.slice(0, 100), zone: 'browser', fixtures, collections: [fx.summary], delay: (v) => (v === '/playlists/c1/play-from' ? 1500 : 0) });
+      try {
+        await context.route('**/v1/library/tracks?*', async (r) => {
+          const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
+          if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
+          if (after) await held;
+          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) }); } catch { /* gone */ }
+        });
+        await fx.go(page, '/playlists');
+        const there = await page.locator('[data-plplay]').first().waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(there, `${at}: the collection's Play is there`);
+        if (there) {
+          const t0 = Date.now();
+          await page.locator('[data-plplay]').first().click();
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          await page.locator('#shuffle').waitFor({ timeout: 3000 });
+          const ms = Date.now() - t0;
+          await page.click('#shuffle');
+          await page.waitForTimeout(Math.max(0, 2500 - (Date.now() - t0))); // (the collection's songs are in by now)
+          const pf = state.hits.filter((h) => h.v === '/playlists/c1/play-from' && h.at >= t0).length;
+          check(ms < 1400 && pf === 1, `${at}: Play all pressed while the collection's songs are still found (${ms} ms, ${pf} read)`);
+          hold();
+          const went = await queuedIs(page, TOTAL, 5000);
+          const q = await queue(page);
+          check(went && q.length === TOTAL, `${at}: once the library is in, it is the queue (${q.length} queued: ${JSON.stringify(q.slice(0, 4))})`);
         }
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }

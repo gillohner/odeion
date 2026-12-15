@@ -297,7 +297,8 @@
     // bind their own Play before this runs after every page.
     $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = async (e) => {
       e.stopPropagation();
-      try { const r = await api('GET', `/library/albums/${p.dataset.tileplay}/tracks`); playTracks(r.tracks, true); } catch (er) { toast(er.message, 'error'); }
+      const ask = pressAsk();
+      try { const r = await api('GET', `/library/albums/${p.dataset.tileplay}/tracks`); playTracks(r.tracks, true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); }
     });
     $$('.tile[data-album]', main).forEach((el) => el.onclick = () => setView('album', Number(el.dataset.album)));
     $$('[data-more]', main).forEach((b) => b.onclick = () => setView(b.dataset.more));
