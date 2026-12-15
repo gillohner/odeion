@@ -190,7 +190,7 @@ pub struct NodeState {
         std::collections::HashMap<
             String,
             (
-                pm_pubky::homeserver::LoginFlow,
+                Arc<pm_pubky::homeserver::LoginFlow>,
                 std::time::Instant,
                 String,
                 crate::accounts::NewSignIn,

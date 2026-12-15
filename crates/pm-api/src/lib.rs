@@ -3620,7 +3620,7 @@ async fn controller_login_start(
     }
     logins.insert(
         id.clone(),
-        (flow, std::time::Instant::now(), origin, device, access),
+        (Arc::new(flow), std::time::Instant::now(), origin, device, access),
     );
     drop(logins);
     let qr_svg = qr_svg(&url);
@@ -3678,20 +3678,33 @@ async fn controller_login_poll(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<ControllerLoginStatus> {
     let id = q.get("id").cloned().unwrap_or_default();
-    let mut logins = s.controller_logins.lock().await;
-    let Some((flow, at, _, device, access)) = logins.get(&id) else {
-        return Ok(Json(ControllerLoginStatus::of("expired")));
+    // The lock is held to read the sign-in, never across its poll (a network call): one caller
+    // polling from many connections holds up nobody else's sign-in
+    let (flow, device, access) = {
+        let mut logins = s.controller_logins.lock().await;
+        let Some((flow, at, _, device, access)) = logins.get(&id) else {
+            return Ok(Json(ControllerLoginStatus::of("expired")));
+        };
+        if at.elapsed() > CONTROLLER_LOGIN_TTL {
+            logins.remove(&id);
+            return Ok(Json(ControllerLoginStatus::of("expired")));
+        }
+        (flow.clone(), device.clone(), *access)
     };
-    let (device, access) = (device.clone(), *access);
-    if at.elapsed() > CONTROLLER_LOGIN_TTL {
-        logins.remove(&id);
-        return Ok(Json(ControllerLoginStatus::of("expired")));
-    }
-    match flow.poll().await {
+    let polled = flow.poll().await;
+    // An answer (or an error) ends the sign-in; of polls that ran at once, only the one that
+    // ends it goes on (one session, one token)
+    let ended = || async {
+        let mut logins = s.controller_logins.lock().await;
+        let ours = logins.get(&id).is_some_and(|(f, ..)| Arc::ptr_eq(f, &flow));
+        ours && logins.remove(&id).is_some()
+    };
+    match polled {
         Ok(None) => Ok(Json(ControllerLoginStatus::of("pending"))),
         Ok(Some(session)) => {
-            logins.remove(&id);
-            drop(logins);
+            if !ended().await {
+                return Ok(Json(ControllerLoginStatus::of("expired")));
+            }
             let who = session.public_key().z32();
             let owner = s.sync_handle().map(|h| h.z32().to_string()).unwrap_or_default();
             if who != owner {
@@ -3747,7 +3760,7 @@ async fn controller_login_poll(
             }))
         }
         Err(e) => {
-            logins.remove(&id);
+            ended().await;
             Err(ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))
         }
     }
