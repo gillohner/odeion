@@ -260,7 +260,8 @@
   // zone, from the note, Get started or anywhere else: nothing, its songs are coming; before, a node
   // zone's second one replaced the first's. With a change asked after it, an album's Play say, the
   // new press is the last word and goes in its turn, as that Play did. This browser's also waits for
-  // any other change of its own on its way)
+  // any other change of its own on its way, a shared collection's songs still read say. Either way the
+  // press says the songs are on their way; before, it said nothing)
   const shuffling = new Map(); // (zone → the zone's last change asked when its shuffle was)
   // (offered with a library that has songs, and not offline: the downloads have no list of the
   // library's songs to shuffle)
@@ -268,7 +269,7 @@
   const hasSongs = () => !!(state.info && state.info.library && state.info.library.tracks > 0);
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
-    if ((shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid)) || (zid === BROWSER && zoneBusy.get(BROWSER))) return Promise.resolve();
+    if ((shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid)) || (zid === BROWSER && zoneBusy.get(BROWSER))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
     const ask = askQueue(zid);
     const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); });
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
