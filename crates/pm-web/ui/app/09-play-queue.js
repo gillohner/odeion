@@ -273,8 +273,22 @@
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
     if (zid === BROWSER ? startComing(BROWSER) : (shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
+    // (This browser still busy with a start a song's or album's Play overtook, its songs still read:
+    // this shuffle waits until those reads end (a minute at most), so the bar says "Starting on…" from the
+    // press until it plays or gives up; before, nothing showed meanwhile. `reads`: the song playing
+    // meanwhile moving on or pausing doesn't end it, until the shuffle's songs go in)
+    const wait = zid === BROWSER && zoneBusy.get(BROWSER) ? startWait('play', BROWSER, '', true, true) : null;
+    if (wait) state.starting.reads = true;
+    const mineWait = () => wait && state.starting && state.starting.at === wait ? state.starting : null;
     const ask = askQueue(zid);
-    const run = zoneOp(zid, async (turn) => { const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal }); await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask }); }, undefined, ask);
+    const run = zoneOp(zid, async (turn) => {
+      try {
+        const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal });
+        { const s = mineWait(); if (s) s.reads = false; }
+        // (no songs, or something asked there since: no shuffle starts, the wait ends)
+        if (!(await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask })) && mineWait()) startDone();
+      } catch (e) { if (mineWait()) startFail(e.message, true, wait); throw e; }
+    }, undefined, ask);
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
     return run.finally(() => { if (shuffling.get(zid) === mine) shuffling.delete(zid); });
   };
