@@ -7,6 +7,9 @@
 //     Play pressed during the load, on This browser and on a node zone (Kitchen): Bookmarks' songs go
 //     at once, and once the library is in they are still the queue, nothing more sent to the zone, and
 //     Play all works again;
+//   * on a phone (412 px), a song added from Bookmarks' row menu while Songs' Play all (or Shuffle) loads
+//     the library, on This browser and on Kitchen: the song goes in at once (an add), and once the library is in
+//     the added song is still the queue (on Kitchen nothing more is sent), and Play all works again;
 //   * the other way round, on This browser: a collection's Play from the Collections list (where its
 //     songs play from is read first, 1.5 s here) and then Songs' Play all: the collection's songs, in
 //     before the library, start nothing (nothing is queued while the library loads), and the library
@@ -16,7 +19,7 @@
 //     the album comes; with nothing pressed there since, the album plays on This browser, as before;
 //     two albums' Play pressed on Kitchen before the switch: the second press's songs are the queue,
 //     whichever answers first (run both ways round).
-// At 1280 px (the presses are the same on every layout). Isolated API fixtures; no node needed.
+// At 1280 px (the presses are the same on every layout), the add case at 412 px. Isolated API fixtures; no node needed.
 //   node tools/ui-late-start.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -131,6 +134,65 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
             check(JSON.stringify(sent()) === '[2]', `${at}: once the library is in, nothing more is sent to Kitchen (${JSON.stringify(sent())})`);
           }
           await page.screenshot({ path: path.join(SHOTS, `songs-${zone}-${width}.png`) });
+        }
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
+    // ---- Songs' Play all or Shuffle on a big library, a song added to the queue while it loads ---------
+    // (on a phone, from Bookmarks' row menu: the add is the last word, the library's songs start nothing
+    // once in and the added song is not lost; on Kitchen nothing more is sent after the add)
+    for (const [press, zone] of [['#shuffle', 'browser'], ['#allshuffle', 'browser'], ['#shuffle', 'kitchen'], ['#allshuffle', 'kitchen']]) {
+      const pw = 412; const name = press === '#shuffle' ? 'Play all' : 'Shuffle';
+      const at = `${pw} ${zone === 'browser' ? 'This browser' : 'Kitchen'}, a song added to the queue while Songs' ${name} loads the library`;
+      const TOTAL = 1500; const all = Array.from({ length: TOTAL }, (_, i) => song(i + 1, `Song ${i + 1}`));
+      let hold = null; const held = new Promise((r) => { hold = r; });
+      const saved = [2001].map((id) => song(id, `Saved ${id}`));
+      const fixtures = { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...favs(saved), ...(zone === 'kitchen' ? kitchenFixtures : {}) };
+      const { page, context, state } = await fx.create(browser, pw, { mobile: true, tracks: all.slice(0, 100), zone, fixtures });
+      try {
+        if (zone === 'kitchen') await kitchenEvents(context);
+        let served = 0; // (the held second thousand, answered)
+        await context.route('**/v1/library/tracks?*', async (r) => {
+          const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
+          if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
+          if (after) await held;
+          try { await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) }); if (after) served++; } catch { /* gone */ }
+        });
+        await fx.go(page, '/tracks');
+        const there = await page.locator(press).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(there, `${at}: ${name} is there`);
+        if (there) {
+          if (zone === 'kitchen') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          const t0 = Date.now();
+          // (each queue change sent to Kitchen since the press: its number of songs and whether it replaces)
+          const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).map((h) => { try { const b = JSON.parse(h.body); return `${(b.items || b.track_ids || []).length}${h.v.endsWith('/load') || b.replace ? ' replace' : ''}`; } catch { return '?'; } });
+          await page.tap(press);
+          const loading = await page.waitForFunction((sel) => document.querySelector(sel)?.disabled, press, { timeout: 3000 }).then(() => true, () => false);
+          check(loading, `${at}: ${name} waits while the library loads`);
+          await toBookmarks(page);
+          const more = page.locator('#main button[aria-label^="More for Saved 2001"]').first();
+          const menu = await more.waitFor({ timeout: 3000 }).then(() => true, () => false);
+          check(menu, `${at}: the Bookmarks song's More is there`);
+          const added = menu && await more.tap().then(() => page.getByRole('menuitem', { name: 'Add to queue' }).tap()).then(() => true, () => false);
+          check(added, `${at}: its menu's Add to queue was tapped`);
+          const first = zone === 'browser'
+            ? await queuedIs(page, 1)
+            : await (async () => { for (let k = 0; k < 60 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '["1"]'; })();
+          check(first, `${at}: the song is added at once${zone === 'kitchen' ? ' (an add, not a new queue)' : ''}, while the library loads (${zone === 'browser' ? JSON.stringify(await queue(page)) : JSON.stringify(sent())})`);
+          hold();
+          for (let k = 0; k < 100 && !served; k++) await page.waitForTimeout(50);
+          check(served === 1, `${at}: the library's second thousand was answered (${served})`);
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          const again = await page.waitForFunction((sel) => { const b = document.querySelector(sel); return b && !b.disabled; }, press, { timeout: 5000 }).then(() => true, () => false);
+          check(again && !(await page.locator('.toast.show', { hasText: 'Loading' }).count()), `${at}: ${name} works again, no "Loading" left`);
+          await page.waitForTimeout(2500); // (This browser saves its queue every 2 s)
+          if (zone === 'browser') {
+            const q = await queue(page);
+            check(JSON.stringify(q) === '[2001]', `${at}: once the library is in, the added song is still the queue (${q.length} queued: ${JSON.stringify(q.slice(0, 4))})`);
+          } else {
+            check(JSON.stringify(sent()) === '["1"]', `${at}: once the library is in, nothing more is sent to Kitchen (${JSON.stringify(sent())})`);
+          }
+          await page.screenshot({ path: path.join(SHOTS, `songs-add-${zone}-${press.slice(1)}-${pw}.png`) });
         }
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
