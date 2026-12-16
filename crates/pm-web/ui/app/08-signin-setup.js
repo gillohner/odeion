@@ -416,7 +416,11 @@
     } catch (e) { toast(e.message, 'error'); }
   };
   // TIDAL's official embed player in a panel: full-length playback for subscribers, inside this UI, no tier needed.
-  const tidalEmbed = (kind, id, title) => { const p = $('#embedpanel'); $('#embedtitle').textContent = title || 'TIDAL player'; $('#embedframe').src = `https://embed.tidal.com/${kind}/${encodeURIComponent(id)}?layout=gridify`; p.hidden = false; };
+  // (on a phone app.css puts the panel above the mini player where its height, --embed-h, fits under
+  // the top bar: set when it opens and when it changes height; the connection bar then goes above it)
+  const fitEmbed = () => { const p = $('#embedpanel'); if (!p || p.hidden) return; const h = `${p.offsetHeight}px`; if (p.style.getPropertyValue('--embed-h') === h) return; p.style.setProperty('--embed-h', h); placeConnbar(); };
+  if (window.ResizeObserver && $('#embedpanel')) new ResizeObserver(fitEmbed).observe($('#embedpanel'));
+  const tidalEmbed = (kind, id, title) => { const p = $('#embedpanel'); $('#embedtitle').textContent = title || 'TIDAL player'; $('#embedframe').src = `https://embed.tidal.com/${kind}/${encodeURIComponent(id)}?layout=gridify`; p.hidden = false; fitEmbed(); };
   $('#embedclose').onclick = () => { const p = $('#embedpanel'); p.hidden = true; $('#embedframe').src = 'about:blank'; };
   // Back from a cloud drive's sign-in (drives.rs callback: /settings/library?drive=ok|error). The
   // answer waits for Node library's first drawing (driveReturn), then goes to that drive's row: a
