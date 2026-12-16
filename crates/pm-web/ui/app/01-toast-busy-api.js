@@ -50,21 +50,24 @@
     }
     if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); }
     else { cb.classList.add('low'); cb.style.setProperty('--connbar-bottom', `${bottom}px`); }
-    // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone, at
-    // most what leaves 48 px between the page's scroll paddings: on a short screen the panel covers
-    // nearly all of it, and scroll paddings taller than the page put a control scrolled into view off
-    // its top. The page's height is from its top to the bars at the bottom, not its own box: that grew
-    // with its padding and let the room grow on, past the tabs. Its scroll paddings are the top one, a
-    // sticky header's or Library's taller, and the bottom one less this room, a selection's taller)
+    // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone.
+    // Either at most what leaves 48 px between the page's scroll paddings: on a short screen the panel
+    // covers nearly all of it, and scroll paddings taller than the page put a control scrolled into
+    // view off its top; the bar's room alone (a phone on its side, split screen, while selecting) made
+    // the page's padding taller than the page, which then reached over the tabs. The page's height is
+    // from its top to the bars at the bottom, not its own box: that grew with its padding and let the
+    // room grow on, past the tabs. Its scroll paddings are the top one, a sticky header's or Library's
+    // taller, and the bottom one less this room, a selection's taller)
     const main = document.getElementById('main');
-    let cap = 0;
-    if (lift > 0 && main) {
+    const want = bottom != null && connbarSeen(cb) ? cb.offsetHeight + 8 + lift : lift > 0 ? lift + 8 : 0;
+    let room = 0;
+    if (want && main) {
       const cs = getComputedStyle(main);
       const was = parseFloat(root.style.getPropertyValue('--connbar-room')) || 0;
       const high = Math.min(window.innerHeight, ...bottomBars().map(topOf)) - main.getBoundingClientRect().top;
-      cap = high - (parseFloat(cs.scrollPaddingTop) || 0) - ((parseFloat(cs.scrollPaddingBottom) || 0) - was) - 48;
+      const cap = high - (parseFloat(cs.scrollPaddingTop) || 0) - ((parseFloat(cs.scrollPaddingBottom) || 0) - was) - 48;
+      room = Math.max(0, Math.min(want, cap));
     }
-    const room = bottom != null && connbarSeen(cb) ? cb.offsetHeight + 8 + lift : lift > 0 ? Math.max(0, Math.min(lift + 8, cap)) : 0;
     if (room) root.style.setProperty('--connbar-room', `${room}px`); else root.style.removeProperty('--connbar-room');
     // A toast on screen follows the bar when it moved or grew since it was last placed (a selection's
     // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it
