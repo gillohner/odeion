@@ -1,0 +1,151 @@
+// On a phone TIDAL's player panel sits above the mini player, as YouTube's does, where it fits under
+// the top bar. Real candidate assets on the fixture origin (tools/ui-fixture.js): no node, no network
+// (the embed's own page is not loaded). Opened as a person does (a song's ⋯, Full length in TIDAL's
+// player), in a browser and in the Android app, on a touch screen:
+//   * a phone with room (360×640, 412×780): the panel's bottom is 150 px up, as YouTube's, and above
+//     the mini player's top: the mini player's song title and Play take a tap where they are drawn
+//     (the panel, 96 px up, covered the mini player's top 25 px, its title among it);
+//   * everywhere its bottom is exactly where it fits: 150 px up, else as high as leaves its top 8 px
+//     under the top bar (360×460: 122 px up), never lower than before (96 px up: 320×480, 360×400,
+//     320×360, 560×320); its Close takes a tap;
+//   * the panel keeps its size (TIDAL's player is 160 px tall: its own controls are inside);
+//   * turning narrower with the panel open (its head wraps, taller) places it again;
+//   * the connection bar (node gone) goes above the panel, not over it;
+//   * with YouTube's panel open too, TIDAL's stays 96 px up: YouTube's title and Make the video
+//     smaller still take a tap (at 150 px it hid all of it);
+//   * a desktop width (1280) keeps the panel where it was.
+//   node tools/ui-phone-tidal-fit.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || 'phone-tidal-fit-shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let fails = 0; let oks = 0;
+const check = (ok, what) => { if (ok) oks++; else { fails++; console.log(`FAIL ${what}`); } };
+const track = { ...fx.track, isrc: 'GBXXX0000001' };
+const fixtures = { '/library/tracks/1/versions': { body: [{ source: 'tidal', id: 'track:123456', uri: 'tidal:track:123456', label: 'TIDAL · Hi-Res' }] } };
+const snapshot = JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] });
+
+// Open TIDAL's panel from the first song's ⋯ (the real path: tidalEmbed)
+async function openPanel(page) {
+  await page.getByRole('button', { name: /^More for Journey Through Time/ }).first().click();
+  await page.getByRole('menuitem', { name: /Full length in TIDAL/ }).click();
+  await page.waitForFunction(() => !document.querySelector('#embedpanel').hidden);
+  await sleep(250);
+}
+const measure = (page) => page.evaluate(() => {
+  const box = (q) => { const e = document.querySelector(q); if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height }; };
+  const hits = (q, el = document.querySelector(q)) => { if (!el) return false; const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
+  const cb = document.querySelector('#connbar');
+  return {
+    shell: document.documentElement.dataset.shell, ih: innerHeight,
+    panel: box('#embedpanel'), frame: box('#embedframe'), head: box('#embedpanel .embedhead'), topbar: box('.topbar'), player: box('.player'),
+    title: hits('#np .np-title'), play: hits('#toggle'), close: hits('#embedclose'),
+    bar: cb && !cb.hidden ? { low: cb.classList.contains('low'), ...box('#connbar') } : null,
+  };
+});
+
+// The panel's place on a phone: 150 px up where it fits 8 px under the top bar; else lower, down to 96
+function checkPlace(m, tag) {
+  const p = m.panel; const floor = m.topbar.bottom + 8;
+  check(m.shell === 'phone', `${tag}: phone shell (${m.shell})`);
+  check(!!p, `${tag}: the panel is drawn`); if (!p) return;
+  check(Math.abs(m.frame.h - 160) < 1, `${tag}: TIDAL's player keeps its 160 px (${m.frame.h})`);
+  const up = m.ih - p.bottom;
+  const want = Math.max(96, Math.min(150, m.ih - floor - p.h));
+  check(Math.abs(up - want) < 1, `${tag}: the panel's bottom is ${want.toFixed(1)} px up (96–150, its top at most 8 px under the top bar) (${up.toFixed(1)})`);
+  if (want === 150) {
+    check(p.bottom <= m.player.top, `${tag}: the panel ends above the mini player (${p.bottom.toFixed(1)} <= ${m.player.top.toFixed(1)})`);
+    check(m.title, `${tag}: the mini player's title takes a tap`);
+    check(m.play, `${tag}: the mini player's Play takes a tap`);
+  } else if (want > 96) check(Math.abs(p.top - floor) < 1, `${tag}: short screen, the panel's top is 8 px under the top bar (${p.top.toFixed(1)} vs ${floor})`);
+  return want;
+  check(m.close, `${tag}: the panel's Close takes a tap`);
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  const sizes = [[360, 640, true], [412, 780, false], [360, 460, true], [320, 480, false], [360, 400, false], [320, 360, true], [560, 320, false]];
+  for (const android of [false, true]) for (const [w, h, shot] of sizes) {
+    if (android && !shot) continue;
+    const tag = `${android ? 'android ' : ''}${w}×${h}`;
+    const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
+    if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w, height: h }); await sleep(400);
+    await openPanel(page);
+    const m = await measure(page);
+    const want = checkPlace(m, tag);
+    if (w === 360 && h === 460) check(want > 96 && want < 150, `${tag}: a size between, placed under the top bar (${want})`);
+    if (shot) await page.screenshot({ path: path.join(SHOTS, `tidal-${android ? 'android-' : ''}${w}x${h}.png`) });
+    await context.close();
+  }
+
+  // Narrower with the panel open: the head wraps (taller), and the panel is placed again
+  for (const [w0, w1, h] of [[560, 360, 452], [412, 320, 480]]) {
+    const tag = `${w0}→${w1}×${h}`;
+    const { page, context } = await fx.create(browser, w0, { mobile: true, touch: true, tracks: [track], fixtures });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w0, height: h }); await sleep(400);
+    await openPanel(page);
+    const before = await measure(page);
+    await page.setViewportSize({ width: w1, height: h }); await sleep(400);
+    const m = await measure(page);
+    check(m.panel.h > before.panel.h, `${tag}: the panel's head wrapped (${before.panel.h} → ${m.panel.h})`);
+    checkPlace(m, tag);
+    await context.close();
+  }
+
+  // The node gone: the connection bar goes above the panel, not over it or under it
+  for (const [w, h] of [[360, 640], [320, 480]]) {
+    const tag = `node gone ${w}×${h}`;
+    const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
+    let up = true; let sock = null;
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { if (!up) { ws.close(); return; } sock = ws; ws.send(snapshot); });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w, height: h }); await sleep(400);
+    await openPanel(page);
+    up = false; if (sock) sock.close();
+    await page.waitForFunction(() => { const b = document.querySelector('#connbar'); return !b.hidden && getComputedStyle(b).opacity === '1'; }, null, { timeout: 15000 });
+    await sleep(300);
+    const m = await measure(page);
+    checkPlace(m, tag);
+    check(m.bar && (m.bar.low ? m.bar.bottom <= m.panel.top + 0.5 : m.bar.top < m.topbar.bottom + 1), `${tag}: the connection bar is above the panel or at the top (${JSON.stringify(m.bar)}, panel top ${m.panel.top})`);
+    await page.screenshot({ path: path.join(SHOTS, `tidal-node-gone-${w}x${h}.png`) });
+    await context.close();
+  }
+
+  // YouTube's panel open too: TIDAL's stays where it was, 96 px up, and YouTube's head (its title,
+  // Make the video smaller) still takes a tap above it
+  for (const [w, h] of [[360, 640], [412, 780]]) {
+    const tag = `YouTube open too ${w}×${h}`;
+    const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w, height: h }); await sleep(400);
+    await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+    await openPanel(page);
+    const r = await page.evaluate(() => {
+      const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
+      return { up: innerHeight - document.querySelector('#embedpanel').getBoundingClientRect().bottom, ytmin: hits('#ytmin'), yttitle: hits('#yttitle'), close: hits('#embedclose') };
+    });
+    check(Math.abs(r.up - 96) < 1, `${tag}: TIDAL's panel stays 96 px up (${r.up.toFixed(1)})`);
+    check(r.ytmin && r.yttitle, `${tag}: YouTube's title and Make the video smaller take a tap (${r.yttitle}, ${r.ytmin})`);
+    check(r.close, `${tag}: TIDAL's Close takes a tap`);
+    await page.screenshot({ path: path.join(SHOTS, `tidal-and-youtube-${w}x${h}.png`) });
+    await context.close();
+  }
+
+  // A desktop width keeps the panel where it was: 96 px up, its own size
+  {
+    const { page, context } = await fx.create(browser, 1280, { tracks: [track], fixtures });
+    await fx.go(page, '/tracks'); await sleep(300);
+    await openPanel(page);
+    const m = await measure(page);
+    check(m.shell !== 'phone' && Math.abs(m.ih - m.panel.bottom - 96) < 1, `1280: the panel's bottom stays 96 px up (${(m.ih - m.panel.bottom).toFixed(1)}, shell ${m.shell})`);
+    await context.close();
+  }
+  await browser.close();
+  console.log(`${oks} ok, ${fails} FAIL`);
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

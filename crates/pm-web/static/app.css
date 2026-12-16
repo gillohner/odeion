@@ -1154,6 +1154,17 @@ html[data-shell="phone"] :is(#iversions, #ialbums) .list-row .icon-btn { width: 
 .embedhead { display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2h) var(--sp-3); border-bottom: 1px solid var(--line); }
 .embedhead .muted { flex: 1; }
 .embedpanel iframe { width: 100%; height: 160px; border: 0; display: block; background: #000; }
+/* On a phone TIDAL's panel sits above the mini player and the tabs, as YouTube's does (it covered the
+   mini player's top: the song's title), where it fits 8 px under the top bar (its height, --embed-h,
+   is set by the script); on a short screen it goes lower, at most down to where it was. Its player
+   keeps its size: its own controls and sign-in are inside it */
+html[data-shell="phone"] #embedpanel {
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(150px + env(safe-area-inset-bottom, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(150px + env(safe-area-inset-bottom, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+}
+/* (with YouTube's panel open too, it stays where it was, 96 px up: at 150 it hid all of YouTube's,
+   its title and Make the video smaller among it) */
+html[data-shell="phone"] #ytpanel:not([hidden]) ~ #embedpanel { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 
 
 /* "Plays from" chip: the resolver's answer (rows, tiles, item page). */
