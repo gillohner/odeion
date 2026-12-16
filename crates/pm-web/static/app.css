@@ -1947,7 +1947,17 @@ html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-
 .ytpanel.small .embedhead .muted { display: none; }
 .ytpanel #ytmin .ic { transition: transform var(--dur-base); }
 .ytpanel.small #ytmin .ic { transform: rotate(180deg); }
-html[data-shell="phone"] .ytpanel { bottom: calc(150px + env(safe-area-inset-bottom, 0px)); }
+/* On a phone the YouTube panel sits above the mini player and the tabs, and at most up to 8 px under
+   the top bar: on a short screen (a small phone, split screen) it went off the top, its title and Make
+   the video smaller out of reach, and the connection bar at the top covered its head. There the video
+   is what gets shorter (YouTube's player fits any box; TIDAL's has its own controls inside: not shrunk) */
+html[data-shell="phone"] .ytpanel {
+  bottom: calc(150px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column;
+  max-height: calc(100vh - 150px - env(safe-area-inset-bottom, 0px) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
+  max-height: calc(100dvh - 150px - env(safe-area-inset-bottom, 0px) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
+}
+html[data-shell="phone"] .ytpanel > .embedhead { flex: none; }
+html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
 
 /* Player bar: the cover opens Now playing; Now playing's Pubky row */
 .np-artbtn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-sm); }
