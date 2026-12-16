@@ -819,7 +819,7 @@
               // An album played or a song added on that zone while they load is the last word: the songs
               // then start nothing; before, they replaced that queue)
               const zid = state.zone; const ask = askQueue(zid);
-              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false)); } catch (e) { toast(e.message, 'error'); }
+              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false), undefined, ask); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
               document.removeEventListener('click', away, true); document.removeEventListener('focusin', away, true);
