@@ -57,9 +57,18 @@ const toLibrary = async (page, setup = true) => {
   await page.waitForTimeout(400);
 };
 // Whether a link takes a click where the clicks below land (NEAR_START): '' when it does, else why
-// not (not drawn, drawn but not shown, or under something else). Playwright's own click waits 7 s
-// for such a link and then throws, which ended the script: every check after it went unrun.
+// not (not drawn, drawn but not shown, or under something else). Asked again for up to 2 s, as
+// Playwright's own click waits: something over the link a moment (a toast fading, the connection
+// bar moving, Now playing still sliding in) is not a fail; the reason it last saw is.
 const whyNoClick = async (page, sel) => {
+  const until = Date.now() + 2000;
+  for (;;) {
+    const why = await whyNoClickNow(page, sel);
+    if (!why || Date.now() >= until) return why;
+    await page.waitForTimeout(100);
+  }
+};
+const whyNoClickNow = async (page, sel) => {
   const first = page.locator(sel).first();
   if (!await first.count()) return 'not drawn';
   await first.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
@@ -84,9 +93,18 @@ const linkThere = async (page, sel, what) => {
   if (why) check(false, `${what}: the link to click takes a click (${why}; ${await barSays(page)})`);
   return !why;
 };
+// A click or tap that the checks above found possible. Something can still come over the link
+// between that check and the click; Playwright then waits 7 s and throws, which ended the script
+// (every check after it went unrun). Here it is a fail with what the bar shows, and the run goes on.
+const press = async (page, sel, how, opts, what) => {
+  try { await page.locator(sel).first()[how](opts); return true; } catch (e) {
+    check(false, `${what}: the ${how} goes through (${String(e.message).split('\n')[0]}; ${await barSays(page)})`);
+    return false;
+  }
+};
 const openNp = async (page, at) => {
   if (!await linkThere(page, '#np .np-art', `${at}: the bar's cover (it opens Now playing)`)) return;
-  await page.locator('#np .np-art').click({ position: NEAR_START }); // the cover opens Now playing
+  if (!await press(page, '#np .np-art', 'click', { position: NEAR_START }, `${at}: the bar's cover (it opens Now playing)`)) return; // the cover opens Now playing
   await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-album]'), null, { timeout: 4000 }).catch(() => {});
   await page.waitForTimeout(300);
 };
@@ -98,8 +116,13 @@ async function newTab(context, page, sel, how, at) {
   if (why) { console.log(`note ${at}: ${sel} does not take a click: ${why} (${await barSays(page)})`); return { got: null, same: false, before, wasOpen }; }
   await mark(page);
   const popup = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
-  if (how === 'middle') await page.locator(sel).first().click({ button: 'middle', position: NEAR_START });
-  else await page.locator(sel).first().click({ modifiers: ['Control'], position: NEAR_START });
+  // (a click that does not go through is noted, as above, and fails in the caller's check: no tab)
+  const opts = how === 'middle' ? { button: 'middle', position: NEAR_START } : { modifiers: ['Control'], position: NEAR_START };
+  try { await page.locator(sel).first().click(opts); } catch (e) {
+    console.log(`note ${at}: the ${how === 'middle' ? 'middle click' : 'Ctrl+click'} on ${sel} did not go through: ${String(e.message).split('\n')[0]} (${await barSays(page)})`);
+    const t = await popup; if (t) await t.close();
+    return { got: null, same: false, before, wasOpen };
+  }
   const tab = await popup;
   if (tab) await tab.waitForLoadState('domcontentloaded').catch(() => {});
   await page.waitForTimeout(500);
@@ -164,7 +187,7 @@ async function newTab(context, page, sel, how, at) {
       for (const [sel, want, name] of barLinks) {
         await toLibrary(page); await mark(page);
         if (!await linkThere(page, sel, `${at}: a click on the bar's ${name}`)) continue;
-        await page.locator(sel).first().click({ position: NEAR_START });
+        if (!await press(page, sel, 'click', { position: NEAR_START }, `${at}: a click on the bar's ${name}`)) continue;
         await page.waitForFunction((p) => location.pathname === p, want, { timeout: 3000 }).catch(() => {});
         check(where(page) === want && await stayed(page) && !await npOpen(page), `${at}: a click on the bar's ${name} opens ${want} inside the app (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
       }
@@ -186,8 +209,7 @@ async function newTab(context, page, sel, how, at) {
         check(r.got === want && r.same && r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on Now playing's ${name} opens ${want} in a new tab, Now playing stays open (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
       }
       await mark(page);
-      if (await linkThere(page, '#nowplaying [data-np-album]', `${at}: a click on Now playing's album name`)) {
-        await page.locator('#nowplaying [data-np-album]').first().click({ position: NEAR_START });
+      if (await linkThere(page, '#nowplaying [data-np-album]', `${at}: a click on Now playing's album name`) && await press(page, '#nowplaying [data-np-album]', 'click', { position: NEAR_START }, `${at}: a click on Now playing's album name`)) {
         await page.waitForFunction((p) => location.pathname === p, ALBUM_PATH, { timeout: 3000 }).catch(() => {});
         await page.waitForTimeout(300);
         check(where(page) === ALBUM_PATH && await stayed(page) && !await npOpen(page), `${at}: a click on Now playing's album name closes Now playing and opens the album inside the app (${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
@@ -204,14 +226,14 @@ async function newTab(context, page, sel, how, at) {
       await fx.go(page, '/library/songs');
       await page.waitForFunction(() => document.querySelector('#np .np-title') && document.querySelector('#np .np-title').textContent.trim(), null, { timeout: 8000 }).catch(() => {});
       check(await page.locator('#np [data-np-song]').count() === 0, `${at}: the bar's title is text (the whole bar opens Now playing)`);
-      if (await linkThere(page, '#np .np-title', `${at}: a tap on the bar's title (it opens Now playing)`)) await page.locator('#np .np-title').tap({ position: NEAR_START });
+      if (await linkThere(page, '#np .np-title', `${at}: a tap on the bar's title (it opens Now playing)`)) await press(page, '#np .np-title', 'tap', { position: NEAR_START }, `${at}: a tap on the bar's title`);
       await page.waitForFunction(() => !document.getElementById('nowplaying').hidden && document.querySelector('#nowplaying [data-np-song]'), null, { timeout: 4000 }).catch(() => {});
       await page.waitForTimeout(400);
       const a = await page.evaluate(() => { const e = document.querySelector('#nowplaying [data-np-song]'); return e && { tag: e.tagName, href: e.getAttribute('href') }; });
       check(!!a && a.tag === 'A' && a.href === SONG_PATH, `${at}: Now playing's song name is a link to its page (${JSON.stringify(a)})`);
       await page.screenshot({ path: path.join(SHOTS, `np-phone-${w}.png`) });
       await mark(page);
-      if (a && await linkThere(page, '#nowplaying [data-np-song]', `${at}: a tap on Now playing's song name`)) await page.locator('#nowplaying [data-np-song]').first().tap({ position: NEAR_START });
+      if (a && await linkThere(page, '#nowplaying [data-np-song]', `${at}: a tap on Now playing's song name`)) await press(page, '#nowplaying [data-np-song]', 'tap', { position: NEAR_START }, `${at}: a tap on Now playing's song name`);
       await page.waitForFunction((p) => location.pathname === p, SONG_PATH, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(300);
       check(where(page) === SONG_PATH && await stayed(page) && !await npOpen(page), `${at}: a tap on Now playing's song name opens the song inside the app, Now playing closed (${where(page)}, ${await stayed(page) ? 'no reload' : 'reloaded'}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
