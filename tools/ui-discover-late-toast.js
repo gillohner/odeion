@@ -12,7 +12,9 @@
 // TIDAL", then the error), not for YouTube Kitchen can't play (its menu opens; before, the toast said it
 // played), and not for a Home song's Add to queue (it says "Added to queue"; before, "Playing from
 // TIDAL" first, while the add was on its way). On This browser, a song found on Deezer keeps
-// Deezer's once-only note that it plays 30 s previews (no "Playing from Deezer" over it).
+// Deezer's once-only note that it plays 30 s previews (no "Playing from Deezer" over it). On Kitchen,
+// a switch to This browser while Kitchen takes the song: the toast names Kitchen, "Playing from TIDAL
+// on Kitchen" (before: "Playing from TIDAL", with This browser on show though Kitchen played it).
 // At 1280, 1024 and 768 px. Real candidate assets, isolated API fixtures; no node needed.
 //   node tools/ui-discover-late-toast.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -122,14 +124,15 @@ async function runKitchen(browser, width) {
 // What a song found on a service says on Kitchen: `how` is 'slow' (Kitchen answers the queue after
 // 1.5 s), 'refused' (it answers with an error), 'youtube' (found on YouTube, which Kitchen can't play)
 // or 'add' (a Home song's Add to queue, answered after 1.5 s); 'deezer' is the row's Play on This
-// browser for a song found on Deezer
+// browser for a song found on Deezer; 'switch' is 'slow' with the zone switched to This browser
+// while Kitchen takes the song
 const YT = 'youtube:video:dQw4w9WgXcQ';
 async function runZoneSays(browser, width, how) {
-  const at = `${width} ${how === 'deezer' ? 'This browser' : 'Kitchen'}, ${{ slow: "the row's Play, Kitchen slow to take it", refused: "the row's Play, Kitchen refuses it", youtube: "the row's Play for a song on YouTube", add: "a Home song's Add to queue", deezer: "the row's Play for a song on Deezer" }[how]}`;
+  const at = `${width} ${how === 'deezer' ? 'This browser' : 'Kitchen'}, ${{ slow: "the row's Play, Kitchen slow to take it", refused: "the row's Play, Kitchen refuses it", youtube: "the row's Play for a song on YouTube", add: "a Home song's Add to queue", deezer: "the row's Play for a song on Deezer", switch: "the row's Play, then This browser while Kitchen takes it" }[how]}`;
   const kfix = { ...fixtures, ...kitchenFixtures, '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } } };
   if (how === 'youtube') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: YT, title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } };
   if (how === 'deezer') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'deezer', label: 'Deezer' }, items: [{ uri: 'deezer:track:77', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 30000, image: null }], track_ids: [], connect: [] } };
-  const slow = how === 'slow' || how === 'add';
+  const slow = how === 'slow' || how === 'add' || how === 'switch';
   const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: how === 'deezer' ? 'browser' : 'kitchen', delay: (v, m) => (slow && m === 'POST' && v === '/zones/kitchen/queue' ? 1500 : 0) });
   await kitchenEvents(context);
   if (how === 'refused') await page.route('**/v1/zones/kitchen/queue', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Kitchen is not answering' }) }) : r.fallback()));
@@ -170,10 +173,17 @@ async function runZoneSays(browser, width, how) {
         const before = await said();
         check(sent() === 1 && !answered && !before.some((s) => /^Playing from/.test(s)), `${at}: while Kitchen takes the song, no "Playing from TIDAL" yet (${sent()} sent, ${answered} answered, ${JSON.stringify(before)})`);
       }
+      if (how === 'switch') {
+        await page.click('#zonebtn');
+        await page.click('#zonepop [data-zone="browser"]');
+        const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'browser', null, { timeout: 1000 }).then(() => true, () => false);
+        check(switched && !answered, `${at}: the zone is This browser before Kitchen has the song (${answered} answered)`);
+      }
       for (let k = 0; k < 60 && !answered; k++) await page.waitForTimeout(50);
       await page.waitForTimeout(400);
       const all = await said();
       await page.screenshot({ path: path.join(SHOTS, `kitchen-${how}-${width}.png`) });
+      if (how === 'switch') check(answered === 1 && all.includes('Playing from TIDAL on Kitchen') && !all.includes('Playing from TIDAL'), `${at}: once Kitchen has it, the toast says "Playing from TIDAL on Kitchen" (${JSON.stringify(all)})`);
       if (how === 'slow') check(answered === 1 && all.includes('Playing from TIDAL'), `${at}: once Kitchen has it, the toast says "Playing from TIDAL" (${JSON.stringify(all)})`);
       if (how === 'refused') check(answered === 1 && !all.some((s) => /^Playing from/.test(s)) && all.some((s) => /Kitchen is not answering/.test(s)), `${at}: only the error, no "Playing from TIDAL" (${JSON.stringify(all)})`);
       if (how === 'add') check(answered === 1 && !all.some((s) => /^Playing from/.test(s)) && all.includes('Added to queue'), `${at}: only "Added to queue", no "Playing from TIDAL" (${JSON.stringify(all)})`);
@@ -190,7 +200,7 @@ async function runZoneSays(browser, width, how) {
         try { await run(browser, width, later); } catch (e) { failed++; console.log(`FAIL ${width} ${later ? 'late' : 'alone'}: ${e.message}`); }
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
-      for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer']) {
+      for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer', 'switch']) {
         try { await runZoneSays(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} kitchen ${how}: ${e.message}`); }
       }
     }
