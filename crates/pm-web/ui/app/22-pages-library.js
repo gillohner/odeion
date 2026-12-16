@@ -803,10 +803,10 @@
               // (the pressed button is disabled while they load, which drops its focus to the page: it
               // gets it back when they have loaded, its copy if the page was drawn again meanwhile, unless
               // the focus has gone somewhere else by then, or was let go: a click on the page, Escape in
-              // the filter)
+              // the filter; a finger that only scrolls the list ends in no click and lets nothing go)
               const pressed = shuffle ? 'allshuffle' : 'shuffle'; const had = document.activeElement?.id === pressed;
               let moved = false; const away = (e) => { if (!e.target?.closest?.('#shuffle, #allshuffle')) moved = true; };
-              document.addEventListener('pointerdown', away, true); document.addEventListener('focusin', away, true);
+              document.addEventListener('click', away, true); document.addEventListener('focusin', away, true);
               // (the message stays while a big library loads, and goes when the songs play; a quick load
               // shows none, as Which song is this?'s lookup)
               // It counts up as each thousand comes (unless another message replaced it), and gives up
@@ -822,7 +822,7 @@
               try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false)); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
-              document.removeEventListener('pointerdown', away, true); document.removeEventListener('focusin', away, true);
+              document.removeEventListener('click', away, true); document.removeEventListener('focusin', away, true);
               const a = document.activeElement;
               if (had && !moved && state.view === 'tracks' && state.drawnPage === 'tracks' && (!a || a === document.body)) $(`#${pressed}`)?.focus({ preventScroll: true });
             };

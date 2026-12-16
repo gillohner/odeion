@@ -330,3 +330,4 @@ ui-late-start.js late-start-shots
 ui-phone-songs-shuffle.js phone-songs-shuffle-shots
 ui-songs-load-focus.js songs-load-focus-shots
 ui-discover-late-toast.js discover-late-toast-shots
+ui-item-address.js item-address-shots

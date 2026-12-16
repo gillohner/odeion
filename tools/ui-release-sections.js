@@ -111,7 +111,9 @@ const routeItems = async (ctx) => {
   await p.goto(BASE + '/artist/tidal-4805908'); await settled();
   const routes = await p.evaluate(() => window.pmRoutes.check());
   const relRoutes = routes.filter((r) => /\/releases\//.test(r));
-  check(relRoutes.length === 3 && relRoutes.every((r) => r.startsWith('ok ')), `View all paths round-trip (${relRoutes.join(' | ') || 'none in the table'})`);
+  // (each section's View all path is in the table, by name: the table may hold more release rows)
+  const VIEW_ALL = ['/artist/tidal-4805908/releases/albums', '/artist/lib-3/releases/eps-singles?page=2', '/artist/mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3/releases/other'];
+  check(VIEW_ALL.every((v) => relRoutes.includes('ok ' + v)) && relRoutes.every((r) => r.startsWith('ok ')), `View all paths round-trip (${relRoutes.join(' | ') || 'none in the table'})`);
   check(routes.every((r) => r.startsWith('ok ')), `and every other route still does (${routes.filter((r) => !r.startsWith('ok ')).join(' | ')})`);
   // ---- the owner's report: 75 mixed releases ----
   await p.goto(BASE + '/artist/tidal-4805908'); await settled();
