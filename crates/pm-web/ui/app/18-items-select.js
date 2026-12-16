@@ -375,8 +375,9 @@
   let selBar = null;
   // While selecting, the page ends the bar's height lower (--selbar), so the last songs scroll out
   // from under it and can be ticked too, and a song reached by Tab stops above the bar (app.css).
-  // (a phone's connection bar goes above it while it shows: placeConnbar)
-  const endSelect = () => { if (selBar) { selBar.ro.disconnect(); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); placeConnbar(); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); };
+  // (a phone's connection bar goes above it while it shows: placeConnbar, once the selection's
+  // scroll padding is gone too: the page's foot's room for a YouTube panel counts it)
+  const endSelect = () => { const had = !!selBar; if (selBar) { selBar.ro.disconnect(); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;

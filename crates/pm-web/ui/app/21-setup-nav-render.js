@@ -251,7 +251,8 @@
     // A page opened by a press is the page's own reading, not the press's
     const outer = inHandler; inHandler = 0; let p;
     try { p = renderPage(navApiFor(navGen, navCtl, drawing)); } finally { inHandler = outer; }
-    const drawn = () => { drawing.on = false; markDownloads(); dropStaleSelect(); if (drawing === lastDrawing) pageTitle(); }; drawing.done = p.then(drawn, drawn);
+    // (a page drawn: the room at its foot for an open YouTube panel counts its own scroll padding)
+    const drawn = () => { drawing.on = false; markDownloads(); dropStaleSelect(); if (drawing === lastDrawing) { pageTitle(); placeConnbar(); } }; drawing.done = p.then(drawn, drawn);
     return p;
   };
   const renderPage = async (api) => {

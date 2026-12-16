@@ -103,12 +103,12 @@
   // The phone's pinned Library chips grow with larger text: the page keeps that much room above a
   // row it scrolls to (app.css's --libnav-h, 60 px until measured)
   // (measured when the page changes and when the chips change size alone, as with the phone's
-  // text size changed while the page is open)
+  // text size changed while the page is open; the page's foot's room for a YouTube panel counts it)
   const libnavSized = window.ResizeObserver ? new ResizeObserver((es) => es.forEach((e) => { if (e.target.isConnected) noteLibnavHeight(e.target); })) : null;
   let libnavWatched = null; // (the one row watched: a page's new chips take its place)
   const noteLibnavHeight = (el) => {
     if (libnavSized && libnavWatched !== el) { if (libnavWatched) libnavSized.unobserve(libnavWatched); libnavWatched = el; libnavSized.observe(el); }
-    const h = el.offsetHeight; if (h && el.parentElement && el.parentElement.style.getPropertyValue('--libnav-h') !== `${h}px`) el.parentElement.style.setProperty('--libnav-h', `${h}px`);
+    const h = el.offsetHeight; if (h && el.parentElement && el.parentElement.style.getPropertyValue('--libnav-h') !== `${h}px`) { el.parentElement.style.setProperty('--libnav-h', `${h}px`); placeConnbar(); }
   };
   let fadeQueued = false;
   const fadeRows = () => { if (fadeQueued) return; fadeQueued = true; requestAnimationFrame(() => { fadeQueued = false; $$(CHIP_ROWS).forEach((el) => { if (el.matches('.libnav, .qualchips')) revealChosenChip(el); if (el.matches('.main > .libnav')) noteLibnavHeight(el); fadeRow(el); }); }); };
