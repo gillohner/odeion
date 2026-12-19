@@ -1,10 +1,13 @@
 // A song, album or artist page's address holds its id as one segment (encodeURIComponent, as the
 // node's /v1/item/ ask does): an id with `/`, `../` or `%` in it keeps its own page for Reload,
 // Back and a copied link (before, the browser resolved the `../` in /album/<id> and the address
-// was another page's: Reload opened Collections). At 1280 and 768 px:
+// was another page's: Reload opened Collections). At 1280, 1024 and 768 px:
 //   * the Top result's link (an album whose id has `/../../` in it) points at /album/<the id, encoded>;
 //   * opening it, the address is that one, and the page asks the node for that id;
 //   * the page's ⋯ › Copy link copies that address;
+//   * a song row on it (a song whose id has `/../` too): its title links to /song/<the id, encoded>,
+//     and the row's ⋯ › Copy link copies that address (before, /song/<the id> as it is, whose `../`
+//     the browser resolves to another page);
 //   * Reload, and Back from another page, open the same album again (not Collections);
 //   * every page path still round-trips (window.pmRoutes.check), with odd ids among them.
 // Isolated API fixtures; no node needed.
@@ -23,7 +26,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ID = 'mb-x/../../playlists';
 const ENC = `/album/${encodeURIComponent(ID)}`;
 // The album page the node answers for that id: the fixture's library album, under the odd id
-const PAGE = { ...fx.itemPage('album', 'lib-7', [fx.track]), id: ID, source_id: 'global', title: 'Journey' };
+const SONG_ID = 'mb-y/../../albums';
+const SONG_ENC = `/song/${encodeURIComponent(SONG_ID)}`;
+const PAGE0 = fx.itemPage('album', 'lib-7', [fx.track]);
+const PAGE = { ...PAGE0, id: ID, source_id: 'global', title: 'Journey', songs: PAGE0.songs.map((t) => ({ ...t, id: SONG_ID })) };
 const hit = { kind: 'album', id: ID, title: 'Journey', subtitle: 'Sefa', keys: [], also: [], exact: true, sources: ['library'] };
 const heading = (page) => page.waitForFunction(() => /Journey/.test(document.querySelector('#main h1')?.textContent || ''), null, { timeout: 6000 }).then(() => true, () => false);
 const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith('/item/album/') && !h.v.endsWith('/extras')).length;
@@ -31,7 +37,7 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const w of [1280, 768]) {
+    for (const w of [1280, 1024, 768]) {
       const at = `${w}px`;
       const run = await fx.create(browser, w, { searchHits: [hit], fixtures: { [`/item/album/${encodeURIComponent(ID)}`]: { body: PAGE } } });
       const { page, state, context } = run;
@@ -59,6 +65,16 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
         const copied = await page.evaluate(() => window.__copied || '');
         check(copied === fx.ORIGIN + ENC, `${at}: Copy link copies ${ENC} (${copied})`);
+        // ---- A song row: its title link and its ⋯ › Copy link ----
+        const row = page.locator('#main .srow[data-srow="0"]');
+        const songHref = await row.locator('[data-ssong]').getAttribute('href').catch(() => null);
+        check(songHref === SONG_ENC, `${at}: the song row's title links to ${SONG_ENC} (${songHref})`);
+        await page.evaluate(() => { window.__copied = ''; });
+        await row.locator('[data-smore]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
+        await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
+        const rowCopied = await page.evaluate(() => window.__copied || '');
+        check(rowCopied === fx.ORIGIN + SONG_ENC, `${at}: the song row's ⋯ › Copy link copies ${SONG_ENC}, the same as its title link (${rowCopied})`);
+        if (w === 1280) await page.screenshot({ path: path.join(SHOTS, `song-row-copied-${w}.png`) });
         // ---- Reload ----
         n = asks(state);
         await page.reload(); const again = await heading(page);
