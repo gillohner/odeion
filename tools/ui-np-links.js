@@ -26,6 +26,8 @@ const SONG_PATH = '/song/lib-1';
 const ALBUM_PATH = '/album/lib-7';
 // (near a name's start: a narrow bar cuts a long name with "…", and the "…" is the line's, not the link's)
 const NEAR_START = { x: 15, y: 6 };
+// a new-tab click's own wait for its link, and the time its tab gets after the click
+const CLICK_MS = 3000; const TAB_MS = 4000;
 
 const open = async (browser, width) => {
   const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
@@ -115,22 +117,30 @@ async function newTab(context, page, sel, how, at) {
   const why = await whyNoClick(page, sel);
   if (why) { console.log(`note ${at}: ${sel} does not take a click: ${why} (${await barSays(page)})`); return { got: null, same: false, before, wasOpen }; }
   await mark(page);
-  const popup = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
+  // The click waits at most CLICK_MS for the link, and the tab gets TAB_MS after the latest click,
+  // so a click that goes through late still has its tab caught (and closed), not left open in the
+  // context for the checks after it. (Was: a 4 s tab wait beside the page's 7 s click wait.)
+  const popup = context.waitForEvent('page', { timeout: CLICK_MS + TAB_MS }).catch(() => null);
   // (a click that does not go through is noted, as above, and fails in the caller's check: no tab)
-  const opts = how === 'middle' ? { button: 'middle', position: NEAR_START } : { modifiers: ['Control'], position: NEAR_START };
+  const opts = how === 'middle' ? { button: 'middle', position: NEAR_START, timeout: CLICK_MS } : { modifiers: ['Control'], position: NEAR_START, timeout: CLICK_MS };
+  let clicked = true;
   try { await page.locator(sel).first().click(opts); } catch (e) {
+    clicked = false;
     console.log(`note ${at}: the ${how === 'middle' ? 'middle click' : 'Ctrl+click'} on ${sel} did not go through: ${String(e.message).split('\n')[0]} (${await barSays(page)})`);
-    const t = await popup; if (t) await t.close();
-    return { got: null, same: false, before, wasOpen };
   }
+  // (waited for also when the click threw: a click that times out may still have pressed the
+  // mouse just before, and its tab then comes late; it is caught and closed here, not by the
+  // next try's wait. Such a try still fails: `same` needs the click to have gone through)
   const tab = await popup;
   if (tab) await tab.waitForLoadState('domcontentloaded').catch(() => {});
-  await page.waitForTimeout(500);
+  if (clicked) await page.waitForTimeout(500);
   const got = tab ? where(tab) : null;
-  const same = where(page) === before && await stayed(page) && await npOpen(page) === wasOpen;
-  if (tab) await tab.close();
+  const same = clicked && where(page) === before && await stayed(page) && await npOpen(page) === wasOpen;
+  await closeOthers(context, page);
   return { got, same, before, wasOpen };
 }
+// every tab but the app's own: a click's tab, and any that came late
+const closeOthers = async (context, page) => { for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); };
 
 (async () => {
   const browser = await chromium.launch();
