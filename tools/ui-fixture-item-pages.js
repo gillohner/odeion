@@ -83,6 +83,15 @@ async function run(browser, width) {
     await fx.cleanCopy(page).then(() => check(true, `${at} artist: no undefined, no overflow`), (e) => check(false, `${at} artist: ${e.message}`));
     await page.screenshot({ path: path.join(shots, `after-artist-${width}.png`) });
 
+    // An album response carrying non-empty `albums` must not crash expecting #ialbums (song/artist only)
+    {
+      const pg7 = await ask('/v1/item/album/lib-7');
+      await page.route((u) => u.pathname === '/v1/item/album/lib-77', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pg7.body, id: 'lib-77', albums: [{ id: 'lib-7', title: 'Journey', year: null, image: null, page: '' }] }) }));
+      await fx.go(page, '/album/lib-77');
+      await page.locator('#isongs .list-row').first().waitFor({ timeout: 5000 }).catch(() => {});
+      check(await text(page, '#main h1') === 'Journey' && (await rows(page)).length === 2, `${at} album with non-empty albums renders its songs without crashing`);
+    }
+
     check(state.hits.some((h) => h.v === '/item/artist/lib-22/extras'), `${at} the artist page asked for its extras (Similar, Concerts)`);
     check(state.errors.length === 0, `${at} no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }

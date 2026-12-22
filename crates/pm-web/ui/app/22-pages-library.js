@@ -521,7 +521,7 @@
           const holdWhy = { search: 'found by its title and artist only', weak: 'a weak match', other_release: 'on another release than the rest of the album' };
           const isChecked = (g, value) => (choices.has(g.track.id) ? choices.get(g.track.id) === value : String(g.pick == null ? '' : g.pick) === value);
           // What Confirm does to the files depends on "Write IDs into my files": said as it is set
-          const files = !st ? 'With "Write IDs into my files" on (Library › Identify), its MusicBrainz IDs are also written into the file.'
+          const files = !st ? 'With "Write IDs into my files" on (Your library › Node library › Identify), its MusicBrainz IDs are also written into the file.'
             : st.write_ids ? '"Write IDs into my files" is on, so its MusicBrainz IDs are also written into the file (its tags are backed up first).'
               : 'It is stored in the node; your files stay as they are ("Write IDs into my files" is off).';
           const albumHtml = (a, ai) => {
@@ -540,12 +540,15 @@
             return `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${head}</h3><span class="muted small">${parts}</span></div>${rel}<div class="list">${songs}</div><div class="actions idconfirm"><button class="btn ghost" type="button" data-skip="${ai}" title="Leave these songs as they are: they play and show as usual, and Identify again leaves them alone">Leave as is</button><button class="btn primary" type="button" data-confirm="${ai}"></button><span class="small muted" role="status" data-confirm-out="${ai}"></span></div></section>`;
           };
           let idNote = ''; // a note at the top of the list (the album asked for is not among these)
+          let idNoteOpen = false;
           const draw = () => {
             // (the note is for the draw it came with: a later one, after Show more or Skip all, leaves it out)
-            const note = idNote ? `<p class="notice small idnote" role="status">${esc(idNote)}</p>` : ''; idNote = '';
-            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (albums.some((a) => a.songs.length) || next != null ? `${idHow(files, true)}${note}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : note + emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
+            const hasList = albums.some((a) => a.songs.length) || next != null;
+            const note = idNote ? `<p class="notice small idnote" role="status">${esc(idNote)}${idNoteOpen && hasList ? ' <button class="btn sm lineact" type="button" data-idopen>Open Identify</button>' : ''}</p>` : ''; idNote = ''; idNoteOpen = false;
+            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (hasList ? `${idHow(files, true)}${note}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : note + emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
             $$('[data-album]', main).forEach(wire);
             const ido = $('#idopen'); if (ido) ido.onclick = openIdentify;
+            const idn = $('[data-idopen]', main); if (idn) idn.onclick = openIdentify;
             const ska = $('#idskipall'); if (ska) ska.onclick = (ev) => { if (locked.size) return undefined; hold('all', ska); return busy(ska, async () => { let r; try { r = await api('POST', '/library/suggestions/skip', { all: true }); } catch (e) { hold('all', null); throw noRoute(e); } const ub = toast(`${countOf(r.skipped, 'songs')} left as they are`, '', { label: undoLabel(r), run: undoSkip({ all: true }) }); if (!live()) return; listGen++; albums.forEach((a) => { a.songs = []; }); page.songs = 0; next = null; hold('all', null); draw(); focusUndo(ub); }, ev); };
             // (a "Show more" answer that comes after Skip all is for a list that is gone)
             const more = $('#idmore'); if (more) more.onclick = async () => { more.disabled = true; const gen = listGen; try { const p = await api('GET', `/library/suggestions/albums?limit=50&${next}`); if (!live() || gen !== listGen) return; albums.push(...p.albums.filter((a) => !albums.some((x) => x.key === a.key))); next = cursor(p); draw(); } catch (e) { if (!live() || gen !== listGen) return; toast(e.message, 'error'); more.disabled = false; } };
@@ -640,7 +643,7 @@
             try { history.replaceState({ ...(history.state || {}), arg: histArg('identify', state.viewArg) }, '', location.pathname + location.search); } catch { /* sandboxed */ }
             const row = want.map((t) => $(`.idrow[data-track="${Number(t)}"]`, main)).find(Boolean); const sec = row && row.closest('.idalbum');
             if (sec) { sec.scrollIntoView({ block: 'start' }); const h = $('h3', sec); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
-            else { idNote = next != null ? 'This album isn\'t among the first folders here: Show more at the end lists the rest.' : 'This album has no matches waiting to be confirmed. Identify (Settings) looks for it again.'; draw(); }
+            else { idNote = next != null ? 'This album isn\'t among the first folders here: Show more at the end lists the rest.' : 'This album has no matches waiting to be confirmed. Identify (Your library › Node library) looks for it again.'; idNoteOpen = next == null; draw(); }
           }
           break;
         }
@@ -649,7 +652,7 @@
           // One tag idea: your Pubky tags and the genres in your files' metadata, side by side. Tags the
           // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
           // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
-          let tagsUnread = null; genreSaves.tagsRead++; // (a tags re-read from before this draw doesn't draw over it)
+          let tagsUnread = null; const tagsSeq = ++genreSaves.tagsRead; // (a tags re-read from before this draw doesn't draw over it)
           // (the publish switch's saves when the setting is read: one sent or on its way since, and this
           // answer may be from before it was applied)
           const saveSeq = genreSaves.seq; const saveOpen = genreSaves.open;
@@ -674,7 +677,10 @@
             const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
             return byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
           };
-          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(mine, tagsUnread)}</div>${pubBox}</section>`;
+          const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
+          if (newerTags) tagsUnread = null;
+          else if (!tagsUnread && (!genreSaves.latestTags || tagsSeq > genreSaves.latestTags.n)) genreSaves.latestTags = null;
+          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(newerTags || mine, tagsUnread)}</div>${pubBox}</section>`;
           const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
@@ -707,7 +713,7 @@
               const f = at && ($(at, box) || $('[data-mytag]', box) || $('#genretags', main)); if (f) f.focus();
             };
             // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
-            return api('GET', '/tags').then((r) => drawn(() => myTags(r.tags || [], null)), (e) => { if (offers('tags')) drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); });
+            return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); });
           };
           // The notice drawn with the page when its tags couldn't be read: Try again reads them again
           // in place too, as after a save (the page isn't drawn again from its skeleton)
