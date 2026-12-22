@@ -2643,7 +2643,7 @@ html[data-shell="desktop"] .quality.idle .qshort .qidle { display: inline; }
 /* (and in a button that shows only its words, its icon left out for room on a narrow phone or with a larger
    font size: the spinner stands over its words, which wait unseen, so the button keeps its width there too; it
    was 26 px wider and pushed ⋯ to a line of its own. Beside each rule that leaves an icon out.) */
-.np-title.np-wait { display: flex; align-items: center; gap: var(--sp-1h); }
+.np-title.np-wait { display: block; }
 /* A navigation on its way (navigate() in app.js): a thin bar along the top, then the page's skeleton */
 .navprog { position: fixed; z-index: var(--z-progress); top: env(safe-area-inset-top, 0px); left: 0; right: 0; height: 3px; overflow: hidden; pointer-events: none; }
 .navprog[hidden] { display: none; }

@@ -37,6 +37,8 @@ async function stillLoading(browser, width) {
     let b = await bar(page);
     assert.match(b.wait || '', /^Starting on This browser/, `${width}: the bar says it is starting (${JSON.stringify(b)})`);
     assert.equal(b.sub, 'Song 1', `${width}: under it, Song 1 (${JSON.stringify(b)})`);
+    const waitCss = await page.evaluate(() => { const w = document.querySelector('#np .np-wait'); const np = document.querySelector('#np'); const cs = w && getComputedStyle(w); return cs ? { display: cs.display, textOverflow: cs.textOverflow, whiteSpace: cs.whiteSpace, overflow: cs.overflow, trunc: w.scrollWidth > w.clientWidth, fitsBar: np.getBoundingClientRect().right <= document.querySelector('.player-center').getBoundingClientRect().left + 1 } : null; });
+    assert.ok(waitCss && waitCss.display !== 'flex' && waitCss.textOverflow === 'ellipsis' && waitCss.whiteSpace === 'nowrap' && waitCss.overflow === 'hidden' && waitCss.fitsBar && (width > 768 || waitCss.trunc), `${width}: "Starting on…" truncates with ellipsis instead of clipping (${JSON.stringify(waitCss)})`);
     // (when each press reached the page: the Next below must come within 1.5 s of Song 2's Play,
     // or a slow runner would pass without the spinner being kept off Song 3)
     await page.evaluate(() => { window.__pressAt = {}; document.addEventListener('click', (e) => { const b = e.target.closest('#next, #tracklist .track [data-act="play"]'); if (b) window.__pressAt[b.id === 'next' ? 'next' : 'play'] = Date.now(); }, true); });
