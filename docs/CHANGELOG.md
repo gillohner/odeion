@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **On a phone, the YouTube and TIDAL players no longer cover each other.** With both open (a YouTube song playing in this browser, and TIDAL's player opened from a song's menu), TIDAL's panel was drawn over YouTube's video, and on a shorter screen over its title and "Make the video smaller" too, so a tap there hit TIDAL's player. Where there is room, YouTube's panel now sits just above TIDAL's, its video only as much shorter as it must be. Where the screen is too short for both, TIDAL's panel stays on top so its Close still works, and closing it brings back YouTube's.
+- **On a short phone screen, "Make the video smaller" makes the YouTube video smaller.** It used to make the video taller there. On a phone the small video is now half as tall. In a very low window, such as split screen, the player's title and button now stay whole under the top bar.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.

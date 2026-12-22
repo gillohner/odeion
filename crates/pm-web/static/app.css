@@ -1961,14 +1961,34 @@ html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-
 /* On a phone the YouTube panel sits above the mini player and the tabs, and at most up to 8 px under
    the top bar: on a short screen (a small phone, split screen) it went off the top, its title and Make
    the video smaller out of reach, and the connection bar at the top covered its head. There the video
-   is what gets shorter (YouTube's player fits any box; TIDAL's has its own controls inside: not shrunk) */
+   is what gets shorter (YouTube's player fits any box; TIDAL's has its own controls inside: not shrunk),
+   and where even its head does not fit the panel goes lower, down to 96 px up. Its head's height,
+   --yt-head, and TIDAL's panel's, --embed-h, are set by the script (--yt-headbox: the head with the
+   panel's borders). --yt-want: where its bottom goes when there is room; --yt-top: the room's top edge, from the bottom */
 html[data-shell="phone"] .ytpanel {
-  bottom: calc(150px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column;
-  max-height: calc(100vh - 150px - env(safe-area-inset-bottom, 0px) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
-  max-height: calc(100dvh - 150px - env(safe-area-inset-bottom, 0px) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
+  --yt-want: calc(150px + env(safe-area-inset-bottom, 0px));
+  --yt-top: calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
+  --yt-headbox: calc(var(--yt-head, 0px) + 2px);
+  --yt-up: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(var(--yt-want), calc(var(--yt-top) - var(--yt-headbox))));
+  --yt-max: calc(var(--yt-top) - var(--yt-up));
+  bottom: var(--yt-up); display: flex; flex-direction: column;
+  max-height: max(var(--yt-headbox), var(--yt-max));
+}
+@supports (height: 100dvh) {
+  html[data-shell="phone"] .ytpanel { --yt-top: calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px); }
 }
 html[data-shell="phone"] .ytpanel > .embedhead { flex: none; }
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
+/* (with TIDAL's panel open too, YouTube's goes above it, 8 px apart: TIDAL's covered its video, and on
+   a short screen its head too, Make the video smaller among it. Where both heads cannot fit, YouTube's
+   stays under the top bar and TIDAL's is drawn over it: its Close takes a tap, and then YouTube's does) */
+html[data-shell="phone"] #ytpanel:not([hidden]):has(~ #embedpanel:not([hidden])) { --yt-want: calc(96px + env(safe-area-inset-bottom, 0px) + var(--embed-h, 0px) + 8px); }
+/* (made smaller on a phone, only the video changes: half as tall, and never more than half of the
+   room it had. It made the video taller on a short screen: the panel already filled its room, so the
+   line it hid went to the video. On a phone the panel keeps its width and its head, that line in it) */
+html[data-shell="phone"] .ytpanel.small { width: min(440px, calc(100vw - 32px)); }
+html[data-shell="phone"] .ytpanel.small .embedhead .muted { display: inline; }
+html[data-shell="phone"] .ytpanel.small > .ytbox { aspect-ratio: 32 / 9; max-height: max(0px, calc((var(--yt-max) - var(--yt-headbox)) / 2)); }
 
 /* Player bar: the cover opens Now playing; Now playing's Pubky row */
 .np-artbtn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: var(--r-sm); }

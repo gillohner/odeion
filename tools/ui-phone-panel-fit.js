@@ -7,6 +7,9 @@
 //     16:9 the panel's top is exactly 8 px under the top bar);
 //   * Make the video smaller takes a real tap, also while the node is gone and the connection bar is
 //     at the top (it covered the panel's head);
+//   * Make the video smaller makes the panel shorter (or narrower) and the video no taller (on a short
+//     screen the line it hides went to the video, which grew);
+//   * a window too low for the room and the head (split screen): the head stays whole under the top bar;
 //   * on a tall phone screen the video keeps its whole 16:9 size;
 //   * no sideways scroll.
 // TIDAL's panel (its player has its own controls inside) is not shrunk: on a phone its player keeps
@@ -30,6 +33,8 @@ const PANELS = { '#ytpanel': { name: 'YouTube', btn: '#ytmin', says: 'Make the v
 async function open(browser, width, height, opts = {}) {
   const { page, context } = await fx.create(browser, width, { mobile: width < 600 });
   if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  // (a "ResizeObserver loop" error: a panel's size measured a round late, the connection bar placed a frame late)
+  await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
   const net = { up: true, sock: null };
   await context.routeWebSocket(/\/v1\/events/, (ws) => { if (!net.up) { ws.close(); return; } net.sock = ws; ws.send(snapshot); });
   net.drop = () => { net.up = false; if (net.sock) net.sock.close(); net.sock = null; };
@@ -76,11 +81,12 @@ async function tapButton(page, q, btn) {
   const browser = await chromium.launch();
   try {
     // Phone screens: short (split screen, on its side) and tall; one of each in the Android app
-    const sizes = [[320, 360], [360, 400], [412, 440], [560, 320], [320, 480], [360, 640, 'tall'], [412, 915, 'tall'], [360, 400, 'android'], [412, 915, 'tall android']];
+    const sizes = [[320, 360], [360, 300], [360, 400], [412, 440], [560, 320], [320, 480], [360, 640, 'tall'], [412, 915, 'tall'], [360, 400, 'android'], [412, 915, 'tall android']];
     for (const [w, h, kind = ''] of sizes) {
       const { page, context } = await open(browser, w, h, { android: kind.includes('android') });
-      // TIDAL's player is not shrunk: 160 px, its Close takes taps
-      {
+      // TIDAL's player is not shrunk: 160 px, its Close takes taps (300 px high: its 160 px player and
+      // head do not fit there; added for YouTube's panel)
+      if (h > 300) {
         const tag = `${w}×${h}${kind ? ` ${kind}` : ''} TIDAL`;
         await show(page, '#embedpanel');
         await sleep(150);
@@ -107,6 +113,8 @@ async function tapButton(page, q, btn) {
         if (q === '#ytpanel') {
           const s = await measure(page, q, btn);
           check(!!s.panel && s.panel.t >= s.topbar.b + 8 - 0.5 && s.btnHits.every(Boolean), `${tag}: …smaller, it is still under the top bar and its button takes taps (${r0(s.panel && s.panel.t)})`);
+          check(await page.evaluate(() => window.__roLoop) === 0, `${tag}: …no ResizeObserver loop error (${await page.evaluate(() => window.__roLoop)})`);
+          check(!!s.panel && (s.panel.h < m.panel.h - 0.5 || s.panel.w < m.panel.w - 0.5) && s.video.h <= m.video.h + 0.5, `${tag}: …and it is smaller: the panel shorter or narrower (${r0(m.panel.w)}×${r0(m.panel.h)} → ${r0(s.panel && s.panel.w)}×${r0(s.panel && s.panel.h)}), the video no taller (${r0(m.video.h)} → ${r0(s.video && s.video.h)})`);
         }
       }
       await context.close();
@@ -126,6 +134,20 @@ async function tapButton(page, q, btn) {
       check(m.btnHits.every(Boolean) && m.titleHit && bar.retry, `${tag}: …Make the video smaller (${m.btnHits.map(Number).join('')}), the title and Retry now take taps`);
       await page.screenshot({ path: path.join(SHOTS, `node-gone-${w}x${h}.png`) });
       check(await tapButton(page, '#ytpanel', '#ytmin'), `${tag}: …a tap on Make the video smaller makes it smaller (not Retry now)`);
+      const s = await measure(page, '#ytpanel', '#ytmin');
+      check(!!s.panel && s.panel.h < m.panel.h - 0.5 && s.video.h <= m.video.h + 0.5, `${tag}: …the panel shorter (${r0(m.panel.h)} → ${r0(s.panel && s.panel.h)}), the video no taller (${r0(m.video.h)} → ${r0(s.video && s.video.h)})`);
+      await context.close();
+    }
+    // A window lower than the panel's room and head (a phone in split screen): its head stays whole,
+    // 8 px under the top bar, and takes taps (the room went below the head's height: it was clipped)
+    for (const [w, h] of [[360, 280], [412, 260]]) {
+      const tag = `${w}×${h} YouTube`;
+      const { page, context } = await open(browser, w, h);
+      await show(page, '#ytpanel');
+      await sleep(150);
+      const m = await measure(page, '#ytpanel', '#ytmin');
+      check(!!m.panel && m.head.b <= m.panel.b - 0.5 && Math.abs(m.panel.t - (m.topbar.b + 8)) <= 0.6, `${tag}: the panel's head is whole, inside its border (head ${r0(m.head && m.head.b)}, panel ${r0(m.panel && m.panel.b)}), 8 px under the top bar (${r0(m.panel && m.panel.t)})`);
+      check(m.btnHits.every(Boolean) && m.titleHit, `${tag}: …its title and Make the video smaller take taps (${m.btnHits.map(Number).join('')}; title ${m.titleHit})`);
       await context.close();
     }
     // A desktop window and a tablet: as before, 96 px over the bottom, the video whole

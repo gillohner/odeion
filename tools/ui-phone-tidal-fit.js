@@ -11,8 +11,10 @@
 //   * the panel keeps its size (TIDAL's player is 160 px tall: its own controls are inside);
 //   * turning narrower with the panel open (its head wraps, taller) places it again;
 //   * the connection bar (node gone) goes above the panel, not over it;
-//   * with YouTube's panel open too, TIDAL's stays 96 px up: YouTube's title and Make the video
-//     smaller still take a tap (at 150 px it hid all of it);
+//   * with YouTube's panel open too, TIDAL's stays 96 px up (at 150 px it hid all of YouTube's) and
+//     YouTube's goes above it, 8 px apart: its title and Make the video smaller take a tap (TIDAL's
+//     covered its video, on a short screen its head too); where both heads cannot fit, TIDAL's Close
+//     takes a tap, and then YouTube's head does;
 //   * a desktop width (1280) keeps the panel where it was.
 //   node tools/ui-phone-tidal-fit.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -60,8 +62,8 @@ function checkPlace(m, tag) {
     check(m.title, `${tag}: the mini player's title takes a tap`);
     check(m.play, `${tag}: the mini player's Play takes a tap`);
   } else if (want > 96) check(Math.abs(p.top - floor) < 1, `${tag}: short screen, the panel's top is 8 px under the top bar (${p.top.toFixed(1)} vs ${floor})`);
-  return want;
   check(m.close, `${tag}: the panel's Close takes a tap`);
+  return want;
 }
 
 (async () => {
@@ -112,27 +114,55 @@ function checkPlace(m, tag) {
     const m = await measure(page);
     checkPlace(m, tag);
     check(m.bar && (m.bar.low ? m.bar.bottom <= m.panel.top + 0.5 : m.bar.top < m.topbar.bottom + 1), `${tag}: the connection bar is above the panel or at the top (${JSON.stringify(m.bar)}, panel top ${m.panel.top})`);
+    check(m.bar && m.bar.bottom <= m.panel.top + 0.5, `${tag}: …and it ends above the panel's top (${m.bar && m.bar.bottom} <= ${m.panel.top})`);
     await page.screenshot({ path: path.join(SHOTS, `tidal-node-gone-${w}x${h}.png`) });
     await context.close();
   }
 
-  // YouTube's panel open too: TIDAL's stays where it was, 96 px up, and YouTube's head (its title,
-  // Make the video smaller) still takes a tap above it
-  for (const [w, h] of [[360, 640], [412, 780]]) {
+  // YouTube's panel open too: TIDAL's stays where it was, 96 px up, and YouTube's goes above it, 8 px
+  // apart, its video shorter only as far as it must (TIDAL's covered its video, on a short screen its
+  // head too: Make the video smaller). Where both heads cannot fit (360×400), YouTube's waits under the
+  // top bar and TIDAL's Close takes a tap; once closed, YouTube's title and button take taps
+  for (const [w, h] of [[360, 640], [412, 780], [360, 520], [360, 460], [360, 400]]) {
     const tag = `YouTube open too ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await fx.go(page, '/tracks');
     await page.setViewportSize({ width: w, height: h }); await sleep(400);
-    await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+    // (TIDAL's first: on a short screen YouTube's panel is over the song's ⋯)
     await openPanel(page);
-    const r = await page.evaluate(() => {
+    await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+    await sleep(250);
+    const both = () => page.evaluate(() => {
+      const box = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height, w: b.width }; };
       const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
-      return { up: innerHeight - document.querySelector('#embedpanel').getBoundingClientRect().bottom, ytmin: hits('#ytmin'), yttitle: hits('#yttitle'), close: hits('#embedclose') };
+      const td = document.querySelector('#embedpanel');
+      return { ih: innerHeight, topbar: box('.topbar'), yt: box('#ytpanel'), head: box('#ytpanel .embedhead'), video: box('#ytpanel .ytbox'), td: td.hidden ? null : box('#embedpanel'), ytmin: hits('#ytmin'), yttitle: hits('#yttitle'), close: !td.hidden && hits('#embedclose') };
     });
-    check(Math.abs(r.up - 96) < 1, `${tag}: TIDAL's panel stays 96 px up (${r.up.toFixed(1)})`);
-    check(r.ytmin && r.yttitle, `${tag}: YouTube's title and Make the video smaller take a tap (${r.yttitle}, ${r.ytmin})`);
+    const r = await both();
+    const floor = r.topbar.bottom + 8;
+    const fits = r.td.top - 8 - floor >= r.head.h - 0.5;
+    check(Math.abs(r.ih - r.td.bottom - 96) < 1, `${tag}: TIDAL's panel stays 96 px up (${(r.ih - r.td.bottom).toFixed(1)})`);
     check(r.close, `${tag}: TIDAL's Close takes a tap`);
+    check(Math.abs(r.yt.top - floor) < 1 || (fits && r.yt.top > floor), `${tag}: YouTube's panel is under the top bar, its top at least 8 px under it (${r.yt.top.toFixed(1)} vs ${floor})`);
+    if (w === 360 && h === 640) check(fits, `${tag}: a phone with room for both`);
+    if (fits) {
+      check(Math.abs(r.yt.bottom - (r.td.top - 8)) < 1, `${tag}: YouTube's panel ends 8 px above TIDAL's (${r.yt.bottom.toFixed(1)} vs ${(r.td.top - 8).toFixed(1)})`);
+      const whole = r.video.w * 9 / 16;
+      check(Math.abs(r.video.h - whole) < 1 || (r.video.h < whole && Math.abs(r.yt.top - floor) < 1), `${tag}: …its video whole, or shorter only as far as it must (${r.video.h.toFixed(1)} of ${whole.toFixed(1)})`);
+      check(r.ytmin && r.yttitle, `${tag}: …YouTube's title and Make the video smaller take a tap (${r.yttitle}, ${r.ytmin})`);
+      if (w === 360 && h === 520) check(r.video.h > 0 && r.video.h < r.video.w * 9 / 16 - 1, `${tag}: a size between, the video shorter (${r.video.h.toFixed(1)})`);
+      const c = await page.evaluate(() => { const b = document.querySelector('#ytmin').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+      await page.mouse.click(c.x, c.y); await sleep(250);
+      const s = await both();
+      check(s.yt.h < r.yt.h - 0.5 && s.video.h <= r.video.h + 0.5 && Math.abs(s.yt.bottom - (s.td.top - 8)) < 1, `${tag}: …Make the video smaller: the panel shorter (${r.yt.h.toFixed(1)} → ${s.yt.h.toFixed(1)}), the video no taller (${r.video.h.toFixed(1)} → ${s.video.h.toFixed(1)}), still 8 px above TIDAL's`);
+    }
     await page.screenshot({ path: path.join(SHOTS, `tidal-and-youtube-${w}x${h}.png`) });
+    if (!fits) {
+      const c = await page.evaluate(() => { const b = document.querySelector('#embedclose').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+      await page.mouse.click(c.x, c.y); await sleep(250);
+      const a = await both();
+      check(!a.td && a.ytmin && a.yttitle, `${tag}: …a tap on TIDAL's Close closes it, then YouTube's title and Make the video smaller take a tap (${!a.td}, ${a.yttitle}, ${a.ytmin})`);
+    }
     await context.close();
   }
 
