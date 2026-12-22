@@ -6,10 +6,11 @@
 //     the mini player's top: the mini player's song title and Play take a tap where they are drawn
 //     (the panel, 96 px up, covered the mini player's top 25 px, its title among it);
 //   * everywhere its bottom is exactly where it fits: 150 px up, else as high as leaves its top 8 px
-//     under the top bar (360×460: 122 px up), never lower than before (96 px up: 320×480, 360×400,
+//     under the top bar (360×410: ~121 px up), never lower than before (96 px up: 320×480, 360×400,
 //     320×360, 560×320); its Close takes a tap;
 //   * the panel keeps its size (TIDAL's player is 160 px tall: its own controls are inside);
-//   * turning narrower with the panel open (its head wraps, taller) places it again;
+//   * turning narrower on a phone keeps its two-row head (a long title does not wrap over 100 px),
+//     and turning from desktop (wrapped head) to phone places it again;
 //   * the connection bar (node gone) goes above the panel, not over it;
 //   * with YouTube's panel open too, TIDAL's stays 96 px up (at 150 px it hid all of YouTube's) and
 //     YouTube's goes above it, 8 px apart: its title and Make the video smaller take a tap (TIDAL's
@@ -31,7 +32,7 @@ const snapshot = JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot'
 
 // Open TIDAL's panel from the first song's ⋯ (the real path: tidalEmbed)
 async function openPanel(page) {
-  await page.getByRole('button', { name: /^More for Journey Through Time/ }).first().click();
+  await page.getByRole('button', { name: /^More for / }).first().click();
   await page.getByRole('menuitem', { name: /Full length in TIDAL/ }).click();
   await page.waitForFunction(() => !document.querySelector('#embedpanel').hidden);
   await sleep(250);
@@ -68,7 +69,7 @@ function checkPlace(m, tag) {
 
 (async () => {
   const browser = await chromium.launch();
-  const sizes = [[360, 640, true], [412, 780, false], [360, 460, true], [320, 480, false], [360, 400, false], [320, 360, true], [560, 320, false]];
+  const sizes = [[360, 640, true], [412, 780, false], [360, 410, true], [320, 480, false], [360, 400, false], [320, 360, true], [560, 320, false]];
   for (const android of [false, true]) for (const [w, h, shot] of sizes) {
     if (android && !shot) continue;
     const tag = `${android ? 'android ' : ''}${w}×${h}`;
@@ -79,22 +80,49 @@ function checkPlace(m, tag) {
     await openPanel(page);
     const m = await measure(page);
     const want = checkPlace(m, tag);
-    if (w === 360 && h === 460) check(want > 96 && want < 150, `${tag}: a size between, placed under the top bar (${want})`);
+    if (w === 360 && h === 410) check(want > 96 && want < 150, `${tag}: a size between, placed under the top bar (${want.toFixed(1)})`);
     if (shot) await page.screenshot({ path: path.join(SHOTS, `tidal-${android ? 'android-' : ''}${w}x${h}.png`) });
     await context.close();
   }
 
-  // Narrower with the panel open: the head wraps (taller), and the panel is placed again
+  // Long title on a phone: two one-line rows, not wrapped beside its line (> 100 px)
+  const longTrack = { ...track, title: 'A Very Long Song Title That Keeps Going On And On Forever' };
+  for (const [w, h] of [[360, 640], [320, 480], [412, 780]]) {
+    const tag = `long title ${w}×${h}`;
+    const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [longTrack], fixtures });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w, height: h }); await sleep(400);
+    await openPanel(page);
+    const m = await measure(page);
+    check(m.head.h < 75, `${tag}: TIDAL's head stays two one-line rows (${m.head.h.toFixed(1)} px)`);
+    checkPlace(m, tag);
+    await context.close();
+  }
+
+  // Narrower on a phone keeps the two-row head; desktop→phone changes head height and places it again
   for (const [w0, w1, h] of [[560, 360, 452], [412, 320, 480]]) {
     const tag = `${w0}→${w1}×${h}`;
-    const { page, context } = await fx.create(browser, w0, { mobile: true, touch: true, tracks: [track], fixtures });
+    const { page, context } = await fx.create(browser, w0, { mobile: true, touch: true, tracks: [longTrack], fixtures });
     await fx.go(page, '/tracks');
     await page.setViewportSize({ width: w0, height: h }); await sleep(400);
     await openPanel(page);
     const before = await measure(page);
     await page.setViewportSize({ width: w1, height: h }); await sleep(400);
     const m = await measure(page);
-    check(m.panel.h > before.panel.h, `${tag}: the panel's head wrapped (${before.panel.h} → ${m.panel.h})`);
+    check(Math.abs(m.head.h - before.head.h) < 1 && m.head.h < 75, `${tag}: the head keeps its two one-line rows (${before.head.h.toFixed(1)} → ${m.head.h.toFixed(1)})`);
+    checkPlace(m, tag);
+    await context.close();
+  }
+  for (const [w0, w1, h] of [[640, 360, 430], [640, 320, 430]]) {
+    const tag = `${w0}→${w1}×${h}`;
+    const { page, context } = await fx.create(browser, w0, { mobile: true, touch: true, tracks: [longTrack], fixtures });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w0, height: h }); await sleep(400);
+    await openPanel(page);
+    const before = await measure(page);
+    await page.setViewportSize({ width: w1, height: h }); await sleep(400);
+    const m = await measure(page);
+    check(m.panel.h < before.panel.h - 10, `${tag}: desktop wrapped head collapses to phone two-line head (${before.panel.h.toFixed(1)} → ${m.panel.h.toFixed(1)})`);
     checkPlace(m, tag);
     await context.close();
   }
@@ -124,9 +152,10 @@ function checkPlace(m, tag) {
   // head too: Make the video smaller). Where both heads cannot fit (360×400), YouTube's waits under the
   // top bar and TIDAL's Close takes a tap; once closed, YouTube's title and button take taps
   // (`room`: whether both heads fit there, checked, so neither half below is skipped unseen)
-  for (const [w, h, room] of [[360, 640, true], [412, 780, true], [360, 520, true], [360, 460, false], [360, 400, false]]) {
+  for (const [w, h, room] of [[360, 640, true], [412, 780, true], [360, 520, true], [360, 460, true], [360, 400, false]]) {
     const tag = `YouTube open too ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
+    await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
     await fx.go(page, '/tracks');
     await page.setViewportSize({ width: w, height: h }); await sleep(400);
     // (TIDAL's first: on a short screen YouTube's panel is over the song's ⋯)
@@ -164,6 +193,10 @@ function checkPlace(m, tag) {
       const a = await both();
       check(!a.td && a.ytmin && a.yttitle, `${tag}: …a tap on TIDAL's Close closes it, then YouTube's title and Make the video smaller take a tap (${!a.td}, ${a.yttitle}, ${a.ytmin})`);
     }
+    // Turn the phone with both panels open: no ResizeObserver loop error
+    await page.setViewportSize({ width: h, height: w }); await sleep(350);
+    const roLoop = await page.evaluate(() => window.__roLoop);
+    check(roLoop === 0, `${tag}: turning with both panels open logs no ResizeObserver loop error (${roLoop})`);
     await context.close();
   }
 

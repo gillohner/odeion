@@ -23,7 +23,7 @@
 // taller bottom one), counted again when the page changes; after a selection ends the page keeps its height (it grew
 // past the tabs, whose top edge took no taps), and a control focused at the page's end is not put under its sticky header or chips.
 // The same on an album page. With the node gone and no panel on a short screen (360×262, 560×262) the bar's own
-// room is capped the same way: the page ends at the mini player; while selecting (360×376, 560×322) the tabs'
+// room is capped the same way: the page ends at the mini player; while selecting (360×316, 560×322) the tabs'
 // top edge takes taps.
 // With the node there, a toast follows a mini player that grows.
 // A toast on screen also follows the bar when a selection's bar opens under it.
@@ -397,7 +397,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
     // padding was taller than the page, which reached over the mini player; while selecting (the
     // selection's taller padding with it) over the tabs too, whose top edge took no taps. (The
     // selection's own padding still reaches past the mini player there: not this room's)
-    for (const [w, h, hs] of [[360, 262, 376], [560, 262, 322]]) {
+    for (const [w, h, hs] of [[360, 262, 316], [560, 262, 322]]) {
       const tag = `${w}×${h} the bar alone`;
       const { page, context, net } = await open(browser, 360, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
       await page.setViewportSize({ width: w, height: h });
