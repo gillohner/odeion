@@ -1,0 +1,200 @@
+// On a phone, the selection bar sits 8 px above the actual mini player and tabs even when Android
+// text zoom or a growing mini player makes them taller, so the bar never covers the mini player's
+// title or Play button; and the extra scroll room while selecting lives in a ::after spacer inside
+// #main rather than box padding, so #main never grows past the mini player on short screens.
+// Real candidate assets, isolated responses: node tools/ui-phone-select-room.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-select-room-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+let passed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+const r0 = (v) => (v == null ? 'none' : v.toFixed(1));
+const until = async (fn, ms = 2500) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 40)); }
+  return null;
+};
+
+const uri = (n) => `https://musicbrainz.org/recording/00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const tracks = Array.from({ length: 14 }, (_, i) => i + 1).map((id) => ({
+  ...fx.track, id, mbid: uri(id).split('/').pop(), canonical_uri: uri(id), title: `Song ${id}`
+}));
+const summary = { ...fx.summary, items: tracks.length };
+const detail = {
+  summary,
+  playlist: { ...summary, items: tracks.map((t) => ({ uri: t.canonical_uri })) },
+  tracks,
+  entries: tracks.map((t) => ({ kind: 'track', uri: t.canonical_uri })),
+  local_tracks: []
+};
+const fixtures = { '/playlists/c1': { body: detail } };
+
+const measureBar = (page) => page.evaluate(() => {
+  const sb = document.querySelector('.selbar')?.getBoundingClientRect();
+  const pl = document.querySelector('.player')?.getBoundingClientRect();
+  const bnEl = document.querySelector('#bottomnav');
+  const bn = bnEl?.getBoundingClientRect();
+  const main = document.querySelector('#main')?.getBoundingClientRect();
+  const hit = (q) => {
+    const el = document.querySelector(q);
+    if (!el || !el.getClientRects().length) return false;
+    const b = el.getBoundingClientRect();
+    const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return !!at && (at === el || el.contains(at));
+  };
+  return {
+    selBottom: sb ? sb.bottom : null,
+    playerTop: pl ? pl.top : null,
+    navTop: bn ? bn.top : null,
+    mainBottom: main ? main.bottom : null,
+    titleHit: hit('.player .np-title'),
+    playHit: hit('.player #toggle'),
+    tabsHit: bn && bnEl.getClientRects().length ? (() => { const a = document.elementFromPoint(innerWidth / 2, bn.top + 1); return !!a && bnEl.contains(a); })() : false,
+    shell: document.documentElement.dataset.shell,
+    varSelbar: document.documentElement.style.getPropertyValue('--selbar'),
+    varBottom: document.documentElement.style.getPropertyValue('--selbar-bottom')
+  };
+});
+
+(async () => {
+  const browser = await chromium.launch({
+    args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements']
+  });
+  try {
+    // 1. Android text zoom 130% and 200%, plus 100% baseline: .selbar stays 8 px above .player,
+    // and the mini player's title and Play button take taps.
+    for (const [w, h, zoom] of [[360, 640, 100], [320, 640, 130], [360, 640, 200], [412, 800, 200]]) {
+      const at = `${w}×${h} Android text ${zoom}%`;
+      const { context, page, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      await page.setViewportSize({ width: w, height: h });
+      try {
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        await fx.go(page, '/playlist/c1');
+        if (zoom !== 100) {
+          await page.addStyleTag({ content: `html { text-size-adjust: ${zoom}% !important; -webkit-text-size-adjust: ${zoom}% !important; }` });
+        }
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+        await page.waitForSelector('.selbar');
+        const m = await until(async () => {
+          const v = await measureBar(page);
+          return v.selBottom != null && v.playerTop != null && v.selBottom <= v.playerTop - 7 ? v : null;
+        }, 1500) || await measureBar(page);
+        check(
+          m.selBottom != null && m.playerTop != null && Math.abs((m.playerTop - m.selBottom) - 8) <= 1.5,
+          `${at}: selection bar sits 8 px above mini player (selbar bottom ${r0(m.selBottom)}, player top ${r0(m.playerTop)})`
+        );
+        check(m.titleHit && m.playHit, `${at}: mini player title and Play take taps (${m.titleHit}/${m.playHit})`);
+        await page.screenshot({ path: path.join(SHOTS, `zoom-${w}-t${zoom}.png`) });
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
+
+    // 2. Mini player growing while Select is already open moves .selbar up at once.
+    {
+      const at = '360×640 growing mini player';
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      await page.setViewportSize({ width: 360, height: 640 });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        const m0 = await until(async () => {
+          const v = await measureBar(page);
+          return v.selBottom != null && Math.abs((v.playerTop - v.selBottom) - 8) <= 1.5 ? v : null;
+        }, 1500) || await measureBar(page);
+        check(Math.abs((m0.playerTop - m0.selBottom) - 8) <= 1.5, `${at}: initially 8 px above mini player (${r0(m0.selBottom)} vs ${r0(m0.playerTop)})`);
+        await page.evaluate(() => {
+          const pl = document.querySelector('.player');
+          pl.style.minHeight = `${pl.offsetHeight + 28}px`;
+        });
+        const m1 = await until(async () => {
+          const v = await measureBar(page);
+          return v.playerTop < m0.playerTop - 20 && Math.abs((v.playerTop - v.selBottom) - 8) <= 1.5 ? v : null;
+        }, 1500) || await measureBar(page);
+        check(
+          m1.playerTop < m0.playerTop - 20 && Math.abs((m1.playerTop - m1.selBottom) - 8) <= 1.5 && m1.titleHit,
+          `${at}: after mini player grows, bar moves up to stay 8 px above it (${r0(m1.selBottom)} vs ${r0(m1.playerTop)}, titleHit ${m1.titleHit})`
+        );
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
+
+    // 3. Short screens while selecting: #main never grows past .player, tabs stay clickable,
+    // last song scrolls clear above .selbar, and Stop selecting clears --selbar and --selbar-bottom.
+    for (const [w, h] of [[360, 400], [360, 340], [360, 316], [560, 320]]) {
+      const at = `${w}×${h} short screen`;
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      await page.setViewportSize({ width: w, height: h });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        const m = await until(async () => {
+          const v = await measureBar(page);
+          return v.selBottom != null && v.varSelbar ? v : null;
+        }, 1500) || await measureBar(page);
+        check(
+          m.mainBottom <= m.playerTop + 0.5 && m.tabsHit,
+          `${at}: #main ends at or above mini player (${r0(m.mainBottom)} <= ${r0(m.playerTop)}) and tabs take taps (${m.tabsHit})`
+        );
+        const end = await page.evaluate(() => {
+          const main = document.querySelector('#main');
+          main.scrollTo({ top: main.scrollHeight, behavior: 'instant' });
+          const bar = document.querySelector('.selbar').getBoundingClientRect();
+          const last = [...document.querySelectorAll('#plsongs .srow')].pop();
+          const box = last.querySelector('.selbox input');
+          const b = box.getBoundingClientRect();
+          const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return { barTop: bar.top, topBottom: document.querySelector('.topbar').getBoundingClientRect().bottom, lastBottom: last.getBoundingClientRect().bottom, boxOwn: !!hit && (hit === box || hit.closest('.selbox') === box.closest('.selbox')) };
+        });
+        const fitsRow = end.barTop - end.topBottom >= 50;
+        check(end.lastBottom <= end.barTop && (!fitsRow || end.boxOwn), `${at}: scrolling to end clears last song above bar (${r0(end.lastBottom)} <= ${r0(end.barTop)}, boxOwn ${end.boxOwn})`);
+        await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
+        await page.click('.selbar [data-sel="cancel"]');
+        await page.waitForTimeout(100);
+        const cleared = await page.evaluate(() => ({
+          bar: !!document.querySelector('.selbar'),
+          selbar: document.documentElement.style.getPropertyValue('--selbar'),
+          selbarBottom: document.documentElement.style.getPropertyValue('--selbar-bottom')
+        }));
+        check(!cleared.bar && !cleared.selbar && !cleared.selbarBottom, `${at}: Stop selecting clears bar and vars (${JSON.stringify(cleared)})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
+
+    // 4. Resizing phone -> desktop -> phone while selecting clears and restores --selbar-bottom.
+    {
+      const at = 'phone ↔ desktop resize';
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      await page.setViewportSize({ width: 360, height: 640 });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const desk = await until(async () => {
+          const v = await measureBar(page);
+          return v.shell === 'desktop' && !v.varBottom ? v : null;
+        }, 1500) || await measureBar(page);
+        check(!desk.varBottom && desk.selBottom <= desk.playerTop - 10, `${at}: desktop clears --selbar-bottom and bar clears desktop player (${r0(desk.selBottom)} vs ${r0(desk.playerTop)})`);
+        await page.setViewportSize({ width: 360, height: 640 });
+        const back = await until(async () => {
+          const v = await measureBar(page);
+          return v.shell === 'phone' && v.varBottom && Math.abs((v.playerTop - v.selBottom) - 8) <= 1.5 ? v : null;
+        }, 1500) || await measureBar(page);
+        check(!!back.varBottom && Math.abs((back.playerTop - back.selBottom) - 8) <= 1.5, `${at}: returning to phone restores --selbar-bottom (${r0(back.selBottom)} vs ${r0(back.playerTop)})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
