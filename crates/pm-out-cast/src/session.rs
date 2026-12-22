@@ -397,6 +397,8 @@ async fn run<S>(
                             let state = s0.and_then(|s| s.get("playerState")).and_then(Value::as_str).map(str::to_string);
                             let idle_error = s0.and_then(|s| s.get("idleReason")).and_then(Value::as_str) == Some("ERROR");
                             let media_id = s0.and_then(|s| s.get("mediaSessionId")).and_then(Value::as_u64);
+                            // (before a PAUSE or PLAY is answered: whoever waited for it reads this state)
+                            status.lock().expect("cast status").player_state = state.clone();
                             // PLAY confirmed only by its own answer: the paused media playing again
                             let ours = media_id.is_some() && media_id == ids.media_session_id;
                             let play_answer = answers.is_some() && answers == playing.as_ref().map(|(_, _, rid)| *rid);
@@ -429,10 +431,9 @@ async fn run<S>(
                                         let _ = ack.send(how);
                                     }
                                 } else if let Some((_, _, seen, _)) = pausing.as_mut() {
-                                    *seen = state.clone();
+                                    *seen = state;
                                 }
                             }
-                            status.lock().expect("cast status").player_state = state;
                             if idle_error && is_paused() {
                                 // Loading now would play while the zone is paused
                                 tracing::info!("the Cast receiver reported a media error while paused; the resume starts it again");
@@ -926,6 +927,7 @@ pub(crate) mod tests {
         // Seen playing: a pause and play before
         assert_eq!(session.pause().await.unwrap(), Paused::Held);
         assert!(session.play().await.unwrap());
+        // (it is there once the PLAY is answered)
         assert_eq!(session.status().player_state.as_deref(), Some("PLAYING"));
         fake.pause_answer_ms.store(1500, Ordering::SeqCst);
         assert_eq!(session.pause().await.unwrap(), Paused::Held);

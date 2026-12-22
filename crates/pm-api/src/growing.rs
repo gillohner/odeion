@@ -10,8 +10,9 @@
 //! A track is in memory while it is fetched and until its last answer is sent, so each takes a
 //! place ([`Streams`]): `PLACES_EACH` for one person, `PLACES` for the node. A device needs two
 //! (this song and the next), and a third while it changes songs: the app opens the new one before
-//! it lets the old ones go. An answer is never cut short for its place, however slowly it is
-//! read: a paused browser tab is one. Past the limit an ask waits `PLACE_WITHIN`, then gets 503.
+//! it lets the old ones go. A few more than `PLACES` are there for someone with none open and for
+//! the owner. An answer is never cut short for its place, however slowly it is read: a paused
+//! browser tab is one. Past the limit an ask waits `PLACE_WITHIN`, then gets 503.
 
 use axum::body::Body;
 use axum::http::header;
@@ -36,8 +37,16 @@ pub(crate) fn whole_within() -> std::time::Duration {
 /// and the one being changed to.
 pub(crate) const PLACES_EACH: usize = 9;
 
-/// The most tracks everyone on the node has together.
+/// The tracks everyone on the node shares.
 pub(crate) const PLACES: usize = 24;
+
+/// How many more there are for someone with no track open once those are taken: a few people with
+/// many open (paused ones count) don't keep everyone else from playing. (Extra ones the owner has
+/// count in these.)
+const FOR_A_FIRST: usize = 3;
+
+/// How many more than these the owner has.
+const FOR_THE_OWNER: usize = 3;
 
 /// How many of either are left for songs started by hand: a next song asked for ahead of time
 /// (`x-pm-ahead`) gets none of these.
@@ -76,11 +85,68 @@ pub(crate) fn come_back_later() -> Response {
 /// The places taken.
 #[derive(Default)]
 struct Taken {
-    all: usize,
+    all: Has,
     /// By person (`Who::tag`).
-    each: HashMap<String, usize>,
+    each: HashMap<String, Has>,
     /// The newest place of each track, for further answers from the same bytes.
     tracks: HashMap<String, Weak<Place>>,
+}
+
+/// How many places are taken, and how many of them were given when the [`PLACES`] everyone shares
+/// were taken (for a next song asked for ahead: all but [`BY_HAND`] of them). These don't count
+/// against the others, who can still change songs.
+#[derive(Clone, Copy, Default)]
+struct Has {
+    places: usize,
+    extra: usize,
+}
+
+impl Taken {
+    /// Whether the node has a place for `ask`, however many the person has: one of those everyone
+    /// shares (`Some(false)`), or an extra one (`Some(true)`).
+    fn node_has(&self, ask: &Ask<'_>) -> Option<bool> {
+        if self.all.places - self.all.extra + ask.left() < PLACES {
+            return Some(false);
+        }
+        let most = if ask.owner {
+            PLACES + FOR_A_FIRST + FOR_THE_OWNER
+        } else if !self.each.contains_key(ask.who) {
+            PLACES + FOR_A_FIRST
+        } else {
+            return None;
+        };
+        (self.all.places + ask.left() < most).then_some(true)
+    }
+
+    /// Whether the person has all the places one person gets.
+    fn person_full(&self, ask: &Ask<'_>) -> bool {
+        self.each
+            .get(ask.who)
+            .is_some_and(|has| has.places + ask.left() >= PLACES_EACH)
+    }
+
+    fn add(&mut self, who: &str, extra: bool) {
+        for has in [&mut self.all, self.each.entry(who.to_string()).or_default()] {
+            has.places += 1;
+            has.extra += usize::from(extra);
+        }
+    }
+
+    /// One of `who`'s is given back: a shared one while they have any, so that someone who stops a
+    /// song can start another.
+    fn give_back(&mut self, who: &str) {
+        let Some(has) = self.each.get_mut(who) else {
+            return;
+        };
+        let extra = has.extra == has.places;
+        for has in [has, &mut self.all] {
+            has.places -= 1;
+            has.extra -= usize::from(extra);
+        }
+        if self.each.get(who).is_some_and(|has| has.places == 0) {
+            self.each.remove(who);
+        }
+    }
 }
 
 /// One track's place, given back when this is dropped: it is kept by the fetch, and by every
@@ -94,13 +160,7 @@ struct Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let mut t = self.taken.lock().unwrap_or_else(|e| e.into_inner());
-        t.all = t.all.saturating_sub(1);
-        if let Some(n) = t.each.get_mut(&self.who) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                t.each.remove(&self.who);
-            }
-        }
+        t.give_back(&self.who);
         // (a newer fetch of the track may have its own place there)
         if t.tracks.get(&self.track).is_some_and(|p| p.strong_count() == 0) {
             t.tracks.remove(&self.track);
@@ -142,7 +202,7 @@ pub(crate) struct Fetch {
     bytes: Mutex<(Vec<u8>, Option<bytes::Bytes>)>,
     progress: tokio::sync::watch::Sender<Progress>,
     mime: Mutex<String>,
-    /// Set once nobody waits for it: it stops at its next chunk.
+    /// Set once nobody waits for it, or its place went to another song: it stops at its next chunk.
     cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Since when nobody waits for it, as last looked at ([`Fetch::alone_for`]).
     alone: Mutex<Option<std::time::Instant>>,
@@ -170,6 +230,17 @@ impl Fetch {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Give it up unless some of it has come; `false` if it has.
+    fn give_up_unsent(&self) -> bool {
+        // (under the lock `push` adds under: either its bytes are here, or it sees the end)
+        let b = self.bytes.lock().expect("fetch bytes");
+        let unsent = b.0.is_empty() && b.1.is_none();
+        if unsent {
+            self.give_up();
+        }
+        unsent
+    }
+
     /// How long nobody has waited for it, as far as it was looked at.
     fn alone_for(&self) -> std::time::Duration {
         let mut alone = self.alone.lock().expect("fetch alone");
@@ -189,11 +260,15 @@ impl Fetch {
         *self.mime.lock().expect("fetch mime") = mime.to_string();
     }
 
-    /// Add `chunk` to the bytes; `false` once nobody has waited for it for a while (the asks
-    /// went away), so the fetch can stop.
+    /// Add `chunk` to the bytes; `false` once it is given up (nobody has waited for it for a
+    /// while, or its place went to another song), so the fetch can stop. Given up before, it adds
+    /// and says nothing: an ask still there hears how it ended, not a song that breaks off.
     pub(crate) fn push(&self, chunk: &[u8]) -> bool {
         let n = {
             let mut b = self.bytes.lock().expect("fetch bytes");
+            if self.given_up() {
+                return false;
+            }
             b.0.extend_from_slice(chunk);
             b.0.len()
         };
@@ -253,11 +328,24 @@ pub(crate) struct Ask<'a> {
     pub(crate) key: &'a str,
     /// Whose place it takes: the person themselves (`Who::own`), whichever sign-in it plays with.
     pub(crate) who: &'a str,
+    /// That person is the node's owner.
+    pub(crate) owner: bool,
     /// The track, as [`Streams::kept`] names it.
     pub(crate) track: &'a str,
     pub(crate) mime: &'a str,
     /// The app player's next song, asked for while one plays.
     pub(crate) ahead: bool,
+}
+
+impl Ask<'_> {
+    /// How many places it has to leave for songs started by hand.
+    fn left(&self) -> usize {
+        if self.ahead {
+            BY_HAND
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Default)]
@@ -308,18 +396,17 @@ impl Streams {
     /// A place for `ask`, if there is one; `share`: the one its track has already.
     fn take(&self, ask: &Ask<'_>, share: bool) -> Option<Arc<Place>> {
         let Ask { who, track, .. } = *ask;
-        let left = if ask.ahead { BY_HAND } else { 0 };
         let mut t = self.taken.lock().unwrap_or_else(|e| e.into_inner());
         if share {
             if let Some(p) = t.tracks.get(track).and_then(Weak::upgrade) {
                 return Some(p);
             }
         }
-        if t.all + left >= PLACES || t.each.get(who).is_some_and(|n| *n + left >= PLACES_EACH) {
+        let extra = t.node_has(ask)?;
+        if t.person_full(ask) {
             return None;
         }
-        t.all += 1;
-        *t.each.entry(who.to_string()).or_default() += 1;
+        t.add(who, extra);
         let place = Arc::new(Place {
             taken: self.taken.clone(),
             who: who.to_string(),
@@ -332,7 +419,32 @@ impl Streams {
     /// The places taken (tests wait for a number of them).
     #[cfg(test)]
     pub(crate) fn places_taken(&self) -> usize {
-        self.taken.lock().unwrap().all
+        self.taken.lock().unwrap().all.places
+    }
+
+    /// All the places there are for anyone but the owner, taken by other people until dropped.
+    #[cfg(test)]
+    pub(crate) async fn full_but_for_the_owner(&self) -> Vec<bytes::Bytes> {
+        let mut held = Vec::new();
+        for n in 0..PLACES + FOR_A_FIRST {
+            let who = if n < PLACES {
+                format!("someone {}", n / PLACES_EACH)
+            } else {
+                format!("someone new {n}")
+            };
+            let track = format!("{who}/{n}");
+            let ask = Ask {
+                key: &track,
+                who: &who,
+                owner: false,
+                track: &track,
+                mime: "",
+                ahead: false,
+            };
+            let song = || Some((bytes::Bytes::from_static(b"song"), String::new()));
+            held.push(self.kept(ask, song).await.unwrap().unwrap().0);
+        }
+        held
     }
 
     /// End what `ask` could have the place of: the fetches nobody waits for, without their usual
@@ -340,8 +452,12 @@ impl Streams {
     /// which nothing has come yet: someone going through songs wants the last one, and the app's
     /// asks for those before it are still there.
     fn make_room(&self, fetches: &Fetches, ask: &Ask<'_>, wait: &mut Wait) {
-        let left = if ask.ahead { BY_HAND } else { 0 };
-        let node_full = self.taken.lock().unwrap_or_else(|e| e.into_inner()).all + left >= PLACES;
+        let node_full = self
+            .taken
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .node_has(ask)
+            .is_none();
         for f in fetches.running.values() {
             if (node_full || f.place.who == ask.who) && f.alone_for() >= ALONE_FOR {
                 f.give_up();
@@ -355,8 +471,8 @@ impl Streams {
         let oldest = mine()
             .filter(|f| !f.ahead && !f.given_up() && *f.progress.borrow() == Progress::Running(0))
             .min_by_key(|f| f.since);
-        if let Some(f) = oldest {
-            f.give_up();
+        // (one whose first bytes came just now plays on; the next try looks again)
+        if oldest.is_some_and(|f| f.give_up_unsent()) {
             *wait = Wait {
                 since: std::time::Instant::now(),
                 ended: true,
@@ -676,6 +792,7 @@ mod tests {
         Ask {
             key: track,
             who,
+            owner: who == "owner",
             track,
             mime: "audio/flac",
             ahead: false,
@@ -934,7 +1051,7 @@ mod tests {
             let who = format!("person {}", n / PLACES_EACH);
             held.push(h.begun(&who, &format!("{who}/{n}")).await.unwrap());
         }
-        assert!(h.get("zoe", "zoe/1").await.is_err());
+        assert!(h.get("person 2", "person 2/more").await.is_err());
         assert_eq!(
             h.starts.load(Ordering::SeqCst),
             PLACES,
@@ -944,6 +1061,92 @@ mod tests {
         h.comes_to(0).await;
         assert!(h.streams.taken.lock().unwrap().each.is_empty());
         assert!(h.streams.taken.lock().unwrap().tracks.is_empty());
+    }
+
+    /// With the node's places taken by a few people, someone with nothing open still gets one song,
+    /// and the owner has more after those.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_node_has_room_for_a_first_song_and_for_the_owner() {
+        let h = Held::new(1000);
+        let mut held = Vec::new();
+        let next = |who: &'static str, track: &'static str| Ask {
+            ahead: true,
+            ..ask(who, track)
+        };
+        for n in 0..PLACES {
+            // (a next song asked for ahead finds three fewer, and has an extra place from here on)
+            if n == PLACES - BY_HAND {
+                let song = h.waits(next("new 0", "new 0/next")).await;
+                drop(song.expect("someone's next song"));
+            }
+            let who = format!("person {}", n / PLACES_EACH);
+            held.push(h.begun(&who, &format!("{who}/{n}")).await.unwrap());
+        }
+        assert!(h.waits(next("late", "late/next")).await.is_err());
+        for n in 0..FOR_A_FIRST {
+            let who = format!("new {n}");
+            let song = h.begun(&who, &format!("{who}/1")).await;
+            held.push(song.expect("someone's first song"));
+        }
+        let (second, late, one_more, ahead) = tokio::join!(
+            h.get("new 0", "new 0/2"),
+            h.get("late", "late/1"),
+            h.get("person 2", "person 2/more"),
+            h.waits(next("owner", "owner/next"))
+        );
+        assert!(second.is_err() && late.is_err() && one_more.is_err() && ahead.is_err());
+        for n in 0..FOR_THE_OWNER {
+            let song = h.begun("owner", &format!("owner/{n}")).await;
+            held.push(song.expect("the owner's song"));
+        }
+        assert!(h.get("owner", "owner/more").await.is_err());
+        assert_eq!(h.taken(), PLACES + FOR_A_FIRST + FOR_THE_OWNER);
+        // Someone who stops a song can start another, although others have the extra places
+        drop(held.remove(PLACES - 1));
+        let song = h.begun("person 2", "person 2/another").await;
+        held.push(song.expect("a song for the one stopped"));
+        // So can someone whose first song has one of those, and who has a second since
+        drop(held.remove(0));
+        let song = h.begun("new 0", "new 0/2").await;
+        held.push(song.expect("the place person 0 gave back"));
+        drop(held.remove(PLACES - 2));
+        let song = h.begun("new 0", "new 0/another").await;
+        held.push(song.expect("a song for the first one"));
+        assert_eq!(h.taken(), PLACES + FOR_A_FIRST + FOR_THE_OWNER);
+        drop(held);
+        h.comes_to(0).await;
+        let taken = h.streams.taken.lock().unwrap();
+        assert!(taken.each.is_empty() && taken.all.extra == 0);
+    }
+
+    /// A song given up just before the service starts sending it is said to be given up, never
+    /// begun and then broken off; one of which something has come is not given up for its place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_given_up_before_its_first_bytes_is_never_begun() {
+        let h = Held::new(1000);
+        let start = |f: &Fetch| {
+            while !f.given_up() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            f.set_total(Some(8000));
+            let more = f.push(&[1; 1000]);
+            // (long enough for the ask to see what was said)
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Err(format!("given up, more: {more}"))
+        };
+        let started = h.streams.join_or_start(ask("ann", "ann/song"), start, |_, _| {});
+        let (f, rx) = started.await.unwrap();
+        let f2 = f.clone();
+        let asked = tokio::spawn(async move { answer(f2, rx, &axum::http::HeaderMap::new()).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(f.give_up_unsent());
+        match asked.await.unwrap() {
+            Answer::Failed(m) => assert_eq!(m, "given up, more: false"),
+            _ => panic!("begun"),
+        }
+        assert!(f.slice(0, 1).is_empty());
+        let (playing, _rx) = h.begun("ann", "ann/playing").await.unwrap();
+        assert!(!playing.give_up_unsent() && !playing.given_up());
     }
 
     /// This song and the next on three devices, each changing to another song, and one paused

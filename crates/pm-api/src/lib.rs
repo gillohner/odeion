@@ -113,6 +113,7 @@ pub mod soundcloud;
 pub mod sources;
 pub mod spotify;
 pub mod state;
+mod still_there;
 pub mod storage;
 pub mod streaming;
 pub mod subsonic;
@@ -1037,7 +1038,7 @@ pub(crate) async fn serve_router_until(
     // Peer addresses: the renderer answers LAN peers only (peer.rs)
     let served = std::future::IntoFuture::into_future(
         axum::serve(
-            listener,
+            axum::serve::ListenerExt::tap_io(listener, still_there::look_after),
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .with_graceful_shutdown({

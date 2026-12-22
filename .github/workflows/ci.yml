@@ -711,7 +711,8 @@ jobs:
   # with all 167 pages, twice, no page failed, 40 runner-minutes against 115 for seven runners
   # with one page at a time. The pages that take a minute or more have a fixed runner (a number
   # after the page in tools/ui-fixtures.list), spread by their measured times, and start first;
-  # the others go round robin. Each runner takes about 12 minutes, plus the Playwright install.
+  # the others go round robin. Each runner takes 24 to 27 minutes with the Playwright install
+  # (2026-12-22), and a slow apt mirror has made that install 9 of them: the limit leaves room.
   # The list is a file of its own, so a new page changes no workflow (a workflow change also runs
   # the `docker` job).
   ui-fixtures:
@@ -719,7 +720,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
