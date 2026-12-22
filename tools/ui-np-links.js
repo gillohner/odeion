@@ -59,7 +59,7 @@ const toLibrary = async (page, setup = true) => {
   await page.waitForTimeout(400);
 };
 // Whether a link takes a click where the clicks below land (NEAR_START): '' when it does, else why
-// not (not drawn, drawn but not shown, or under something else). Asked again for up to 2 s, as
+// not (not drawn, drawn but not shown, disabled, or under something else). Asked again for up to 2 s, as
 // Playwright's own click waits: something over the link a moment (a toast fading, the connection
 // bar moving, Now playing still sliding in) is not a fail; the reason it last saw is.
 const whyNoClick = async (page, sel) => {
@@ -78,6 +78,10 @@ const whyNoClickNow = async (page, sel) => {
     const e = document.querySelector(sel); if (!e) return 'not drawn';
     const b = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     if (!e.getClientRects().length || !b.width || !b.height || cs.visibility === 'hidden') return 'drawn but not shown';
+    // (Playwright waits for an enabled control too: a disabled one, or one in a disabled part, times out)
+    // (the nearest aria-disabled says it: "false" there ends the walk up, as Playwright's does)
+    const ad = e.closest('[aria-disabled]');
+    if (e.matches(':disabled') || (ad && ad.getAttribute('aria-disabled') === 'true')) return 'disabled';
     // (Playwright clicks at exactly this point: a box smaller than it would be missed)
     if (b.width <= at.x || b.height <= at.y) return `smaller than the click's point (${Math.round(b.width)}×${Math.round(b.height)})`;
     const x = b.left + at.x; const y = b.top + at.y;

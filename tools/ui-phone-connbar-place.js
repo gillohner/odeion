@@ -369,8 +369,11 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       const c2 = await until(async () => { const v = await roomRead(page); return (await page.evaluate(() => !!document.querySelector('.selbar'))) && ok(v) ? v : null; }, 3000) || await roomRead(page);
       check(ok(c2), `${tag}: while selecting, the selection's taller scroll padding is counted (${r0(c2.room)}, want ${r0(c2.want)}; scroll paddings ${c2.spt}/${c2.spb})`);
       await page.keyboard.press('Escape');
-      const c3 = await until(async () => { const v = await roomRead(page); return !(await page.evaluate(() => !!document.querySelector('.selbar, .selecting'))) && ok(v) && near(v.room, c1.room, 1) ? v : null; }, 3000) || await roomRead(page);
-      check(ok(c3) && near(c3.room, c1.room, 1), `${tag}: selection ended: the room is as before it (${r0(c3.room)}, was ${r0(c1.room)}, want ${r0(c3.want)})`);
+      // (whether the selection is on is read with the room: a wait that ran out hands back both as they are)
+      const selOn = () => page.evaluate(() => !!document.querySelector('.selbar, .selecting'));
+      const c3 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selOn() }; return !v.sel && ok(v) && near(v.room, c1.room, 1) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selOn() };
+      const sel3 = c3.sel;
+      check(!sel3 && ok(c3) && near(c3.room, c1.room, 1), `${tag}: selection ended (its bar gone: ${!sel3}): the room is as before it (${r0(c3.room)}, was ${r0(c1.room)}, want ${r0(c3.want)})`);
       check(c3.mainB <= c3.low + 0.5 && c3.tabs !== false, `${tag}: …the page ends at the mini player again, not over the tabs (${r0(c3.mainB)}, the bars at ${r0(c3.low)}), and the tabs' top edge takes taps (${c3.tabs})`);
       await page.screenshot({ path: path.join(SHOTS, `short-nobar-${w}x${h}.png`) });
       await page.evaluate(() => document.querySelector('.bnav[data-bnav="library"]').click());
@@ -381,8 +384,10 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       check(foc4.focused && foc4.t >= foc4.mt + foc4.spt - 1, `${tag}: …and a control focused at Library's end is scrolled into view below its chips (${r0(foc4.t)}–${r0(foc4.b)}, the page from ${r0(foc4.mt)} + ${foc4.spt})`);
       // (an album page: the room is counted again there too, and the page ends at the mini player)
       await page.evaluate(() => { history.pushState({}, '', '/album/lib-7'); dispatchEvent(new PopStateEvent('popstate')); });
-      const c5 = await until(async () => { const v = await roomRead(page); return (await page.evaluate(() => location.pathname === '/album/lib-7' && !document.querySelector('#main > .libnav') && !!document.querySelector('#main .srow, #main .track'))) && ok(v) ? v : null; }, 3000) || await roomRead(page);
-      check(ok(c5) && !c5.libnav, `${tag}: an album page: the room is counted again (${r0(c5.room)}, want ${r0(c5.want)}; scroll paddings ${c5.spt}/${c5.spb})`);
+      const onAlbum = () => page.evaluate(() => location.pathname === '/album/lib-7' && !document.querySelector('#main > .libnav') && !!document.querySelector('#main .srow, #main .track'));
+      const c5 = await until(async () => { const v = { ...(await roomRead(page)), album: await onAlbum() }; return v.album && ok(v) ? v : null; }, 3000) || { ...(await roomRead(page)), album: await onAlbum() };
+      const album5 = c5.album;
+      check(album5 && ok(c5) && !c5.libnav, `${tag}: an album page (drawn, its songs listed: ${album5}): the room is counted again (${r0(c5.room)}, want ${r0(c5.want)}; scroll paddings ${c5.spt}/${c5.spb})`);
       check(c5.spt + c5.spb + 48 <= c5.high + 1 && c5.mainB <= c5.low + 0.5 && c5.tabs !== false, `${tag}: …so its scroll paddings leave 48 px of the page (${c5.spt} + ${c5.spb} of ${r0(c5.high)}), the page ends at the mini player (${r0(c5.mainB)}, the bars at ${r0(c5.low)}) and the tabs' top edge takes taps (${c5.tabs})`);
       await context.close();
     }
@@ -412,8 +417,10 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       check(okSel(d2), `${w}×${hs} the bar alone: while selecting, the selection's taller scroll padding is counted, and the tabs' top edge takes taps (${say(d2)})`);
       await page.screenshot({ path: path.join(SHOTS, `short-bar-select-${w}x${hs}.png`) });
       await page.keyboard.press('Escape');
-      const d3 = await until(async () => { const v = await roomRead(page); return !(await page.evaluate(() => !!document.querySelector('.selbar, .selecting'))) && ok(v) && v.room > 0 ? v : null; }, 3000) || await roomRead(page);
-      check(ok(d3) && d3.room > 0, `${w}×${hs} the bar alone: selection ended: the bar's room comes back (${say(d3)})`);
+      const selOn = () => page.evaluate(() => !!document.querySelector('.selbar, .selecting'));
+      const d3 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selOn() }; return !v.sel && ok(v) && v.room > 0 ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selOn() };
+      const sel3 = d3.sel;
+      check(!sel3 && ok(d3) && d3.room > 0, `${w}×${hs} the bar alone: selection ended (its bar gone: ${!sel3}): the bar's room comes back (${say(d3)})`);
       await context.close();
     }
     // The node there (no bar): a toast on screen moves up with a mini player that grows
