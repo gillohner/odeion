@@ -1,5 +1,5 @@
   // One place for the toast on a phone (owner's recording, 2026-11-08: it floated mid-screen): 8 px
-  // above the highest bar at the bottom (the mini player, the tabs) or the keyboard, whichever is
+  // above the highest bar at the bottom (the mini player, the tabs, a selection's) or the keyboard, whichever is
   // higher; 16 px above the screen's bottom when none shows (Now playing). Wider screens: the CSS.
   // (the connection bar, when it sits above those bars, counts as one: the toast goes 8 px above it)
   const bottomBars = () => ['.player', '#bottomnav'].map((q) => document.querySelector(q)).filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');

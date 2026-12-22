@@ -1,6 +1,7 @@
         case 'sources': {
-          // (the list's place, from the press on a tab, or as it stands now when the page is drawn again,
-          // after a source is switched on or off: it went back to the top, another switch under the finger)
+          // (the list's place: as it stands just before the new page is put in, below, so a scroll made while
+          // the page is read counts; when the loading page has taken its place, from the press on a tab, or as
+          // it is now. After a source is switched it went back to the top, another switch under the finger)
           const navWas = $('.src-nav', main); const tabWas = navWas && $('.set-tab.on', navWas)?.dataset.srctab;
           const keepSrcFocus = state.srcTabFocus; const keepSrcScroll = state.srcNavScroll || (navWas ? navWas.scrollTop : 0);
           state.srcTabFocus = false; state.srcNavScroll = 0;
@@ -81,12 +82,13 @@
           // (the last sign-in here failed: why, above the way to try again)
           if (state.signinFailed && cur && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
           const failed = state.signinFailed && cur && state.signinFailed.svc === cur.id ? `<p class="notice warn src-failed">Last sign-in failed: ${esc(state.signinFailed.why)}</p>` : '';
+          const navLive = $('.src-nav', main); const navTop = navLive ? navLive.scrollTop : keepSrcScroll;
           main.innerHTML = (phone && active ? '' : pageHead('Sources')) + listNote + `<div class="settings ${active ? 'has-panel' : 'no-panel'}">${nav}<div class="set-body-wrap">${cur ? `<section class="set-panel" id="src-${esc(cur.id)}" aria-labelledby="srctab-${esc(cur.id)}">${panelHead(cur)}${failed}${body}</section>` : ''}</div></div>`;
           // A new try (a sign-in button, or Finish sign-in with a pasted address) puts the note away
           if (failed) $(`#src-${CSS.escape(cur.id)}`, main).addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', main).forEach((n) => n.remove()); }, true);
           const srcNav = $('.src-nav', main);
           if (srcNav) {
-            if (!phone && keepSrcScroll) srcNav.scrollTop = keepSrcScroll;
+            if (!phone && navTop) srcNav.scrollTop = navTop;
             const activeTab = $('.set-tab.on', srcNav);
             if (!phone && !(activeTab && tabWas === activeTab.dataset.srctab)) revealSideTab(srcNav, activeTab);
             // (only when nothing else took the focus while the page was read: a search begun meanwhile keeps it)

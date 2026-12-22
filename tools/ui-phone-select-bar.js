@@ -235,6 +235,7 @@ async function phone(browser, width, android) {
     }
     // A phone on its side, or a short window, has the desktop layout: the lift ends where the panel's head is
     // still on the screen, under the top bar (it went off the top, Close or Make the video smaller with it)
+    let tapped = 0;
     for (const [w, h, q, title] of [[915, 412, '#ytpanel', 'A video'], [740, 360, '#embedpanel', 'A song'], [900, 600, '#ytpanel', 'A long title that goes on and on (Official Video)'], [900, 600, '#embedpanel', 'A long title that goes on and on']]) {
       const at = `${w}×${h} desktop layout selecting + ${q}`;
       const { page, context, state } = await fx.create(browser, w, { fixtures, tracks, collections: [summary] });
@@ -251,14 +252,17 @@ async function phone(browser, width, android) {
         check(r.shell === 'desktop' && r.h > 100 && r.hit && (r.top >= r.floor + 7 || Math.abs(r.top - top0) < 1), `${at}: the panel's top stays under the top bar, or where it was (${top0.toFixed(0)} → ${r.top.toFixed(0)}, the top bar to ${r.floor.toFixed(0)}), its button takes a tap (${r.hit})`);
         await page.screenshot({ path: path.join(SHOTS, `select-panel-${w}x${h}-${q.slice(1)}.png`) });
         // (YouTube's open too: its button, above TIDAL's panel before the selection, still takes a tap)
-        if (h === 600 && q === '#embedpanel') {
-          await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A long title that goes on and on (Official Video)'; document.querySelector('#ytpanel').hidden = false; }); await page.waitForTimeout(250);
+        if (q === '#embedpanel' || h === 412) for (const small of [false, true]) {
+          await page.evaluate(([title, small]) => { const y = document.querySelector('#ytpanel'); document.querySelector('#yttitle').textContent = title; document.querySelector('#embedtitle').textContent = title; y.hidden = false; document.querySelector('#embedpanel').hidden = false; if (small !== y.classList.contains('small')) document.querySelector('#ytmin').click(); }, [title, small]); await page.waitForTimeout(300);
+          const was = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; const s = document.querySelector('.selbar'); const n = s.nextSibling; s.remove(); const r = hits('#ytmin'); document.body.insertBefore(s, n); return r; });
           const two = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; return { min: hits('#ytmin'), close: hits('#embedclose') }; });
-          check(two.min && two.close, `${at}: with YouTube's open too, Make the video smaller and TIDAL's Close take a tap (${two.min}/${two.close})`);
+          check((two.min || !was) && two.close, `${at}: both players open${small ? ', YouTube\'s small' : ''}: YouTube's button takes a tap where it does without a selection (${was} → ${two.min}), TIDAL's Close too (${two.close})`);
+          tapped += was && two.min ? 1 : 0;
         }
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    check(tapped >= 4, `desktop layout, both players open: YouTube's button took a tap in ${tapped} of 6 windows`);
     // Both open on a phone of middling height: no room for all, but both heads' buttons take a tap (TIDAL's
     // panel, lifted, hid YouTube's title and Make the video smaller)
     for (const [w, h] of [[360, 480], [360, 520], [360, 560], [360, 600]]) {

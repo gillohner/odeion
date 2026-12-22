@@ -68,10 +68,11 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
   const browser = await chromium.launch();
   try {
     // 1. Desktop and tablet widths where the side-tab nav is taller than #main
-    for (const [w, h] of [[1280, 720], [1024, 768], [768, 900]]) {
-      const tag = `${w}x${h}`;
+    for (const [w, h, layout] of [[1280, 720], [1024, 768], [768, 900], [800, 720, 'phone']]) {
+      const tag = `${w}x${h}${layout ? ` ${layout} layout` : ''}`;
       const { context, page, state } = await fx.create(browser, w, { fixtures: COMMON_FIXTURES });
       try {
+        if (layout) await context.addInitScript((l) => { try { localStorage.setItem('pm.layout', l); } catch { /* none */ } }, layout);
         await page.setViewportSize({ width: w, height: h });
         await fx.go(page, '/settings/playback');
         await page.waitForSelector('.set-nav .set-tab.on');
@@ -112,6 +113,9 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         await page.keyboard.press('ArrowDown');
         const mDown = await navMetrics(page, null);
         check(mDown && mDown.activeId === 'settab-home', `${tag} Settings: ArrowDown moves to next tab (${mDown && mDown.activeId})`);
+        const up = [];
+        for (let i = 0; i < 2; i++) { await page.keyboard.press('ArrowUp'); const m = await navMetrics(page, null); up.push(`${m && m.activeId}${m && m.activeVisible ? '' : ' (out of view)'}`); }
+        check(up.join() === 'settab-accounts,settab-remote' && await page.evaluate(() => document.activeElement.id) === 'settab-remote', `${tag} Settings: ArrowUp moves to the tab before, and from the first to the last (${up.join(', ')})`);
 
         // Sources with 14 services
         await fx.go(page, '/sources/plex');
@@ -157,6 +161,13 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         const homeFocus = await page.evaluate(() => document.activeElement && document.activeElement.id);
         check(homeFocus === 'srctab-library' && msHome && msHome.activeVisible, `${tag} Sources: Home moves focus to #srctab-library and reveals it (${homeFocus})`);
 
+        await page.keyboard.press('ArrowUp');
+        await page.waitForSelector('#srctab-audiobookshelf.on', { timeout: 5000 }).catch(() => {});
+        await page.keyboard.press('ArrowUp');
+        await page.waitForSelector('#srctab-plex.on', { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(100);
+        const srcUp = await page.evaluate(() => [document.querySelector('.set-tab.on')?.id, document.activeElement && document.activeElement.id].join());
+        check(srcUp === 'srctab-plex,srctab-plex', `${tag} Sources: ArrowUp goes from the first tab to the last, then to the one before, with the focus (${srcUp})`);
+
         check(msHome && msHome.sideOverflow <= 0, `${tag}: no sideways scroll (${msHome && msHome.sideOverflow})`);
         check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
       } finally {
@@ -183,6 +194,16 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         await page.waitForSelector('.src-tabrow.off #srctab-jellyfin'); await page.waitForTimeout(250);
         const top1 = await page.evaluate(() => Math.round(document.querySelector('.src-nav').scrollTop));
         check(top0 > 40 && Math.abs(top1 - top0) <= 2, `${tag} Sources: switching a source off keeps the list where it is (${top0} → ${top1})`);
+        // The list scrolled on while the page is read again after a switch: it stays where it was scrolled to
+        {
+          let free; hold = new Promise((r) => { free = r; });
+          await page.click('.src-nav [data-src-on="plex"]'); await page.waitForTimeout(80);
+          const to = await page.evaluate(() => { const n = document.querySelector('.src-nav'); n.scrollTop -= 120; return Math.round(n.scrollTop); });
+          free(); hold = null;
+          await page.waitForSelector('.src-tabrow.off #srctab-plex'); await page.waitForTimeout(250);
+          const now = await page.evaluate(() => Math.round(document.querySelector('.src-nav').scrollTop));
+          check(to > 40 && Math.abs(now - to) <= 2, `${tag} Sources: a scroll made while the page is read again is kept (${to} → ${now})`);
+        }
         // The page's read held back: the search takes the focus meanwhile and keeps it
         await page.focus('#srctab-tidal');
         let go; hold = new Promise((r) => { go = r; });

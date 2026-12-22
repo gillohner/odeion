@@ -34,6 +34,7 @@ const ITEMS = [
 const pls = (n) => ITEMS.slice(0, n).map((p) => ({ ...p, covers: [], visibility: 'private', synced: false, layout: 'list' }));
 const shown = (page) => page.$$eval('#pllist [data-pl]', (els) => els.filter((e) => e.offsetParent).map((e) => e.querySelector('.name').textContent));
 const head = (page) => page.evaluate(() => { const c = document.querySelector('.page-head .count'); return { count: c && c.textContent, filtered: c && (c.dataset.filtered || '') }; });
+const smart = (page) => page.$$eval('.main [data-smart]', (els) => els.filter((e) => e.offsetParent).length);
 const noneLine = (page) => page.evaluate(() => document.querySelector('.main .filter-none')?.textContent || '');
 
 (async () => {
@@ -54,7 +55,7 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
       }
       // 13 collections: filter present and functional
       const list = pls(13);
-      const { page, context, state } = await fx.create(browser, width, { collections: list, fixtures: { '/playlists/c3': { body: fx.detail }, '/playlists/c3/play-from': { body: { order: { order: ['library'], services: [] }, own_order: false, items: [] } } }, ...(phone ? { mobile: true } : {}) });
+      const { page, context, state } = await fx.create(browser, width, { collections: list, fixtures: { '/playlists/c3': { body: fx.detail }, '/playlists/c3/play-from': { body: { order: { order: ['library'], services: [] }, own_order: false, items: [] } }, '/smart': { body: [{ id: 's1', name: 'Loud songs', rules: [] }] } }, ...(phone ? { mobile: true } : {}) });
       await page.route('**/v1/playlists', (r) => {
         if (r.request().method() === 'POST') {
           const b = JSON.parse(r.request().postData() || '{}');
@@ -79,6 +80,7 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         let s = await shown(page); let h = await head(page);
         check(JSON.stringify(s) === JSON.stringify(['Ambient Mornings', 'Morning Run']), `${width}: "  AMBIENT " shows the two ambient collections (${s.join(', ')})`);
         check(h.filtered === '2 shown' && h.count === '13', `${width}: the head says 2 shown of 13 (${h.count}, "${h.filtered}")`);
+        check(await smart(page) === 1, `${width}: the smart collection below stays, and is not counted (${await smart(page)})`);
         // In-place redraw (creating a collection while filtering) keeps filter text and applies it to the updated list
         await page.fill('#plname', 'Ambient Rain');
         await page.click('#plcreate');
@@ -93,6 +95,7 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         s = await shown(page); h = await head(page); const line = await noneLine(page);
         const listHidden = await page.evaluate(() => document.getElementById('pllist')?.hidden === true);
         check(s.length === 0 && listHidden && h.filtered === '0 shown' && line === 'No collection matches “zydeco”.', `${width}: "zydeco" hides list and says so (${s.length}, hidden=${listHidden}, "${h.filtered}", "${line}")`);
+        check(await smart(page) === 1, `${width}: …the smart collection below still stays (${await smart(page)})`);
         await page.screenshot({ path: path.join(SHOTS, `none-${width}.png`) });
         // Escape empties it: every collection back, no count, no line
         await f.focus(); await page.keyboard.press('Escape');
