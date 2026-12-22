@@ -432,11 +432,12 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       check(!sel3 && ok(d3) && d3.room > 0, `${w}×${hs} the bar alone: selection ended (its bar gone: ${!sel3}): the bar's room comes back (${say(d3)})`);
       await context.close();
     }
-    // 200% text while selecting on short screens (360×316, 360×400, 360×440): the connection bar
+    // 200% text while selecting on short screens (360×316, 360×360, 360×400, 360×440), with "Reconnecting…" and with
+    // the longer "Node offline · retrying in 12 s" (put in by hand: it comes after 20 s): the connection bar
     // goes to the top rather than over the top bar or off screen, and does not cover All or Stop selecting.
     const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
     try {
-      for (const h of [316, 400, 440]) {
+      for (const h of [316, 360, 400, 440]) {
         const tag = `360×${h} text 200% selecting`;
         const { page, context, net } = await open(zoomed, 360, { mobile: true, tracks, collections: [summary], fixtures, path: '/playlist/c1' });
         await page.addStyleTag({ content: 'html { text-size-adjust: 200% !important; -webkit-text-size-adjust: 200% !important; }' });
@@ -446,8 +447,9 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
         await page.waitForSelector('.selbar');
         net.drop();
         check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
-        const z = await until(() => page.evaluate(() => {
+        const read = (text) => page.evaluate(async (text) => {
           const cb = document.querySelector('#connbar');
+          if (text && cb) { cb.querySelector('.connbar-text').textContent = text; for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r)); if (cb.querySelector('.connbar-text').textContent !== text) return 'again'; }
           const sb = document.querySelector('.selbar');
           if (!cb || cb.hidden || !sb) return null;
           const hit = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
@@ -455,12 +457,39 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
           const s = sb.getBoundingClientRect();
           const big = parseFloat(getComputedStyle(sb.querySelector('.selcount')).fontSize);
           return !cb.classList.contains('low') && r.top >= 0 && r.bottom <= innerHeight && s.top >= r.bottom && hit('#connretry') && hit('.selbar [data-sel="all"]') && hit('.selbar [data-sel="cancel"]') ? { big, cbT: r.top, cbB: r.bottom, sbT: s.top, sbB: s.bottom } : null;
-        }), 3000);
+        }, text);
+        const z = await until(() => read(''), 3000);
         check(!!z && z.big > 24, `${tag}: connection bar stays at top without covering All/Stop selecting and Retry now takes taps (${JSON.stringify(z)})`);
+        // (one reading, taken again only when the page's own text came in between)
+        let z2 = 'again'; for (let i = 0; i < 20 && z2 === 'again'; i++) z2 = await read('Node offline · retrying in 12 s');
+        check(!!z2 && z2 !== 'again', `${tag}: …"Node offline · retrying in 12 s" covers none of them either (${JSON.stringify(z2)})`);
         await page.screenshot({ path: path.join(SHOTS, `zoom-200-select-360x${h}.png`) });
         await context.close();
       }
     } finally { await zoomed.close(); }
+    // TIDAL's player on a very short screen, where its head is at the top: the connection bar, up there too,
+    // ends left of its Close, with the short and the long text
+    for (const [w, h] of [[360, 300], [360, 280], [412, 300]]) for (const text of ['Reconnecting…', 'Node offline · retrying in 12 s']) {
+      const tag = `${w}×${h} TIDAL's player, "${text}"`;
+      const { page, context, net } = await open(browser, w, { mobile: true });
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => { document.querySelector('#embedtitle').textContent = 'A song with quite a long title on TIDAL'; document.querySelector('#embedpanel').hidden = false; });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      const read = () => page.evaluate(async (text) => {
+        const cb = document.querySelector('#connbar'); cb.querySelector('.connbar-text').textContent = text;
+        for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (cb.querySelector('.connbar-text').textContent !== text) return null; // (the page's own text came in between)
+        const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); return [[0.5, 0.5], [0.1, 0.5], [0.9, 0.5]].map(([x, y]) => { const at = document.elementFromPoint(b.left + b.width * x, b.top + b.height * y); return !!at && (at === el || el.contains(at)); }); };
+        const r = cb.getBoundingClientRect(); const c = document.querySelector('#embedclose').getBoundingClientRect();
+        return { low: cb.classList.contains('low'), t: Math.round(r.top), b: Math.round(r.bottom), l: Math.round(r.left), r: Math.round(r.right), close: [Math.round(c.left), Math.round(c.top)], closeHits: hits('#embedclose'), retry: hits('#connretry') };
+      }, text);
+      const ok = (v) => !v.low && v.t >= 0 && v.b <= h && v.l >= 0 && v.closeHits.every(Boolean) && v.retry.every(Boolean);
+      const v = await until(read, 3000);
+      check(!!v && ok(v), `${tag}: the bar is whole at the top, Close and Retry now both take taps (${JSON.stringify(v)})`);
+      if (text !== 'Reconnecting…') await page.screenshot({ path: path.join(SHOTS, `tidal-short-${w}x${h}.png`) });
+      await context.close();
+    }
     // The node there (no bar): a toast on screen moves up with a mini player that grows
     {
       const { page, context } = await open(browser, 360, { mobile: true });

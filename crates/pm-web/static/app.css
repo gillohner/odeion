@@ -222,6 +222,11 @@ html { -webkit-tap-highlight-color: transparent; }
    in. Under the menus and sheets (they open over it), over the page */
 html[data-shell="phone"] .connbar.low { top: auto; bottom: var(--connbar-bottom, 16px); left: 16px; right: 16px; width: auto; max-width: none; transform: none; --connbar-from: 6px; z-index: var(--z-overlay); }
 html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
+/* (while selecting, or with TIDAL's player open, its text stays on one line, low or at the top: on a short
+   screen with large text "Node offline · retrying in N s" took four, over All and Stop selecting. At the
+   top it ends left of the player's Close, which is up there on a very short screen) */
+html[data-shell="phone"] body:is(:has(.selbar), :has(#embedpanel:not([hidden]))) .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] body:has(#embedpanel:not([hidden])) .connbar:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { grid-area: content; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -2042,7 +2047,8 @@ html[data-shell="phone"] .embedpanel > .embedhead > :is(strong, .muted) { grid-c
 html[data-shell="phone"] .embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2 / span 2; }
 /* On a very short phone screen (< 320 px, e.g. split screen or on-screen keyboard), TIDAL's
    player cannot shrink below 160 px, so hide its hint line and tighten head padding to keep
-   its title and Close inside the screen. */
+   its title and Close inside the screen (under about 295 px it lies over the mini player: Close
+   brings that back). */
 @media (max-height: 319px) {
   html[data-shell="phone"] #embedpanel > .embedhead { padding-block: var(--sp-1); }
   html[data-shell="phone"] #embedpanel > .embedhead > .muted { display: none; }

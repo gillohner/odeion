@@ -135,6 +135,8 @@
   // title and artists are: Ctrl/⌘-click or a middle click opens it in a new tab.
   // A list's running number (not an album's track numbers) marks its rows .seq: a phone leaves it
   // out (app.css)
+  // The songs a row starts: from it on, without those a filter hides (Bookmarks')
+  const tracksFrom = (list, tracks, i) => { const hid = new Set(list ? $$('.track.filtered[data-i]', list).map((r) => Number(r.dataset.i)) : []); return tracks.filter((_, k) => k >= i && !hid.has(k)); };
   const trackRows = (tracks, { showAlbum = true, numbers = 'index', key = 'tr', start = 0, bare = false } = {}) => {
     rememberTracks(tracks);
     const z = currentZone(); const np = z && z.now_playing;
@@ -204,7 +206,7 @@
         if (row && row.closest('.selecting')) { const c = $('.selbox input', row); if (c && !e.target.closest('.selbox, a, button, input')) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); } return; }
         const again = e.detail > 1 && clickWas === trackSpot(row);
         const sel = getSelection(); const picked = !!row && String(sel) !== '' && (row.contains(sel.anchorNode) || row.contains(sel.focusNode));
-        if (row && list && !again && !picked && !e.target.closest('a, button, input')) { const ts = lists[list.dataset.list] || []; state.startAnchor = null; playTracks(ts.slice(Number(row.dataset.i)), true); }
+        if (row && list && !again && !picked && !e.target.closest('a, button, input')) { const ts = lists[list.dataset.list] || []; state.startAnchor = null; playTracks(tracksFrom(list, ts, Number(row.dataset.i)), true); }
         return;
       }
       const row = btn.closest('.track'); const list = btn.closest('[data-list]');
@@ -224,7 +226,7 @@
         return;
       }
       if (i < 0) return;
-      if (act === 'play') playTracks(tracks.slice(i), true);
+      if (act === 'play') playTracks(tracksFrom(list, tracks, i), true);
       else if (act === 'next') playTracks([tracks[i]], false, 'next');
       else if (act === 'add') playTracks([tracks[i]], false, 'end');
       else if (act === 'more') trackMenu(btn, [tracks[i]]);

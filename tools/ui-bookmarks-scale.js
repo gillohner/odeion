@@ -14,6 +14,10 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0; let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
+// The song ids in This browser's queue (the fixture plays there)
+const queue = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','));
+const until = async (fn, ms = 4000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 40)); } };
+
 const makeTracks = () => [
   { ...fx.track, id: 1, title: 'Ambient Dawn', artists: [{ id: 10, name: 'Solaris' }], album: { id: 100, title: 'Glass Sky', year: 2021 } },
   { ...fx.track, id: 2, title: 'Deep Techno', artists: [{ id: 11, name: 'Klang' }], album: { id: 101, title: 'Night Shift', year: 2022 } },
@@ -105,6 +109,18 @@ const DESCRIBED = OTHER.map((u, i) => ({
           await fx.cleanCopy(page).then(() => check(true, `${width}: clean copy while filtering`), (e) => check(false, `${width}: ${e.message}`));
           await page.screenshot({ path: path.join(SHOTS, `filtered-${width}.png`) });
 
+          // A row plays the shown songs from it on, not the ones the filter hides: a click on it, and its play button
+          await page.locator('#favsongs .track[data-i="0"] .dur').click();
+          await until(async () => (await queue(page)) === '1,3,5');
+          const q1 = await queue(page);
+          await page.evaluate(() => document.querySelector('#favsongs .track[data-i="2"] [data-act="play"]').click());
+          await until(async () => (await queue(page)) === '3,5');
+          const q2 = await queue(page);
+          await page.click('#favplay');
+          await until(async () => (await queue(page)) === '1,3,5');
+          const q3 = await queue(page);
+          check(q1 === '1,3,5' && q2 === '3,5' && q3 === '1,3,5', `${width}: with a filter, a row and Play songs queue only the songs shown (row ${q1}; play button ${q2}; Play songs ${q3})`);
+
           // Nothing matches -> all sections hidden, "No bookmark matches" shown, Play/Shuffle disabled
           await f.fill('zydeco');
           await page.waitForTimeout(350);
@@ -129,6 +145,11 @@ const DESCRIBED = OTHER.map((u, i) => ({
           await f.fill('dawn');
           check((await page.textContent('.selbar .selcount')).trim() === '1 song selected', `${width}: narrowing filter drops hidden ticks (${await page.textContent('.selbar .selcount')})`);
 
+          // Escape in the filter empties it and leaves the selection; its tick stays
+          await f.click(); await page.keyboard.press('Escape');
+          const esc1 = await page.evaluate(() => ({ val: document.querySelector('#filter').value, sel: document.querySelector('.selbar .selcount')?.textContent.trim() || '', rows: document.querySelectorAll('#favsongs .track:not(.filtered)').length }));
+          check(esc1.val === '' && esc1.sel === '1 song selected' && esc1.rows === 6, `${width}: Escape in the filter empties it and keeps the selection (${JSON.stringify(esc1)})`);
+
           // Filter to 0 songs while selecting -> bar shows 0 selected and disabled "All" (not "None")
           await f.fill('zydeco');
           const zeroSel = await page.evaluate(() => ({ count: document.querySelector('.selbar .selcount')?.textContent?.trim(), allText: document.querySelector('.selbar [data-sel="all"]')?.textContent?.trim(), allDis: document.querySelector('.selbar [data-sel="all"]')?.disabled }));
@@ -145,9 +166,12 @@ const DESCRIBED = OTHER.map((u, i) => ({
           await page.waitForSelector('.selbar');
           const r0 = page.locator('#favsongs .track[data-i="0"]');
           const r1 = page.locator('#favsongs .track[data-i="1"]');
+          const qBefore = await queue(page); const asked = state.hits.length;
           await r0.locator('.dur').click();
           await r1.locator('.dur').click();
-          check((await page.textContent('.selbar .selcount')).trim() === '2 songs selected', `${width}: clicking 2 rows while selecting ticks them without playing`);
+          await page.waitForTimeout(150);
+          const plays = state.hits.slice(asked).filter((h) => h.m !== 'GET').map((h) => `${h.m} ${h.v}`);
+          check((await page.textContent('.selbar .selcount')).trim() === '2 songs selected' && qBefore === '1,3,5' && (await queue(page)) === qBefore && !plays.length, `${width}: clicking 2 rows while selecting ticks them without playing (queue ${qBefore} → ${await queue(page)}; sent ${plays.join(', ') || 'nothing'})`);
           check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}: no sideways overflow while selecting .track rows`);
 
           await page.click('.selbar [data-sel="remove"]');
@@ -159,6 +183,49 @@ const DESCRIBED = OTHER.map((u, i) => ({
           check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
+    }
+
+    // From other services described late (the node asks each service): the filter says what it found so far and never
+    // "No bookmark matches"; Remove doesn't wait for it; its rows are filtered once they come
+    for (const width of [1280, 360]) {
+      let tracks = makeTracks();
+      let favs = { uris: [], albums: ALBUMS, artists: ARTISTS.slice(0, 1), tracks, other: OTHER };
+      const { page, context, state } = await fx.create(browser, width, { tracks, mobile: width < 600 });
+      let hold = null;
+      await page.route('**/v1/discover/describe', async (r) => { if (hold) await hold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(DESCRIBED) }); });
+      await page.route('**/v1/favourites**', (r) => {
+        if (r.request().method() === 'DELETE') { const id = Number(new URL(r.request().url()).searchParams.get('track_id')); tracks = tracks.filter((t) => t.id !== id); favs = { ...favs, tracks }; return r.fulfill({ contentType: 'application/json', body: '{}' }); }
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify(favs) });
+      });
+      const say = () => page.evaluate(() => ({ count: document.querySelector('.page-head .count')?.dataset.filtered || '', none: document.querySelector('#main .filter-none')?.textContent || '', other: document.querySelectorAll('#favother .list-row:not([hidden])').length, sec: !document.querySelector('#favothersec').hidden, box: !!document.querySelector('#filter') }));
+      try {
+        let go; hold = new Promise((r) => { go = r; });
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs .track');
+        await page.fill('#filter', 'midnight'); await page.waitForTimeout(400);
+        const w1 = await say();
+        await page.fill('#filter', 'ambient');
+        const w2 = await say();
+        check(w1.count === '' && w1.none === '' && w1.sec && w2.count === '4 shown…', `${width} late: before the other services' are read, no "0 shown" and no "No bookmark matches" (${JSON.stringify(w1)}, "${w2.count}")`);
+        go(); hold = null;
+        await page.waitForSelector('#favother .list-row');
+        const w3 = await say();
+        await page.fill('#filter', 'midnight'); await page.waitForTimeout(400);
+        const w4 = await say();
+        check(w3.count === '5 shown' && w3.other === 1 && w4.count === '1 shown' && w4.none === '' && w4.other === 1, `${width} late: …then they are filtered and counted (${JSON.stringify([w3, w4])})`);
+        // 13 bookmarks, one removed with the filter on and the other services' answer held: the list is free again at once,
+        // and at 12 the filter is gone and every kept row shows
+        hold = new Promise((r) => { go = r; });
+        await page.fill('#filter', 'ambient');
+        await page.click('#favsongs [data-selstart]');
+        await page.locator('#favsongs .track[data-i="0"] .dur').click();
+        await page.click('.selbar [data-sel="remove"]');
+        const freed = await until(() => page.evaluate(() => document.querySelectorAll('#favsongs .track').length === 5 && !document.querySelector('.selbar') && !document.querySelector('#favsongs').inert), 3000);
+        const w5 = await say();
+        check(freed && !w5.box && w5.sec && w5.other === 2, `${width} late: Remove ends without waiting for the other services, whose rows all show once the filter is gone (${freed}, ${JSON.stringify(w5)})`);
+        go(); hold = null;
+        check(!state.errors.length, `${width} late: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
     }
 
     // Listener role: Remove stays visible and works on Bookmarks (listeners own their bookmarks)

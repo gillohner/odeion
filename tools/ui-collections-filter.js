@@ -59,10 +59,11 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
       // 13 collections: filter present and functional
       const list = pls(13);
       const { page, context, state } = await fx.create(browser, width, { collections: list, fixtures: { '/playlists/c3': { body: fx.detail }, '/playlists/c3/play-from': { body: { order: { order: ['library'], services: [] }, own_order: false, items: [] } }, '/smart': { body: [{ id: 's1', name: 'Loud songs', rules: [] }] } }, ...(phone ? { mobile: true } : {}) });
-      let socket = null;
+      let socket = null; let postHold = null;
       await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
-      await page.route('**/v1/playlists', (r) => {
+      await page.route('**/v1/playlists', async (r) => {
         if (r.request().method() === 'POST') {
+          if (postHold) await postHold;
           const b = JSON.parse(r.request().postData() || '{}');
           const made = { id: `c${list.length + 1}`, name: b.name || 'New', description: '', items: 0, covers: [], visibility: 'private', synced: false, layout: 'list' };
           list.push(made);
@@ -111,13 +112,22 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         await page.click('#plcreate');
         await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 15);
         check((await f.inputValue()) === '' && (await shown(page)).includes('Rock Classics') && (await head(page)).filtered === '', `${width}: non-matching new collection empties filter and shows in list`);
+        // What is typed in the filter while a new one is being made stays, even if it hides it
+        {
+          let go; postHold = new Promise((r) => { go = r; });
+          await f.fill('jazz'); await page.fill('#plname', 'Slow Waves'); await page.click('#plcreate');
+          await f.fill('ambient'); go(); postHold = null;
+          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 16);
+          check((await f.inputValue()) === 'ambient' && !(await shown(page)).includes('Slow Waves'), `${width}: text typed while a collection is being made is kept ("${await f.inputValue()}")`);
+        }
         await f.fill('ambient');
-        // Importing a file while #filter has text keeps the user on /playlists with the filter and offers "Open collection"
+        // Importing a file while #filter has text (the focus not in it: a field being typed in stays anyway) keeps the user on /playlists with the filter and offers "Open collection"
         if (!phone) {
+          await page.evaluate(() => document.activeElement.blur());
           await page.locator('#plimport').setInputFiles(IMPORT_FILE);
           const stayed = await until(() => page.evaluate(() => [...document.querySelectorAll('#toast .toast-act')].some((b) => b.textContent === 'Open collection')));
           check(stayed && new URL(page.url()).pathname === '/playlists' && (await f.inputValue()).trim() === 'ambient', `${width}: import while filtering stays on /playlists with filter intact`);
-          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 16);
+          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 17);
         }
         await fx.cleanCopy(page).then(() => check(true, `${width}: clean copy and no overflow while filtering`), (e) => check(false, `${width}: ${e.message}`));
         await page.screenshot({ path: path.join(SHOTS, `ambient-${width}.png`) });
@@ -139,7 +149,7 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         // Escape empties it: every collection back, no count, no line
         await f.focus(); await page.keyboard.press('Escape');
         s = await shown(page); h = await head(page);
-        check(s.length === (phone ? 15 : 16) && h.filtered === '' && await noneLine(page) === '' && await f.inputValue() === '', `${width}: Escape empties the filter and every collection shows (${s.length}, "${h.filtered}")`);
+        check(s.length === (phone ? 16 : 17) && h.filtered === '' && await noneLine(page) === '' && await f.inputValue() === '', `${width}: Escape empties the filter and every collection shows (${s.length}, "${h.filtered}")`);
         // A row found by the filter opens its collection
         await f.fill('jazz');
         s = await shown(page);
@@ -148,6 +158,25 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         await page.waitForURL((u) => u.pathname === '/playlist/c3', { timeout: 5000 }).catch(() => {});
         check(new URL(page.url()).pathname === '/playlist/c3', `${width}: the row found opens its collection (${new URL(page.url()).pathname})`);
         check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+    // Artists opened while the new collection is still being made: its filter keeps its text
+    {
+      const list = pls(13); const artists = Array.from({ length: 14 }, (_, i) => ({ id: i + 1, name: `Jazz Trio ${i + 1}`, albums: 1, tracks: 3 }));
+      const { page, context, state } = await fx.create(browser, 1280, { collections: list, fixtures: { '/library/artists': { body: artists } } });
+      try {
+        let go; const held = new Promise((r) => { go = r; });
+        await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); await held; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: { ...list[0], id: 'c14', name: 'Slow Waves' }, playlist: { items: [] }, tracks: [], entries: [], local_tracks: [] }) }); });
+        await fx.go(page, '/playlists');
+        await page.fill('#plhead #filter', 'jazz'); await page.fill('#plname', 'Slow Waves'); await page.click('#plcreate');
+        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.waitForFunction(() => location.pathname === '/artists' && !!document.querySelector('.page-head #filter'));
+        await page.fill('.page-head #filter', 'jazz'); go();
+        const said = await until(() => page.evaluate(() => /Created “Slow Waves”/.test(document.querySelector('#toast')?.textContent || '')));
+        await sleep(300);
+        const v = await page.evaluate(() => [location.pathname, document.querySelector('.page-head #filter')?.value]);
+        check(said && v[0] === '/artists' && v[1] === 'jazz', `1280: Artists opened while a collection is being made keeps its own filter's text (${JSON.stringify(v)})`);
+        check(!state.errors.length, `1280 create, then Artists: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
     // Narrow tablet widths (600, 650, 700, 768 px) with expanded sidebar: typing in #filter keeps #filter

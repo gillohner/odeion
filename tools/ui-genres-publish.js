@@ -369,21 +369,26 @@ const CASES = [
         const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
         try {
           const tag = (label, n) => ({ label, uri: `pubky://fixture/pub/pubky.app/tags/${n}` });
-          let genresReads = 0; let tagReads = 0; let published = false;
+          let genresReads = 0; let tagReads = 0; let published = false; let oldRead = false;
+          // (the order is held, not timed: visit 2's /tags read is answered before the switch is saved, and
+          // visit 2's /library/genres after the re-read that follows the save)
+          const turn = () => { let done; const p = new Promise((r) => { done = r; }); return { p: Promise.race([p, new Promise((r) => setTimeout(r, 5000))]), done }; };
+          const second = turn(); const third = turn();
           await page.route((u) => u.pathname === '/v1/library/genres', async (r) => {
-            if (++genresReads === 2) await new Promise((res) => setTimeout(res, 700));
+            if (++genresReads === 2) { await third.p; await new Promise((res) => setTimeout(res, 100)); }
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genres.body) });
           });
           await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
             if (r.request().method() !== 'PUT') return r.fallback();
-            await new Promise((res) => setTimeout(res, 250));
+            await second.p;
             published = true;
             return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
           });
-          await page.route((u) => u.pathname === '/v1/tags', (r) => {
+          await page.route((u) => u.pathname === '/v1/tags', async (r) => {
             if (r.request().method() !== 'GET') return r.fallback();
-            tagReads++;
-            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: published ? [tag('chill', 1), tag('jazz', 2)] : [tag('chill', 1)] }) });
+            const n = ++tagReads; if (n === 2) oldRead = !published;
+            await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: published ? [tag('chill', 1), tag('jazz', 2)] : [tag('chill', 1)] }) });
+            if (n === 2) second.done(); if (n === 3) third.done();
           });
           await fx.go(page, '/genres');
           await page.waitForSelector('[data-mytag="chill"]', { timeout: 8000 });
@@ -395,7 +400,7 @@ const CASES = [
           await page.goBack();
           const drawn2 = await page.waitForFunction(() => location.pathname === '/genres' && [...document.querySelectorAll('.main h3')].some((h) => h.textContent === 'From your files'), null, { timeout: 8000 }).then(() => true, () => false);
           const chips = drawn2 ? await page.evaluate(() => [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(',')) : '';
-          check(drawn2 && tagReads >= 3 && chips === 'chill,jazz', `${width}: tags re-read answering while Genres waits on /library/genres is kept over the older /tags read (drawn ${drawn2}, tagReads ${tagReads}, chips ${chips})`);
+          check(drawn2 && oldRead && tagReads >= 3 && chips === 'chill,jazz', `${width}: tags re-read answering while Genres waits on /library/genres is kept over the older /tags read (drawn ${drawn2}, visit 2 read the older tags ${oldRead}, tagReads ${tagReads}, chips ${chips})`);
           check(!state.errors.length, `${width} tags re-read during redraw: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }

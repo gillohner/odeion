@@ -232,18 +232,21 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
           let snapHold = true;
           await page.unroute('**/v1/sources');
           let slowSeen; const gotSlow = new Promise((r) => { slowSeen = r; });
+          let slowDone; const slowAnswered = new Promise((r) => { slowDone = r; });
           await page.route('**/v1/sources', async (r) => {
             const snap = JSON.stringify(list);
-            if (snapHold) { snapHold = false; slowSeen(); await new Promise((res) => { slowGet = res; }); }
-            return r.fulfill({ contentType: 'application/json', body: snap });
+            const slow = snapHold;
+            if (slow) { snapHold = false; slowSeen(); await new Promise((res) => { slowGet = res; }); }
+            await r.fulfill({ contentType: 'application/json', body: snap });
+            if (slow) slowDone();
           });
           free(); hold = null;
           await page.click('#srctab-tidal');
           await gotSlow;
           await page.click('.src-nav [data-src-on="deezer"]');
           await page.waitForSelector('.src-tabrow.off #srctab-deezer', { state: 'attached' });
-          slowGet();
-          await page.waitForTimeout(200);
+          slowGet(); await slowAnswered;
+          await page.waitForTimeout(400);
           const stayedOff = await page.evaluate(() => !!document.querySelector('.src-tabrow.off #srctab-deezer'));
           await page.fill('#search', 'queen'); await page.press('#search', 'Enter');
           await page.waitForSelector('#scopechips [data-scope-in="tidal"]');
@@ -264,6 +267,17 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
           await page.waitForTimeout(200);
           const msRev = await navMetrics(page, '#srctab-plex');
           check(msRev && msRev.activeVisible && msRev.scrollTop > 0, `${tag} Sources sidebar click: reveals open tab #srctab-plex (${msRev && msRev.scrollTop})`);
+        }
+        // A redraw in place puts the keyboard back on the tab it was on, not on the open one, and doesn't scroll the list
+        {
+          await page.waitForSelector('#srctab-plex.on');
+          const sw = (on) => page.evaluate((on) => { const n = document.querySelector('.src-nav'); n.dataset.old = '1'; document.querySelector('#srctab-qobuz').focus({ preventScroll: true }); n.scrollTop = 60; const x = document.querySelector('.src-nav [data-src-on="deezer"]'); x.checked = on; x.dispatchEvent(new Event('change', { bubbles: true })); }, on);
+          await sw(false);
+          await page.waitForSelector('.src-nav:not([data-old]) .src-tabrow.off #srctab-deezer', { state: 'attached' }); await page.waitForTimeout(100);
+          const at0 = await page.evaluate(() => ({ foc: document.activeElement && document.activeElement.id, on: document.querySelector('.set-tab.on')?.id, top: Math.round(document.querySelector('.src-nav').scrollTop) }));
+          check(at0.foc === 'srctab-qobuz' && at0.on === 'srctab-plex' && Math.abs(at0.top - 60) <= 2, `${tag} Sources: a redraw keeps the keyboard on its tab and the list where it was (${JSON.stringify(at0)})`);
+          await sw(true);
+          await page.waitForSelector('.src-nav:not([data-old]) .src-tabrow:not(.off) #srctab-deezer', { state: 'attached' }); await page.waitForTimeout(100);
         }
         // The page's read held back: the search takes the focus meanwhile and keeps it
         await page.focus('#srctab-tidal');
@@ -296,14 +310,16 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
           await page.waitForSelector('#settab-playback.on');
           await page.evaluate(() => { document.querySelector('.set-nav').scrollTop = 0; });
           const setTop0 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          await page.evaluate(() => { document.querySelector('.set-nav').dataset.old = '1'; });
           await page.click('#rescan');
-          await page.waitForTimeout(200);
+          await page.waitForSelector('.set-nav:not([data-old])'); await page.waitForTimeout(100); // (the page is really drawn again)
           const setTop1 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
           check(setTop0 === 0 && Math.abs(setTop1 - setTop0) <= 2, `${tag} Settings in-place redraw (top): preserves .set-nav scrollTop (${setTop0} → ${setTop1})`);
           await page.evaluate(() => { document.querySelector('.set-nav').scrollTop = 180; });
           const setTop2 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          await page.evaluate(() => { document.querySelector('.set-nav').dataset.old = '1'; });
           await page.click('#rescan');
-          await page.waitForTimeout(200);
+          await page.waitForSelector('.set-nav:not([data-old])'); await page.waitForTimeout(100); // (the page is really drawn again)
           const setTop3 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
           check(setTop2 > 40 && Math.abs(setTop3 - setTop2) <= 2, `${tag} Settings in-place redraw (scrolled): preserves .set-nav scrollTop (${setTop2} → ${setTop3})`);
         }

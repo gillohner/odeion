@@ -335,7 +335,7 @@ Not checked without the phone: how the swipes feel under a real finger (speed, t
    them. At least two songs show before the mini player. The playing song has a small equaliser
    and the accent colour. "✓ Select": the check and the word on one line. Long-press a song: it is
    selected (with the bar of actions), no menu.
-6. Confirm matches (Match on that album, or from Identify in Settings): the title, Skip all unsure and
+6. Confirm matches (Match on that album, or from Identify in Your library › Node library): the title, Skip all unsure and
    "How confirming works" show at once with grey rows under them, and nothing jumps when the list
    comes; a long file name is one line, a tap shows all of it.
 7. Anything loading (Starting on…, Saving…, the top line while a page loads): one round spinner,

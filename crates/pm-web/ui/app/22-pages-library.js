@@ -330,6 +330,9 @@
           const artistEls = $$('#favartists [data-artist]', main).map((el, k) => [el, String(f.artists[k]?.name || '').toLowerCase()]);
           const songEls = $$('#favsongs .track[data-i]', main).map((el, k) => { const t = f.tracks[k]; return [el, `${t?.title || ''} ${(t?.artists || []).map((a) => a.name).join(' ')} ${(t?.album && t.album.title) || ''}`.toLowerCase()]; });
           let otherEls = oldOther ? $$('[data-ditem]', $('#favother', main)).map((el) => [el, `${el.textContent} ${el.dataset.uri || ''}`.toLowerCase()]) : [];
+          // (those rows kept from before the filter went, at a dozen or fewer: all of them show)
+          if (!fEl) otherEls.forEach(([el]) => { el.classList.remove('filtered'); el.hidden = false; });
+          let otherRead = !f.other.length || otherEls.length > 0; // (until they are read, "N shown…" and no "No bookmark matches")
           const favNone = fEl ? filterNone($('#favothersec, #favsongs, #favartists, #favalbums', main) ? main.lastElementChild : null, 'bookmark', oldNone) : null;
           const applyFilter = () => {
             if (!fEl) return;
@@ -341,16 +344,17 @@
             const aSec = $('#favalbums', main); if (aSec) aSec.hidden = !!(q && !nAlbums);
             const arSec = $('#favartists', main); if (arSec) arSec.hidden = !!(q && !nArtists);
             const sSec = $('#favsongs', main); if (sSec) { sSec.hidden = !!(q && !nSongs); sSec.dispatchEvent(new CustomEvent('sel-filter')); }
-            const oSec = $('#favothersec', main); if (oSec) oSec.hidden = !!(q && otherEls.length && !nOther);
+            const oSec = $('#favothersec', main); if (oSec) oSec.hidden = !!(q && otherRead && !nOther);
             if (fp) fp.disabled = !!(q && !nSongs);
             if (fsh) fsh.disabled = !!(q && nSongs < 2);
             const shownTotal = nAlbums + nArtists + nSongs + nOther;
-            const c = $('.page-head .count', main); if (c) c.dataset.filtered = q ? `${fmtCount(shownTotal)} shown` : '';
-            favNone(q, shownTotal);
+            const c = $('.page-head .count', main); if (c) c.dataset.filtered = !q ? '' : otherRead ? `${fmtCount(shownTotal)} shown` : shownTotal ? `${fmtCount(shownTotal)} shown…` : '';
+            favNone(q, shownTotal || (otherRead ? 0 : 1));
           };
           if (fEl) {
             fEl.oninput = applyFilter;
-            fEl.onkeydown = (e) => { if (e.key === 'Escape') { fEl.value = ''; applyFilter(); fEl.blur(); } };
+            // (Escape empties the filter; the next one ends Select, not both at once)
+            fEl.onkeydown = (e) => { if (e.key === 'Escape') { if (fEl.value) e.stopPropagation(); fEl.value = ''; applyFilter(); fEl.blur(); } };
             if (fEl.value.trim()) applyFilter();
           }
           if (f.tracks.length) {
@@ -383,7 +387,8 @@
           }
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
-          if (f.other.length) { const items = await describe(f.other); const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); applyFilter(); if (back) back(); } }
+          // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is drawn)
+          if (f.other.length) describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); } });
           break;
         }
         case 'albums': {
