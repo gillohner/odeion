@@ -13,7 +13,9 @@
     // drop shorter than its 2 s wait moved the toast up and back for nothing)
     const cb = document.getElementById('connbar');
     if (cb && !cb.hidden && cb.classList.contains('low') && connbarSeen(cb)) top = Math.min(top, window.innerHeight - parseFloat(cb.style.getPropertyValue('--connbar-bottom')) - cb.offsetHeight);
-    t.style.bottom = `${Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16)}px`;
+    // (never higher than leaves the toast whole on the screen: over a selection's bar on a very short one,
+    // or a short one with a large font, it went off the top)
+    t.style.bottom = `${Math.max(16, Math.min(Math.max(window.innerHeight - top + 8, kbHeight() + 8), window.innerHeight - t.offsetHeight - 8))}px`;
   };
   // The connection bar on a phone (node gone: "Reconnecting…" and Retry now): 8 px above the mini
   // player and the tabs (and a selection's bar), or the keyboard, the width of the screen less 16 px,

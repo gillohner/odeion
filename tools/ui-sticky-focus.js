@@ -147,9 +147,14 @@ const where = () => {
       const { context, page } = await fx.create(browser, width, { fixtures, tracks });
       await fx.go(page, '/settings'); await sleep(1200);
       await page.evaluate(() => { const m = document.getElementById('main'); m.tabIndex = -1; m.focus(); m.removeAttribute('tabindex'); });
-      const cut = []; let scrolled = 0; let was = 0;
+      // (over 720 px wide its tab list scrolls by itself, the page then stands still: there the ring is
+      // measured against the list's edges, on every side)
+      const inNav = () => { const n = document.querySelector('.set-nav'); const e = document.activeElement; if (!n || !e || !n.contains(e) || n.scrollHeight <= n.clientHeight) return null; const b = n.getBoundingClientRect(); const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); const ring = Math.max(0, (parseFloat(cs.outlineWidth) || 0) + (parseFloat(cs.outlineOffset) || 0)); return { top: n.scrollTop, label: e.id || e.textContent.trim().slice(0, 20), ring: cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0, cut: Math.max(b.top - (r.top - ring), r.bottom + ring - b.bottom, b.left - (r.left - ring), r.right + ring - b.right) }; };
+      const cut = []; let scrolled = 0; let was = 0; let navScrolled = 0; let navWas = 0; let noRing = 0;
       for (let i = 0; i < 120; i++) {
         await page.keyboard.press('Tab'); await settle(page);
+        const n = await page.evaluate(inNav);
+        if (n) { if (Math.abs(n.top - navWas) > 0.5) navScrolled++; navWas = n.top; if (!n.ring) noRing++; if (n.cut > 0.5) cut.push(`${n.label} in the tab list ${n.cut.toFixed(1)}px`); }
         const w = await page.evaluate(where);
         if (!w) continue;
         const moved = Math.abs(w.top - was) > 0.5; was = w.top;
@@ -157,7 +162,7 @@ const where = () => {
         scrolled++;
         if (w.fits && (w.cutBottom > 0.5 || w.cutTop > 0.5)) cut.push(`${w.label} ${Math.max(w.cutBottom, w.cutTop).toFixed(1)}px`);
       }
-      check((width > 768 || scrolled > 0) && cut.length === 0, `${width} settings: Tab through Settings, no control it scrolls to has its ring cut at the page's edge (${scrolled} scrolls)${cut.length ? ` (${cut.slice(0, 3).join('; ')})` : ''}`);
+      check((width < 721 ? scrolled > 0 : navScrolled > 0 && !noRing) && cut.length === 0, `${width} settings: Tab through Settings, no control it scrolls to has its ring cut at the page's or the tab list's edge (${scrolled} scrolls of the page, ${navScrolled} of the list${noRing ? `, ${noRing} tabs without a ring` : ''})${cut.length ? ` (${cut.slice(0, 3).join('; ')})` : ''}`);
       await context.close();
     }
   } finally { await browser.close(); }

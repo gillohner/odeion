@@ -3,6 +3,7 @@
 //     instead of over its buttons;
 //   * raised first, then selecting starts: the toast on screen moves up to 8 px above the bar;
 //   * Stop selecting while a toast is on screen: the toast moves back down, 8 px above the mini player.
+//   * on a very short screen, or a short one with large text, the toast stays whole on the screen.
 // Tested at 360 and 412 px (and 360 px as Android).
 //   node tools/ui-phone-select-toast.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -78,6 +79,32 @@ const measure = (page) => page.evaluate(() => {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // 4. A very short screen, and a short one with Android's text at 200 %: no room for the bar and the toast one
+    // above the other. Both are whole on the screen (the toast went off the top), the bar's All and Stop too
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const [w, h, zoom] of [[360, 240, 100], [360, 400, 200], [360, 316, 200]]) {
+        const at = `${w}×${h} text ${zoom}%`;
+        const { context, page, state } = await fx.create(zoomed, w, { mobile: true, fixtures, collections: [fx.summary] });
+        try {
+          await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+          await fx.go(page, '/playlist/c1');
+          if (zoom !== 100) await page.addStyleTag({ content: `html { text-size-adjust: ${zoom}% !important; -webkit-text-size-adjust: ${zoom}% !important; }` });
+          await page.setViewportSize({ width: w, height: h });
+          await page.waitForSelector('#plsongs [data-selstart]');
+          await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+          await page.waitForSelector('.selbar'); await sleep(250);
+          await page.evaluate(() => { document.querySelector('#plsongs .selbox input').click(); });
+          await page.evaluate(() => document.querySelector('.selbar [data-sel="play"]').click());
+          const m = await until(async () => { const v = await measure(page); return v.toast && v.selbar ? v : null; });
+          const tops = await page.evaluate(() => ['all', 'cancel'].map((k) => { const r = document.querySelector(`.selbar [data-sel="${k}"]`).getBoundingClientRect(); return [r.top, r.bottom]; }));
+          check(!!m && m.toast.b - m.toast.t > 20 && m.toast.t >= 7 && m.toast.b <= h, `${at}: the toast is whole on the screen (${r0(m?.toast?.t)}–${r0(m?.toast?.b)} of ${h})`);
+          check(tops.every(([t, b]) => t >= 0 && b <= h && b - t >= 44), `${at}: All and Stop selecting are on the screen (${tops.map((x) => x.map(r0).join('–')).join(', ')})`);
+          await page.screenshot({ path: path.join(SHOTS, `select-toast-${w}x${h}-t${zoom}.png`) });
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);
