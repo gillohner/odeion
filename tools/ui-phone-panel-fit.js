@@ -66,6 +66,7 @@ const measure = (page, q, btn) => page.evaluate(({ q, btn }) => {
     player: vis(document.querySelector('.player')) ? r(document.querySelector('.player')) : null,
     btnHits: hits(document.querySelector(btn)), titleHit: hits(p.querySelector('strong'))[0],
     searchHit: vis(search) ? hits(search.closest('.search') || search)[0] : null,
+    ytLine: q === '#ytpanel' ? (() => { const m = p.querySelector('.embedhead .muted'); const t = m && m.firstChild; const head = (m && m.textContent || '').split(' · ')[0]; if (!t || t.nodeType !== 3) return { text: '', fits: false }; const rng = document.createRange(); rng.setStart(t, 0); rng.setEnd(t, head.length); return { text: m.textContent, fits: rng.getBoundingClientRect().right <= m.getBoundingClientRect().right + 0.5 }; })() : null,
   };
 }, { q, btn });
 // A real tap (mouse) in the middle of the panel's button does what it says
@@ -104,6 +105,8 @@ async function tapButton(page, q, btn) {
         check(!!m.panel && !!m.topbar && m.panel.t >= m.topbar.b + 8 - 0.5, `${tag}: the panel's top is 8 px or more under the top bar (panel ${r0(m.panel && m.panel.t)}, top bar ${r0(m.topbar && m.topbar.b)})`);
         check(!!m.panel && !!m.player && m.panel.b <= m.player.t + 0.5, `${tag}: …and it ends above the mini player (panel ${r0(m.panel && m.panel.b)}, mini player ${r0(m.player && m.player.t)})`);
         check(m.btnHits.every(Boolean) && m.titleHit, `${tag}: …its title and ${says} take taps (middle, edges: ${m.btnHits.map(Number).join('')}; title ${m.titleHit})`);
+        const wantPrefix = kind.includes('android') ? 'Plays only on this phone' : 'Plays only in this browser';
+        check(m.ytLine && m.ytLine.text.startsWith(wantPrefix) && m.ytLine.fits, `${tag}: …YouTube's line starts with "${wantPrefix}" and fits whole (${JSON.stringify(m.ytLine)})`);
         check(m.searchHit === true, `${tag}: …the search field still takes taps`);
         check(m.over <= 0, `${tag}: …no sideways scroll (${m.over})`);
         const whole = m.video.w * 9 / 16;

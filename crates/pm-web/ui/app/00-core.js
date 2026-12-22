@@ -32,7 +32,7 @@
   const playedBy = () => ({ android: 'Played by Android', desktop: 'Played by the app' }[appPlatform()] || 'Played by this browser');
   const decodedBy = () => (appPlatform() ? 'Decoded by the app' : 'Decoded by this browser');
   // index.html's own two sentences about the player (the YouTube panel's head, the token hint)
-  const wordHere = () => { const y = $('#ytpanel .embedhead .muted'); if (y) y.textContent = `YouTube’s own player · its ads and terms apply · plays only ${hereOnly().replace('This', 'this')}`; const t = $('#tokhint'); if (t) t.innerHTML = `It’s in the <code>api-token</code> file in the node’s data folder, and stays ${hereIn()}.`; };
+  const wordHere = () => { const y = $('#ytpanel .embedhead .muted'); if (y) y.textContent = `Plays only ${hereOnly().replace('This', 'this')} · YouTube’s own player · its ads and terms apply`; const t = $('#tokhint'); if (t) t.innerHTML = `It’s in the <code>api-token</code> file in the node’s data folder, and stays ${hereIn()}.`; };
   const decodeNote = () => ({ android: 'The app decodes the file and Android mixes it to the system rate; the node makes no signal-path claim.', desktop: 'The app decodes the file and the system mixes it; the node makes no signal-path claim.' }[appPlatform()] || 'This browser decodes the file itself; the node makes no signal-path claim.');
 
   const state = {

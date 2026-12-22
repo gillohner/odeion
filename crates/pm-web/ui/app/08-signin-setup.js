@@ -427,7 +427,7 @@
     set('--embed-h', $('#embedpanel')); set('--yt-head', $('#ytpanel .embedhead'));
     if (moved) placeConnbar();
   };
-  if (window.ResizeObserver) { const ro = new ResizeObserver(fitEmbed); ['#embedpanel', '#ytpanel .embedhead'].forEach((q) => { if ($(q)) ro.observe($(q)); }); }
+  if (window.ResizeObserver) { let fitRaf = 0; const ro = new ResizeObserver(() => { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitEmbed(); }); }); ['#embedpanel', '#ytpanel .embedhead'].forEach((q) => { if ($(q)) ro.observe($(q)); }); }
   const tidalEmbed = (kind, id, title) => { const p = $('#embedpanel'); $('#embedtitle').textContent = title || 'TIDAL player'; $('#embedframe').src = `https://embed.tidal.com/${kind}/${encodeURIComponent(id)}?layout=gridify`; p.hidden = false; fitEmbed(); };
   $('#embedclose').onclick = () => { const p = $('#embedpanel'); p.hidden = true; $('#embedframe').src = 'about:blank'; };
   // Back from a cloud drive's sign-in (drives.rs callback: /settings/library?drive=ok|error). The
