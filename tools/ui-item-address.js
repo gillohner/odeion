@@ -1,15 +1,14 @@
 // A song, album or artist page's address holds its id as one segment (encodeURIComponent, as the
 // node's /v1/item/ ask does): an id with `/`, `../` or `%` in it keeps its own page for Reload,
 // Back and a copied link (before, the browser resolved the `../` in /album/<id> and the address
-// was another page's: Reload opened Collections). At 1280, 1024 and 768 px:
+// was another page's: Reload opened Collections). At 1280, 1024, 768 and 390 px (phone):
 //   * the Top result's link (an album whose id has `/../../` in it) points at /album/<the id, encoded>;
 //   * opening it, the address is that one, and the page asks the node for that id;
 //   * the page's ⋯ › Copy link copies that address;
 //   * a song row on it (a song whose id has `/../` too): its title links to /song/<the id, encoded>,
 //     and the row's ⋯ › Copy link copies that address (before, /song/<the id> as it is, whose `../`
 //     the browser resolves to another page);
-//   * on Songs, a library song row's ⋯ › Copy link copies the address its title links to (both
-//     built the same way, through the page paths);
+//   * on Songs, a library song row's ⋯ › Copy link copies the address its title links to;
 //   * Reload, and Back from another page, open the same album again (not Collections);
 //   * every page path still round-trips (window.pmRoutes.check), with odd ids among them.
 // Isolated API fixtures; no node needed.
@@ -39,9 +38,11 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const w of [1280, 1024, 768]) {
-      const at = `${w}px`;
-      const run = await fx.create(browser, w, { searchHits: [hit], fixtures: { [`/item/album/${encodeURIComponent(ID)}`]: { body: PAGE } } });
+    for (const w of [1280, 1024, 768, 390]) {
+      const phone = w < 600;
+      const at = `${w}px${phone ? ' phone' : ''}`;
+      const menu = phone ? '.popover.menu.sheet:not([hidden])' : '.popover.menu:not([hidden])';
+      const run = await fx.create(browser, w, { mobile: phone, searchHits: [hit], fixtures: { [`/item/album/${encodeURIComponent(ID)}`]: { body: PAGE } } });
       const { page, state, context } = run;
       try {
         // (the fixture takes the `.` in that address for a file's: the page, as the node serves it for /album/{id})
@@ -61,10 +62,10 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         const where = await page.evaluate(() => location.pathname);
         check(drawn && where === ENC, `${at}: opened, the album is drawn and the address is its own (${where})`);
         check(asks(state) > n && state.hits.some((h) => h.v === `/item/album/${encodeURIComponent(ID)}`), `${at}: the page asked the node for that id`);
-        if (w === 1280) await page.screenshot({ path: path.join(SHOTS, `album-${w}.png`) });
+        if (w === 1280 || phone) await page.screenshot({ path: path.join(SHOTS, `album-${w}.png`) });
         // ---- ⋯ › Copy link ----
-        await page.click('#imore'); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
-        await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
+        await page.click('#imore'); await page.waitForSelector(`${menu} [data-mi]`);
+        await page.locator(`${menu} [data-mi]`, { hasText: 'Copy link' }).click(); await sleep(300);
         const copied = await page.evaluate(() => window.__copied || '');
         check(copied === fx.ORIGIN + ENC, `${at}: Copy link copies ${ENC} (${copied})`);
         // ---- A song row: its title link and its ⋯ › Copy link ----
@@ -72,11 +73,11 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         const songHref = await row.locator('[data-ssong]').getAttribute('href').catch(() => null);
         check(songHref === SONG_ENC, `${at}: the song row's title links to ${SONG_ENC} (${songHref})`);
         await page.evaluate(() => { window.__copied = ''; });
-        await row.locator('[data-smore]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
-        await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
+        await row.locator('[data-smore]').click(); await page.waitForSelector(`${menu} [data-mi]`);
+        await page.locator(`${menu} [data-mi]`, { hasText: 'Copy link' }).click(); await sleep(300);
         const rowCopied = await page.evaluate(() => window.__copied || '');
         check(rowCopied === fx.ORIGIN + SONG_ENC, `${at}: the song row's ⋯ › Copy link copies ${SONG_ENC}, the same as its title link (${rowCopied})`);
-        if (w === 1280) await page.screenshot({ path: path.join(SHOTS, `song-row-copied-${w}.png`) });
+        if (w === 1280 || phone) await page.screenshot({ path: path.join(SHOTS, `song-row-copied-${w}.png`) });
         // ---- Reload ----
         n = asks(state);
         await page.reload(); const again = await heading(page);
@@ -98,8 +99,9 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         const lib = page.locator('#tracklist .track').first();
         const libHref = await lib.locator('a[data-act="song"]').getAttribute('href');
         await page.evaluate(() => { window.__copied = ''; });
-        await lib.hover(); await lib.locator('[data-act="more"]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
-        await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
+        if (!phone) await lib.hover();
+        await lib.locator('[data-act="more"]').click(); await page.waitForSelector(`${menu} [data-mi]`);
+        await page.locator(`${menu} [data-mi]`, { hasText: 'Copy link' }).click(); await sleep(300);
         const libCopied = await page.evaluate(() => window.__copied || '');
         check(!!libHref && libCopied === fx.ORIGIN + libHref, `${at}: on Songs, a row's ⋯ › Copy link copies its title's link ${libHref} (${libCopied})`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);

@@ -138,6 +138,7 @@
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;
     document.body.classList.add('signedout');
+    endSelect();
     for (const d of document.querySelectorAll('dialog[open]')) d.close();
     $('#loginpage').hidden = false;
     const w = $('#loginwhy'); w.hidden = !LOGIN_WHY[why]; w.textContent = LOGIN_WHY[why] || '';

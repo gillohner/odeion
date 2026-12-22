@@ -86,13 +86,46 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
           check(rows.size === tracks.length && scrolled > 5, `${at}: Tab goes down every song while selecting (${rows.size} of ${tracks.length} songs, ${scrolled} scrolls)`);
           check(under.length === 0, `${at}: Tab down the songs while selecting, nothing stops under the selection bar${under.length ? ` (${under.length}: ${under.slice(0, 3).join('; ')})` : ''}`);
           await page.screenshot({ path: path.join(SHOTS, `${p.name}-down-${width}.png`) });
+          // All/None from the keyboard keeps focus on that button when the bar redraws
+          const allBtn = page.locator('.selbar [data-sel="all"]');
+          await allBtn.focus();
+          await page.keyboard.press('Enter');
+          const afterAll = await page.evaluate(() => { const a = document.activeElement; return { sel: a && a.dataset && a.dataset.sel, text: a && a.textContent.trim() }; });
+          check(afterAll.sel === 'all' && afterAll.text === 'None', `${at}: Enter on All keeps focus on the redrawn button (${JSON.stringify(afterAll)})`);
+          await page.keyboard.press('Space');
+          const afterNone = await page.evaluate(() => { const a = document.activeElement; return { sel: a && a.dataset && a.dataset.sel, text: a && a.textContent.trim() }; });
+          check(afterNone.sel === 'all' && afterNone.text === 'All', `${at}: Space on None keeps focus on the redrawn button (${JSON.stringify(afterNone)})`);
           // Stop selecting: the page's usual bottom edge is back
           await page.click('.selbar [data-sel="cancel"]'); await sleep(100);
           const pad1 = await pad(page);
           check(!(await page.$('.selbar')) && pad1 === pad0, `${at}: Stop selecting puts the page's bottom edge back (${padOn} → ${pad1} px)`);
+          // Signed out hides .selbar immediately
+          await sel.click(); await page.waitForSelector('.selbar');
+          await page.evaluate(() => document.body.classList.add('signedout'));
+          const hiddenSignedOut = await page.evaluate(() => { const b = document.querySelector('.selbar'); return !b || getComputedStyle(b).display === 'none'; });
+          check(hiddenSignedOut, `${at}: body.signedout hides .selbar`);
+          await page.evaluate(() => document.body.classList.remove('signedout'));
+          await page.click('.selbar [data-sel="cancel"]'); await sleep(100);
           check(state.errors.length === 0, `${at}: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
         } finally { await context.close(); }
       }
+    }
+    // Sign-out via showLogin (401 with no token) ends selection and removes .selbar and .selbox
+    {
+      const { context, page, state } = await fx.create(browser, 1280, { token: '', fixtures, tracks, collections: [] });
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('.selbox input').first().check();
+        await page.route('**/v1/playlists', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) }));
+        await page.click('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('#loginpage:not([hidden])', { timeout: 5000 });
+        const left = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), boxes: document.querySelectorAll('.selbox').length, selecting: document.querySelectorAll('.selecting').length, dialogs: document.querySelectorAll('dialog[open]').length }));
+        check(!left.bar && left.boxes === 0 && left.selecting === 0 && left.dialogs === 0, `sign-out (showLogin) ends selection, removes .selbar, and opens no dialog (${JSON.stringify(left)})`);
+        check(state.errors.length === 0, `sign-out: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
+      } finally { await context.close(); }
     }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);

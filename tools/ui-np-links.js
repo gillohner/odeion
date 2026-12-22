@@ -79,8 +79,8 @@ const whyNoClickNow = async (page, sel) => {
     const b = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     if (!e.getClientRects().length || !b.width || !b.height || cs.visibility === 'hidden') return 'drawn but not shown';
     // (Playwright waits for an enabled control too: a disabled one, or one in a disabled part, times out)
-    // (the nearest aria-disabled says it: "false" there ends the walk up, as Playwright's does)
-    const ad = e.closest('[aria-disabled]');
+    // (the nearest aria-disabled="true"/"false" says it: "false" there ends the walk up, other values don't, as Playwright's does)
+    const ad = e.closest('[aria-disabled="true"], [aria-disabled="false"]');
     if (e.matches(':disabled') || (ad && ad.getAttribute('aria-disabled') === 'true')) return 'disabled';
     // (Playwright clicks at exactly this point: a box smaller than it would be missed)
     if (b.width <= at.x || b.height <= at.y) return `smaller than the click's point (${Math.round(b.width)}×${Math.round(b.height)})`;
