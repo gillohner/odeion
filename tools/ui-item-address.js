@@ -1,7 +1,7 @@
 // A song, album or artist page's address holds its id as one segment (encodeURIComponent, as the
 // node's /v1/item/ ask does): an id with `/`, `../` or `%` in it keeps its own page for Reload,
 // Back and a copied link (before, the browser resolved the `../` in /album/<id> and the address
-// was another page's: Reload opened Collections). At 1280, 1024 and 768 px:
+// was another page's: Reload opened Collections). At 1280, 1024, 768 and 360 px (phone sheets):
 //   * the Top result's link (an album whose id has `/../../` in it) points at /album/<the id, encoded>;
 //   * opening it, the address is that one, and the page asks the node for that id;
 //   * the page's ⋯ › Copy link copies that address;
@@ -39,9 +39,9 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const w of [1280, 1024, 768]) {
+    for (const w of [1280, 1024, 768, 360]) {
       const at = `${w}px`;
-      const run = await fx.create(browser, w, { searchHits: [hit], fixtures: { [`/item/album/${encodeURIComponent(ID)}`]: { body: PAGE } } });
+      const run = await fx.create(browser, w, { ...(w < 600 ? { mobile: true } : {}), searchHits: [hit], fixtures: { [`/item/album/${encodeURIComponent(ID)}`]: { body: PAGE } } });
       const { page, state, context } = run;
       try {
         // (the fixture takes the `.` in that address for a file's: the page, as the node serves it for /album/{id})
@@ -98,7 +98,8 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         const lib = page.locator('#tracklist .track').first();
         const libHref = await lib.locator('a[data-act="song"]').getAttribute('href');
         await page.evaluate(() => { window.__copied = ''; });
-        await lib.hover(); await lib.locator('[data-act="more"]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
+        if (w >= 600) await lib.hover();
+        await lib.locator('[data-act="more"]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
         await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
         const libCopied = await page.evaluate(() => window.__copied || '');
         check(!!libHref && libCopied === fx.ORIGIN + libHref, `${at}: on Songs, a row's ⋯ › Copy link copies its title's link ${libHref} (${libCopied})`);

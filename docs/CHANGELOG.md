@@ -4,6 +4,9 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, notices no longer cover the bar for selected songs.** When you are selecting songs and a message appears (such as "Nothing to play…" or a tag count), it now sits 8 px above the selection bar instead of over its buttons, and moves up or back down when selection opens or closes. Tests: `tools/ui-phone-select-toast.js`.
+- **The Genres filter now sits in "From your files" so matching genres stay in sight on a phone.** On a library with more than a dozen genres, "Filter genres" ("Filter" on a phone) moved from the top of the page into the "From your files" section head, and its filtered count shows there as well as in the page head. With Pubky tags above and the soft keyboard open on a phone, the matching genre cards now stay visible right below the filter instead of off the bottom of the screen. Tests: `tools/ui-genres-filter.js` (including 360×360 with tags), and `tools/ui-item-address.js` now checks Copy link in a phone's bottom sheet too.
+
 ### 2026-12-22
 
 - **Genres has a filter, as Songs, Albums and Artists do.** A library whose files carry more than a dozen genres now gets a "Filter genres" box at the top of the Genres page ("Filter" on a phone). Typing shows only the genres whose name has what you typed, in any case; the count beside the heading says how many show, a line says when none does, and Escape empties the box. Before, finding one genre among hundreds meant scrolling through all of them. With 12 genres or fewer there is no box. Tests: `tools/ui-genres-filter.js`.
