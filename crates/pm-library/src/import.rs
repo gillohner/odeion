@@ -51,6 +51,8 @@ pub enum ImportError {
     NoTitleColumn(&'static str),
     #[error("spreadsheet: {0}")]
     Xlsx(String),
+    #[error("not an .xlsx file, or it is protected with a password")]
+    NotXlsx,
 }
 
 const TITLE_KEYS: &[&str] = &[
@@ -392,10 +394,19 @@ pub fn parse_csv(text: &str) -> Result<ImportedList, ImportError> {
     Ok(ImportedList { name: None, tracks })
 }
 
+/// Open an Excel workbook. An `.xlsx` is a zip; anything else (an older `.xls`, one with a
+/// password) is refused here, before the reader goes looking for what it is.
+pub(crate) fn open_xlsx(bytes: &[u8]) -> Result<Xlsx<Cursor<Vec<u8>>>, ImportError> {
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err(ImportError::NotXlsx);
+    }
+    calamine::open_workbook_from_rs(Cursor::new(bytes.to_vec()))
+        .map_err(|e: calamine::XlsxError| ImportError::Xlsx(e.to_string()))
+}
+
 /// Roon's Excel export (and any sheet with a header row within its first rows).
 pub fn parse_xlsx(bytes: &[u8]) -> Result<ImportedList, ImportError> {
-    let mut wb = calamine::open_workbook_from_rs::<Xlsx<_>, _>(Cursor::new(bytes.to_vec()))
-        .map_err(|e| ImportError::Xlsx(e.to_string()))?;
+    let mut wb = open_xlsx(bytes)?;
     let mut list = ImportedList::default();
     for (sheet, range) in wb.worksheets() {
         let rows: Vec<Vec<String>> = range
@@ -601,6 +612,23 @@ mod tests {
         assert_eq!(l.tracks[1].title, "Instant Crush");
         let none = tiny_xlsx("Sheet1", &[&["a", "b"], &["1", "2"]]);
         assert!(parse_xlsx(&none).is_err());
+    }
+
+    /// An Excel file from before .xlsx, or one with a password (both start alike), is refused in
+    /// plain words before the spreadsheet reader sees it.
+    #[test]
+    fn only_an_xlsx_file_is_read_as_one() {
+        let mut old = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+        old.resize(1024, 0);
+        let want = "not an .xlsx file, or it is protected with a password";
+        assert_eq!(parse_xlsx(&old).unwrap_err().to_string(), want);
+        assert_eq!(
+            parse(&old, ImportFormat::Xlsx, None).unwrap_err().to_string(),
+            want
+        );
+        let roon = crate::roon::parse_roon(&old, Some("Tracks.xlsx"));
+        assert_eq!(roon.unwrap_err().to_string(), want);
+        assert_eq!(parse_xlsx(b"").unwrap_err().to_string(), want);
     }
 
     #[test]
