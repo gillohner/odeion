@@ -1737,5 +1737,9 @@ async fn qobuz_songs_under_way_have_a_limit_for_each_person() {
             4 * (64 << 10)
         );
     }
+    // With every other place taken, the owner's song still plays
+    drop(again);
+    let _others = s.streams.full_but_for_the_owner().await;
+    assert_eq!(ask(9, false).await.unwrap().status(), StatusCode::OK);
     server.abort();
 }

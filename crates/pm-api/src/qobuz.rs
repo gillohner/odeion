@@ -553,6 +553,7 @@ pub(crate) async fn stream(
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
+        owner: who == Who::Owner,
         track: &key,
         mime,
         ahead,

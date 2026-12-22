@@ -2634,6 +2634,7 @@ pub(crate) async fn stream(
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
+        owner: who == Who::Owner,
         track: &key,
         mime: "audio/flac",
         // The app's player asking for the next song while one plays: an early open (it waits for

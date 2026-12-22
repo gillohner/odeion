@@ -2971,4 +2971,8 @@ async fn a_tidal_song_gone_past_gives_its_place_and_plays_no_preview() {
         assert_eq!(song.await.unwrap().status(), StatusCode::OK);
     }
     assert_eq!(official.load(SeqCst), 0, "no preview in a song's place");
+    // With every other place taken, the owner's song still plays
+    drop(body);
+    let _others = s.streams.full_but_for_the_owner().await;
+    assert_eq!(ask(11).await.unwrap().status(), StatusCode::OK);
 }
