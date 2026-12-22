@@ -3,10 +3,12 @@
   // higher; 16 px above the screen's bottom when none shows (Now playing). Wider screens: the CSS.
   // (the connection bar, when it sits above those bars, counts as one: the toast goes 8 px above it)
   const bottomBars = () => ['.player', '#bottomnav'].map((q) => document.querySelector(q)).filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const selBars = () => [...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const topOf = (el) => el.getBoundingClientRect().top;
   const kbHeight = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
   const placeToast = (t) => {
     if ((document.documentElement.dataset.shell || 'desktop') !== 'phone') { t.style.bottom = ''; return; }
-    let top = Math.min(window.innerHeight, ...bottomBars().map((el) => el.getBoundingClientRect().top));
+    let top = Math.min(window.innerHeight, ...bottomBars().map(topOf), ...selBars().map(topOf));
     // (its place, not its drawn box: that slides 6 px while it fades in; and only once it shows: a
     // drop shorter than its 2 s wait moved the toast up and back for nothing)
     const cb = document.getElementById('connbar');
@@ -29,13 +31,12 @@
   // search field): there it goes to the top too. The page's foot makes room for an open panel
   // whether or not the bar shows (its last songs were under the panel, out of reach): 8 px above it)
   const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-  const topOf = (el) => el.getBoundingClientRect().top;
   let connbarWas = '';
   const placeConnbar = () => {
     const cb = document.getElementById('connbar'); if (!cb) return;
     const root = document.documentElement;
     if (cb.hidden) delete cb.dataset.seen;
-    const bars = root.dataset.shell === 'phone' ? [...bottomBars(), ...[...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length)] : [];
+    const bars = root.dataset.shell === 'phone' ? [...bottomBars(), ...selBars()] : [];
     let bottom = null; let lift = 0;
     if (bars.length) {
       const low = Math.min(...bars.map(topOf));
@@ -72,7 +73,7 @@
     // A toast on screen follows the bar when it moved or grew since it was last placed (a selection's
     // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it
     // grew: it stayed under them
-    const barsTop = Math.round(Math.min(window.innerHeight, ...bottomBars().map(topOf)));
+    const barsTop = Math.round(Math.min(window.innerHeight, ...bars.map(topOf)));
     const now = `${barsTop}|` + (cb.hidden ? 'hidden' : `${cb.classList.contains('low')}|${cb.style.getPropertyValue('--connbar-bottom')}|${cb.offsetHeight}|${connbarSeen(cb)}`);
     if (now === connbarWas) return;
     connbarWas = now;

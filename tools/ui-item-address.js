@@ -1,7 +1,7 @@
 // A song, album or artist page's address holds its id as one segment (encodeURIComponent, as the
 // node's /v1/item/ ask does): an id with `/`, `../` or `%` in it keeps its own page for Reload,
 // Back and a copied link (before, the browser resolved the `../` in /album/<id> and the address
-// was another page's: Reload opened Collections). At 1280, 1024, 768 and 390 px (phone):
+// was another page's: Reload opened Collections). At 1280, 1024, 768, 390 and 360 px (phone):
 //   * the Top result's link (an album whose id has `/../../` in it) points at /album/<the id, encoded>;
 //   * opening it, the address is that one, and the page asks the node for that id;
 //   * the page's ⋯ › Copy link copies that address;
@@ -38,7 +38,7 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const w of [1280, 1024, 768, 390]) {
+    for (const w of [1280, 1024, 768, 390, 360]) {
       const phone = w < 600;
       const at = `${w}px${phone ? ' phone' : ''}`;
       const menu = phone ? '.popover.menu.sheet:not([hidden])' : '.popover.menu:not([hidden])';

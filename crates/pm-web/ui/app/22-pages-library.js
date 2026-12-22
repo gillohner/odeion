@@ -616,16 +616,18 @@
             return byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
           };
           const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(mine, tagsUnread)}</div>${pubBox}</section>`;
-          main.innerHTML = pageHead('Genres', genres.length, genres.length > 12 ? filterBox('Filter genres') : '') + tagsSec + `<section class="section"><div class="section-head"><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span></div>` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
+          const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
+          main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
-          // Past a dozen genres a filter in the head, as on Albums, Artists and Songs: the cards whose
-          // name has what is typed (all are drawn, so the others are hidden), the head's count says how
-          // many show, and a line says when none does; Escape empties it
+          // Past a dozen genres a filter in the "From your files" head (so on a phone the matching
+          // cards sit right below it instead of under Your Pubky tags): the cards whose name has what
+          // is typed (all are drawn, so the others are hidden), the count says how many show, and a
+          // line says when none does; Escape empties it
           { const f = $('#filter', main); const grid = $('.cards', main); if (f && grid) {
             const cards = $$('[data-genre]', grid).map((el, k) => [el, String(genres[k].name || '').toLowerCase()]);
             const none = filterNone(grid, 'genre');
-            f.oninput = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const c = $('.page-head .count', main); if (c) c.dataset.filtered = q ? `${fmtCount(n)} shown` : ''; };
+            f.oninput = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
             f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
           } }
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));

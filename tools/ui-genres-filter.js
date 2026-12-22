@@ -1,10 +1,10 @@
 // The Genres page's filter. Songs, Albums and Artists have a filter in their head once the list is
-// longer than a dozen; Genres had none, so a library with hundreds of genres in its files' tags meant
-// scrolling the cards for one. Now past 12 genres the head has "Filter genres" (on a phone,
-// "Filter"): typing shows only the cards whose name has the text (any case, spaces around it
-// ignored), the head's count says how many show, a line says when none does, Escape empties it,
-// and a card found that way opens its genre; your own Pubky tags above stay as they are. With 12
-// genres or fewer there is no filter.
+// longer than a dozen; Genres has "Filter genres" (on a phone, "Filter") in its "From your files"
+// section head, so with Pubky tags above (and a phone's soft keyboard open) the matching cards sit
+// right below the filter instead of off the bottom of the screen. Typing shows only the cards whose
+// name has the text (any case, spaces around it ignored), the count says how many show, a line says
+// when none does, Escape empties it, and a card found that way opens its genre; your own Pubky tags
+// above stay as they are. With 12 genres or fewer there is no filter.
 // At 1280, 1024, 768, 412, 360 and 320 px.
 //   node tools/ui-genres-filter.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -21,7 +21,7 @@ const list = (n) => ({ body: NAMES.slice(0, n).map((name, i) => ({ id: i + 1, na
 const TAGS = { body: { tags: [{ label: 'rock', uri: 'pubky://fixture/pub/pubky.app/tags/1' }, { label: 'late night', uri: 'pubky://fixture/pub/pubky.app/tags/2' }] } };
 const chips = (page) => page.$$eval('#mytags [data-mytag]', (els) => els.filter((e) => e.offsetParent).length);
 const shown = (page) => page.$$eval('.main [data-genre]', (els) => els.filter((e) => e.offsetParent).map((e) => e.querySelector('h3').textContent));
-const head = (page) => page.evaluate(() => { const c = document.querySelector('.page-head .count'); return { count: c && c.textContent, filtered: c && (c.dataset.filtered || '') }; });
+const head = (page) => page.evaluate(() => { const c = document.querySelector('.page-head .count'); const sc = document.querySelector('#genreshead .count'); return { count: c && c.textContent, filtered: c && (c.dataset.filtered || ''), secFiltered: sc && (sc.dataset.filtered || '') }; });
 const noneLine = (page) => page.evaluate(() => document.querySelector('.main .filter-none')?.textContent || '');
 
 (async () => {
@@ -43,8 +43,8 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
       try {
         await fx.go(page, '/genres');
         await page.waitForSelector('.main [data-genre]', { timeout: 8000 });
-        const f = page.locator('.page-head #filter');
-        check(await f.count() === 1, `${width}: with 13 genres the head has a filter`);
+        const f = page.locator('#genreshead #filter');
+        check(await f.count() === 1 && await page.locator('.page-head #filter').count() === 0, `${width}: with 13 genres the "From your files" head has the filter`);
         if (!await f.count()) continue;
         const named = await page.getByRole('searchbox', { name: 'Filter genres', exact: true }).count();
         const ph = await f.getAttribute('placeholder');
@@ -55,10 +55,10 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         await f.click(); await page.keyboard.type('  ROCK ');
         let s = await shown(page); let h = await head(page);
         check(JSON.stringify(s) === JSON.stringify(['Progressive Rock', 'Punk Rock']), `${width}: "  ROCK " shows the two rock genres (${s.join(', ')})`);
-        check(h.filtered === '2 shown' && h.count === '13', `${width}: the head says 2 shown of 13 (${h.count}, "${h.filtered}")`);
+        check(h.filtered === '2 shown' && h.secFiltered === '2 shown' && h.count === '13', `${width}: the head and section say 2 shown of 13 (${h.count}, "${h.filtered}", "${h.secFiltered}")`);
         if (phone && width >= 360) {
-          const row = await page.evaluate(() => { const h2 = document.querySelector('#main .page-head h2').getBoundingClientRect(); const fb = document.querySelector('#filter').getBoundingClientRect(); return { beside: fb.top < h2.bottom, w: Math.round(fb.width) }; });
-          check(row.beside, `${width}: while filtering, #filter stays beside the heading (${row.w} px)`);
+          const row = await page.evaluate(() => { const h2 = document.querySelector('#genreshead h3').getBoundingClientRect(); const fb = document.querySelector('#filter').getBoundingClientRect(); return { beside: fb.top < h2.bottom, w: Math.round(fb.width) }; });
+          check(row.beside, `${width}: while filtering, #filter stays beside "From your files" (${row.w} px)`);
         }
         check(await chips(page) === 2, `${width}: the filter leaves your Pubky tags as they are (${await chips(page)})`);
         const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -86,6 +86,29 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         await page.waitForURL((u) => u.pathname === '/genre/9', { timeout: 5000 }).catch(() => {});
         check(new URL(page.url()).pathname === '/genre/9', `${width}: the card found opens its genre (${new URL(page.url()).pathname})`);
         check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+    // Phone with many Pubky tags and keyboard-sized height (360×360): tapping Filter keeps the
+    // matching genre card in sight inside #main instead of pushing it below the fold
+    {
+      const manyTags = { body: { tags: Array.from({ length: 12 }, (_, i) => ({ label: `tag-${i + 1}`, uri: `pubky://fixture/pub/pubky.app/tags/${i + 1}` })) } };
+      const { page, context, state } = await fx.create(browser, 360, { mobile: true, fixtures: { '/library/genres': list(16), '/tags': manyTags } });
+      try {
+        await page.setViewportSize({ width: 360, height: 360 });
+        await fx.go(page, '/genres');
+        await page.waitForSelector('#genreshead #filter', { timeout: 8000 });
+        await page.locator('#genreshead #filter').click();
+        await page.keyboard.type('jazz');
+        await page.waitForTimeout(150);
+        const vis = await page.evaluate(() => {
+          const m = document.querySelector('#main')?.getBoundingClientRect();
+          const f = document.querySelector('#filter')?.getBoundingClientRect();
+          const c = [...document.querySelectorAll('.main [data-genre]')].find((e) => !e.hidden)?.getBoundingClientRect();
+          return { m, f, c, seen: !!(m && f && c && f.top >= m.top - 1 && c.top < m.bottom - 16) };
+        });
+        check(vis.seen, `360×360 with 12 tags: matching genre card stays visible below the filter (${JSON.stringify(vis)})`);
+        await page.screenshot({ path: path.join(SHOTS, 'phone-kb-360x360.png') });
+        check(!state.errors.length, `360×360: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
