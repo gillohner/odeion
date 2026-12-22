@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **A song's "Starting on…" no longer ends before the song plays.** In a browser that rounds its clock (some privacy settings round it to 100 ms or more), pressing Shuffle my music and then a song's Play in quick succession could make the shuffle, which the song's Play had replaced, end the song's "Starting on…" early. Each start now keeps its own "Starting on…".
+- **Copy link in a song's menu on Songs and in the queue is made like its title link.** It builds the song's address the same way the title link does; the link you get today stays the same.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.
