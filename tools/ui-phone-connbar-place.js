@@ -174,9 +174,9 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await page.evaluate(() => document.querySelector('#toggle').click());
       check(!!(await until(async () => { const v = await measure(page); return v.toast && near(v.toast.b, v.bar.t - 8) ? v : null; })), `${tag}: a toast sits 8 px above the bar`);
       await page.click('#plsongs [data-selstart]');
-      const sel = await until(async () => { const v = await page.evaluate(() => { const s = document.querySelector('.selbar'); const b = document.querySelector('#connbar'); if (!s) return null; return { sel: s.getBoundingClientRect().top, bar: b.getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), selH: s.offsetHeight, barH: b.offsetHeight }; }); return v && near(v.bar, v.sel - 8) ? v : null; }, 3000);
+      const sel = await until(async () => { const v = await page.evaluate(() => { const s = document.querySelector('.selbar'); const b = document.querySelector('#connbar'); const m = document.querySelector('#main'); if (!s) return null; return { sel: s.getBoundingClientRect().top, bar: b.getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(m).paddingBottom), spacer: parseFloat(getComputedStyle(m, '::after').height) || 0, selH: s.offsetHeight, barH: b.offsetHeight }; }); return v && near(v.bar, v.sel - 8) ? v : null; }, 3000);
       check(!!sel, `${tag}: while selecting, the bar sits 8 px above the selection's bar (${JSON.stringify(sel)})`);
-      check(!!sel && near(sel.pad, 32 + 14 + sel.selH + sel.barH + 8, 1), `${tag}: …and the page's foot makes room for both (${sel && sel.pad})`);
+      check(!!sel && near(sel.pad + sel.spacer, 28 + 14 + sel.selH + sel.barH + 8, 1), `${tag}: …and the page's foot makes room for both (${sel && (sel.pad + sel.spacer)})`);
       { const v = await measure(page); check(!!v.toast && near(v.toast.b, v.bar.t - 8), `${tag}: …and the toast on screen moved up with the bar, 8 px above it (toast ${v.toast && r0(v.toast.b)}, the bar at ${r0(v.bar.t)})`); }
       await page.keyboard.press('Escape');
       const gone = await until(async () => { const v = await measure(page); return !(await page.evaluate(() => !!document.querySelector('.selbar'))) && v.player && near(v.bar.b, v.player.t - 8) ? v : null; }, 3000);

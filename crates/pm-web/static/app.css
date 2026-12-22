@@ -2460,7 +2460,7 @@ html[data-shell="phone"] .dash-find { display: inline-flex; }
 .shell.collapsed ~ .selbar { --sidebar: 72px; }
 @media (max-width: 1100px) { .shell.expanded ~ .selbar { --sidebar: 232px; } }
 .selcount { font-weight: var(--fw-semibold); margin-right: var(--sp-1); }
-html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; max-width: none; transform: none; justify-content: center; }
+html[data-shell="phone"] .selbar { bottom: var(--selbar-bottom, calc(57px + 70px + env(safe-area-inset-bottom))); left: 12px; right: 12px; width: auto; max-width: none; transform: none; justify-content: center; }
 /* Phone: every button on the bar is a 44 px tap (the bar sits outside #main, so the page rule misses it). */
 html[data-shell="phone"] .selbar :is(.btn, .icon-btn) { min-height: 44px; min-width: 44px; justify-content: center; }
 /* (…and no more than its box: they sit 4 px apart, and the touch reach past the box (6-7 px, further
@@ -2484,8 +2484,11 @@ html[data-shell="phone"] .selbar .sel-short { display: inline; }
 html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { order: -1; }
 /* While selecting, the page scrolls on past the bar: the last songs come out from under it, and a
    control reached by Tab stops above the bar instead of under it (the bar's 14 px over the page's
-   bottom edge and 8 px to spare; a little more on phones, whose bar sits lower). */
-.main:has(.selecting) { padding-bottom: calc(32px + 14px + var(--selbar, 0px) + var(--connbar-room, 0px)); scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px) + var(--connbar-room, 0px)); }
+   bottom edge and 8 px to spare; a little more on phones, whose bar sits lower). The extra room
+   is scroll content (::after), not box padding, so a short screen's #main never grows past the
+   mini player; keeps keepPlace's --hold when both are on. */
+.main:has(.selecting) { scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px) + var(--connbar-room, 0px)); }
+.main:has(.selecting)::after { content: ''; display: block; height: calc(14px + var(--selbar, 0px) + var(--hold, 0px)); }
 .selecting .srow:has(.selbox input:checked) { background: var(--accent-soft); }
 /* (on the tint the secondary colour falls under 4.5:1 on a card) */
 .selecting .srow:has(.selbox input:checked) :is(.sub, .muted, .vmark:not(:hover, :focus-visible)), .selecting .srow.unavail:has(.selbox input:checked) .grow .name, .selecting .srow.unavail:has(.selbox input:checked) .grow .name .lnk:not(:hover) { color: var(--fg-2); }
