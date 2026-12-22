@@ -253,7 +253,8 @@ async function phone(browser, width, android) {
         await page.screenshot({ path: path.join(SHOTS, `select-panel-${w}x${h}-${q.slice(1)}.png`) });
         // (YouTube's open too: its button, above TIDAL's panel before the selection, still takes a tap)
         if (q === '#embedpanel' || h === 412) for (const small of [false, true]) {
-          await page.evaluate(([title, small]) => { const y = document.querySelector('#ytpanel'); document.querySelector('#yttitle').textContent = title; document.querySelector('#embedtitle').textContent = title; y.hidden = false; document.querySelector('#embedpanel').hidden = false; if (small !== y.classList.contains('small')) document.querySelector('#ytmin').click(); }, [title, small]); await page.waitForTimeout(300);
+          const t = small && w === 900 ? 'A song' : title;
+          await page.evaluate(([t, small]) => { const y = document.querySelector('#ytpanel'); document.querySelector('#yttitle').textContent = t; document.querySelector('#embedtitle').textContent = t; y.hidden = false; document.querySelector('#embedpanel').hidden = false; if (small !== y.classList.contains('small')) document.querySelector('#ytmin').click(); }, [t, small]); await page.waitForTimeout(300);
           const was = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; const s = document.querySelector('.selbar'); const n = s.nextSibling; s.remove(); const r = hits('#ytmin'); document.body.insertBefore(s, n); return r; });
           const two = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; return { min: hits('#ytmin'), close: hits('#embedclose') }; });
           check((two.min || !was) && two.close, `${at}: both players open${small ? ', YouTube\'s small' : ''}: YouTube's button takes a tap where it does without a selection (${was} → ${two.min}), TIDAL's Close too (${two.close})`);
@@ -262,7 +263,25 @@ async function phone(browser, width, android) {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    check(tapped >= 4, `desktop layout, both players open: YouTube's button took a tap in ${tapped} of 6 windows`);
+    check(tapped >= 5, `desktop layout, both players open: YouTube's button took a tap in ${tapped} of 6 windows`);
+    // Selecting with YouTube open on a phone under 575 px high logs no ResizeObserver loop error.
+    {
+      const at = '360×500 phone YouTube + selecting (no ResizeObserver loop)';
+      const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      try {
+        await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
+        await fx.go(page, '/playlist/c1');
+        await page.setViewportSize({ width: 360, height: 500 });
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+        await page.waitForTimeout(200);
+        await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+        await page.waitForSelector('.selbar');
+        await page.waitForTimeout(250);
+        const roLoop = await page.evaluate(() => window.__roLoop);
+        check(roLoop === 0 && !state.errors.length, `${at}: no ResizeObserver loop error (${roLoop}) and no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
     // Both open on a phone of middling height: no room for all, but both heads' buttons take a tap (TIDAL's
     // panel, lifted, hid YouTube's title and Make the video smaller)
     for (const [w, h] of [[360, 480], [360, 520], [360, 560], [360, 600]]) {

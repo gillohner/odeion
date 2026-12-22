@@ -46,6 +46,7 @@ const measure = (page) => page.evaluate(() => {
     panel: box('#embedpanel'), frame: box('#embedframe'), head: box('#embedpanel .embedhead'), topbar: box('.topbar'), player: box('.player'),
     title: hits('#np .np-title'), play: hits('#toggle'), close: hits('#embedclose'),
     bar: cb && !cb.hidden ? { low: cb.classList.contains('low'), ...box('#connbar') } : null,
+    line: (() => { const m = document.querySelector('#embedpanel .embedhead .muted'); const t = m && m.firstChild; const head = (m && m.textContent || '').split(' · ')[0]; const lead = 'Sign in inside the player'; if (!t || t.nodeType !== 3 || !head.startsWith(lead)) return { text: m ? m.textContent : '', fits: false }; const rng = document.createRange(); rng.setStart(t, 0); rng.setEnd(t, lead.length); const b = rng.getBoundingClientRect(); return { text: m.textContent, fits: m.getClientRects().length > 0 && b.width > 40 && b.height > 5 && b.right <= m.getBoundingClientRect().right + 0.5 }; })(),
   };
 });
 
@@ -54,6 +55,7 @@ function checkPlace(m, tag) {
   const p = m.panel; const floor = m.topbar.bottom + 8;
   check(m.shell === 'phone', `${tag}: phone shell (${m.shell})`);
   check(!!p, `${tag}: the panel is drawn`); if (!p) return;
+  check(m.line && m.line.text.startsWith('Sign in inside the player') && m.line.fits, `${tag}: TIDAL's line starts with "Sign in inside the player" and fits whole (${JSON.stringify(m.line)})`);
   check(Math.abs(m.frame.h - 160) < 1, `${tag}: TIDAL's player keeps its 160 px (${m.frame.h})`);
   const up = m.ih - p.bottom;
   const want = Math.max(96, Math.min(150, m.ih - floor - p.h));

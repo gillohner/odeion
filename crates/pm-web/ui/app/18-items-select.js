@@ -387,9 +387,14 @@
     const bars = bottomBars();
     const top = bars.length ? Math.min(window.innerHeight, ...bars.map((el) => el.getBoundingClientRect().top)) : window.innerHeight;
     const want = Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16);
-    root.style.setProperty('--selbar-bottom', `${Math.max(16, Math.min(want, window.innerHeight - selBar.offsetHeight - 8))}px`);
+    // (if the connection bar shows at the top because it didn't fit below the top bar, keep the
+    // selection bar below its resting box so All and Stop selecting stay uncovered)
+    const cb = document.getElementById('connbar');
+    const ceiling = cb && !cb.hidden && !cb.classList.contains('low') && connbarSeen(cb) ? cb.offsetTop + cb.offsetHeight + 8 : 8;
+    root.style.setProperty('--selbar-bottom', `${Math.max(ceiling > 8 ? 8 : 16, Math.min(want, window.innerHeight - selBar.offsetHeight - ceiling))}px`);
   };
-  const endSelect = () => { const had = !!selBar; if (selBar) { selBar.ro.disconnect(); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) window.visualViewport.removeEventListener('resize', selBar.onResize); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
+  onConnbarPlace = placeSelbar;
+  const endSelect = () => { const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
@@ -403,7 +408,7 @@
     head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
     const draw = () => {
-      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.ro = new ResizeObserver(() => { if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); bar.ro.observe(bar); ['.player', '#bottomnav'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) window.visualViewport.addEventListener('resize', bar.onResize); }
+      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
       const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
       // (the actions in a group of their own: on a phone they make the bar's second row, under the count,
       // All and Stop selecting, each an icon over a short word, as the tabs; the button's name stays
@@ -467,7 +472,11 @@
       start($('[data-selstart]', head), ticks);
     }
   };
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && selBar) endSelect(); });
+  let escOverLayer = false;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') escOverLayer = !$('#nowplaying').hidden || !!document.querySelector('dialog[open], .fb-menu, .popover.menu:not([hidden]), #qpanel:not([hidden]), #zonepop:not([hidden]), #volpop:not([hidden]), #jobpop:not([hidden])');
+  }, true);
+  document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (e.key === 'Escape' && selBar && !over && !e.defaultPrevented) endSelect(); });
   // A compact header once the page's big one scrolls away: the title and Play stay at hand
   const stickyHead = (title, onPlay) => {
     const hero = $('.hero', main); if (!hero || !window.IntersectionObserver) return;

@@ -97,7 +97,9 @@ const measure = (page) => page.evaluate(() => {
           await page.evaluate(() => { document.querySelector('#plsongs .selbox input').click(); });
           await page.evaluate(() => document.querySelector('.selbar [data-sel="play"]').click());
           const m = await until(async () => { const v = await measure(page); return v.toast && v.selbar ? v : null; });
+          const big = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.selbar .selcount')).fontSize));
           const tops = await page.evaluate(() => ['all', 'cancel'].map((k) => { const r = document.querySelector(`.selbar [data-sel="${k}"]`).getBoundingClientRect(); return [r.top, r.bottom]; }));
+          check(big > 13 * (zoom / 100) - 1, `${at}: the text is that size (the count at ${big} px)`);
           check(!!m && m.toast.b - m.toast.t > 20 && m.toast.t >= 7 && m.toast.b <= h, `${at}: the toast is whole on the screen (${r0(m?.toast?.t)}–${r0(m?.toast?.b)} of ${h})`);
           check(tops.every(([t, b]) => t >= 0 && b <= h && b - t >= 44), `${at}: All and Stop selecting are on the screen (${tops.map((x) => x.map(r0).join('–')).join(', ')})`);
           await page.screenshot({ path: path.join(SHOTS, `select-toast-${w}x${h}-t${zoom}.png`) });
