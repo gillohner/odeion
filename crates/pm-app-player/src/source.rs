@@ -71,6 +71,34 @@ pub fn ext_for(content_type: &str, url: &str) -> Result<Option<&'static str>, St
 pub struct UrlSource {
     inner: pm_audio::play::Source,
     info: StreamInfo,
+    client: reqwest::blocking::Client,
+    url: String,
+    /// The server takes ranges and says the length. A song still on its way to the phone or the
+    /// node has none yet: a seek then opens it again (see [`Self::seek_ms`]).
+    seekable: bool,
+    /// Frames still to leave out, after a seek in a stream read from its start.
+    skip: u64,
+}
+
+/// Ask for `url` and probe it: the decoder, its length in bytes, and whether it seeks.
+fn open_stream(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<(pm_audio::play::Source, Option<u64>, bool), String> {
+    let reader = RangeReader::open(client, url)?;
+    let ext = ext_for(reader.content_type(), url).map_err(|why| format!("{CANT_PLAY_HERE}{why}"))?;
+    let bytes = reader.len();
+    let seekable = symphonia::core::io::MediaSource::is_seekable(&reader);
+    let inner = pm_audio::play::Source::from_media_source(Box::new(reader), ext, "the stream").map_err(
+        |e| match e {
+            // The link broke while the start was read: no refusal, it may pass
+            pm_audio::AudioError::Io(io) if io.kind() != std::io::ErrorKind::UnexpectedEof => {
+                format!("the stream broke off: {io}")
+            }
+            e => format!("{CANT_PLAY_HERE}{e}"),
+        },
+    )?;
+    Ok((inner, bytes, seekable))
 }
 
 impl FrameSource for UrlSource {
@@ -80,11 +108,46 @@ impl FrameSource for UrlSource {
     fn duration_ms(&self) -> Option<u64> {
         self.inner.duration_ms()
     }
+    /// Leaves out at most 64 blocks a call (an empty block then), so the zone keeps answering
+    /// stop, pause and next while a long stretch is skipped.
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
-        FrameSource::next_block(&mut self.inner)
+        let mut dropped = 0;
+        loop {
+            let Some(mut b) = FrameSource::next_block(&mut self.inner)? else {
+                return Ok(None);
+            };
+            if self.skip > 0 {
+                let n = self.skip.min(b.frames() as u64);
+                b.drop_front(n as usize);
+                self.skip -= n;
+                dropped += 1;
+                if b.is_empty() && dropped < 64 {
+                    continue;
+                }
+            }
+            return Ok(Some(b));
+        }
     }
+    /// In a stream without ranges the URL is asked for again: whole by now, it seeks like a file;
+    /// else it is read from its start up to `ms`. The server is this app or the node, which
+    /// answers from the same download: the service is not asked again for a song on its way.
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        FrameSource::seek_ms(&mut self.inner, ms)
+        if !self.seekable {
+            let (inner, _, seekable) =
+                open_stream(&self.client, &self.url).map_err(|e| SourceError::Seek(e.to_string()))?;
+            if inner.format() != self.inner.format() {
+                return Err(SourceError::Seek("the stream changed its format".into()));
+            }
+            self.inner = inner;
+            self.seekable = seekable;
+            if !seekable {
+                self.skip = ms * u64::from(self.format().frames_per_second()) / 1000;
+                return Ok(());
+            }
+        }
+        FrameSource::seek_ms(&mut self.inner, ms)?;
+        self.skip = 0;
+        Ok(())
     }
     fn finalize(&mut self) -> Option<bool> {
         FrameSource::finalize(&mut self.inner)
@@ -188,19 +251,7 @@ impl UrlSources {
             }
         }
         self.mark(url, false);
-        let reader = RangeReader::open(&self.client, url)?;
-        let ext = ext_for(reader.content_type(), url).map_err(|why| format!("{CANT_PLAY_HERE}{why}"))?;
-        let bytes = reader.len();
-        let inner =
-            pm_audio::play::Source::from_media_source(Box::new(reader), ext, "the stream").map_err(|e| {
-                match e {
-                    // The link broke while the start was read: no refusal, it may pass
-                    pm_audio::AudioError::Io(io) if io.kind() != std::io::ErrorKind::UnexpectedEof => {
-                        format!("the stream broke off: {io}")
-                    }
-                    e => format!("{CANT_PLAY_HERE}{e}"),
-                }
-            })?;
+        let (inner, bytes, seekable) = open_stream(&self.client, url)?;
         let mut info = inner.stream_info();
         if inner.is_lossy() {
             info.bitrate_kbps = match (bytes, inner.duration_ms()) {
@@ -208,7 +259,14 @@ impl UrlSources {
                 _ => None,
             };
         }
-        Ok(Box::new(UrlSource { inner, info }))
+        Ok(Box::new(UrlSource {
+            inner,
+            info,
+            client: self.client.clone(),
+            url: url.to_string(),
+            seekable,
+            skip: 0,
+        }))
     }
 
     /// Keep `source` (opened for `url`) for the zone's open of the same URL, in place of any

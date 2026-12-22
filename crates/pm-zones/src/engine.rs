@@ -814,7 +814,10 @@ impl Engine {
         let Some(c) = self.current.as_mut() else {
             return;
         };
-        let ms = match c.source.duration_ms().or(c.item.duration_ms) {
+        // (a length of 0 is an unknown one: held to it, every seek would go to the start)
+        let known = |d: &u64| *d > 0;
+        let length = c.source.duration_ms().filter(known);
+        let ms = match length.or(c.item.duration_ms.filter(known)) {
             Some(d) => ms.min(d),
             None => ms,
         };

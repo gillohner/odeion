@@ -1235,6 +1235,133 @@ mod tests {
         assert_eq!(p.status().url, None, "nothing changed");
     }
 
+    /// Plays at the music's speed and keeps the start of every block it was given.
+    struct Listening {
+        inner: NullOutput,
+        heard: Arc<Mutex<Vec<Vec<i32>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Output for Listening {
+        fn id(&self) -> OutputId {
+            self.inner.id()
+        }
+        fn name(&self) -> String {
+            self.inner.name()
+        }
+        fn caps(&self) -> &OutputCaps {
+            self.inner.caps()
+        }
+        async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
+            Ok(Box::new(ListeningSink {
+                inner: self.inner.open(fmt).await?,
+                heard: self.heard.clone(),
+            }))
+        }
+    }
+
+    struct ListeningSink {
+        inner: Box<dyn AudioSink>,
+        heard: Arc<Mutex<Vec<Vec<i32>>>>,
+    }
+
+    impl AudioSink for ListeningSink {
+        fn format(&self) -> AudioFormat {
+            self.inner.format()
+        }
+        fn write(&mut self, block: &AudioBlock) -> Result<(), SinkError> {
+            if let Samples::PcmI32(v) = &block.samples {
+                if v.len() >= 64 {
+                    self.heard.lock().unwrap().push(v[..64].to_vec());
+                }
+            }
+            self.inner.write(block)
+        }
+        fn buffer_level(&self) -> BufferLevel {
+            self.inner.buffer_level()
+        }
+        fn flush(&mut self) -> Result<(), SinkError> {
+            self.inner.flush()
+        }
+        fn drain(&mut self) -> Result<(), SinkError> {
+            self.inner.drain()
+        }
+        fn frames_written(&self) -> u64 {
+            self.inner.frames_written()
+        }
+    }
+
+    /// 20 s of FLAC in a fragmented MP4 that doesn't say its length (as TIDAL's DASH tracks come),
+    /// 8 kHz mono noise. Its two
+    /// fragments are larger than what the decoder keeps of a stream, as TIDAL's are.
+    const FRAGMENTED: &[u8] = include_bytes!("../tests/fixtures/fragmented.mp4");
+
+    /// Seeks and starts mid-song land where they were asked, in the sound and in what the page is
+    /// told: in a whole song, one still on its way, and one that got whole meanwhile. (Before, a
+    /// seek ahead played from 0:00, or went back to where it was.)
+    #[test]
+    fn a_seek_lands_in_a_stream_that_does_not_say_its_length() {
+        let reference = {
+            let src = std::io::Cursor::new(FRAGMENTED);
+            let mut d = pm_audio::play::Source::from_media_source(Box::new(src), Some("m4a"), "it").unwrap();
+            let mut all = Vec::new();
+            while let Some(b) = d.next_block().unwrap() {
+                if let Samples::PcmI32(v) = b.samples {
+                    all.extend(v);
+                }
+            }
+            all
+        };
+        assert_eq!(reference.len(), 160_000);
+        let place = |v: &[i32]| reference.windows(64).position(|w| w == v).map(|i| i as u64 / 8);
+        for (what, whole_after_ms) in [("whole", 0), ("on its way", 600_000), ("whole meanwhile", 700)] {
+            let mode = Mode {
+                whole_after_ms,
+                ..Mode::default()
+            };
+            let (url, _) = serve(FRAGMENTED.to_vec(), "audio/mp4", mode);
+            let heard: Arc<Mutex<Vec<Vec<i32>>>> = Arc::default();
+            let out = Listening {
+                inner: NullOutput::realtime(),
+                heard: heard.clone(),
+            };
+            let p = AppPlayer::new(Arc::new(out), OutputOwner::new());
+            let lands = |at: u64| {
+                let n = heard.lock().unwrap().len();
+                let asked = Instant::now();
+                let st = wait(&p, what, |s| {
+                    s.position_ms >= at && s.position_ms < at + 1_500 && heard.lock().unwrap().len() > n
+                });
+                // (played from 0:00 it would get there too, later)
+                assert!(
+                    asked.elapsed() < Duration::from_millis(2_500),
+                    "{what}: {at} ms came late"
+                );
+                let sound = place(heard.lock().unwrap().last().unwrap()).expect("part of the song");
+                assert!(
+                    (at..at + 3_000).contains(&sound),
+                    "{what}: asked {at} ms, heard {sound} ms"
+                );
+                assert_eq!(st.error, None, "{what}");
+                assert_eq!(st.duration_ms, None, "{what}: a length of 0 is none");
+            };
+            // Started mid-song (the app opened again, a stream picked up after a break)
+            p.load(&url, 5_000, None).unwrap();
+            lands(5_000);
+            std::thread::sleep(Duration::from_millis(800));
+            p.seek(14_000);
+            lands(14_000);
+            p.seek(9_000);
+            lands(9_000);
+            p.pause();
+            wait(&p, "paused", |s| s.transport == Transport::Paused);
+            p.seek(12_000);
+            p.play().unwrap();
+            lands(12_000);
+            p.stop();
+        }
+    }
+
     #[test]
     fn pause_play_and_seek_move_the_zone() {
         let (a, _) = wav_bytes(48_000, 16, 48_000 * 4, 1);
