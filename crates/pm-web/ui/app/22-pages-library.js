@@ -373,7 +373,7 @@
                   }
                   if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
                 } finally {
-                  if (n) { await loadFavourites(); if (state.view === 'favourites') await render(); }
+                  if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
                 }
               },
             });
@@ -683,12 +683,15 @@
           // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
           const myTags = (list, unread) => {
             const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-            return byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
+            const chips = byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
+            const fail = unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
+            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
           };
           const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
-          if (newerTags) tagsUnread = null;
-          else if (!tagsUnread && (!genreSaves.latestTags || tagsSeq > genreSaves.latestTags.n)) genreSaves.latestTags = null;
-          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(newerTags || mine, tagsUnread)}</div>${pubBox}</section>`;
+          const newerErr = genreSaves.tagsError && genreSaves.tagsError.n > tagsSeq ? genreSaves.tagsError.error : null;
+          if (!newerTags && !tagsUnread && (!genreSaves.latestTags || tagsSeq > genreSaves.latestTags.n)) genreSaves.latestTags = null;
+          if (!newerErr && (!genreSaves.tagsError || tagsSeq > genreSaves.tagsError.n)) genreSaves.tagsError = null;
+          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(newerTags || mine, newerErr || (newerTags ? null : tagsUnread))}</div>${pubBox}</section>`;
           const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
@@ -721,7 +724,7 @@
               const f = at && ($(at, box) || $('[data-mytag]', box) || $('#genretags', main)); if (f) f.focus();
             };
             // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
-            return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); });
+            return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
           };
           // The notice drawn with the page when its tags couldn't be read: Try again reads them again
           // in place too, as after a save (the page isn't drawn again from its skeleton)

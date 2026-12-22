@@ -48,15 +48,16 @@
       if (e.name !== 'NotSupportedError') { toast(`Playback: ${e.message}`, 'error'); return; }
       // Ask what came back: a busy node or a proxy in front of it can answer with an error page
       // instead of the file (owner, 2026-10-22: a library FLAC during a big copy)
+      const probe = new AbortController(); const probeEnd = setTimeout(() => probe.abort(), 4000);
       try {
-        const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' } });
+        const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' }, signal: probe.signal });
         const ct = r.headers.get('content-type') || '';
         if (!r.ok) {
           let msg = '';
           if (/json/i.test(ct)) { try { const j = await r.json(); if (j && typeof j.error === 'string') msg = j.error.trim().replace(/\.$/, ''); } catch { /* ignore */ } }
           why = msg || `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`;
         } else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
-      } catch { why = 'the node did not answer'; }
+      } catch { why = 'the node did not answer'; } finally { clearTimeout(probeEnd); }
       // (only while this song is still the one on: another queue started meanwhile keeps its song)
       const still = () => state.browserIndex === i && state.browserQueue[i] === it;
       if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, startAt); } }, 2000); return; }
@@ -64,7 +65,7 @@
       // still being asked does nothing, as while the retry is due)
       if (still()) state.browserRetry.gaveUp = { at: startAt };
       if (still()) barSays(`Can’t play here: ${why}`);
-      toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
+      toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null || /^Too many songs are open at once/i.test(why) ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
     });
     // A song moved in from a zone was counted there already
     if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});

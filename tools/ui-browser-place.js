@@ -567,6 +567,61 @@ async function backOnSong3(page, width, index, label, shot) {
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    // 13. Streaming song (track_id == null) refused with "Too many songs are open at once…" omits "Try another version on the song's page"
+    await check('1280: streaming 503 "Too many songs are open at once" omits "Try another version"', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      const streamSaved = [{ id: 1, uri: 'tidal:track:1', stream: '/v1/sources/tidal/stream/1', title: 'Stream Song', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }];
+      await context.addInitScript((q) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, uri: 'tidal:track:1', pos: 0 })); }, JSON.stringify(streamSaved));
+      await page.route(/\/v1\/sources\/tidal\/stream\/1/, (r) => r.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Too many songs are open at once. Stop one, or try again in a few seconds.' }),
+      }));
+      try {
+        await fx.go(page, '/queue');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 0 && !!document.querySelector('#browser').error), 'stream song restored and failed');
+        await said(page);
+        await page.click('#toggle');
+        await page.click('#toggle');
+        const t = await until(async () => (await said(page)).find((x) => /can't play here/.test(x)), 'can\'t play here toast', 9000);
+        assert.match(t, /Too many songs are open at once/, `toast has limit message (${t})`);
+        assert.equal(/Try another version/.test(t), false, `toast must omit "Try another version" (${t})`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    // 14. Error probe whose JSON body stalls is cut by AbortController in a few seconds
+    await check('1280: hanging error body probe is aborted in a few seconds', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      await context.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(saved), JSON.stringify({ index: 1, id: 2, pos: 30 })]);
+      await context.addInitScript(() => {
+        const orig = window.fetch;
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : input?.url || '';
+          if (/\/v1\/library\/tracks\/\d+\/file/.test(url)) {
+            return Promise.resolve({
+              ok: false,
+              status: 503,
+              headers: new Headers({ 'content-type': 'application/json' }),
+              json: () => new Promise((_, rej) => {
+                if (init?.signal?.aborted) return rej(new DOMException('Aborted', 'AbortError'));
+                init?.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')), { once: true });
+              }),
+            });
+          }
+          return orig(input, init);
+        };
+      });
+      await page.route(/\/v1\/library\/tracks\/\d+\/file/, (r) => r.fulfill({ status: 503, contentType: 'text/plain', body: 'busy' }));
+      try {
+        await fx.go(page, '/queue');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 1 && !!document.querySelector('#browser').error), 'Song 2 restored and failed');
+        await said(page);
+        await page.click('#toggle');
+        const t = await until(async () => (await said(page)).find((x) => /did not start/.test(x)), 'probe aborted and retry message shown', 7000);
+        assert.match(t, /the node answered 503/, `fallback message after aborted body (${t})`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
   } finally { await browser.close(); }
   if (failed) { console.log(`${failed} failed`); process.exit(1); }
   console.log('all browser-place checks passed');

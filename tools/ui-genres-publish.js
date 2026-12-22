@@ -405,6 +405,48 @@ const CASES = [
           check(!state.errors.length, `${width} tags re-read during redraw: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
+      {
+        // (h) A failed tags re-read after turning the switch on while Genres is still waiting on
+        // /library/genres is remembered with its number and shown with the chips when the page draws
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          const tag = (label, n) => ({ label, uri: `pubky://fixture/pub/pubky.app/tags/${n}` });
+          let genresReads = 0; let tagReads = 0;
+          const turn = () => { let done; const p = new Promise((r) => { done = r; }); return { p: Promise.race([p, new Promise((r) => setTimeout(r, 5000))]), done }; };
+          const second = turn(); const third = turn();
+          await page.route((u) => u.pathname === '/v1/library/genres', async (r) => {
+            if (++genresReads === 2) { await third.p; await new Promise((res) => setTimeout(res, 100)); }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genres.body) });
+          });
+          await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            await second.p;
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await page.route((u) => u.pathname === '/v1/tags', async (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            const n = ++tagReads;
+            if (n === 3) {
+              await r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node is busy' }) });
+              third.done();
+              return;
+            }
+            await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [tag('chill', 1)] }) });
+            if (n === 2) second.done();
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('[data-mytag="chill"]', { timeout: 8000 });
+          await page.locator('#genretags').click();
+          await page.evaluate(() => { document.querySelector('#mytags').dataset.old = '1'; });
+          await page.evaluate(() => { const b = document.querySelector('.nav-item[data-view="home"], [data-bnav="home"]'); if (b) b.click(); });
+          await page.waitForFunction(() => location.pathname === '/', null, { timeout: 3000 });
+          await page.goBack();
+          const drawn2 = await page.waitForFunction(() => location.pathname === '/genres' && !!document.querySelector('#mytags:not([data-old])') && [...document.querySelectorAll('.main h3')].some((h) => h.textContent === 'From your files'), null, { timeout: 8000 }).then(() => true, () => false);
+          const got = drawn2 ? await page.evaluate(() => ({ chips: [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(','), failed: document.querySelector('#mytags [data-failed]')?.textContent.replace(/\s+/g, ' ').trim() || '', retry: !!document.querySelector('#mytags [data-retry]') })) : null;
+          check(drawn2 && tagReads >= 3 && !!got && got.chips === 'chill' && /Couldn’t read your Pubky tags: the node is busy/.test(got.failed) && got.retry, `${width}: failed tags re-read during redraw keeps chips and shows notice (${JSON.stringify(got)})`);
+          check(!state.errors.length, `${width} failed tags re-read during redraw: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all passed');

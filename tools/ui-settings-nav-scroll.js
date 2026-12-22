@@ -306,6 +306,88 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         await page.waitForSelector('#srctab-audiobookshelf.on', { timeout: 5000 }).catch(() => {});
         const at3 = await page.evaluate(() => ({ on: document.querySelector('.set-tab.on')?.id, open: !!document.querySelector('.src-offgroup[open]') }));
         check(at3.on === 'srctab-audiobookshelf' && !at3.open, `${tag} Sources: End opens the last source that is on, not one in the closed Turned off group (${at3.on}, group open ${at3.open})`);
+        // Switching off a source that moves into the closed "Turned off" group focuses the group's summary
+        {
+          await page.evaluate(() => { const n = document.querySelector('.src-nav'); n.dataset.old = '1'; const x = document.querySelector('.src-nav [data-src-on="deezer"]'); x.focus({ preventScroll: true }); x.checked = false; x.dispatchEvent(new Event('change', { bubbles: true })); });
+          await page.waitForSelector('.src-nav:not([data-old]) .src-offgroup:not([open])'); await page.waitForTimeout(100);
+          const sumFocused = await page.evaluate(() => document.activeElement === document.querySelector('.src-offgroup > summary'));
+          check(sumFocused, `${tag} Sources: switch moving into closed Turned off group focuses its summary`);
+          list.find((x) => x.id === 'deezer').enabled = true;
+          await fx.go(page, '/sources/tidal');
+          await page.waitForSelector('#srctab-tidal.on');
+        }
+        // Stale Sources draw exiting while a newer draw is in flight keeps #navprog visible until newer draw finishes
+        {
+          let relTidal = null; let relSrc2 = null; let heldTidal = false;
+          await page.route('**/v1/sources/tidal/signin', (r) => {
+            if (!heldTidal) { heldTidal = true; return new Promise((res) => { relTidal = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify({ way: 'oauth', ways: [], details: { status: { signed_in: false } } }) })); }); }
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ way: 'oauth', ways: [], details: { status: { signed_in: false } } }) });
+          });
+          let holdNextSrc = false;
+          await page.unroute('**/v1/sources');
+          await page.route('**/v1/sources', (r) => {
+            if (holdNextSrc) { holdNextSrc = false; return new Promise((res) => { relSrc2 = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) })); }); }
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
+          });
+          await page.click('#srctab-library');
+          await page.waitForSelector('#srctab-library.on');
+          await page.click('#srctab-tidal');
+          for (let i = 0; i < 40 && !relTidal; i++) await page.waitForTimeout(25);
+          holdNextSrc = true;
+          await page.evaluate(() => { const x = document.querySelector('.src-nav [data-src-on="deezer"]'); x.checked = false; x.dispatchEvent(new Event('change', { bubbles: true })); });
+          for (let i = 0; i < 40 && !relSrc2; i++) await page.waitForTimeout(25);
+          relTidal();
+          await page.waitForTimeout(150);
+          const navProgMid = await page.evaluate(() => { const b = document.getElementById('navprog'); return !!b && !b.hidden; });
+          relSrc2();
+          await page.waitForFunction(() => !!document.getElementById('navprog')?.hidden, null, { timeout: 5000 }).catch(() => {});
+          const navProgDone = await page.evaluate(() => !!document.getElementById('navprog')?.hidden);
+          check(navProgMid && navProgDone, `${tag} Sources: stale exit waits for newer draw so top progress line stays until drawn (mid ${navProgMid}, done ${navProgDone})`);
+          list.find((x) => x.id === 'deezer').enabled = true;
+          await page.unroute('**/v1/sources/tidal/signin');
+          await page.route('**/v1/sources/tidal/signin', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ way: 'oauth', ways: [], details: { status: { signed_in: false } } }) }));
+          await page.unroute('**/v1/sources');
+          await page.route('**/v1/sources', async (r) => { if (hold) { if (onHold) { const f = onHold; onHold = null; f(); } await hold; } return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
+        }
+        // loadSvcRank started while a switch's PUT is in flight must not cache the old list when the PUT completes first
+        {
+          await fx.go(page, '/sources/tidal');
+          await page.waitForSelector('#srctab-tidal.on');
+          let relPut = null; let relPo = null; let holdSrcRender = false; let relSrcRender = null;
+          let poCount = 0;
+          await page.route('**/v1/sources/deezer/enabled', (r) => new Promise((res) => { relPut = () => { list.find((x) => x.id === 'deezer').enabled = false; res(r.fulfill({ contentType: 'application/json', body: '{}' })); }; }));
+          await page.route('**/v1/play-order', (r) => {
+            if (++poCount === 1) return new Promise((res) => { relPo = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: list.map((x) => x.id), services: list.map((x) => ({ id: x.id, connected: true })) }) })); });
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: list.map((x) => x.id), services: list.map((x) => ({ id: x.id, connected: true })) }) });
+          });
+          await page.unroute('**/v1/sources');
+          await page.route('**/v1/sources', (r) => {
+            if (holdSrcRender) { holdSrcRender = false; return new Promise((res) => { relSrcRender = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) })); }); }
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
+          });
+          await page.click('.src-nav [data-src-on="deezer"]');
+          for (let i = 0; i < 40 && !relPut; i++) await page.waitForTimeout(25);
+          // Start a loadSvcRank read while PUT is in flight (tab switch calls loadSvcRank)
+          await page.click('#srctab-qobuz');
+          for (let i = 0; i < 40 && !relPo; i++) await page.waitForTimeout(25);
+          holdSrcRender = true;
+          relPut();
+          for (let i = 0; i < 40 && !relSrcRender; i++) await page.waitForTimeout(25);
+          // Now PUT is done, release the in-between loadSvcRank read before Sources' render() finishes,
+          // then leave Sources for Search while Sources' GET /sources is still held so Search uses the cached rank/sources
+          relPo();
+          await page.waitForTimeout(100);
+          await page.fill('#search', 'queen'); await page.press('#search', 'Enter');
+          await page.waitForSelector('#scopechips [data-scope-in="tidal"]');
+          const deezerChip = await page.locator('#scopechips [data-scope-in="deezer"]').count();
+          relSrcRender();
+          check(deezerChip === 0, `${tag} Sources: loadSvcRank read in flight during switch PUT does not restore switched-off source (deezer chips ${deezerChip})`);
+          list.find((x) => x.id === 'deezer').enabled = true;
+          await page.unroute('**/v1/sources/deezer/enabled');
+          await page.unroute('**/v1/play-order');
+          await page.unroute('**/v1/sources');
+          await page.route('**/v1/sources', async (r) => { if (hold) { if (onHold) { const f = onHold; onHold = null; f(); } await hold; } return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
+        }
         // Settings in-place redraw carries .set-nav scrollTop over
         {
           await page.route('**/v1/outputs/rescan', (r) => r.fulfill({ contentType: 'application/json', body: '[]' }));

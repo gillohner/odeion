@@ -27,7 +27,7 @@
     const load = (async () => {
       try {
         const [srcs, po] = await Promise.all([api('GET', '/sources'), api('GET', '/play-order').catch(() => ({ order: [], services: [] }))]);
-        if (!state.sources || gen === (state.svcRankGen || 0)) state.sources = srcs; // (not over a source switched since)
+        if (gen === (state.svcRankGen || 0)) state.sources = srcs; // (not over a source switched since)
         // The play order knows who can play right now; fall back to each service's status
         const connected = new Map((po.services || []).map((x) => [x.id, x.connected]));
         const ok = (x) => srcHealthy(x) && connected.get(x.id) !== false;
