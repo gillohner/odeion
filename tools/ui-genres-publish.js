@@ -362,6 +362,43 @@ const CASES = [
           check(!state.errors.length, `${width} Try again in place: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
+      {
+        // (g) A tags re-read after turning the switch on answers while a redraw of Genres is still
+        // waiting on /library/genres: the redraw must keep the newer tags instead of drawing its own
+        // older /tags answer
+        const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': genres }, ...(phone ? { mobile: true } : {}) });
+        try {
+          const tag = (label, n) => ({ label, uri: `pubky://fixture/pub/pubky.app/tags/${n}` });
+          let genresReads = 0; let tagReads = 0; let published = false;
+          await page.route((u) => u.pathname === '/v1/library/genres', async (r) => {
+            if (++genresReads === 2) await new Promise((res) => setTimeout(res, 700));
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genres.body) });
+          });
+          await page.route((u) => u.pathname === '/v1/node/settings', async (r) => {
+            if (r.request().method() !== 'PUT') return r.fallback();
+            await new Promise((res) => setTimeout(res, 250));
+            published = true;
+            return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+          });
+          await page.route((u) => u.pathname === '/v1/tags', (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            tagReads++;
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: published ? [tag('chill', 1), tag('jazz', 2)] : [tag('chill', 1)] }) });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('[data-mytag="chill"]', { timeout: 8000 });
+          await page.locator('#genretags').click();
+          // Leave and return while PUT is still in flight; Visit 2's initial GET /tags runs before
+          // PUT lands, while PUT -> readMine() answers while Visit 2 still waits on /library/genres
+          await page.evaluate(() => { const b = document.querySelector('.nav-item[data-view="home"], [data-bnav="home"]'); if (b) b.click(); });
+          await page.waitForFunction(() => location.pathname === '/', null, { timeout: 3000 });
+          await page.goBack();
+          const drawn2 = await page.waitForFunction(() => location.pathname === '/genres' && [...document.querySelectorAll('.main h3')].some((h) => h.textContent === 'From your files'), null, { timeout: 8000 }).then(() => true, () => false);
+          const chips = drawn2 ? await page.evaluate(() => [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(',')) : '';
+          check(drawn2 && tagReads >= 3 && chips === 'chill,jazz', `${width}: tags re-read answering while Genres waits on /library/genres is kept over the older /tags read (drawn ${drawn2}, tagReads ${tagReads}, chips ${chips})`);
+          check(!state.errors.length, `${width} tags re-read during redraw: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all passed');
