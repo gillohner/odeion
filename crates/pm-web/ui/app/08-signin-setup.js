@@ -417,9 +417,17 @@
   };
   // TIDAL's official embed player in a panel: full-length playback for subscribers, inside this UI, no tier needed.
   // (on a phone app.css puts the panel above the mini player where its height, --embed-h, fits under
-  // the top bar: set when it opens and when it changes height; the connection bar then goes above it)
-  const fitEmbed = () => { const p = $('#embedpanel'); if (!p || p.hidden) return; const h = `${p.offsetHeight}px`; if (p.style.getPropertyValue('--embed-h') === h) return; p.style.setProperty('--embed-h', h); placeConnbar(); };
-  if (window.ResizeObserver && $('#embedpanel')) new ResizeObserver(fitEmbed).observe($('#embedpanel'));
+  // the top bar, and YouTube's above it when both are open; YouTube's panel never shorter than its
+  // head, --yt-head. Both set on the page when they show or change height; the connection bar then
+  // goes above them. Also called as YouTube's panel shows or is made smaller: measured in the same
+  // frame, its own size then needs no second round of the observers)
+  const fitEmbed = () => {
+    const root = document.documentElement.style; let moved = false;
+    const set = (k, el) => { if (!el || !el.offsetHeight) return; const h = `${el.offsetHeight}px`; if (root.getPropertyValue(k) !== h) { root.setProperty(k, h); moved = true; } };
+    set('--embed-h', $('#embedpanel')); set('--yt-head', $('#ytpanel .embedhead'));
+    if (moved) placeConnbar();
+  };
+  if (window.ResizeObserver) { const ro = new ResizeObserver(fitEmbed); ['#embedpanel', '#ytpanel .embedhead'].forEach((q) => { if ($(q)) ro.observe($(q)); }); }
   const tidalEmbed = (kind, id, title) => { const p = $('#embedpanel'); $('#embedtitle').textContent = title || 'TIDAL player'; $('#embedframe').src = `https://embed.tidal.com/${kind}/${encodeURIComponent(id)}?layout=gridify`; p.hidden = false; fitEmbed(); };
   $('#embedclose').onclick = () => { const p = $('#embedpanel'); p.hidden = true; $('#embedframe').src = 'about:blank'; };
   // Back from a cloud drive's sign-in (drives.rs callback: /settings/library?drive=ok|error). The
