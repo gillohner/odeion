@@ -87,14 +87,13 @@ async function tapButton(page, q, btn) {
     const sizes = [[320, 360], [360, 300], [360, 400], [412, 440], [560, 320], [320, 480], [360, 640, 'tall'], [412, 915, 'tall'], [360, 400, 'android'], [412, 915, 'tall android']];
     for (const [w, h, kind = ''] of sizes) {
       const { page, context } = await open(browser, w, h, { android: kind.includes('android') });
-      // TIDAL's player is not shrunk: 160 px, its Close takes taps (300 px high: its 160 px player and
-      // head do not fit there; added for YouTube's panel)
-      if (h > 300) {
+      // TIDAL's player is not shrunk: 160 px, its head stays inside the screen, and Close takes taps
+      {
         const tag = `${w}×${h}${kind ? ` ${kind}` : ''} TIDAL`;
         await show(page, '#embedpanel');
         await sleep(150);
         const m = await measure(page, '#embedpanel', '#embedclose');
-        check(Math.abs(m.video.h - 160) <= 1 && m.btnHits.every(Boolean), `${tag}: its player keeps 160 px (${r0(m.video.h)}) and Close takes taps (${m.btnHits.map(Number).join('')})`);
+        check(!!m.panel && m.panel.t >= 0 && Math.abs(m.video.h - 160) <= 1 && m.btnHits.every(Boolean), `${tag}: its player keeps 160 px (${r0(m.video.h)}), top stays on screen (${r0(m.panel && m.panel.t)}), and Close takes taps (${m.btnHits.map(Number).join('')})`);
         check(await tapButton(page, '#embedpanel', '#embedclose'), `${tag}: …a tap on Close closes it`);
       }
       for (const [q, { name, btn, says }] of [['#ytpanel', PANELS['#ytpanel']]]) {
@@ -143,8 +142,8 @@ async function tapButton(page, q, btn) {
       check(!!s.panel && s.panel.h < m.panel.h - 0.5 && s.video.h <= m.video.h + 0.5, `${tag}: …the panel shorter (${r0(m.panel.h)} → ${r0(s.panel && s.panel.h)}), the video no taller (${r0(m.video.h)} → ${r0(s.video && s.video.h)})`);
       await context.close();
     }
-    // A window lower than the panel's room and head (a phone in split screen): its head stays whole,
-    // 8 px under the top bar, and takes taps (the room went below the head's height: it was clipped)
+    // A window lower than the panel's room and head (a phone in split screen): YouTube's head stays whole,
+    // 8 px under the top bar, and takes taps; TIDAL's compact head keeps its title and Close inside the screen
     for (const [w, h] of [[360, 280], [412, 260]]) {
       const tag = `${w}×${h} YouTube`;
       const { page, context } = await open(browser, w, h);
@@ -153,6 +152,13 @@ async function tapButton(page, q, btn) {
       const m = await measure(page, '#ytpanel', '#ytmin');
       check(!!m.panel && m.head.b <= m.panel.b - 0.5 && Math.abs(m.panel.t - (m.topbar.b + 8)) <= 0.6, `${tag}: the panel's head is whole, inside its border (head ${r0(m.head && m.head.b)}, panel ${r0(m.panel && m.panel.b)}), 8 px under the top bar (${r0(m.panel && m.panel.t)})`);
       check(m.btnHits.every(Boolean) && m.titleHit, `${tag}: …its title and Make the video smaller take taps (${m.btnHits.map(Number).join('')}; title ${m.titleHit})`);
+      const ttag = `${w}×${h} TIDAL`;
+      await show(page, '#embedpanel');
+      await sleep(150);
+      const tm = await measure(page, '#embedpanel', '#embedclose');
+      check(!!tm.panel && tm.panel.t >= 0 && Math.abs(tm.video.h - 160) <= 1 && tm.head.h <= 50, `${ttag}: top stays on screen (${r0(tm.panel && tm.panel.t)}), compact head (${r0(tm.head && tm.head.h)} px), player keeps 160 px (${r0(tm.video && tm.video.h)})`);
+      check(tm.btnHits.every(Boolean) && tm.titleHit, `${ttag}: …its title and Close take taps (${tm.btnHits.map(Number).join('')}; title ${tm.titleHit})`);
+      check(await tapButton(page, '#embedpanel', '#embedclose'), `${ttag}: …a tap on Close closes it`);
       await context.close();
     }
     // A long title, as most videos have: the head as tall as a short title's, the video there, normal and
