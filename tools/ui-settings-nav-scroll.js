@@ -183,8 +183,8 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
       const list = MANY_SOURCES.map((x) => ({ ...x }));
       const { context, page, state } = await fx.create(browser, 1280, { fixtures: { ...COMMON_FIXTURES, '/sources': { body: list } } });
       try {
-        let hold = null;
-        await page.route('**/v1/sources', async (r) => { if (hold) await hold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
+        let hold = null; let onHold = null;
+        await page.route('**/v1/sources', async (r) => { if (hold) { if (onHold) { const f = onHold; onHold = null; f(); } await hold; } return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
         await page.route('**/v1/sources/*/enabled', (r) => { const id = new URL(r.request().url()).pathname.split('/').at(-2); list.find((x) => x.id === id).enabled = JSON.parse(r.request().postData()).enabled; return r.fulfill({ contentType: 'application/json', body: '{}' }); });
         await page.setViewportSize({ width: 1280, height: 720 });
         await fx.go(page, '/sources/library');
@@ -197,12 +197,73 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         // The list scrolled on while the page is read again after a switch: it stays where it was scrolled to
         {
           let free; hold = new Promise((r) => { free = r; });
-          await page.click('.src-nav [data-src-on="plex"]'); await page.waitForTimeout(80);
+          const held = new Promise((r) => { onHold = r; });
+          await page.click('.src-nav [data-src-on="plex"]');
+          await held;
           const to = await page.evaluate(() => { const n = document.querySelector('.src-nav'); n.scrollTop -= 120; return Math.round(n.scrollTop); });
           free(); hold = null;
           await page.waitForSelector('.src-tabrow.off #srctab-plex'); await page.waitForTimeout(250);
           const now = await page.evaluate(() => Math.round(document.querySelector('.src-nav').scrollTop));
           check(to > 40 && Math.abs(now - to) <= 2, `${tag} Sources: a scroll made while the page is read again is kept (${to} → ${now})`);
+        }
+        // Sources read over 120 ms keeps .src-nav on screen (loading only the panel) so ArrowDown keeps working
+        {
+          await fx.go(page, '/sources/library');
+          await page.waitForSelector('#srctab-library.on');
+          await page.focus('#srctab-library');
+          let free; hold = new Promise((r) => { free = r; });
+          const held = new Promise((r) => { onHold = r; });
+          await page.keyboard.press('ArrowDown');
+          await held;
+          await page.waitForTimeout(160);
+          const mid = await page.evaluate(() => ({
+            hasNav: !!document.querySelector('.src-nav'),
+            mainSkel: !!document.querySelector('#main > .navskel'),
+            panelSkel: !!document.querySelector('.set-body-wrap > .navskel'),
+            foc: document.activeElement && document.activeElement.id,
+          }));
+          check(mid.hasNav && !mid.mainSkel && mid.panelSkel && mid.foc === 'srctab-tidal', `${tag} Sources >120 ms: keeps tab list and loads only panel (${JSON.stringify(mid)})`);
+          await page.keyboard.press('ArrowDown');
+          const foc2 = await page.evaluate(() => document.activeElement && document.activeElement.id);
+          check(foc2 === 'srctab-qobuz', `${tag} Sources >120 ms: ArrowDown still works while panel loads (${foc2})`);
+          // Toggling a switch while a slow initial Sources read is still in flight keeps the toggled state
+          // (the older slow read must not overwrite the newer render)
+          let slowGet;
+          let snapHold = true;
+          await page.unroute('**/v1/sources');
+          let slowSeen; const gotSlow = new Promise((r) => { slowSeen = r; });
+          await page.route('**/v1/sources', async (r) => {
+            const snap = JSON.stringify(list);
+            if (snapHold) { snapHold = false; slowSeen(); await new Promise((res) => { slowGet = res; }); }
+            return r.fulfill({ contentType: 'application/json', body: snap });
+          });
+          free(); hold = null;
+          await page.click('#srctab-tidal');
+          await gotSlow;
+          await page.click('.src-nav [data-src-on="deezer"]');
+          await page.waitForSelector('.src-tabrow.off #srctab-deezer', { state: 'attached' });
+          slowGet();
+          await page.waitForTimeout(200);
+          const stayedOff = await page.evaluate(() => !!document.querySelector('.src-tabrow.off #srctab-deezer'));
+          await page.fill('#search', 'queen'); await page.press('#search', 'Enter');
+          await page.waitForSelector('#scopechips [data-scope-in="tidal"]');
+          const deezerChip = await page.locator('#scopechips [data-scope-in="deezer"]').count();
+          check(stayedOff && deezerChip === 0, `${tag} Sources: slow initial read resolving after toggle does not revert switched source or state.sources`);
+          list.find((x) => x.id === 'deezer').enabled = true;
+          await page.unroute('**/v1/sources');
+          await page.route('**/v1/sources', async (r) => { if (hold) { if (onHold) { const f = onHold; onHold = null; f(); } await hold; } return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
+          await fx.go(page, '/sources/qobuz');
+          await page.waitForSelector('#srctab-qobuz.on');
+        }
+        // Pressing Sources in the sidebar while on Sources reveals the open tab even when scrolled away
+        {
+          await page.click('#srctab-plex');
+          await page.waitForSelector('#srctab-plex.on');
+          await page.evaluate(() => { document.querySelector('.src-nav').scrollTop = 0; });
+          await page.click('.sidebar .nav-item[data-view="sources"]');
+          await page.waitForTimeout(200);
+          const msRev = await navMetrics(page, '#srctab-plex');
+          check(msRev && msRev.activeVisible && msRev.scrollTop > 0, `${tag} Sources sidebar click: reveals open tab #srctab-plex (${msRev && msRev.scrollTop})`);
         }
         // The page's read held back: the search takes the focus meanwhile and keeps it
         await page.focus('#srctab-tidal');
@@ -228,6 +289,24 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         await page.waitForSelector('#srctab-audiobookshelf.on', { timeout: 5000 }).catch(() => {});
         const at3 = await page.evaluate(() => ({ on: document.querySelector('.set-tab.on')?.id, open: !!document.querySelector('.src-offgroup[open]') }));
         check(at3.on === 'srctab-audiobookshelf' && !at3.open, `${tag} Sources: End opens the last source that is on, not one in the closed Turned off group (${at3.on}, group open ${at3.open})`);
+        // Settings in-place redraw carries .set-nav scrollTop over
+        {
+          await page.route('**/v1/outputs/rescan', (r) => r.fulfill({ contentType: 'application/json', body: '[]' }));
+          await fx.go(page, '/settings/playback');
+          await page.waitForSelector('#settab-playback.on');
+          await page.evaluate(() => { document.querySelector('.set-nav').scrollTop = 0; });
+          const setTop0 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          await page.click('#rescan');
+          await page.waitForTimeout(200);
+          const setTop1 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          check(setTop0 === 0 && Math.abs(setTop1 - setTop0) <= 2, `${tag} Settings in-place redraw (top): preserves .set-nav scrollTop (${setTop0} → ${setTop1})`);
+          await page.evaluate(() => { document.querySelector('.set-nav').scrollTop = 180; });
+          const setTop2 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          await page.click('#rescan');
+          await page.waitForTimeout(200);
+          const setTop3 = await page.evaluate(() => Math.round(document.querySelector('.set-nav').scrollTop));
+          check(setTop2 > 40 && Math.abs(setTop3 - setTop2) <= 2, `${tag} Settings in-place redraw (scrolled): preserves .set-nav scrollTop (${setTop2} → ${setTop3})`);
+        }
         check(!state.errors.length, `${tag} Sources: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }

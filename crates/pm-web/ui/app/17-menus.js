@@ -118,6 +118,7 @@
   let menuPick = null; // { label, at }: run that item of the next menu instead of showing it (row swipes)
   // `opts.all`: every item stays for a listener too (the items are names, not owner actions)
   const showMenu = (anchor, items, opts = {}) => {
+    if (signedOut() || accountForgotten) return;
     if (isListener() && !opts.all) { items = items.filter((it) => it.title || it.own || !OWNER_MENU.test(it.label || '')); if (!items.some((it) => !it.title)) { if (menuPick && menuPick.anchor === anchor) { toast(`${menuPick.label} isn't available here`); menuPick = null; } return; } }
     if (menuPick && (menuPick.anchor !== anchor || Date.now() - menuPick.at > 4000)) { if (Date.now() - menuPick.at > 4000) menuPick = null; } // another menu: open it as usual
     else if (menuPick) {
@@ -189,6 +190,7 @@
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.
   const uriMenu = async (anchor, uris, name) => {
     await readPlaylists();
+    if (signedOut() || accountForgotten) return;
     return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await api('POST', '/playlists', { name: n, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
@@ -200,6 +202,7 @@
   const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f } = {}) => {
     if (offers('collections')) await readPlaylists();
     await pubkyUser();
+    if (signedOut() || accountForgotten) return;
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'heart-fill' : 'heart', run: async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) render(); } catch (e) { toast(e.message, 'error'); } } }] : [];
@@ -242,7 +245,7 @@
       // What takes the song out ends the menu, as Clear queue ends Queue's own ⋯
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Remove from library', icon: 'trash', run: () => removeFromLibrary(single.id, single.title) }] : []),
     ];
-    const at = live(); if (!at) return;
+    const at = live(); if (!at || signedOut() || accountForgotten) return;
     showMenu(at instanceof Element ? at : anchor, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))]);
   };
   const BAND_KINDS = ['peaking', 'low_shelf', 'high_shelf', 'low_pass', 'high_pass'];

@@ -550,6 +550,23 @@ async function backOnSong3(page, width, index, label, shot) {
         } finally { await context.close(); }
       });
     }
+    // 12. Refused stream (503) with JSON error from the node surfaces the node's own text
+    await check('1280: 503 JSON error surfaces the node message', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      await page.route(/\/v1\/library\/tracks\/\d+\/file/, (r) => r.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Too many songs are open at once. Stop one, or try again in a few seconds.' }),
+      }));
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#iplay');
+        await page.click('#iplay');
+        const t = await until(async () => (await said(page)).find((x) => /Too many songs are open at once/.test(x)), 'surfaces node 503 message', 6000);
+        assert.match(t, /Too many songs are open at once/, `toast has node 503 text (${t})`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
   } finally { await browser.close(); }
   if (failed) { console.log(`${failed} failed`); process.exit(1); }
   console.log('all browser-place checks passed');

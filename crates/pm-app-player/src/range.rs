@@ -54,8 +54,30 @@ fn header(r: &Response, name: reqwest::header::HeaderName) -> String {
         .to_string()
 }
 
+/// Extract the node's JSON `error` message from a failed response when present, else `HTTP <code>`.
+fn error_message(resp: Response) -> String {
+    let fallback = format!("HTTP {}", resp.status().as_u16());
+    let ct = header(&resp, CONTENT_TYPE);
+    if !ct.to_ascii_lowercase().contains("json") {
+        return fallback;
+    }
+    let mut buf = Vec::new();
+    if resp.take(4096).read_to_end(&mut buf).is_err() {
+        return fallback;
+    }
+    serde_json::from_slice::<serde_json::Value>(&buf)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.as_str())
+                .map(|s| s.trim().trim_end_matches('.').to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+}
+
 impl RangeReader {
-    /// Ask for `url` from its start; an error names what came back instead (`HTTP 404`).
+    /// Ask for `url` from its start; an error names what came back instead (`HTTP 404` or the node's message).
     pub fn open(client: &Client, url: &str) -> Result<Self, String> {
         let resp = client
             .get(url)
@@ -80,7 +102,7 @@ impl RangeReader {
                 header(&resp, CONTENT_LENGTH).parse().ok(),
                 header(&resp, ACCEPT_RANGES).eq_ignore_ascii_case("bytes"),
             ),
-            other => return Err(format!("HTTP {}", other.as_u16())),
+            _ => return Err(error_message(resp)),
         };
         let content_type = header(&resp, CONTENT_TYPE);
         Ok(Self {
@@ -142,7 +164,7 @@ impl RangeReader {
                 self.len = Some(self.len.unwrap_or(self.pos).min(self.pos));
                 return Ok(());
             }
-            other => return Err(std::io::Error::other(format!("HTTP {}", other.as_u16()))),
+            _ => return Err(std::io::Error::other(error_message(resp))),
         }
         self.body = Some((resp, self.pos));
         Ok(())
@@ -447,5 +469,27 @@ pub(crate) mod tests {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
         });
         assert_eq!(RangeReader::open(&client(), &url).unwrap_err(), "HTTP 404");
+    }
+
+    #[test]
+    fn a_json_503_error_surfaces_the_nodes_message() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 1024];
+            let _ = s.read(&mut b);
+            let body =
+                r#"{"error":"Too many songs are open at once. Stop one, or try again in a few seconds."}"#;
+            let hdr = format!(
+                "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+        });
+        assert_eq!(
+            RangeReader::open(&client(), &url).unwrap_err(),
+            "Too many songs are open at once. Stop one, or try again in a few seconds"
+        );
     }
 }

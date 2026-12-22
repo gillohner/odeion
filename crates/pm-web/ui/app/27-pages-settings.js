@@ -237,6 +237,7 @@
           main.innerHTML = tabs.page(`${dv ? panel('dac', dacTab) : ''}${panel('playfrom', personalPlayFrom)}${panel('home', homeTab)}${panel('quality', qualityTab)}${panel('apps', appsTab)}${panel('nodehome', nodeHomeTab)}${hsTab ? panel('homeserver', hsTab) : ''}${panel('playback', playback)}${panel('accounts', accounts)}${panel('people', '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>')}${tunnel && tunnel.available ? panel('remote', '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>') : ''}${panel('discover', discover)}${panel('backup', backup)}${panel('appearance', appearance)}${panel('about', about)}${panel('privacy', group('', '<div id="usageme"></div>'))}${panel('usage', group('', '<div id="usagenode"></div>'))}`);
           if (typedContact != null) $('#contact').value = typedContact;
           const showTab = tabs.wire(main, (k) => { state.settingsTab = k; });
+          state.drawnPage = 'settings';
           // A row that points to another tab: the focus goes with it, to that tab's button
           const goTab = (b) => { b.onclick = () => { const k = b.dataset.settab; showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); }; };
           $$('[data-settab]', main).forEach(goTab);

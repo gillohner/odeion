@@ -95,6 +95,27 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
           await page.keyboard.press('Space');
           const afterNone = await page.evaluate(() => { const a = document.activeElement; return { sel: a && a.dataset && a.dataset.sel, text: a && a.textContent.trim() }; });
           check(afterNone.sel === 'all' && afterNone.text === 'All', `${at}: Space on None keeps focus on the redrawn button (${JSON.stringify(afterNone)})`);
+          // Holding Enter/Space on All/None ignores key repeat (defaultPrevented on repeat: true, not on repeat: false)
+          await page.keyboard.press('Enter');
+          const repeatCheck = await page.evaluate(() => {
+            const btn = document.querySelector('.selbar [data-sel="all"]');
+            btn.focus();
+            const ev = (key, repeat) => {
+              const e = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true });
+              btn.dispatchEvent(e);
+              return e.defaultPrevented;
+            };
+            return {
+              enterRepeat: ev('Enter', true),
+              spaceRepeat: ev(' ', true),
+              enterFresh: ev('Enter', false),
+              spaceFresh: ev(' ', false),
+              text: btn.textContent.trim(),
+              checked: document.querySelectorAll('.selbox input:checked').length,
+            };
+          });
+          check(repeatCheck.enterRepeat && repeatCheck.spaceRepeat && !repeatCheck.enterFresh && !repeatCheck.spaceFresh && repeatCheck.text === 'None' && repeatCheck.checked === tracks.length, `${at}: holding Enter/Space on All ignores key repeat (${JSON.stringify(repeatCheck)})`);
+          await page.keyboard.press('Enter');
           // Stop selecting: the page's usual bottom edge is back
           await page.click('.selbar [data-sel="cancel"]'); await sleep(100);
           const pad1 = await pad(page);
@@ -125,6 +146,48 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         const left = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), boxes: document.querySelectorAll('.selbox').length, selecting: document.querySelectorAll('.selecting').length, dialogs: document.querySelectorAll('dialog[open]').length }));
         check(!left.bar && left.boxes === 0 && left.selecting === 0 && left.dialogs === 0, `sign-out (showLogin) ends selection, removes .selbar, and opens no dialog (${JSON.stringify(left)})`);
         check(state.errors.length === 0, `sign-out: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
+      } finally { await context.close(); }
+    }
+    // 401 with empty token on itemMenu (#imore) and trackMenu (/tracks) opens no menu/picker
+    for (const [label, pathUrl, sel] of [['itemMenu', '/album/lib-7', '#imore'], ['trackMenu', '/tracks', '[data-act="more"]']]) {
+      const { context, page, state } = await fx.create(browser, 1280, { token: '', fixtures, tracks, collections: [] });
+      try {
+        await fx.go(page, pathUrl);
+        await page.waitForSelector(sel);
+        await page.route('**/v1/playlists', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) }));
+        await page.click(sel);
+        await page.waitForSelector('#loginpage:not([hidden])', { timeout: 5000 });
+        const opened = await page.evaluate(() => ({ menus: document.querySelectorAll('.popover.menu:not([hidden])').length, dialogs: document.querySelectorAll('dialog[open]').length }));
+        check(opened.menus === 0 && opened.dialogs === 0, `sign-out (${label}) opens no menu or dialog (${JSON.stringify(opened)})`);
+        check(state.errors.length === 0, `sign-out (${label}): no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
+      } finally { await context.close(); }
+    }
+    // 401 with an active token (accountForgotten) on selection bar opens no collection picker before reload
+    {
+      const { context, page, state } = await fx.create(browser, 1280, { token: 'expired-tok', fixtures, tracks, collections: [] });
+      try {
+        await context.addInitScript(() => {
+          const watch = () => {
+            if (!document.body) return;
+            new MutationObserver(() => {
+              if (document.querySelector('dialog[open], .popover.menu:not([hidden])')) sessionStorage.setItem('__opened', '1');
+            }).observe(document.body, { childList: true, subtree: true, attributes: true });
+          };
+          if (document.body) watch(); else document.addEventListener('DOMContentLoaded', watch, { once: true });
+        });
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.evaluate(() => sessionStorage.removeItem('__opened'));
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('.selbox input').first().check();
+        await page.route('**/v1/playlists', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) }));
+        const nav = page.waitForNavigation({ timeout: 5000 });
+        await page.click('.selbar [data-sel="playlist"]');
+        await nav;
+        const after = await page.evaluate(() => ({ opened: sessionStorage.getItem('__opened'), why: sessionStorage.getItem('pm.loginWhy') }));
+        check(after.opened === null && after.why === 'ended', `expired token (accountForgotten) on selection bar opens no dialog (${JSON.stringify(after)})`);
+        check(state.errors.length === 0, `expired token: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

@@ -88,6 +88,22 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
+    // Narrow desktop/tablet widths (650, 700, and 768 px with expanded sidebar): typing in #filter
+    // keeps #filter on the first row beside "From your files" instead of .count pushing it onto a second row
+    for (const [width, expanded] of [[650, false], [700, false], [768, true]]) {
+      const { page, context, state } = await fx.create(browser, width, { fixtures: { '/library/genres': list(13), '/tags': TAGS } });
+      try {
+        await fx.go(page, '/genres');
+        await page.waitForSelector('#genreshead #filter', { timeout: 8000 });
+        if (expanded) await page.evaluate(() => document.querySelector('.shell')?.classList.add('expanded'));
+        const before = await page.evaluate(() => { const h3 = document.querySelector('#genreshead h3').getBoundingClientRect(); const fb = document.querySelector('#genreshead #filter').getBoundingClientRect(); return { beside: fb.top < h3.bottom, top: Math.round(fb.top) }; });
+        await page.fill('#genreshead #filter', 'rock');
+        await page.waitForTimeout(100);
+        const after = await page.evaluate(() => { const h3 = document.querySelector('#genreshead h3').getBoundingClientRect(); const fb = document.querySelector('#genreshead #filter').getBoundingClientRect(); const sc = document.querySelector('#genreshead .count'); return { beside: fb.top < h3.bottom, top: Math.round(fb.top), count: sc && sc.dataset.filtered }; });
+        check(before.beside && after.beside && Math.abs(before.top - after.top) <= 2 && after.count === '2 shown', `${width}${expanded ? ' expanded' : ''}: #genreshead #filter stays on first row while typing (${JSON.stringify({ before, after })})`);
+        check(!state.errors.length, `${width}${expanded ? ' expanded' : ''}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
     // Phone with many Pubky tags and keyboard-sized height (360×360): tapping Filter keeps the
     // matching genre card in sight inside #main instead of pushing it below the fold
     {

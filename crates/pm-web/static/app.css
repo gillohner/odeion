@@ -1113,15 +1113,25 @@ html[data-shell="phone"] .reviewrow :is(#notesbtn, #notessave, #notescancel) { m
    44 px tap, like the song rows' buttons (were 36 px), so the two sections' play icons line up */
 html[data-shell="phone"] :is(#iversions, #ialbums) .list-row .icon-btn { width: 44px; height: 44px; flex: none; }
 .page-head .count[data-filtered]:not([data-filtered=''])::after { content: ' · ' attr(data-filtered); color: var(--accent-strong); }
-/* Genres filter lives in the "From your files" section head so matching cards stay right below it
-   on a phone even with many Pubky tags above. */
-#genreshead { flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3); align-items: center; }
-#genreshead > .count { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--accent-strong); }
-#genreshead > .count[data-filtered=''] { display: none; }
-#genreshead > .count[data-filtered]:not([data-filtered=''])::after { content: attr(data-filtered); }
-html[data-shell="phone"] #genreshead > #filter { flex: 1 1 120px; width: auto; min-width: 0; scroll-margin-bottom: 90px; }
+/* Genres and Collections filters live right above their lists so matching items stay below the
+   filter on phones, and narrow desktop/tablet rows keep #filter on the first row while typing. */
+.section:has(> :is(#genreshead, #plhead)) { container: filtersec / inline-size; }
+:is(#genreshead, #plhead) { flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3); align-items: center; }
+:is(#genreshead, #plhead) > #filter { flex: 0 1 200px; width: auto; min-width: 120px; }
+:is(#genreshead, #plhead) > .count { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--accent-strong); }
+:is(#genreshead, #plhead) > .count[data-filtered=''] { display: none; }
+:is(#genreshead, #plhead) > .count[data-filtered]:not([data-filtered=''])::after { content: attr(data-filtered); }
+#plhead > h3 { margin-right: auto; }
+html[data-shell="phone"] :is(#genreshead, #plhead) > #filter { flex: 1 1 120px; width: auto; min-width: 0; scroll-margin-bottom: 90px; }
 html[data-shell="phone"] #genreshead > .muted { order: 1; flex: 1 1 auto; margin: 0; }
-html[data-shell="phone"] #genreshead > .count { order: 2; }
+html[data-shell="phone"] :is(#genreshead, #plhead) > .count { order: 2; }
+html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right; }
+@container filtersec (max-width: 630px) {
+  html:not([data-shell="phone"]) #genreshead > #filter { margin-left: auto; }
+  html:not([data-shell="phone"]) #genreshead > .muted { order: 1; flex: 1 1 60%; margin: 0; }
+  html:not([data-shell="phone"]) :is(#genreshead, #plhead) > .count { order: 2; }
+  html:not([data-shell="phone"]) #plhead > .count { flex-basis: 100%; text-align: right; }
+}
 .list-row .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); object-fit: cover; flex: none; background: var(--surface-3); margin-right: var(--sp-2h); }
 .src-badge { display: inline-block; padding: 0 5px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-bold); letter-spacing: 0.04em; background: var(--surface-3); color: var(--fg-2); vertical-align: 1px; margin-left: var(--sp-1); }
 .src-badge.lib { background: var(--accent-soft); color: var(--accent-strong); }
@@ -1837,9 +1847,9 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
      window under 560 px high (a phone on its side): there the list would be a strip, or nothing,
      so it keeps its height and scrolls with the page, as before */
   @media (min-height: 560px) {
-    .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 114px); max-height: calc(100dvh - var(--topbar) - var(--player) - 114px); overflow-y: auto; }
-    html[data-shell="phone"] .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 150px); max-height: calc(100dvh - var(--topbar) - var(--player) - 150px); }
-    html[data-shell="phone"] .main:has(> .libnav) .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 216px); max-height: calc(100dvh - var(--topbar) - var(--player) - 216px); }
+    .set-nav { max-height: calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 114px); max-height: calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 114px); overflow-y: auto; }
+    html[data-shell="phone"] .set-nav { max-height: calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 150px); max-height: calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 150px); }
+    html[data-shell="phone"] .main:has(> .libnav) .set-nav { max-height: calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 216px); max-height: calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - var(--player) - 216px); }
   }
   /* (inside: the side-tab list scrolls, so an outer offset clips the ring's sides) */
   .set-tab:focus-visible, .src-offgroup > summary:focus-visible { outline-offset: -2px; }

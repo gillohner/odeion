@@ -46,6 +46,9 @@
   };
   const sideTabs = ({ view, title, tabs: entries, prefix = view, ids = {}, remembered }) => {
     const phone = !!(window.matchMedia && matchMedia('(max-width: 720px)').matches); // the side tabs' CSS is by width
+    const oldNav = state.drawnPage === view ? $('.set-nav', main) : null;
+    const prevTop = oldNav ? oldNav.scrollTop : 0;
+    const prevTab = oldNav ? $('.set-tab.on', oldNav)?.dataset.stab : null;
     // Entries are tabs ([id, label, icon, extra]) and group headers ({group, title, saved}) between them
     const tabs = entries.filter(Array.isArray);
     const known = (k) => tabs.some(([x]) => x === k);
@@ -69,7 +72,8 @@
       };
       $$('[data-stab]', main).forEach((t) => t.onclick = () => show(t.dataset.stab));
       if (navEl) {
-        if (!phone) revealSideTab(navEl, $('.set-tab.on', navEl));
+        if (!phone && prevTop) navEl.scrollTop = prevTop;
+        if (!phone && prevTab !== active) revealSideTab(navEl, $('.set-tab.on', navEl));
         navEl.onkeydown = (e) => {
           const all = $$('.set-tab', main);
           const j = sideTabKeyIndex(e, all, document.activeElement);

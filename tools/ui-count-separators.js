@@ -46,6 +46,16 @@ const fixtures = {
         const last = await page.waitForFunction(() => [...document.querySelectorAll('#main p')].map((p) => p.textContent).find((t) => /^Last run:/.test(t)), null, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => '');
         check(/^Last run: 12,840 identified.*1,200 to confirm, 3,400 not found, 1,500 errors; 2,000 unsure songs/.test(last), `${w} px Which song is this?'s last run has separators (${last})`);
         await page.screenshot({ path: path.join(SHOTS, `identify-last-run-${w}.png`) });
+        // Collection page source-summary chips use thousands separators (1,250 songs · 1,000 Library)
+        const bigSum = { id: 'big1', name: 'Big mix', items: 1250, covers: [], visibility: 'private', synced: false, layout: 'list', tracks_only: true };
+        const bigTracks = Array.from({ length: 1250 }, (_, i) => ({ id: i + 1, title: `Song ${i + 1}`, artists: [{ id: 1, name: 'Sefa' }], album: { id: 1, title: 'Journey' }, duration_ms: 180000 }));
+        const bigPf = bigTracks.map((t, i) => ({ uri: `track:${t.id}`, title: t.title, artist: 'Sefa', album: 'Journey', duration_ms: t.duration_ms, track_id: t.id, plays_from: i < 1000 ? { service: 'library', label: 'Library' } : { service: 'tidal', label: 'TIDAL' }, sources: [] }));
+        state.fixtures['/playlists/big1'] = { body: { summary: bigSum, playlist: { ...bigSum, items: bigTracks.map((t) => ({ uri: `track:${t.id}` })) }, tracks: bigTracks, entries: bigTracks.map((t) => ({ kind: 'track', uri: `track:${t.id}` })), local_tracks: [] } };
+        state.fixtures['/playlists/big1/play-from'] = { body: { order: { order: ['library', 'tidal'], services: [] }, own_order: false, items: bigPf } };
+        await fx.go(page, '/playlist/big1');
+        await page.waitForSelector('.plsummary [data-pfilter]', { timeout: 8000 });
+        const chips = await page.$$eval('.plsummary [data-pfilter]', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+        check(chips.some((c) => /1,250 songs/.test(c)) && chips.some((c) => /1,000\b/.test(c)), `${w} px collection source-summary chips have separators (${JSON.stringify(chips)})`);
         check(!state.errors.length, `${w} px no page errors ${state.errors.join('; ')}`);
       } finally { await context.close(); }
     }
