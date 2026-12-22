@@ -13,7 +13,7 @@
   // Long-press on a phone, in a list that has Select: selection, with that row ticked (owner,
   // 2026-11-08); elsewhere (and right-click) the row's ⋯ menu
   const longPressSelect = (row) => {
-    if (shellMode() !== 'phone' || !matchMedia('(pointer: coarse)').matches || !row.matches('.srow[data-srow]')) return false;
+    if (shellMode() !== 'phone' || !matchMedia('(pointer: coarse)').matches || !row.matches('.srow[data-srow], .track[data-i]')) return false;
     const sec = row.closest('.section'); const b = sec && $('.section-head [data-selstart]', sec); if (!b || b.classList.contains('selone')) return false;
     if (!sec.classList.contains('selecting')) b.click();
     // (the box is ticked directly: a click now would be taken for the long press's own release)

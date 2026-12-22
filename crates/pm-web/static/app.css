@@ -685,7 +685,8 @@ html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is
   padding: 0 var(--sp-2h) 0 var(--sp-1h); height: 54px; border-bottom: 1px solid var(--line); background: var(--surface);
   transition: background var(--dur-fast) var(--ease);
 }
-.track:last-child { border-bottom: 0; }
+.tracks > .track:last-child, .tracks > .track:nth-last-child(1 of :where(:not(.filtered, [hidden]))) { border-bottom: 0; }
+.track.filtered { display: none; }
 /* ---- long lists ---- */
 /* A song row that is off screen is not styled, laid out or painted until it comes near: the Songs
    list is thousands of rows, each about 33 elements. Its height is fixed, so the list is as long
@@ -2517,9 +2518,15 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
    mini player; keeps keepPlace's --hold when both are on. */
 .main:has(.selecting) { scroll-padding-bottom: calc(14px + 8px + var(--selbar, 0px) + var(--connbar-room, 0px)); }
 .main:has(.selecting)::after { content: ''; display: block; height: calc(14px + var(--selbar, 0px) + var(--hold, 0px)); }
-.selecting .srow:has(.selbox input:checked) { background: var(--accent-soft); }
+.selecting :is(.srow, .track):has(.selbox input:checked) { background: var(--accent-soft); }
 /* (on the tint the secondary colour falls under 4.5:1 on a card) */
-.selecting .srow:has(.selbox input:checked) :is(.sub, .muted, .vmark:not(:hover, :focus-visible)), .selecting .srow.unavail:has(.selbox input:checked) .grow .name, .selecting .srow.unavail:has(.selbox input:checked) .grow .name .lnk:not(:hover) { color: var(--fg-2); }
+.selecting .srow:has(.selbox input:checked) :is(.sub, .muted, .vmark:not(:hover, :focus-visible)), .selecting .srow.unavail:has(.selbox input:checked) .grow .name, .selecting .srow.unavail:has(.selbox input:checked) .grow .name .lnk:not(:hover), .selecting .track:has(.selbox input:checked) :is(.by, .album-col, .dur, .fmt) { color: var(--fg-2); }
+.selecting .track > .no { display: none; }
+.selecting .track > .selbox { justify-content: center; padding: 0; }
+@media (max-width: 720px) {
+  .selecting .track { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); }
+  .selecting .track .row-actions { display: none; }
+}
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
 @media (max-width: 720px) { .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow [data-psrc], .selecting .srow .srcchip.wait, .selecting .srow [data-sfav], .selecting .srow [data-smore] { display: none; } }
@@ -2585,7 +2592,7 @@ body.listener .nav-item[data-view="home"],
 body.listener .nav-item[data-view="radio"], body.listener .nav-item[data-view="sources"], body.listener .nav-item[data-view="identify"],
 body.listener .bnav[data-bnav="home"], body.listener #jobchip, body.listener #h-setup, body.listener #zgroup,
 body.listener .idmark,
-body.listener .np-tags, body.listener [data-sel="tag"], body.listener [data-sel="remove"] { display: none !important; }
+body.listener .np-tags, body.listener [data-sel="tag"] { display: none !important; }
 /* Library › Add music */
 .addm { padding: 18px 20px; }
 .addm h3 { display: flex; align-items: center; gap: var(--sp-2); }
@@ -3349,6 +3356,7 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
    album and format columns, and its numbers) */
 @media (max-width: 720px) {
   html[data-shell="phone"] .track.seq { grid-template-columns: minmax(0, 1fr) minmax(38px, max-content) 32px; grid-template-columns: minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content) 32px; position: relative; padding-left: var(--sp-3); }
+  html[data-shell="phone"] .selecting .track.seq { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-1h); }
   html[data-shell="phone"] .track.seq > .no { position: absolute; left: 0; top: 0; bottom: 0; width: 40px; pointer-events: none; }
   html[data-shell="phone"] .track.seq .num { display: none; }
   html[data-shell="phone"] .track.seq .rowplay:not(:focus-visible) { opacity: 0; }

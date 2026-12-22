@@ -398,8 +398,8 @@
     // don't move when a second song comes or goes, and shows for a selection a redraw carries
     // over, as when a song is taken out while selecting; it stays shown once it has been. One row
     // on screen: a collection's source filter leaving one row shows no Select either)
-    // (the songs on screen: not the rows the playlist's source filter hides)
-    const shown = () => { const hid = new Set($$('.list-row.filtered[data-srow]', section).map((r) => Number(r.dataset.srow))); return songs.map((_, k) => k).filter((k) => !hid.has(k)); };
+    // (the songs on screen: not the rows the playlist's or bookmarks' filter hides)
+    const shown = () => { const hid = new Set($$('.list-row.filtered[data-srow], .track.filtered[data-i]', section).map((r) => Number(r.dataset.srow ?? r.dataset.i))); return songs.map((_, k) => k).filter((k) => !hid.has(k)); };
     head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
     const draw = () => {
@@ -409,8 +409,9 @@
       // All and Stop selecting, each an icon over a short word, as the tabs; the button's name stays
       // the whole label)
       const act = (what, cls, ic, label, short) => `<button class="btn sm${cls}" data-sel="${what}" ${short ? `aria-label="${label}"` : ''} ${sel.size ? '' : 'disabled'}>${icon(ic)}${short ? `<span class="sel-long">${label}</span><span class="sel-short">${short}</span>` : `<span>${label}</span>`}</button>`;
+      const visCount = shown().length;
       const refocus = selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null;
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${act('tag', '', 'tag', 'Tag…')}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all">${sel.size === shown().length ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${act('tag', '', 'tag', 'Tag…')}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       $$('[data-sel]', selBar).forEach((b) => b.onclick = async () => {
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect();
@@ -449,10 +450,18 @@
     const start = (btn, ticks) => {
       endSelect(); sel.clear(); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { section, page: selPage(), where: selWhere(section), keys, sel };
-      // (a carried tick on a row the playlist's filter hides is dropped: Remove would take it unseen)
-      $$('.srow[data-srow]', section).forEach((row) => { const k = Number(row.dataset.srow); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
+      // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
+      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
       draw();
     };
+    section.addEventListener('sel-filter', () => {
+      const b = $('[data-selstart]', head); if (!b) return;
+      const vis = new Set(shown());
+      if (!section.classList.contains('selecting')) { b.classList.toggle('selone', vis.size < 2); return; }
+      for (const k of [...sel]) if (!vis.has(k)) sel.delete(k);
+      $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); });
+      draw();
+    });
     $('[data-selstart]', head).onclick = (e) => { if (section.classList.contains('selecting')) return endSelect(); start(e.currentTarget, null); };
     // This list in place of the one being selected from: Select goes on here with the ticked songs
     // that are still in it, found by their key and by which copy of it they were (the 2nd copy of

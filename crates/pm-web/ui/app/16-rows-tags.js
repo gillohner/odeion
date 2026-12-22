@@ -201,6 +201,7 @@
       // apart, more than a row), so only a second click on the row the first one hit is held.
       if (!btn) {
         const row = e.target.closest('.track'); const list = row && row.closest('[data-list]');
+        if (row && row.closest('.selecting')) { const c = $('.selbox input', row); if (c && !e.target.closest('.selbox, a, button, input')) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); } return; }
         const again = e.detail > 1 && clickWas === trackSpot(row);
         const sel = getSelection(); const picked = !!row && String(sel) !== '' && (row.contains(sel.anchorNode) || row.contains(sel.focusNode));
         if (row && list && !again && !picked && !e.target.closest('a, button, input')) { const ts = lists[list.dataset.list] || []; state.startAnchor = null; playTracks(ts.slice(Number(row.dataset.i)), true); }
