@@ -360,7 +360,7 @@
   // A listener's go to their own homeserver: the first one asks them to connect it.
   // True once changed; false when they chose not to connect (nothing was changed): callers
   // toggle or redraw only on true.
-  const setFavourite = async (ref, on, again = true) => {
+  const setFavourite = async (ref, on, again = true, quiet = false) => {
     let note = '';
     try {
       if (on) {
@@ -375,11 +375,13 @@
       }
     } catch (e) {
       if (!(again && e.status === 409 && e.body && e.body.needs_connect)) throw e;
-      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false);
+      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false, quiet);
       return false;
     }
-    await loadFavourites();
-    toast(on ? 'Added to Bookmarks' + note : 'Removed from Bookmarks');
+    if (!quiet) {
+      await loadFavourites();
+      toast(on ? 'Added to Bookmarks' + note : 'Removed from Bookmarks');
+    }
     return true;
   };
   // Whether the node holds a Pubky session (menus offer homeserver uploads then). Asked once at a

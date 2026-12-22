@@ -306,25 +306,84 @@
           // empty page: its empty state says so), with the other services' ones too
           const favCount = [[f.albums, 'albums'], [f.artists, 'artists'], [f.tracks, 'songs']].filter(([l]) => l.length).map(([l, w]) => countOf(l.length, w))
             .concat(f.other.length ? [`${f.other.length} from other services`] : []).join(' · ') || null;
+          const favTotal = f.albums.length + f.artists.length + f.tracks.length + f.other.length;
+          const oldFilter = again ? $('#filter', main) : null;
+          const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
           const place = again ? keepPlace() : null;
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
           // (Play songs and Shuffle, as an album's or a collection's Play and Shuffle; Shuffle from two songs)
-          main.innerHTML = pageHead('Bookmarks', favCount, (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
+          main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('heart', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
-            + (f.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
-            + (f.artists.length ? `<section class="section"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
-            + (f.tracks.length ? `<section class="section"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav' })}</section>` : '')
-            + (f.other.length ? `<section class="section"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
+            + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
+            + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
+            + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav' })}</section>` : '')
+            + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
-          const fp = $('#favplay'); if (fp) fp.onclick = () => playTracks(f.tracks, true, 'end', { shuffle: false }); const fsh = $('#favshuffle'); if (fsh) fsh.onclick = () => playTracks(f.tracks, true, 'end', { shuffle: true });
-          state.drawnPage = 'favourites'; if (place) place();
+          const fp = $('#favplay'); const fsh = $('#favshuffle');
+          const fEl = $('#filter', main);
+          if (fEl && oldFilter && oldFilter.value) fEl.value = oldFilter.value;
+          const albumEls = $$('#favalbums .tile[data-album]', main).map((el, k) => [el, `${f.albums[k]?.title || ''} ${f.albums[k]?.album_artist || ''} ${f.albums[k]?.year || ''}`.toLowerCase()]);
+          const artistEls = $$('#favartists [data-artist]', main).map((el, k) => [el, String(f.artists[k]?.name || '').toLowerCase()]);
+          const songEls = $$('#favsongs .track[data-i]', main).map((el, k) => { const t = f.tracks[k]; return [el, `${t?.title || ''} ${(t?.artists || []).map((a) => a.name).join(' ')} ${(t?.album && t.album.title) || ''}`.toLowerCase()]; });
+          let otherEls = oldOther ? $$('[data-ditem]', $('#favother', main)).map((el) => [el, `${el.textContent} ${el.dataset.uri || ''}`.toLowerCase()]) : [];
+          const favNone = fEl ? filterNone($('#favothersec, #favsongs, #favartists, #favalbums', main) ? main.lastElementChild : null, 'bookmark', oldNone) : null;
+          const applyFilter = () => {
+            if (!fEl) return;
+            const q = fEl.value.trim(); const lq = q.toLowerCase();
+            let nAlbums = 0; for (const [el, text] of albumEls) { el.hidden = !text.includes(lq); if (!el.hidden) nAlbums++; }
+            let nArtists = 0; for (const [el, text] of artistEls) { el.hidden = !text.includes(lq); if (!el.hidden) nArtists++; }
+            let nSongs = 0; for (const [el, text] of songEls) { const hide = !text.includes(lq); el.classList.toggle('filtered', hide); el.hidden = hide; if (!hide) nSongs++; }
+            let nOther = 0; for (const [el, text] of otherEls) { const hide = !text.includes(lq); el.classList.toggle('filtered', hide); el.hidden = hide; if (!hide) nOther++; }
+            const aSec = $('#favalbums', main); if (aSec) aSec.hidden = !!(q && !nAlbums);
+            const arSec = $('#favartists', main); if (arSec) arSec.hidden = !!(q && !nArtists);
+            const sSec = $('#favsongs', main); if (sSec) { sSec.hidden = !!(q && !nSongs); sSec.dispatchEvent(new CustomEvent('sel-filter')); }
+            const oSec = $('#favothersec', main); if (oSec) oSec.hidden = !!(q && otherEls.length && !nOther);
+            if (fp) fp.disabled = !!(q && !nSongs);
+            if (fsh) fsh.disabled = !!(q && nSongs < 2);
+            const shownTotal = nAlbums + nArtists + nSongs + nOther;
+            const c = $('.page-head .count', main); if (c) c.dataset.filtered = q ? `${fmtCount(shownTotal)} shown` : '';
+            favNone(q, shownTotal);
+          };
+          if (fEl) {
+            fEl.oninput = applyFilter;
+            fEl.onkeydown = (e) => { if (e.key === 'Escape') { fEl.value = ''; applyFilter(); fEl.blur(); } };
+            if (fEl.value.trim()) applyFilter();
+          }
+          if (f.tracks.length) {
+            const favSelectSongs = f.tracks.map((t) => ({ ...t, track_id: t.track_id ?? t.id, artist: artists(t), album: t.album && t.album.title }));
+            enableSelect($('#favsongs', main), favSelectSongs, {
+              remove: async (idx) => {
+                let n = 0;
+                try {
+                  for (const k of idx) {
+                    const t = f.tracks[k]; if (!t) continue;
+                    const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
+                    if (!ref) continue;
+                    if (!(await setFavourite(ref, false, true, true))) break;
+                    n++;
+                  }
+                  if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
+                } finally {
+                  if (n) { await loadFavourites(); if (state.view === 'favourites') await render(); }
+                }
+              },
+            });
+          }
+          const shownTracks = () => (!fEl || !fEl.value.trim() ? f.tracks : f.tracks.filter((_, k) => !songEls[k]?.[0]?.classList.contains('filtered')));
+          if (fp) fp.onclick = () => playTracks(shownTracks(), true, 'end', { shuffle: false });
+          if (fsh) fsh.onclick = () => playTracks(shownTracks(), true, 'end', { shuffle: true });
+          state.drawnPage = 'favourites';
+          if (place) {
+            place();
+            if (oldFilter && fEl && fEl.value && document.activeElement === fEl) { try { fEl.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection || 'none'); } catch { /* no caret */ } }
+          }
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
-          if (f.other.length) { const items = await describe(f.other); const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); if (back) back(); } }
+          if (f.other.length) { const items = await describe(f.other); const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); applyFilter(); if (back) back(); } }
           break;
         }
         case 'albums': {
