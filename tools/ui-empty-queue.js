@@ -819,7 +819,10 @@ async function shuffleThenSongSameTick(browser, width) {
   try {
     await fx.go(page, '/tracks');
     await page.waitForSelector('#tracklist .track');
-    state.delay = (v, m) => (v === '/library/tracks' && m === 'GET' ? 2000 : 0);
+    // (each shuffle's read is held until the press it must still be out for, whatever the machine's speed:
+    // the first until Get started's Shuffle, the new one's until song 3's Play)
+    let go1; let go2; const holds = [new Promise((r) => { go1 = r; }), new Promise((r) => { go2 = r; })]; let sent = 0;
+    await page.route(/\/v1\/library\/tracks\?limit=200/, async (r) => { await holds[sent++]; await r.fallback(); });
     const asked = state.hits.length;
     const reads = () => state.hits.slice(asked).filter((h) => h.v === '/library/tracks' && /limit=200/.test(h.q)).length;
     let answered = 0; page.on('requestfinished', (q) => { if (/\/v1\/library\/tracks\?limit=200/.test(q.url())) answered++; });
@@ -833,16 +836,21 @@ async function shuffleThenSongSameTick(browser, width) {
     await page.click('.sidebar .nav-item[data-view="home"]');
     await page.locator('#setupplay').waitFor();
     await hideToast(page);
+    assert.equal(sent, 1, `${width}: Get started is pressed while the first shuffle still reads the library`);
     // ---- Two presses in one tick: Get started's Shuffle my music, then song 3's Play ----
     await page.evaluate(() => { window.__tick = Date.now(); });
     await page.click('#setupplay');
     assert.ok((await barWait(page)).wait, `${width}: the shuffle's wait shows`);
+    go1();
     await page.click('.sidebar .nav-item[data-view="tracks"]');
     await page.waitForSelector('#tracklist .track');
+    assert.ok((await barWait(page)).wait, `${width}: the shuffle still waits as song 3 is pressed`);
     await row(2).hover(); await row(2).locator('[data-act="play"]').click();
+    assert.ok(answered < 2, `${width}: song 3 is pressed while the new shuffle still reads the library (${answered} answered)`);
     await page.evaluate(() => { window.__tick = null; });
     await page.waitForFunction(() => /\/v1\/library\/tracks\/3\//.test(document.querySelector('audio')?.getAttribute('src') || ''), null, { timeout: 2000 });
     assert.ok((await barWait(page)).wait, `${width}: song 3's Play says it is starting`);
+    go2();
     // (the first shuffle's read, then the new one's, answer: the new one starts nothing)
     for (let i = 0; i < 200 && (reads() < 2 || answered < 2); i++) await sleep(50);
     assert.equal(reads(), 2, `${width}: the library is read for each shuffle`);

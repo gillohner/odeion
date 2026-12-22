@@ -8,7 +8,9 @@
 // selecting on top, the actions below side by side, each an icon over a short word whole (Queue,
 // Collection), the button's name still the whole label (Add to queue). On a desktop it is one row
 // with the whole labels. With Android's font size at 130–200 % every button stays on the screen
-// (the actions may take a third row).
+// (the actions may take a third row). A tap just inside any button's edge is that button's, not a
+// neighbour's (Stop selecting's reach took All's edge, a wrapped Remove's the action's above it). In a
+// desktop window the bar stays over the page, off the sidebar.
 // Real candidate assets, isolated responses: node tools/ui-phone-select-bar.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -44,6 +46,8 @@ const layout = (page) => page.evaluate(() => {
 });
 const names = async (page) => { const out = {}; for (const [k, n] of [['queue', 'Add to queue'], ['playlist', 'Add to collection…']]) out[k] = await page.getByRole('button', { name: n, exact: true }).and(page.locator(`.selbar [data-sel="${k}"]`)).count(); return out; };
 const ACTS = ['play', 'queue', 'playlist', 'tag', 'remove'];
+// Where a tap 1 px inside each edge of each button (in the middle of that edge) lands on another one
+const stolen = (page) => page.evaluate(() => [...document.querySelectorAll('.selbar button')].filter((b) => b.getClientRects().length).flatMap((b) => { const r = b.getBoundingClientRect(); const x = (r.left + r.right) / 2; const y = (r.top + r.bottom) / 2; return [['top', x, r.top + 1], ['bottom', x, r.bottom - 1], ['left', r.left + 1, y], ['right', r.right - 1, y]].map(([side, px, py]) => { const e = document.elementFromPoint(px, py); const at = e && e.closest('button'); return at === b ? '' : `${b.dataset.sel}'s ${side} → ${at ? at.dataset.sel || 'another button' : e ? e.className || e.tagName : 'nothing'}`; }).filter(Boolean); }));
 
 // Scroll the page to its end (at once, not smoothly) and measure the bar and what is under it.
 const atEnd = (page) => page.evaluate(() => {
@@ -94,6 +98,8 @@ async function phone(browser, width, android) {
     check(two, `${at}: the bar is two rows: the count, All and Stop selecting, then the actions (${JSON.stringify(lay.rows)})`);
     check(lay.h <= 120, `${at}: the bar is at most 120 px tall (${lay.h.toFixed(0)}; three rows were 170)`);
     check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.play === 'Play' && !lay.cut.length, `${at}: each action shows its short word whole (${JSON.stringify(lay.shows)}; cut: ${lay.cut.join(', ') || 'none'})`);
+    const took = await stolen(page);
+    check(!took.length, `${at}: a tap just inside a button's edge is that button's (${took.join('; ') || 'all'})`);
     const nm = await names(page);
     check(nm.queue === 1 && nm.playlist === 1, `${at}: the buttons' names are still the whole labels, Add to queue and Add to collection… (${JSON.stringify(nm)})`);
     await page.screenshot({ path: path.join(SHOTS, `select-bar-${width}${android ? '-android' : ''}.png`) });
@@ -133,6 +139,8 @@ async function phone(browser, width, android) {
           const off = await page.evaluate(() => [...document.querySelectorAll('.selbar button')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { k: b.dataset.sel, l: r.left, r: r.right, w: r.width, h: r.height }; }).filter((b) => b.l < -0.5 || b.r > innerWidth + 0.5 || b.w < 44 || b.h < 44).map((b) => `${b.k} ${b.l.toFixed(0)}–${b.r.toFixed(0)} ${b.w.toFixed(0)}×${b.h.toFixed(0)}`));
           check(big > 13 * (zoom / 100) - 1, `${at}: the text is zoomed (the count at ${big} px)`);
           check(!off.length && !lay.cut.length, `${at}: every bar button is on the screen and a 44 px tap, each word whole (${off.join('; ') || 'all'}; cut: ${lay.cut.join(', ') || 'none'})`);
+          const took = await stolen(page);
+          check(!took.length, `${at}: a tap just inside a button's edge is that button's (${took.join('; ') || 'all'})`);
           check(['all', 'cancel'].every((k) => lay.rows[0].includes(k)), `${at}: All and Stop selecting stay on the top row (${JSON.stringify(lay.rows)})`);
           const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
           check(over <= 0, `${at}: nothing runs past the screen (${over})`);
@@ -141,6 +149,23 @@ async function phone(browser, width, android) {
         } finally { await context.close(); }
       }
     } finally { await zoomed.close(); }
+    // Desktop windows: the bar over the page, off the sidebar (icons, or names; ☰ switches them), and on
+    // the screen (it was in the middle of the window: over the sidebar's foot)
+    for (const [w, side] of [[1280, 'auto'], [1280, 'icons'], [1101, 'auto'], [1024, 'auto'], [768, 'auto'], [768, 'names']]) {
+      const at = `${w} desktop, sidebar ${side}`;
+      const { context, page, state } = await fx.create(browser, w, { fixtures, tracks, collections: [summary] });
+      try {
+        await context.addInitScript((side) => { try { localStorage.setItem('pm.sidebar', side); } catch { /* none */ } }, side);
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+        await page.waitForSelector('.selbar'); await page.waitForTimeout(400);
+        const b = await page.evaluate(() => { const s = document.querySelector('.selbar').getBoundingClientRect(); const n = document.querySelector('.sidebar').getBoundingClientRect(); return { l: s.left, r: s.right, side: n.right, w: innerWidth }; });
+        check(b.side > 60 && b.l >= b.side + 11 && b.r <= b.w - 11, `${at}: the bar is over the page, 12 px or more off the sidebar and the window's edge (${b.l.toFixed(0)}–${b.r.toFixed(0)}, the sidebar to ${b.side.toFixed(0)} of ${b.w})`);
+        await page.screenshot({ path: path.join(SHOTS, `select-bar-${w}-${side}.png`) });
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
     // The desktop page scrolls past its (one-line) bar too.
     const { page, context, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
     try {

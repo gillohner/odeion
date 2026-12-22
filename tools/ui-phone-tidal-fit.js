@@ -123,7 +123,8 @@ function checkPlace(m, tag) {
   // apart, its video shorter only as far as it must (TIDAL's covered its video, on a short screen its
   // head too: Make the video smaller). Where both heads cannot fit (360×400), YouTube's waits under the
   // top bar and TIDAL's Close takes a tap; once closed, YouTube's title and button take taps
-  for (const [w, h] of [[360, 640], [412, 780], [360, 520], [360, 460], [360, 400]]) {
+  // (`room`: whether both heads fit there, checked, so neither half below is skipped unseen)
+  for (const [w, h, room] of [[360, 640, true], [412, 780, true], [360, 520, true], [360, 460, false], [360, 400, false]]) {
     const tag = `YouTube open too ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await fx.go(page, '/tracks');
@@ -144,7 +145,7 @@ function checkPlace(m, tag) {
     check(Math.abs(r.ih - r.td.bottom - 96) < 1, `${tag}: TIDAL's panel stays 96 px up (${(r.ih - r.td.bottom).toFixed(1)})`);
     check(r.close, `${tag}: TIDAL's Close takes a tap`);
     check(Math.abs(r.yt.top - floor) < 1 || (fits && r.yt.top > floor), `${tag}: YouTube's panel is under the top bar, its top at least 8 px under it (${r.yt.top.toFixed(1)} vs ${floor})`);
-    if (w === 360 && h === 640) check(fits, `${tag}: a phone with room for both`);
+    check(fits === room, `${tag}: a phone with ${room ? 'room' : 'no room'} for both heads (${(r.td.top - 8 - floor).toFixed(1)} left for YouTube's ${r.head.h.toFixed(1)})`);
     if (fits) {
       check(Math.abs(r.yt.bottom - (r.td.top - 8)) < 1, `${tag}: YouTube's panel ends 8 px above TIDAL's (${r.yt.bottom.toFixed(1)} vs ${(r.td.top - 8).toFixed(1)})`);
       const whole = r.video.w * 9 / 16;

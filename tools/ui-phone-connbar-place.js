@@ -366,11 +366,12 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       const foc = await focusLast('#plsongs .srow button:not([disabled])');
       check(foc.focused && foc.t >= foc.mt + foc.spt - 1, `${tag}: …and a control focused at the page's end is scrolled into view below the sticky header (${r0(foc.t)}–${r0(foc.b)}, the page from ${r0(foc.mt)} + ${foc.spt})`);
       await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
-      const c2 = await until(async () => { const v = await roomRead(page); return (await page.evaluate(() => !!document.querySelector('.selbar'))) && ok(v) ? v : null; }, 3000) || await roomRead(page);
-      check(ok(c2), `${tag}: while selecting, the selection's taller scroll padding is counted (${r0(c2.room)}, want ${r0(c2.want)}; scroll paddings ${c2.spt}/${c2.spb})`);
-      await page.keyboard.press('Escape');
       // (whether the selection is on is read with the room: a wait that ran out hands back both as they are)
       const selOn = () => page.evaluate(() => !!document.querySelector('.selbar, .selecting'));
+      const barOn = () => page.evaluate(() => !!document.querySelector('.selbar'));
+      const c2 = await until(async () => { const v = { ...(await roomRead(page)), sel: await barOn() }; return v.sel && ok(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await barOn() };
+      check(c2.sel && ok(c2), `${tag}: while selecting (its bar there: ${c2.sel}), the selection's taller scroll padding is counted (${r0(c2.room)}, want ${r0(c2.want)}; scroll paddings ${c2.spt}/${c2.spb})`);
+      await page.keyboard.press('Escape');
       const c3 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selOn() }; return !v.sel && ok(v) && near(v.room, c1.room, 1) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selOn() };
       const sel3 = c3.sel;
       check(!sel3 && ok(c3) && near(c3.room, c1.room, 1), `${tag}: selection ended (its bar gone: ${!sel3}): the room is as before it (${r0(c3.room)}, was ${r0(c1.room)}, want ${r0(c3.want)})`);
@@ -413,8 +414,8 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       // (once the selection's bar has its height in --selbar: before that its padding is not counted yet)
       const selSet = () => page.evaluate(() => { const b = document.querySelector('.selbar'); return !!b && b.offsetHeight > 0 && near(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--selbar')) || 0, b.offsetHeight); function near(a, c) { return Math.abs(a - c) <= 0.6; } });
       const okSel = (v) => v.barLow && v.lift === 0 && near(v.room, v.want, 1) && v.tabs === true;
-      const d2 = await until(async () => { const v = await roomRead(page); return (await selSet()) && okSel(v) ? v : null; }, 3000) || await roomRead(page);
-      check(okSel(d2), `${w}×${hs} the bar alone: while selecting, the selection's taller scroll padding is counted, and the tabs' top edge takes taps (${say(d2)})`);
+      const d2 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selSet() }; return v.sel && okSel(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selSet() };
+      check(d2.sel && okSel(d2), `${w}×${hs} the bar alone: while selecting (its bar there: ${d2.sel}), the selection's taller scroll padding is counted, and the tabs' top edge takes taps (${say(d2)})`);
       await page.screenshot({ path: path.join(SHOTS, `short-bar-select-${w}x${hs}.png`) });
       await page.keyboard.press('Escape');
       const selOn = () => page.evaluate(() => !!document.querySelector('.selbar, .selecting'));

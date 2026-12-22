@@ -1977,7 +1977,12 @@ html[data-shell="phone"] .ytpanel {
 @supports (height: 100dvh) {
   html[data-shell="phone"] .ytpanel { --yt-top: calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px); }
 }
-html[data-shell="phone"] .ytpanel > .embedhead { flex: none; }
+/* (the head keeps one height whatever the title: the title on one line, the line on YouTube's terms under
+   it, each cut with an ellipsis. A long title wrapped beside that line to over 200 px at 360 px wide: no
+   room was left for the video on a short screen, and the panel went over the top bar) */
+html[data-shell="phone"] .ytpanel > .embedhead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+html[data-shell="phone"] .ytpanel > .embedhead > :is(strong, .muted) { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] .ytpanel > .embedhead > .icon-btn { grid-area: 1 / 2 / span 2; }
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
 /* (with TIDAL's panel open too, YouTube's goes above it, 8 px apart: TIDAL's covered its video, and on
    a short screen its head too, Make the video smaller among it. Where both heads cannot fit, YouTube's
@@ -1986,8 +1991,8 @@ html[data-shell="phone"] #ytpanel:not([hidden]):has(~ #embedpanel:not([hidden]))
 /* (made smaller on a phone, only the video changes: half as tall, and never more than half of the
    room it had. It made the video taller on a short screen: the panel already filled its room, so the
    line it hid went to the video. On a phone the panel keeps its width and its head, that line in it) */
-html[data-shell="phone"] .ytpanel.small { width: min(440px, calc(100vw - 32px)); }
-html[data-shell="phone"] .ytpanel.small .embedhead .muted { display: inline; }
+html[data-shell="phone"] .ytpanel.small { width: min(440px, calc(100vw - 32px)); font-size: inherit; }
+html[data-shell="phone"] .ytpanel.small .embedhead .muted { display: block; }
 html[data-shell="phone"] .ytpanel.small > .ytbox { aspect-ratio: 32 / 9; max-height: max(0px, calc((var(--yt-max) - var(--yt-headbox)) / 2)); }
 
 /* Player bar: the cover opens Now playing; Now playing's Pubky row */
@@ -2424,14 +2429,21 @@ html[data-shell="phone"] .dash-find { display: inline-flex; }
 .dash-brand { position: absolute; right: 24px; bottom: 18px; }
 @media (max-width: 720px) { .dash-inner { grid-template-columns: 1fr; text-align: center; } .dash-art { width: 60vw; margin: 0 auto; } }
 /* Multi-select: checkboxes on the rows and a bar of actions above the player (its own width, up to the
-   window's less 24 px: at left 50% it was held to half the window and wrapped to two rows at 1280) */
+   page's less 24 px: at left 50% it was held to half the window and wrapped to two rows at 1280), in the
+   middle of the page, not of the window: it stays off the sidebar, whose foot and last entries it covered */
 .selbox { display: inline-flex; align-items: center; padding: 0 var(--sp-1h) 0 var(--sp-0h); cursor: pointer; }
 .selbox input { width: 18px; height: 18px; }
-.selbar { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+.selbar { position: fixed; left: calc(50% + var(--sidebar) / 2); transform: translateX(-50%); width: max-content; bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - var(--sidebar) - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+/* (the ☰ sidebar's width is set on .shell, which the bar is not in) */
+.shell.collapsed ~ .selbar { --sidebar: 72px; }
+@media (max-width: 1100px) { .shell.expanded ~ .selbar { --sidebar: 232px; } }
 .selcount { font-weight: var(--fw-semibold); margin-right: var(--sp-1); }
-html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; transform: none; justify-content: center; }
+html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; max-width: none; transform: none; justify-content: center; }
 /* Phone: every button on the bar is a 44 px tap (the bar sits outside #main, so the page rule misses it). */
 html[data-shell="phone"] .selbar :is(.btn, .icon-btn) { min-height: 44px; min-width: 44px; justify-content: center; }
+/* (…and no more than its box: they sit 4 px apart, and the touch reach past the box (6-7 px, further
+   down) took a neighbour's edge: Stop selecting took All's, Remove the action's above it) */
+html[data-shell="phone"] .selbar :is(.btn, .icon-btn)::before { content: none; }
 /* The actions are one group: in a row with the rest on a wide screen. On a phone the bar is two rows,
    not three (at 360 px it was 170 px tall, over a third of the page): the count, All and Stop
    selecting on top, then the actions side by side, each an icon over a short word, as the tabs */

@@ -10,6 +10,8 @@
 //   * Make the video smaller makes the panel shorter (or narrower) and the video no taller (on a short
 //     screen the line it hides went to the video, which grew);
 //   * a window too low for the room and the head (split screen): the head stays whole under the top bar;
+//   * a long title stays on one line: the head is as tall as with a short one, so the video keeps its
+//     room on a short screen, also once made smaller (the head took all of it: a video 0 px tall);
 //   * on a tall phone screen the video keeps its whole 16:9 size;
 //   * no sideways scroll.
 // TIDAL's panel (its player has its own controls inside) is not shrunk: on a phone its player keeps
@@ -45,11 +47,11 @@ async function open(browser, width, height, opts = {}) {
   return { page, context, net };
 }
 // Show one panel (as playing a YouTube song in this browser, or TIDAL's player, does)
-const show = (page, q) => page.evaluate((q) => {
+const show = (page, q, title = 'A video') => page.evaluate(({ q, title }) => {
   for (const p of document.querySelectorAll('.embedpanel')) { p.hidden = true; p.classList.remove('small'); }
-  if (q === '#ytpanel') document.querySelector('#yttitle').textContent = 'A video';
+  if (q === '#ytpanel') document.querySelector('#yttitle').textContent = title;
   document.querySelector(q).hidden = false;
-}, q);
+}, { q, title });
 const measure = (page, q, btn) => page.evaluate(({ q, btn }) => {
   const r = (e) => { if (!e || !e.getClientRects().length) return null; const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }; };
   const p = document.querySelector(q);
@@ -148,6 +150,25 @@ async function tapButton(page, q, btn) {
       const m = await measure(page, '#ytpanel', '#ytmin');
       check(!!m.panel && m.head.b <= m.panel.b - 0.5 && Math.abs(m.panel.t - (m.topbar.b + 8)) <= 0.6, `${tag}: the panel's head is whole, inside its border (head ${r0(m.head && m.head.b)}, panel ${r0(m.panel && m.panel.b)}), 8 px under the top bar (${r0(m.panel && m.panel.t)})`);
       check(m.btnHits.every(Boolean) && m.titleHit, `${tag}: …its title and Make the video smaller take taps (${m.btnHits.map(Number).join('')}; title ${m.titleHit})`);
+      await context.close();
+    }
+    // A long title, as most videos have: the head as tall as a short title's, the video there, normal and
+    // smaller, and the panel under the top bar (the title wrapped: the head took the video's room)
+    for (const [w, h] of [[320, 480], [360, 320], [360, 360], [360, 400], [360, 640], [412, 915]]) {
+      const tag = `${w}×${h} YouTube, a long title`;
+      const { page, context } = await open(browser, w, h);
+      await show(page, '#ytpanel'); await sleep(150);
+      const short = await measure(page, '#ytpanel', '#ytmin');
+      await show(page, '#ytpanel', 'Daft Punk - Get Lucky (Official Video) feat. Pharrell Williams and Nile Rodgers'); await sleep(150);
+      const m = await measure(page, '#ytpanel', '#ytmin');
+      check(!!m.panel && Math.abs(m.head.h - short.head.h) <= 0.6 && Math.abs(m.video.h - short.video.h) <= 0.6, `${tag}: the head is as tall as with a short one (${r0(m.head && m.head.h)}, ${r0(short.head.h)}), so is the video (${r0(m.video && m.video.h)}, ${r0(short.video.h)})`);
+      check(m.panel.t >= m.topbar.b + 8 - 0.6 && m.btnHits.every(Boolean) && m.titleHit, `${tag}: …the panel is 8 px or more under the top bar (${r0(m.panel.t)}, the bar to ${r0(m.topbar.b)}), its title and button take taps`);
+      if (h >= 400) check(m.video.h >= 80, `${tag}: …the video shows (${r0(m.video.h)} px)`);
+      await page.screenshot({ path: path.join(SHOTS, `long-title-${w}x${h}.png`) });
+      check(await tapButton(page, '#ytpanel', '#ytmin'), `${tag}: …a tap on Make the video smaller makes it smaller`);
+      const s = await measure(page, '#ytpanel', '#ytmin');
+      check(!!s.panel && Math.abs(s.head.h - m.head.h) <= 0.6 && s.video.h <= m.video.h + 0.5 && (h < 400 || s.video.h >= 40), `${tag}: …the head as it was (${r0(m.head.h)} → ${r0(s.head && s.head.h)}), the video no taller and still there (${r0(m.video.h)} → ${r0(s.video && s.video.h)})`);
+      await page.screenshot({ path: path.join(SHOTS, `long-title-small-${w}x${h}.png`) });
       await context.close();
     }
     // A desktop window and a tablet: as before, 96 px over the bottom, the video whole
