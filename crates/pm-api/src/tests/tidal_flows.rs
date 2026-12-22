@@ -2886,3 +2886,89 @@ async fn a_tidal_track_too_big_to_hold_is_refused_at_once() {
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{r}");
     assert!(r["error"].as_str().unwrap().contains("larger"), "{r}");
 }
+
+/// Someone going through songs in the app: with every place taken, the last one wanted ends the
+/// oldest still waiting its turn. That one is said to be given up, and TIDAL's official stream
+/// (a preview) is never fetched and kept in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tidal_song_gone_past_gives_its_place_and_plays_no_preview() {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let official = Arc::new(AtomicUsize::new(0));
+    let (files, count) = (base.clone(), official.clone());
+    let mock = Router::new()
+        .route("/v1/tracks/{id}/playbackinfopostpaywall", get(move |Path(id): Path<String>| {
+            let manifest = base64::engine::general_purpose::STANDARD.encode(format!(
+                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{files}/file/{id}"]}}"#
+            ));
+            async move {
+                Json(serde_json::json!({"assetPresentation": "FULL", "manifestMimeType": "application/vnd.tidal.bts", "manifest": manifest}))
+            }
+        }))
+        .route("/file/{id}", get(|Path(id): Path<String>| async move { format!("song {id}") }))
+        .route("/trackManifests/{id}", get(move || {
+            count.fetch_add(1, SeqCst);
+            async { StatusCode::NOT_FOUND }
+        }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = two_people_node(dir.path(), &base).await;
+    point_tidal_at(&s, &base, false);
+    let session = tidal_unofficial::Session {
+        access_token: "AT".into(),
+        expires_at: pm_library::db::now_unix() + 3600,
+        user_id: Some("gone-past-1222".into()),
+        country: "CH".into(),
+        ..Default::default()
+    };
+    let account = pm_sources::tidal::full::gate_account(&session);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(session);
+    });
+    let app = router(s.clone());
+    let ask = |n: usize| {
+        let req = Request::builder()
+            .uri(format!("/v1/sources/tidal/stream/12221{n}"))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        tokio::spawn(async move { app.oneshot(req).await.unwrap() })
+    };
+    // Another download has the account's turn: each song waits for it
+    let turn = tokio::task::spawn_blocking(move || pm_sources::readahead::acquire(&account).unwrap())
+        .await
+        .unwrap();
+    let mut songs = Vec::new();
+    for n in 1..=9 {
+        songs.push(ask(n));
+        while s.streams.places_taken() < n {
+            turn.touch();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let wanted = ask(10);
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        while !songs[0].is_finished() {
+            turn.touch();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        songs.remove(0).await.unwrap()
+    })
+    .await
+    .expect("the oldest gives its place");
+    assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+    drop(turn);
+    let r = wanted.await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"song 1222110");
+    for song in songs {
+        assert_eq!(song.await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(official.load(SeqCst), 0, "no preview in a song's place");
+}

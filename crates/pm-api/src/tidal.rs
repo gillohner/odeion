@@ -2661,6 +2661,11 @@ pub(crate) async fn stream(
                 let mut full = match r {
                     Ok(Some(f)) => f,
                     Ok(None) => return Err("off".into()),
+                    // Given up while it waited its turn (nobody waits for it, or its place went to
+                    // a song asked for since): never the official stream in its place
+                    Err(_) if pm_sources::readahead::is_cancelled() => {
+                        return Err("the play was given up".into());
+                    }
                     Err(e) => {
                         tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
                         return Err("not available".into());

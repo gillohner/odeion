@@ -47,6 +47,10 @@ const BY_HAND: usize = 3;
 /// its answer a moment before it asks again).
 const ALONE_FOR: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How long an ask that ended a fetch gives it to be gone before it ends another (one that waits
+/// for the service's own answer ends only with it).
+const ENDING_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How long an ask waits for a place: a song just skipped gives its place back well within it.
 const PLACE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -271,6 +275,21 @@ pub struct Streams {
     taken: Arc<Mutex<Taken>>,
 }
 
+/// An ask's wait for a place: since it began, or since it ended another fetch for it.
+struct Wait {
+    since: std::time::Instant,
+    ended: bool,
+}
+
+impl Default for Wait {
+    fn default() -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            ended: false,
+        }
+    }
+}
+
 /// What `get` finds, asked again for [`PLACE_WITHIN`].
 async fn within<T>(mut get: impl FnMut() -> Option<T>) -> Result<T, Full> {
     let until = tokio::time::Instant::now() + PLACE_WITHIN;
@@ -317,23 +336,31 @@ impl Streams {
     }
 
     /// End what `ask` could have the place of: the fetches nobody waits for, without their usual
-    /// grace. With none ending, a song started by hand also ends this person's oldest other one of
+    /// grace; and for a song started by hand, one at a time, this person's oldest other one of
     /// which nothing has come yet: someone going through songs wants the last one, and the app's
     /// asks for those before it are still there.
-    fn make_room(&self, fetches: &Fetches, ask: &Ask<'_>) {
-        let node_full = self.taken.lock().unwrap_or_else(|e| e.into_inner()).all >= PLACES;
+    fn make_room(&self, fetches: &Fetches, ask: &Ask<'_>, wait: &mut Wait) {
+        let left = if ask.ahead { BY_HAND } else { 0 };
+        let node_full = self.taken.lock().unwrap_or_else(|e| e.into_inner()).all + left >= PLACES;
         for f in fetches.running.values() {
             if (node_full || f.place.who == ask.who) && f.alone_for() >= ALONE_FOR {
                 f.give_up();
             }
         }
         let mine = || fetches.running.values().filter(|f| f.place.who == ask.who);
-        if ask.ahead || mine().any(|f| f.given_up() || f.progress.receiver_count() == 0) {
+        let ending = wait.ended || mine().any(|f| f.given_up() || f.progress.receiver_count() == 0);
+        if ask.ahead || (ending && wait.since.elapsed() < ENDING_FOR) {
             return;
         }
-        let waiting = mine().filter(|f| !f.ahead && *f.progress.borrow() == Progress::Running(0));
-        if let Some(oldest) = waiting.min_by_key(|f| f.since) {
-            oldest.give_up();
+        let oldest = mine()
+            .filter(|f| !f.ahead && !f.given_up() && *f.progress.borrow() == Progress::Running(0))
+            .min_by_key(|f| f.since);
+        if let Some(f) = oldest {
+            f.give_up();
+            *wait = Wait {
+                since: std::time::Instant::now(),
+                ended: true,
+            };
         }
     }
 
@@ -348,16 +375,17 @@ impl Streams {
         start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
         keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
     ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full> {
-        let mut run = Some((start, keep));
+        let (mut run, mut wait) = (Some((start, keep)), Wait::default());
         within(|| {
             let mut fetches = self.fetches.lock().expect("fetches");
             let running = fetches.running.get(ask.key).filter(|f| !f.given_up()).cloned();
             if let Some(f) = running.or_else(|| fetches.ended.get(ask.key)?.upgrade()) {
                 let rx = f.progress.subscribe();
+                *f.alone.lock().expect("fetch alone") = None;
                 return Some((f, rx));
             }
             let Some(place) = self.take(&ask, false) else {
-                self.make_room(&fetches, &ask);
+                self.make_room(&fetches, &ask, &mut wait);
                 return None;
             };
             let (start, keep) = run.take()?;
@@ -415,7 +443,11 @@ impl Streams {
             // once nobody waits for it. (One that panics ends as failed: its place goes back too)
             let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pm_sources::readahead::with_context(Some(f2.cancel.clone()), ahead, || start(&f2))?;
-                keep(f2.finish(), f2.mime());
+                let whole = f2.finish();
+                // (given up: there may be a newer fetch of the track, which keeps its own)
+                if !f2.given_up() {
+                    keep(whole, f2.mime());
+                }
                 Ok(())
             }))
             .unwrap_or_else(|_| {
@@ -447,6 +479,7 @@ impl Streams {
         ask: Ask<'_>,
         find: impl Fn() -> Option<(bytes::Bytes, String)>,
     ) -> Result<Option<(bytes::Bytes, String)>, Full> {
+        let mut wait = Wait::default();
         within(|| {
             let fetches = self.fetches.lock().expect("fetches");
             // (looked up again at each try: an ask that waits holds none of it)
@@ -454,7 +487,7 @@ impl Streams {
                 return Some(None);
             };
             let Some(place) = self.take(&ask, true) else {
-                self.make_room(&fetches, &ask);
+                self.make_room(&fetches, &ask, &mut wait);
                 return None;
             };
             Some(Some((placed(bytes, place), mime)))
@@ -1033,7 +1066,7 @@ mod tests {
         let seek = async {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             drop(rx);
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             h.get("ann", "ann/song").await.unwrap()
         };
         let (more, (again, _rx)) = tokio::join!(h.get("ann", "ann/more"), seek);
