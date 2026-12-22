@@ -1,4 +1,6 @@
         case 'sources': {
+          const keepSrcFocus = state.srcTabFocus; const keepSrcScroll = state.srcNavScroll;
+          state.srcTabFocus = false; state.srcNavScroll = 0;
           // One tab per service with its on/off switch, laid out like Settings (STEWARD-UX-SOURCES.md).
           // Off hides a source everywhere; its tab stays (dimmed) so it can be switched on again.
           // (a failed read keeps the list from before, or none: still unread, so Search and Home ask
@@ -79,7 +81,24 @@
           main.innerHTML = (phone && active ? '' : pageHead('Sources')) + listNote + `<div class="settings ${active ? 'has-panel' : 'no-panel'}">${nav}<div class="set-body-wrap">${cur ? `<section class="set-panel" id="src-${esc(cur.id)}" aria-labelledby="srctab-${esc(cur.id)}">${panelHead(cur)}${failed}${body}</section>` : ''}</div></div>`;
           // A new try (a sign-in button, or Finish sign-in with a pasted address) puts the note away
           if (failed) $(`#src-${CSS.escape(cur.id)}`, main).addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', main).forEach((n) => n.remove()); }, true);
-          $$('[data-srctab]', main).forEach((t) => t.onclick = () => setView('sources', { source: t.dataset.srctab }, phone ? 'push' : 'replace'));
+          const srcNav = $('.src-nav', main);
+          if (srcNav) {
+            if (!phone && keepSrcScroll) srcNav.scrollTop = keepSrcScroll;
+            const activeTab = $('.set-tab.on', srcNav);
+            if (!phone) revealSideTab(srcNav, activeTab);
+            if (keepSrcFocus && activeTab) activeTab.focus({ preventScroll: true });
+            srcNav.onkeydown = (e) => {
+              const all = $$('[data-srctab]', srcNav).filter((b) => b.offsetParent !== null);
+              const j = sideTabKeyIndex(e, all, document.activeElement);
+              if (j < 0) return;
+              e.preventDefault();
+              if (phone) { all[j].focus(); return; }
+              state.srcTabFocus = true;
+              state.srcNavScroll = srcNav.scrollTop;
+              all[j].click();
+            };
+          }
+          $$('[data-srctab]', main).forEach((t) => t.onclick = (e) => { if (!phone && srcNav) { state.srcNavScroll = srcNav.scrollTop; if (e.detail === 0) state.srcTabFocus = true; } setView('sources', { source: t.dataset.srctab }, phone ? 'push' : 'replace'); });
           // "‹ Sources" opens the list: one step back when the list is the page before, else the list in
           // this panel's place (a service opened from an album's Connect TIDAL, so Back then returns there);
           // on the first page of the app's history (opened by a link or the address bar) the list is pushed,

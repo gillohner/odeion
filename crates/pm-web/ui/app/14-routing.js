@@ -24,6 +24,24 @@
   // `<prefix>-<key>`. The view's address is `/<view>/<key>` (add the view to the router).
   //   const t = sideTabs({ view: 'sources', title: 'Sources', tabs, prefix: 'src' });
   //   main.innerHTML = t.page(t.panel('tidal', html) + …); t.wire(main);
+  // Scroll a side-tab button into view inside its own scrolling list without shifting #main, and
+  // resolve ArrowDown/ArrowUp/Home/End keys when focus sits on one of those tabs.
+  const revealSideTab = (nav, el) => {
+    if (!nav || !el || nav.scrollHeight <= nav.clientHeight) return;
+    const nr = nav.getBoundingClientRect(); const r = el.getBoundingClientRect();
+    if (r.top < nr.top) nav.scrollTop -= nr.top - r.top + 4;
+    else if (r.bottom > nr.bottom) nav.scrollTop += r.bottom - nr.bottom + 4;
+  };
+  const sideTabKeyIndex = (e, all, activeEl) => {
+    if (!all.length || e.altKey || e.ctrlKey || e.metaKey) return -1;
+    const i = all.indexOf(activeEl);
+    if (i < 0) return -1;
+    if (e.key === 'ArrowDown') return (i + 1) % all.length;
+    if (e.key === 'ArrowUp') return (i - 1 + all.length) % all.length;
+    if (e.key === 'Home') return 0;
+    if (e.key === 'End') return all.length - 1;
+    return -1;
+  };
   const sideTabs = ({ view, title, tabs: entries, prefix = view, ids = {}, remembered }) => {
     const phone = !!(window.matchMedia && matchMedia('(max-width: 720px)').matches); // the side tabs' CSS is by width
     // Entries are tabs ([id, label, icon, extra]) and group headers ({group, title, saved}) between them
@@ -38,16 +56,29 @@
     const page = (panels) => (phone && active ? '' : pageHead(title)) + `<div class="settings ${active ? 'has-panel' : 'no-panel'}">${nav()}<div class="set-body-wrap">${panels}</div></div>`;
     // On a computer a tab switches in place (the address follows); on a phone it is its own page
     const wire = (main, onShow) => {
+      const navEl = $('.set-nav', main);
       const show = (k) => {
         if (phone) { setView(view, k); return; }
         state.viewArg = k;
         $$('.set-panel', main).forEach((pnl) => { pnl.hidden = pnl.dataset.panel !== k; });
-        $$('.set-tab', main).forEach((t) => { const on = t.dataset.stab === k; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); });
+        $$('.set-tab', main).forEach((t) => { const on = t.dataset.stab === k; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); if (on) revealSideTab(navEl, t); });
         try { history.replaceState({ ...(history.state || {}), arg: k }, '', `/${view}/${k}`); } catch { /* sandboxed */ }
         if (onShow) onShow(k);
       };
       $$('[data-stab]', main).forEach((t) => t.onclick = () => show(t.dataset.stab));
-      $('.set-nav', main).onkeydown = (e) => { if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return; e.preventDefault(); const all = $$('.set-tab', main); const i = all.indexOf(document.activeElement); const n = all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]; n.focus(); if (!phone) show(n.dataset.stab); };
+      if (navEl) {
+        if (!phone) revealSideTab(navEl, $('.set-tab.on', navEl));
+        navEl.onkeydown = (e) => {
+          const all = $$('.set-tab', main);
+          const j = sideTabKeyIndex(e, all, document.activeElement);
+          if (j < 0) return;
+          e.preventDefault();
+          const n = all[j];
+          if (phone) { n.focus(); return; }
+          n.focus({ preventScroll: true });
+          show(n.dataset.stab);
+        };
+      }
       $$('[data-tabs-back]', main).forEach((b) => b.onclick = () => goBack(view));
       return show;
     };
