@@ -1802,6 +1802,15 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .icon-btn.sm { width: 28px; height: 28px; }
 .icon-btn.sm .ic { width: 15px; height: 15px; }
+@media not all and (max-width: 720px) {
+  /* Keep sticky Settings and Sources side tabs inside the visible main area above the player bar
+     so bottom tabs stay reachable on shorter viewports and don't clip behind the bar. */
+  .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 114px); max-height: calc(100dvh - var(--topbar) - var(--player) - 114px); overflow-y: auto; }
+  html[data-shell="phone"] .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 150px); max-height: calc(100dvh - var(--topbar) - var(--player) - 150px); }
+  html[data-shell="phone"] .main:has(> .libnav) .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 216px); max-height: calc(100dvh - var(--topbar) - var(--player) - 216px); }
+  /* (inside: the side-tab list scrolls, so an outer offset clips the ring's sides) */
+  .set-tab:focus-visible, .src-offgroup > summary:focus-visible { outline-offset: -2px; }
+}
 @media (max-width: 720px) {
   .settings { grid-template-columns: 1fr; gap: 0; }
   .settings.no-panel .set-body-wrap { display: none; }
