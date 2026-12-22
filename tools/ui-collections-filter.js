@@ -141,10 +141,10 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         await f.focus();
         await page.evaluate(() => { const el = document.getElementById('filter'); el.setSelectionRange(2, 2); document.querySelector('#pllist').dataset.old = '1'; });
         socket.send(JSON.stringify({ type: 'library_changed' }));
-        await until(() => page.evaluate(() => { const l = document.querySelector('#pllist'); return !!l && !l.dataset.old; }));
+        const redrawn = await until(() => page.evaluate(() => { const l = document.querySelector('#pllist'); return !!l && !l.dataset.old; }));
         await sleep(100);
         const kept = await page.evaluate(() => { const el = document.getElementById('filter'); return { id: document.activeElement?.id, val: el?.value, sel: el ? [el.selectionStart, el.selectionEnd] : null, none: document.querySelector('.main .filter-none')?.textContent || '', hidden: document.getElementById('pllist')?.hidden === true }; });
-        check(kept.id === 'filter' && kept.val === 'zydeco' && kept.sel?.[0] === 2 && kept.sel?.[1] === 2 && kept.none === 'No collection matches “zydeco”.' && kept.hidden, `${width}: redraw keeps focus, caret and no-match line (${JSON.stringify(kept)})`);
+        check(redrawn && kept.id === 'filter' && kept.val === 'zydeco' && kept.sel?.[0] === 2 && kept.sel?.[1] === 2 && kept.none === 'No collection matches “zydeco”.' && kept.hidden, `${width}: redraw keeps focus, caret and no-match line (${JSON.stringify(kept)})`);
         await page.screenshot({ path: path.join(SHOTS, `none-${width}.png`) });
         // Escape empties it: every collection back, no count, no line
         await f.focus(); await page.keyboard.press('Escape');

@@ -395,10 +395,11 @@ const CASES = [
           await page.locator('#genretags').click();
           // Leave and return while PUT is still in flight; Visit 2's initial GET /tags runs before
           // PUT lands, while PUT -> readMine() answers while Visit 2 still waits on /library/genres
+          await page.evaluate(() => { document.querySelector('#mytags').dataset.old = '1'; }); // (visit 1's page: still there until Home is drawn)
           await page.evaluate(() => { const b = document.querySelector('.nav-item[data-view="home"], [data-bnav="home"]'); if (b) b.click(); });
           await page.waitForFunction(() => location.pathname === '/', null, { timeout: 3000 });
           await page.goBack();
-          const drawn2 = await page.waitForFunction(() => location.pathname === '/genres' && [...document.querySelectorAll('.main h3')].some((h) => h.textContent === 'From your files'), null, { timeout: 8000 }).then(() => true, () => false);
+          const drawn2 = await page.waitForFunction(() => location.pathname === '/genres' && !!document.querySelector('#mytags:not([data-old])') && [...document.querySelectorAll('.main h3')].some((h) => h.textContent === 'From your files'), null, { timeout: 8000 }).then(() => true, () => false);
           const chips = drawn2 ? await page.evaluate(() => [...document.querySelectorAll('#mytags [data-mytag]')].map((c) => c.dataset.mytag).join(',')) : '';
           check(drawn2 && oldRead && tagReads >= 3 && chips === 'chill,jazz', `${width}: tags re-read answering while Genres waits on /library/genres is kept over the older /tags read (drawn ${drawn2}, visit 2 read the older tags ${oldRead}, tagReads ${tagReads}, chips ${chips})`);
           check(!state.errors.length, `${width} tags re-read during redraw: no page errors (${state.errors.join(' | ')})`);

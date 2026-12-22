@@ -224,9 +224,10 @@ html[data-shell="phone"] .connbar.low { top: auto; bottom: var(--connbar-bottom,
 html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
 /* (while selecting, or with TIDAL's player open, its text stays on one line, low or at the top: on a short
    screen with large text "Node offline · retrying in N s" took four, over All and Stop selecting. At the
-   top it ends left of the player's Close, which is up there on a very short screen) */
+   top it ends left of the player's Close, which is up there on a very short screen; not on Now playing,
+   which covers the player and has its own Close at the left) */
 html[data-shell="phone"] body:is(:has(.selbar), :has(#embedpanel:not([hidden]))) .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-shell="phone"] body:has(#embedpanel:not([hidden])) .connbar:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
+html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { grid-area: content; display: flex; flex-direction: column; min-width: 0; min-height: 0; }

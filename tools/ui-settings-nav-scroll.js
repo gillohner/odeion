@@ -276,8 +276,11 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
           await page.waitForSelector('.src-nav:not([data-old]) .src-tabrow.off #srctab-deezer', { state: 'attached' }); await page.waitForTimeout(100);
           const at0 = await page.evaluate(() => ({ foc: document.activeElement && document.activeElement.id, on: document.querySelector('.set-tab.on')?.id, top: Math.round(document.querySelector('.src-nav').scrollTop) }));
           check(at0.foc === 'srctab-qobuz' && at0.on === 'srctab-plex' && Math.abs(at0.top - 60) <= 2, `${tag} Sources: a redraw keeps the keyboard on its tab and the list where it was (${JSON.stringify(at0)})`);
-          await sw(true);
+          // …and on a switch, when it was on one
+          await page.evaluate(() => { document.querySelector('.src-nav').dataset.old = '1'; const x = document.querySelector('.src-nav [data-src-on="deezer"]'); x.focus({ preventScroll: true }); x.checked = true; x.dispatchEvent(new Event('change', { bubbles: true })); });
           await page.waitForSelector('.src-nav:not([data-old]) .src-tabrow:not(.off) #srctab-deezer', { state: 'attached' }); await page.waitForTimeout(100);
+          const at1 = await page.evaluate(() => document.activeElement && document.activeElement.dataset.srcOn);
+          check(at1 === 'deezer', `${tag} Sources: a redraw keeps the keyboard on the switch just pressed (${at1})`);
         }
         // The page's read held back: the search takes the focus meanwhile and keeps it
         await page.focus('#srctab-tidal');

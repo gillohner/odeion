@@ -490,6 +490,24 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       if (text !== 'Reconnecting…') await page.screenshot({ path: path.join(SHOTS, `tidal-short-${w}x${h}.png`) });
       await context.close();
     }
+    // TIDAL's player open and Now playing over it: the bar is in the middle at the top there, as without the player,
+    // and Now playing's own Close, at the left, takes taps
+    for (const w of [360, 412]) {
+      const tag = `${w} TIDAL's player under Now playing`;
+      const { page, context, net } = await open(browser, w, { mobile: true });
+      await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      const v = await until(() => page.evaluate(() => {
+        const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose');
+        if (!el || !document.body.classList.contains('np-open') || cb.classList.contains('low') || !/^Reconnecting/.test(cb.textContent.trim())) return null;
+        const r = cb.getBoundingClientRect(); const c = el.getBoundingClientRect(); const at = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+        return { l: Math.round(r.left), r: Math.round(r.right), mid: Math.abs((r.left + r.right) / 2 - innerWidth / 2) <= 1, close: !!at && (at === el || el.contains(at)) };
+      }), 4000);
+      check(!!v && v.mid && v.close, `${tag}: the bar stays in the middle and Close takes taps (${JSON.stringify(v)})`);
+      await context.close();
+    }
     // The node there (no bar): a toast on screen moves up with a mini player that grows
     {
       const { page, context } = await open(browser, 360, { mobile: true });

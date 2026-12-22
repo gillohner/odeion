@@ -329,7 +329,8 @@
           const albumEls = $$('#favalbums .tile[data-album]', main).map((el, k) => [el, `${f.albums[k]?.title || ''} ${f.albums[k]?.album_artist || ''} ${f.albums[k]?.year || ''}`.toLowerCase()]);
           const artistEls = $$('#favartists [data-artist]', main).map((el, k) => [el, String(f.artists[k]?.name || '').toLowerCase()]);
           const songEls = $$('#favsongs .track[data-i]', main).map((el, k) => { const t = f.tracks[k]; return [el, `${t?.title || ''} ${(t?.artists || []).map((a) => a.name).join(' ')} ${(t?.album && t.album.title) || ''}`.toLowerCase()]; });
-          let otherEls = oldOther ? $$('[data-ditem]', $('#favother', main)).map((el) => [el, `${el.textContent} ${el.dataset.uri || ''}`.toLowerCase()]) : [];
+          const favOther = $('#favother', main); // (none now: the last one was taken out since the draw before)
+          let otherEls = oldOther && favOther ? $$('[data-ditem]', favOther).map((el) => [el, `${el.textContent} ${el.dataset.uri || ''}`.toLowerCase()]) : [];
           // (those rows kept from before the filter went, at a dozen or fewer: all of them show)
           if (!fEl) otherEls.forEach(([el]) => { el.classList.remove('filtered'); el.hidden = false; });
           let otherRead = !f.other.length || otherEls.length > 0; // (until they are read, "N shown…" and no "No bookmark matches")
@@ -387,8 +388,10 @@
           }
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
-          // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is drawn)
-          if (f.other.length) describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); } });
+          // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is
+          // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
+          state.favOther = null;
+          if (f.other.length) state.favOther = describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); } });
           break;
         }
         case 'albums': {

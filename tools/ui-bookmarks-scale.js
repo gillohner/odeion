@@ -14,8 +14,8 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0; let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
-// The song ids in This browser's queue (the fixture plays there)
-const queue = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','));
+// The song ids in This browser's queue (the fixture plays there; pagehide saves it at once)
+const queue = (page) => page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); return JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','); });
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 40)); } };
 
 const makeTracks = () => [
@@ -225,6 +225,48 @@ const DESCRIBED = OTHER.map((u, i) => ({
         check(freed && !w5.box && w5.sec && w5.other === 2, `${width} late: Remove ends without waiting for the other services, whose rows all show once the filter is gone (${freed}, ${JSON.stringify(w5)})`);
         go(); hold = null;
         check(!state.errors.length, `${width} late: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // The last bookmark from another service gone since the page was drawn: the page drawn again has no such section
+    // (it broke off with an error page)
+    {
+      let tracks = makeTracks().slice(0, 3);
+      let favs = { uris: [], albums: [], artists: [], tracks, other: OTHER.slice(0, 1) };
+      const { page, context, state } = await fx.create(browser, 1280, { tracks, fixtures: { '/discover/describe': { body: DESCRIBED.slice(0, 1) } } });
+      await page.route('**/v1/favourites**', (r) => {
+        if (r.request().method() === 'DELETE') { tracks = tracks.slice(1); favs = { ...favs, tracks, other: [] }; return r.fulfill({ contentType: 'application/json', body: '{}' }); }
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify(favs) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother .list-row');
+        await page.click('#favsongs [data-selstart]');
+        await page.locator('#favsongs .track[data-i="0"] .dur').click();
+        await page.click('.selbar [data-sel="remove"]');
+        const ok = await until(() => page.evaluate(() => document.querySelectorAll('#favsongs .track').length === 2 && !document.querySelector('#favothersec') && !document.querySelector('#main [data-retry]') && !document.querySelector('.selbar')));
+        check(ok, `the last bookmark from another service gone at a redraw: the page is drawn without that section (${(await page.textContent('#main')).replace(/\s+/g, ' ').slice(0, 120)})`);
+        check(!state.errors.length, `last other gone: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+    // Back to Bookmarks returns to the place in a long From other services, once it is read again
+    {
+      const many = Array.from({ length: 40 }, (_, i) => `https://archive.org/details/tape-${i}`);
+      const favs = { uris: [], albums: [], artists: [], tracks: makeTracks().slice(0, 2), other: many };
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures: { '/favourites': { body: favs } } });
+      await page.route('**/v1/discover/describe', async (r) => { await new Promise((res) => setTimeout(res, 500)); return r.fulfill({ contentType: 'application/json', body: JSON.stringify(many.map((u, i) => ({ uri: u, page: u, title: `Tape ${i}`, artist: 'Dub Unit', site: 'archive.org', also_on: [], kind: 'track' }))) }); });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother .list-row');
+        const at = await page.evaluate(async () => { const m = document.querySelector('#main'); m.style.scrollBehavior = 'auto'; m.scrollTop = 1200; await new Promise((r) => setTimeout(r, 300)); return Math.round(m.scrollTop); });
+        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.waitForFunction(() => location.pathname === '/artists' && !document.querySelector('#favother'));
+        await page.goBack();
+        await page.waitForSelector('#favother .list-row');
+        const back = () => page.evaluate(() => Math.round(document.querySelector('#main').scrollTop));
+        await until(async () => Math.abs(await back() - at) <= 2, 3000);
+        check(at >= 1000 && Math.abs(await back() - at) <= 2, `Back to Bookmarks returns to the place in From other services (${at} → ${await back()})`);
+        check(!state.errors.length, `Back to Bookmarks: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
 

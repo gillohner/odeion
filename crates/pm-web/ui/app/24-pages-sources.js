@@ -94,7 +94,9 @@
           if (state.signinFailed && cur && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
           const failed = state.signinFailed && cur && state.signinFailed.svc === cur.id ? `<p class="notice warn src-failed">Last sign-in failed: ${esc(state.signinFailed.why)}</p>` : '';
           const navLive = $('.src-nav', main); const navTop = keepNav ? (navLive ? navLive.scrollTop : keepSrcScroll) : 0;
-          const focTab = navLive && navLive.contains(document.activeElement) ? document.activeElement.dataset.srctab : null; // (the tab the keyboard is on, not always the open one)
+          // (the tab or switch the keyboard is on, not always the open tab)
+          const foc = navLive && navLive.contains(document.activeElement) ? document.activeElement.dataset : {};
+          const focAt = foc.srctab ? `[data-srctab="${CSS.escape(foc.srctab)}"]` : foc.srcOn ? `[data-src-on="${CSS.escape(foc.srcOn)}"]` : null;
           main.innerHTML = (phone && active ? '' : pageHead('Sources')) + listNote + `<div class="settings ${active ? 'has-panel' : 'no-panel'}">${nav}<div class="set-body-wrap">${cur ? `<section class="set-panel" id="src-${esc(cur.id)}" aria-labelledby="srctab-${esc(cur.id)}">${panelHead(cur)}${failed}${body}</section>` : ''}</div></div>`;
           // A new try (a sign-in button, or Finish sign-in with a pasted address) puts the note away
           if (failed) $(`#src-${CSS.escape(cur.id)}`, main).addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', main).forEach((n) => n.remove()); }, true);
@@ -104,7 +106,7 @@
             const activeTab = $('.set-tab.on', srcNav);
             if (!phone && (!keepNav || !(activeTab && tabWas === activeTab.dataset.srctab))) revealSideTab(srcNav, activeTab);
             // (only when nothing else took the focus while the page was read: a search begun meanwhile keeps it)
-            const focOn = (focTab && $(`[data-srctab="${CSS.escape(focTab)}"]`, srcNav)) || (keepSrcFocus ? activeTab : null);
+            const focOn = (focAt && $(focAt, srcNav)) || (keepSrcFocus ? activeTab : null);
             if (focOn && lostFocus()) { focOn.focus({ preventScroll: true }); if (keepSrcFocus) revealSideTab(srcNav, focOn); }
             srcNav.onkeydown = (e) => {
               const all = $$('[data-srctab]', srcNav).filter((b) => !b.closest('details:not([open])'));

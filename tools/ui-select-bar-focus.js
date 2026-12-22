@@ -157,6 +157,7 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         await page.route('**/v1/playlists', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) }));
         await page.click(sel);
         await page.waitForSelector('#loginpage:not([hidden])', { timeout: 5000 });
+        await page.waitForLoadState('networkidle'); await sleep(300); // (a song's menu still waits for who is signed in on Pubky: a menu would open after that)
         const opened = await page.evaluate(() => ({ menus: document.querySelectorAll('.popover.menu:not([hidden])').length, dialogs: document.querySelectorAll('dialog[open]').length }));
         check(opened.menus === 0 && opened.dialogs === 0, `sign-out (${label}) opens no menu or dialog (${JSON.stringify(opened)})`);
         check(state.errors.length === 0, `sign-out (${label}): no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
