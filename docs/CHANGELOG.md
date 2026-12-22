@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **On a phone, the bar for selected songs takes a third less room.** It was three rows tall at 360 px wide, over a third of the page. Now the count, All and Stop selecting are on top and the actions sit side by side below them, each an icon over a short word (Play, Queue, Collection, Tag…, Remove); a screen reader still reads the whole labels. With a large font size on Android the actions take a third row instead of running off the screen. Tag… has an icon now. On a wide screen the bar is one row again: it was held to half the window and wrapped onto two.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.

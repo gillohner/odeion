@@ -4,6 +4,11 @@
 // on past the bar, so the last songs and the end of the page come out from under it and the last
 // song can be ticked; Stop selecting puts the page's end back. The desktop page scrolls past its
 // bar too. Nothing runs past the screen.
+// The phone's bar is two rows, not three (at 360 px it was 170 px tall): the count, All and Stop
+// selecting on top, the actions below side by side, each an icon over a short word whole (Queue,
+// Collection), the button's name still the whole label (Add to queue). On a desktop it is one row
+// with the whole labels. With Android's font size at 130–200 % every button stays on the screen
+// (the actions may take a third row).
 // Real candidate assets, isolated responses: node tools/ui-phone-select-bar.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -23,6 +28,22 @@ const detail = { summary, playlist: { ...summary, items: tracks.map((t) => ({ ur
 // (where each song plays, under the list's own uris as the node answers them)
 const playFrom = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: tracks.map((t, index) => ({ index, uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) };
 const fixtures = { '/playlists/c1': { body: detail }, '/playlists/c1/play-from': { body: playFrom } };
+
+// The bar's layout: its rows (by the middle of each control), its height, the words each action
+// shows and whether any is cut short, and each button's name as a screen reader reads it.
+const layout = (page) => page.evaluate(() => {
+  const bar = document.querySelector('.selbar'); const r = bar.getBoundingClientRect();
+  const parts = [bar.querySelector('.selcount'), ...bar.querySelectorAll('button')].filter((e) => e.getClientRects().length);
+  const key = (e) => e.matches('.selcount') ? 'count' : e.dataset.sel;
+  const rows = [];
+  for (const e of parts) { const b = e.getBoundingClientRect(); const mid = (b.top + b.bottom) / 2; let row = rows.find((x) => Math.abs(x.mid - mid) < 4); if (!row) rows.push(row = { mid, keys: [] }); row.keys.push(key(e)); }
+  rows.sort((a, b) => a.mid - b.mid);
+  const acts = [...bar.querySelectorAll('button[data-sel]')].filter((b) => !['all', 'cancel'].includes(b.dataset.sel) && b.getClientRects().length);
+  const cut = acts.flatMap((b) => [...b.querySelectorAll('span')].filter((s) => s.getClientRects().length && s.scrollWidth > s.clientWidth + 0.5).map(() => b.dataset.sel));
+  return { h: r.height, rows: rows.map((x) => x.keys), shows: Object.fromEntries(acts.map((b) => [b.dataset.sel, b.innerText.trim()])), cut };
+});
+const names = async (page) => { const out = {}; for (const [k, n] of [['queue', 'Add to queue'], ['playlist', 'Add to collection…']]) out[k] = await page.getByRole('button', { name: n, exact: true }).and(page.locator(`.selbar [data-sel="${k}"]`)).count(); return out; };
+const ACTS = ['play', 'queue', 'playlist', 'tag', 'remove'];
 
 // Scroll the page to its end (at once, not smoothly) and measure the bar and what is under it.
 const atEnd = (page) => page.evaluate(() => {
@@ -57,7 +78,7 @@ async function phone(browser, width, android) {
     await page.waitForTimeout(150);
     const kept = await page.evaluate(() => !!document.querySelector('.selbar') && !!document.querySelector('#plsongs .selbox input'));
     check(kept, `${at}: Select stays on when the sources come`);
-    const btns = await page.evaluate(() => [...document.querySelectorAll('.selbar button')].map((b) => { const r = b.getBoundingClientRect(); return { name: b.textContent.trim() || b.getAttribute('aria-label'), w: r.width, h: r.height }; }));
+    const btns = await page.evaluate(() => [...document.querySelectorAll('.selbar button')].map((b) => { const r = b.getBoundingClientRect(); return { name: b.getAttribute('aria-label') || b.innerText.trim(), w: r.width, h: r.height }; }));
     check(btns.length >= 6, `${at}: the bar has its buttons (${btns.length})`);
     for (const b of btns) check(b.w >= 44 && b.h >= 44, `${at}: bar button "${b.name}" is a 44 px tap (${b.w.toFixed(0)}×${b.h.toFixed(0)})`);
     const end = await atEnd(page);
@@ -68,6 +89,14 @@ async function phone(browser, width, android) {
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     const count = await page.locator('.selbar .selcount').textContent();
     check(/^1 song selected$/.test(count.trim()), `${at}: a tap ticks the last song (${count.trim()})`);
+    const lay = await layout(page);
+    const two = lay.rows.length === 2 && ['count', 'all', 'cancel'].every((k) => lay.rows[0].includes(k)) && lay.rows[0].length === 3 && ACTS.every((k) => lay.rows[1].includes(k)) && lay.rows[1].length === ACTS.length;
+    check(two, `${at}: the bar is two rows: the count, All and Stop selecting, then the actions (${JSON.stringify(lay.rows)})`);
+    check(lay.h <= 120, `${at}: the bar is at most 120 px tall (${lay.h.toFixed(0)}; three rows were 170)`);
+    check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.play === 'Play' && !lay.cut.length, `${at}: each action shows its short word whole (${JSON.stringify(lay.shows)}; cut: ${lay.cut.join(', ') || 'none'})`);
+    const nm = await names(page);
+    check(nm.queue === 1 && nm.playlist === 1, `${at}: the buttons' names are still the whole labels, Add to queue and Add to collection… (${JSON.stringify(nm)})`);
+    await page.screenshot({ path: path.join(SHOTS, `select-bar-${width}${android ? '-android' : ''}.png`) });
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(over <= 0, `${at}: nothing runs past the screen (${over})`);
     await page.click('.selbar [data-sel="cancel"]');
@@ -83,6 +112,35 @@ async function phone(browser, width, android) {
   try {
     for (const w of [360, 412]) await phone(browser, w, false);
     await phone(browser, 360, true);
+    // A large font size on Android (the WebView's text zoom, as Chromium's text-size-adjust): the
+    // actions may wrap to a third row, but every button stays on the screen, a 44 px tap, its word whole.
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const [w, zoom] of [[320, 130], [320, 200], [360, 200], [412, 200]]) {
+        const at = `${w} Android text ${zoom}%`;
+        const { context, page, state } = await fx.create(zoomed, w, { mobile: true, fixtures, tracks, collections: [summary] });
+        try {
+          await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+          await fx.go(page, '/playlist/c1');
+          await page.addStyleTag({ content: `html { text-size-adjust: ${zoom}% !important; -webkit-text-size-adjust: ${zoom}% !important; }` });
+          await page.waitForSelector('#plsongs [data-selstart]');
+          await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+          await page.waitForSelector('.selbar');
+          await page.evaluate(() => document.querySelector('#plsongs .selbox input').click());
+          await page.waitForTimeout(200);
+          const big = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.selbar .selcount')).fontSize));
+          const lay = await layout(page);
+          const off = await page.evaluate(() => [...document.querySelectorAll('.selbar button')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { k: b.dataset.sel, l: r.left, r: r.right, w: r.width, h: r.height }; }).filter((b) => b.l < -0.5 || b.r > innerWidth + 0.5 || b.w < 44 || b.h < 44).map((b) => `${b.k} ${b.l.toFixed(0)}–${b.r.toFixed(0)} ${b.w.toFixed(0)}×${b.h.toFixed(0)}`));
+          check(big > 13 * (zoom / 100) - 1, `${at}: the text is zoomed (the count at ${big} px)`);
+          check(!off.length && !lay.cut.length, `${at}: every bar button is on the screen and a 44 px tap, each word whole (${off.join('; ') || 'all'}; cut: ${lay.cut.join(', ') || 'none'})`);
+          check(['all', 'cancel'].every((k) => lay.rows[0].includes(k)), `${at}: All and Stop selecting stay on the top row (${JSON.stringify(lay.rows)})`);
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          check(over <= 0, `${at}: nothing runs past the screen (${over})`);
+          await page.screenshot({ path: path.join(SHOTS, `select-bar-${w}-text${zoom}.png`) });
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
     // The desktop page scrolls past its (one-line) bar too.
     const { page, context, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
     try {
@@ -92,6 +150,10 @@ async function phone(browser, width, android) {
       await page.waitForSelector('.selbar');
       await page.waitForTimeout(150);
       const end = await atEnd(page);
+      const lay = await layout(page);
+      check(lay.rows.length === 1 && lay.shows.queue === 'Add to queue' && lay.shows.playlist === 'Add to collection…' && !lay.cut.length, `1280 desktop: the bar is one row with the whole labels (${JSON.stringify(lay.rows)}; ${JSON.stringify(lay.shows)})`);
+      const nm = await names(page);
+      check(nm.queue === 1 && nm.playlist === 1, `1280 desktop: the buttons' names are the whole labels (${JSON.stringify(nm)})`);
       check(end.end <= end.barTop && end.lastRow <= end.barTop, `1280 desktop: at the end of the page, the page's end is above the bar (ends ${end.end.toFixed(0)}, bar ${end.barTop.toFixed(0)})`);
       await page.screenshot({ path: path.join(SHOTS, 'select-end-1280.png') });
       check(!state.errors.length, `1280 desktop: no page errors (${state.errors.join('; ')})`);

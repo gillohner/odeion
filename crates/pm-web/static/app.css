@@ -2403,14 +2403,31 @@ html[data-shell="phone"] .dash-find { display: inline-flex; }
 .dash-times { display: flex; justify-content: space-between; margin-top: var(--sp-2); font-variant-numeric: tabular-nums; }
 .dash-brand { position: absolute; right: 24px; bottom: 18px; }
 @media (max-width: 720px) { .dash-inner { grid-template-columns: 1fr; text-align: center; } .dash-art { width: 60vw; margin: 0 auto; } }
-/* Multi-select: checkboxes on the rows and a bar of actions above the player */
+/* Multi-select: checkboxes on the rows and a bar of actions above the player (its own width, up to the
+   window's less 24 px: at left 50% it was held to half the window and wrapped to two rows at 1280) */
 .selbox { display: inline-flex; align-items: center; padding: 0 var(--sp-1h) 0 var(--sp-0h); cursor: pointer; }
 .selbox input { width: 18px; height: 18px; }
-.selbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+.selbar { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
 .selcount { font-weight: var(--fw-semibold); margin-right: var(--sp-1); }
-html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; transform: none; justify-content: center; }
+html[data-shell="phone"] .selbar { bottom: calc(57px + 70px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; transform: none; justify-content: center; }
 /* Phone: every button on the bar is a 44 px tap (the bar sits outside #main, so the page rule misses it). */
 html[data-shell="phone"] .selbar :is(.btn, .icon-btn) { min-height: 44px; min-width: 44px; justify-content: center; }
+/* The actions are one group: in a row with the rest on a wide screen. On a phone the bar is two rows,
+   not three (at 360 px it was 170 px tall, over a third of the page): the count, All and Stop
+   selecting on top, then the actions side by side, each an icon over a short word, as the tabs */
+.selacts { display: contents; }
+.selbar .sel-short { display: none; }
+html[data-shell="phone"] .selbar { gap: var(--sp-1); padding: var(--sp-1h) var(--sp-2); }
+/* (a large font size on Android: the actions wrap to a third row rather than run off the screen, and
+   the count wraps before All and Stop selecting leave its row) */
+html[data-shell="phone"] .selbar > .selcount { flex: 1 1 0; min-width: 0; margin: 0 0 0 var(--sp-2); }
+html[data-shell="phone"] .selbar > .selacts { order: 1; display: flex; flex-wrap: wrap; flex: 1 0 100%; min-width: 0; gap: var(--sp-1); }
+html[data-shell="phone"] .selacts > .btn { flex: 1 1 auto; min-width: 44px; flex-direction: column; gap: var(--sp-0h); padding: var(--sp-1) var(--sp-0h); border-radius: var(--r-md); font-size: var(--fs-xs); }
+html[data-shell="phone"] .selacts > .btn > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+html[data-shell="phone"] .selbar .sel-long { display: none; }
+html[data-shell="phone"] .selbar .sel-short { display: inline; }
+/* (a busy action's spinner takes its icon's place, above the word) */
+html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { order: -1; margin: 1px; }
 /* While selecting, the page scrolls on past the bar: the last songs come out from under it, and a
    control reached by Tab stops above the bar instead of under it (the bar's 14 px over the page's
    bottom edge and 8 px to spare; a little more on phones, whose bar sits lower). */
