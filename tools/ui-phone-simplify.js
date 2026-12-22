@@ -45,7 +45,7 @@ const albumPage = { kind: 'album', id: 'lib-7', uri: null, target: { album_id: 7
   songs: queue.map((t, i) => ({ no: i + 1, title: t.title, artist: 'Eric Clapton', duration_ms: t.duration_ms, uri: t.uri, track_id: t.id, id: 'lib-' + t.id, page: 'lib-' + t.id })),
   total_ms: queue.reduce((a, t) => a + t.duration_ms, 0), albums: [], versions: [], also_on: [{ source: 'tidal', url: 'https://tidal.com/browse/album/1', label: 'TIDAL' }, { source: 'qobuz', url: 'https://www.qobuz.com/album/x', label: 'Qobuz' }], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' };
 // Confirm matches: one folder, a song with two candidates and a long file name
-const longFile = '/music/Alizee/Moi Lolita/4f14aed932a1a1a6-1-Moi..._Lolita__Single_Version_.flac';
+const longFile = '/music/Alizee/Moi Lolita/4f14aed932a1a1a6-1-Moi..._Lolita__Single_Version_Extended_Remastered_Edition_.flac';
 const opt = (id, title) => ({ id, track_id: 11, recording_mbid: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, release_mbid: null, title, artist: 'Alizée', release_title: null, score: 0.99, source: 'fingerprint' });
 const sugg = { albums: [{ key: '/music/Alizee/Moi Lolita', album: 'Moi… Lolita', artist: 'Alizée', release: null, ready: 0, conflicts: 1, songs: [{ track: { id: 11, title: 'Moi… Lolita (Single Version)', artists: [{ name: 'Alizée' }], track_no: 1, duration_ms: 266000, file: { path: longFile } }, options: [opt(101, 'Moi… Lolita'), opt(102, 'Moi… Lolita (radio edit)')], status: 'conflict', pick: null }] }], songs: 43, total_albums: 1, offset: 0, next: null };
 const libTrack = (t) => ({ id: t.id, title: t.title, artists: [{ id: 31, name: 'Eric Clapton' }], album: { id: 7, title: 'Eric Clapton Story' }, duration_ms: t.duration_ms, file: { container: 'flac', format: fmt } });
@@ -240,6 +240,38 @@ const overflow = (page) => page.evaluate(() => {
     await page.screenshot({ path: path.join(SHOTS, `identify-${w}.png`) });
     check(Math.abs(fin.top - first.top) <= 4, `${at}: the header stays where it was once the list comes (${first.top} → ${fin.top})`);
     check(fin.fh <= fin.lineH + 4 && fin.ell === 'ellipsis' && /rgba\(0, 0, 0, 0\)|transparent/.test(fin.nestedBg), `${at}: the file's name is one ellipsised line (${Math.round(fin.fh)} px) and the candidates are rows, not cards in a card`);
+    // On phones the file-path summary reaches 44 px vertically without enlarging its 1-line box;
+    // tapping its lower reach opens the full path, and when open the full path stays uncovered.
+    const pathReach = await page.evaluate(() => {
+      const f = document.querySelector('.idpath summary');
+      f.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = f.getBoundingClientRect();
+      const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+      const on = (y) => { const t = document.elementFromPoint(cx, y); return !!t && (t === f || f.contains(t)); };
+      let up = 0; let dn = 0;
+      while (up < 40 && on(cy - up - 0.5)) up += 0.5;
+      while (dn < 40 && on(cy + dn + 0.5)) dn += 0.5;
+      const fn = f.querySelector('.idfilename');
+      return { h: up + dn, above: (cy - up) <= r.top - 10, below: (cy + dn) >= r.bottom + 10, trunc: !!fn && fn.scrollWidth > fn.clientWidth, tapX: cx, tapY: r.bottom + 10 };
+    });
+    check(pathReach.h >= 44 && pathReach.above && pathReach.below && pathReach.trunc, `${at}: file-name summary reaches ${Math.round(pathReach.h)} px tall while truncating (${pathReach.trunc})`);
+    await page.mouse.click(pathReach.tapX, pathReach.tapY);
+    const pathOpen = await page.evaluate(() => {
+      const d = document.querySelector('.idpath'); const f = d.querySelector('summary'); const sp = d.querySelector(':scope > span');
+      const r = f.getBoundingClientRect(); const sr = sp.getBoundingClientRect();
+      const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+      const on = (y) => { const t = document.elementFromPoint(cx, y); return !!t && (t === f || f.contains(t)); };
+      let up = 0; let dn = 0;
+      while (up < 40 && on(cy - up - 0.5)) up += 0.5;
+      while (dn < 40 && on(cy + dn + 0.5)) dn += 0.5;
+      const sx = sr.left + sr.width / 2;
+      const topHit = document.elementFromPoint(sx, sr.top + 4);
+      const midHit = document.elementFromPoint(sx, sr.top + sr.height / 2);
+      const isSp = (h) => !!h && (h === sp || sp.contains(h));
+      return { open: d.open, h: up + dn, spanFree: isSp(topHit) && isSp(midHit) };
+    });
+    check(pathOpen.open && pathOpen.h >= 44 && pathOpen.spanFree, `${at}: tapping the summary reach opens the full path (${pathOpen.open}, ${Math.round(pathOpen.h)} px open reach, full path uncovered=${pathOpen.spanFree})`);
+    await page.locator('.idpath summary').click();
     const ov3 = await overflow(page);
     check(ov3.sw <= ov3.vw && !ov3.out.length, `${at}: nothing on Confirm matches is wider than the screen${ov3.out.length ? ': ' + ov3.out.join(', ') : ''}`);
     check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);

@@ -1760,6 +1760,10 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 .scanerrs summary { cursor: pointer; color: var(--warn); }
 .scanerrs ul { margin: var(--sp-1h) 0 0 18px; padding: 0; }
 .scanerrs .scanmore { margin: var(--sp-1h) 0 0; }
+html[data-shell="phone"] .scanerrs { margin-top: 0; }
+html[data-shell="phone"] .scanerrs:not([open]) { margin-bottom: -10px; }
+html[data-shell="phone"] .scanerrs > summary { padding-block: var(--sp-3h); }
+html[data-shell="phone"] .scanerrs[open] > ul { margin-top: 0; }
 
 /* Fresh-eyes review: phones */
 .track .dur { padding-right: var(--sp-1h); }
@@ -3326,9 +3330,10 @@ html[data-shell="phone"] .hmatch-btn { min-height: 48px; }
 .idhow > p { margin: 0 0 var(--sp-1); max-width: 72ch; }
 .idnote { margin: 0 0 var(--sp-3); }
 .idpath { margin-top: var(--sp-0h); min-width: 0; }
-.idpath > summary { list-style: none; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.idpath > summary { list-style: none; cursor: pointer; text-overflow: ellipsis; }
 .idpath > summary::-webkit-details-marker { display: none; }
-.idpath[open] > summary { white-space: normal; overflow-wrap: anywhere; }
+.idpath > summary > .idfilename { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.idpath[open] > summary > .idfilename { white-space: normal; overflow-wrap: anywhere; }
 .idpath > span { display: block; overflow-wrap: anywhere; }
 .idpath:not([open]) > span { display: none; }
 @media (max-width: 720px) {
@@ -3339,6 +3344,9 @@ html[data-shell="phone"] .hmatch-btn { min-height: 48px; }
 /* (a phone: each choice is a 44 px target - its label is, the radio is 20 px - and the MusicBrainz link
    takes the row's gap above it and padding below it for its 44 px, so a row grows by 8 px, not 24) */
 html[data-shell="phone"] .idhow > summary { min-height: 44px; }
+html[data-shell="phone"] .idpath > summary { position: relative; isolation: isolate; }
+html[data-shell="phone"] .idpath:not([open]) > summary::before { content: ''; position: absolute; inset: -14px 0; z-index: var(--z-below); }
+html[data-shell="phone"] .idpath[open] > summary::before { content: ''; position: absolute; inset: -27px 0 0; z-index: var(--z-below); }
 html[data-shell="phone"] .idpick > label.grow { min-height: 44px; justify-content: center; }
 html[data-shell="phone"] .idpick > .idmb { min-height: 44px; margin: -8px 0; }
 /* (and its MusicBrainz search is one line: the field takes the room Search leaves, both 44 px, a little
