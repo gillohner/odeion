@@ -101,15 +101,31 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     // 1. The node answers nothing: 15 s in all (the renewal question's 5, then the session end's)
     const noAnswer = async (what) => {
       const asks = deletes.length; const cut0 = await cuts(); // (before this Log out's session end is asked)
+      // The page's clock stands still until the stop is checked (as in case 5): only the jumps
+      // below move it, so a look's real time adds nothing and a limit later than the jumps fails
+      // (with the clock running in real time, the looks let a 20 s limit pass). 100 ms ahead, then
+      // 250 and 400 if that moment had passed (pauseAt refuses a time behind the clock); not case
+      // 5's 1000, which would put the 4 s check past the renewal code's 5 s limit
+      for (let i = 0; ; i++) { try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + [100, 250, 400][i]); break; } catch (e) { if (i === 2) throw e; } }
       await page.clock.fastForward(4000); await page.waitForTimeout(200);
       check(deletes.length === asks, `${at}: ${what}: 4 s on it still waits for the renewal code (${deletes.length - asks} session ends asked)`);
       await page.clock.fastForward(1500);
       check(await until(() => deletes.length === asks + 1), `${at}: ${what}: after 5 s it goes on without the code and asks the node to end the session (${deletes.length - asks})`);
       await page.clock.fastForward(8500);
       check(!(await asked(300)) && await cuts() === cut0, `${at}: ${what}: 14 s on it still waits for the node (${await cuts() - cut0} stopped)`);
+      // The jump past 15 s and a 3 s look, then (as waitBoth steps for cases 4 and 5) at most 1 s
+      // more in 500 ms steps with a look after each: a loaded CI runner once ran the page's stop
+      // only after the next 500 ms jump ("0 stopped" after the look; the dialog came with that
+      // jump). The check says how much more it took; that it still waits at 14 s is checked above
       await page.clock.fastForward(1500);
-      let cut = 0; for (let i = 0; i < 30 && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
-      check(cut === 1, `${at}: ${what}: at 15 s it stops waiting for the node (${cut} stopped)`);
+      let cut = 0; let more = 0;
+      for (let look = 30; ; look = 15) {
+        for (let i = 0; i < look && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
+        if (cut || more >= 1000) break;
+        await page.clock.fastForward(500); more += 500;
+      }
+      check(cut === 1, `${at}: ${what}: at 15 s it stops waiting for the node (${cut} stopped${more ? `, ${more} ms more on the clock` : ''})`);
+      await page.clock.resume(); // (the dialog's wait and the cases after it: the clock runs in real time again)
       const waited = await askedLate(); const late = waited.more >= 0;
       check(late, `${at}: ${what}: after 15 s with no answer it asks in the page's dialog${later(waited)}`);
       if (!late) return false;

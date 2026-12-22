@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **The Log out check holds Log out to its 15-second limit, and no longer fails when the stop comes a moment late.** The check that Log out (and its Try again) stops waiting for a node that doesn't answer moved the test clock just past 15 s and then looked for 3 seconds. On a busy test machine the stop once came only after the clock was moved on by another half second, so the check read "0 stopped" with the app working. And while it looked, the page's clock also ran in real time, so a limit of 17 seconds passed too. The page's clock now stands still during that part, so only the check moves it, and after the first look the check moves it on by up to 1 second more, half a second at a time, looking after each step; it says how much more it took. A stop more than a second late now fails, and that Log out still waits at 14 s is checked as before. Tests only; the app is unchanged.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.
