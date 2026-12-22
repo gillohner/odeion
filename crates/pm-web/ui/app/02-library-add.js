@@ -196,7 +196,7 @@
         const typing = a && a.matches('input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"]), textarea, [contenteditable="true"]');
         // (the import button itself, or its copy on a page drawn again, and the body don't count)
         const other = a && a !== document.body && a.id !== input.id && main.contains(a) && a.matches('input, select, textarea, button, a[href], summary, [tabindex]:not([tabindex="-1"])');
-        const left = ['plname', 'plshared'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
+        const left = ['plname', 'plshared', 'filter'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
         return location.pathname === from && !transients.some((t) => t.open()) && !document.querySelector('dialog[open]') && !typing && !other && !left
           && (pageWork.started[from] || 0) === started && !pageWork.busy[from];
       };

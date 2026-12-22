@@ -2,6 +2,7 @@
   // way for both). An empty field says what to enter instead of doing nothing; the toast says what
   // the node answered (an older node's answer without `discovery`: on, as before).
   let settingsDraw = 0; // (Settings' newest read: an older, slower one doesn't draw over it)
+  let sourcesDraw = 0; // (Sources' newest read: an older, slower one doesn't draw over a toggle)
   const saveContact = async (input) => {
     const c = input.value.trim();
     if (!c) { toast('Enter an email or website', 'error'); input.focus(); return; }
@@ -209,7 +210,16 @@
     if (!said) { said = document.createElement('p'); said.id = 'navstatus'; said.className = 'sr-only'; said.setAttribute('role', 'status'); document.body.appendChild(said); }
     bar.hidden = false;
     const before = main.firstElementChild;
-    const skel = fresh ? setTimeout(() => { if (gen === navGen && main.firstElementChild === before) { main.innerHTML = NAV_SKELETON; said.textContent = 'Loading…'; slowNote(main, () => gen === navGen && !!main.querySelector(':scope > .navskel')); } }, 120) : 0;
+    const keepSrcNav = state.view === 'sources' && !!$('.src-nav', main) && !(window.matchMedia && matchMedia('(max-width: 720px)').matches);
+    const skel = fresh ? setTimeout(() => {
+      if (gen !== navGen || main.firstElementChild !== before) return;
+      if (keepSrcNav) {
+        const wrap = $('.set-body-wrap', main);
+        if (wrap) { wrap.innerHTML = `<div class="navskel" aria-busy="true">${skelRows(4)}${SLOW}</div>`; said.textContent = 'Loading…'; slowNote(wrap, () => gen === navGen && !!wrap.querySelector(':scope > .navskel')); }
+        return;
+      }
+      main.innerHTML = NAV_SKELETON; said.textContent = 'Loading…'; slowNote(main, () => gen === navGen && !!main.querySelector(':scope > .navskel'));
+    }, 120) : 0;
     // Settles when the page has drawn its content (not when its slower extras arrive), when its code is
     // done, when a newer navigation takes over, or after 15 s at the most: the control that started it
     // (a sidebar place) and the bar never stay busy for good

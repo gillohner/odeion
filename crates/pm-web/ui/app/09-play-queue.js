@@ -48,7 +48,15 @@
       if (e.name !== 'NotSupportedError') { toast(`Playback: ${e.message}`, 'error'); return; }
       // Ask what came back: a busy node or a proxy in front of it can answer with an error page
       // instead of the file (owner, 2026-10-22: a library FLAC during a big copy)
-      try { const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' } }); const ct = r.headers.get('content-type') || ''; if (!r.ok) why = `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`; else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`; } catch { why = 'the node did not answer'; }
+      try {
+        const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' } });
+        const ct = r.headers.get('content-type') || '';
+        if (!r.ok) {
+          let msg = '';
+          if (/json/i.test(ct)) { try { const j = await r.json(); if (j && typeof j.error === 'string') msg = j.error.trim().replace(/\.$/, ''); } catch { /* ignore */ } }
+          why = msg || `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`;
+        } else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
+      } catch { why = 'the node did not answer'; }
       // (only while this song is still the one on: another queue started meanwhile keeps its song)
       const still = () => state.browserIndex === i && state.browserQueue[i] === it;
       if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, startAt); } }, 2000); return; }

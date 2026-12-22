@@ -37,13 +37,13 @@ const api = async (method, path, body) => { const r = await fetch(BASE + '/v1' +
       const chips = await p.$$eval('#plsongs [data-psrc]', (r) => r.length);
       check(rows === pl.items && chips === rows, `${width}: every row has a source chip (${chips}/${rows})`);
       const summary = await p.$$eval('.plsummary [data-pfilter]', (b) => b.map((x) => x.textContent.trim()));
-      check(summary.length >= 2 && summary[0].startsWith(String(pl.items)), `${width}: summary bar ${JSON.stringify(summary)}`);
+      check(summary.length >= 2 && summary[0].replace(/,/g, '').startsWith(String(pl.items)), `${width}: summary bar ${JSON.stringify(summary)}`);
       if (OUT) await p.screenshot({ path: `${OUT}/playlist-sources-${width}-dark.png` });
       if (width === 390) { await ctx.close(); continue; }
       // filter by the second summary chip
       await p.click('.plsummary [data-pfilter]:nth-child(2)'); await sleep(400);
       const shown = await p.$$eval('#plsongs .srow:not(.filtered)', (r) => r.length);
-      const n = Number((summary[1].match(/\d+/) || [0])[0]);
+      const n = Number((summary[1].replace(/,/g, '').match(/\d+/) || [0])[0]);
       check(shown === n, `filter shows ${shown} of ${rows} (expected ${n})`);
       await p.click('.plsummary [data-pfilter=""]'); await sleep(400);
       // pin the first available song through its chip
