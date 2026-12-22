@@ -404,6 +404,7 @@
   // spinner on a Play pressed just before. It leaves that press alone: a Play whose start comes
   // after a wait (an album tile's songs still loading) still spins when the song before ended
   // in that wait.
+  let lastStartAt = 0;
   const startWait = (what, zoneId = state.zone, title = '', replace = false, deferred = false, press = true) => {
     startDone(true);
     const a = press && state.startAnchor && Date.now() - state.startAnchor.at < 1500 ? pressEl(state.startAnchor) : null;
@@ -411,7 +412,9 @@
     const zw = state.zones[zoneId]; const oldItem = replace && zw && zw.now_playing ? zw.now_playing.item.id : null;
     // `sent`: a replace waits for the node's answer first, so the old queue moving on by itself
     // (its song ended) isn't taken for the new one starting
-    const at = Date.now(); state.starting = { zone: zoneId, what, title, at, anchor: a, oldItem, sent: !replace, deferred }; state.startError = null;
+    // (`at`, the wait's own mark: one past the last one's, so two starts pressed in one tick of a
+    // coarse clock (a browser that rounds time to 100 ms) are still two)
+    const at = Math.max(Date.now(), lastStartAt + 1); lastStartAt = at; state.starting = { zone: zoneId, what, title, at, anchor: a, oldItem, sent: !replace, deferred }; state.startError = null;
     // (a start waiting its turn behind the zone's other changes: its 20 s run from when its request goes)
     if (!deferred) armStart(at, zoneId);
     renderBar();

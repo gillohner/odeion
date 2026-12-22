@@ -8,6 +8,8 @@
 //   * a song row on it (a song whose id has `/../` too): its title links to /song/<the id, encoded>,
 //     and the row's ⋯ › Copy link copies that address (before, /song/<the id> as it is, whose `../`
 //     the browser resolves to another page);
+//   * on Songs, a library song row's ⋯ › Copy link copies the address its title links to (both
+//     built the same way, through the page paths);
 //   * Reload, and Back from another page, open the same album again (not Collections);
 //   * every page path still round-trips (window.pmRoutes.check), with odd ids among them.
 // Isolated API fixtures; no node needed.
@@ -91,6 +93,15 @@ const asks = (state) => state.hits.filter((h) => h.m === 'GET' && h.v.startsWith
         const rt = await page.evaluate(() => window.pmRoutes && window.pmRoutes.check());
         check(Array.isArray(rt) && rt.length && rt.every((l) => l.startsWith('ok')), `${at}: every page path round-trips (${(rt || []).filter((l) => !l.startsWith('ok')).join(' | ') || `${(rt || []).length} ok`})`);
         check(Array.isArray(rt) && rt.some((l) => l.includes('%2F')), `${at}: odd ids are among them`);
+        // ---- Songs: a library song row's ⋯ › Copy link copies what its title links to ----
+        await fx.go(page, '/tracks'); await page.waitForSelector('#tracklist .track');
+        const lib = page.locator('#tracklist .track').first();
+        const libHref = await lib.locator('a[data-act="song"]').getAttribute('href');
+        await page.evaluate(() => { window.__copied = ''; });
+        await lib.hover(); await lib.locator('[data-act="more"]').click(); await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
+        await page.locator('.popover.menu:not([hidden]) [data-mi]', { hasText: 'Copy link' }).click(); await sleep(300);
+        const libCopied = await page.evaluate(() => window.__copied || '');
+        check(!!libHref && libCopied === fx.ORIGIN + libHref, `${at}: on Songs, a row's ⋯ › Copy link copies its title's link ${libHref} (${libCopied})`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
