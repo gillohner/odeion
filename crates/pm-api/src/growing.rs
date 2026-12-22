@@ -6,12 +6,18 @@
 //! person however many asks join it, and an ask that waited `WHOLE_WITHIN` for it to finish is
 //! answered from the start as it comes (no length: that one play can't seek; the next, from the
 //! whole track, can).
+//!
+//! A track is in memory while it is fetched and until its last answer is sent, so each takes a
+//! place ([`Streams`]): `PLACES_EACH` for one person, `PLACES` for the node. A device needs two
+//! (this song and the next), and a third while it changes songs: the app opens the new one before
+//! it lets the old ones go. An answer is never cut short for its place, however slowly it is
+//! read: a paused browser tab is one. Past the limit an ask waits `PLACE_WITHIN`, then gets 503.
 
 use axum::body::Body;
 use axum::http::header;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 
 /// How long an ask waits for the whole track before it is answered as it comes.
 pub(crate) const WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -24,6 +30,102 @@ pub(crate) fn whole_within() -> std::time::Duration {
         0 => WHOLE_WITHIN,
         ms => std::time::Duration::from_millis(ms),
     }
+}
+
+/// The most tracks one person has fetched or sent at once: on three devices, this song, the next
+/// and the one being changed to.
+pub(crate) const PLACES_EACH: usize = 9;
+
+/// The most tracks everyone on the node has together.
+pub(crate) const PLACES: usize = 24;
+
+/// How many of either are left for songs started by hand: a next song asked for ahead of time
+/// (`x-pm-ahead`) gets none of these.
+const BY_HAND: usize = 3;
+
+/// With every place taken, how long a fetch nobody waits for goes on (a player that seeks closes
+/// its answer a moment before it asks again).
+const ALONE_FOR: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long an ask that ended a fetch gives it to be gone before it ends another (one that waits
+/// for the service's own answer ends only with it).
+const ENDING_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long an ask waits for a place: a song just skipped gives its place back well within it.
+const PLACE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What `Retry-After` says to an ask that got no place.
+const COME_BACK_S: u64 = 5;
+
+/// Every place is taken.
+#[derive(Debug)]
+pub(crate) struct Full;
+
+/// 503 with `Retry-After`, for an ask that got no place.
+pub(crate) fn come_back_later() -> Response {
+    let mut r = crate::ApiError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "Too many songs are open at once. Stop one, or try again in a few seconds.",
+    )
+    .into_response();
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, axum::http::HeaderValue::from(COME_BACK_S));
+    r
+}
+
+/// The places taken.
+#[derive(Default)]
+struct Taken {
+    all: usize,
+    /// By person (`Who::tag`).
+    each: HashMap<String, usize>,
+    /// The newest place of each track, for further answers from the same bytes.
+    tracks: HashMap<String, Weak<Place>>,
+}
+
+/// One track's place, given back when this is dropped: it is kept by the fetch, and by every
+/// answer made of the track's bytes.
+struct Place {
+    taken: Arc<Mutex<Taken>>,
+    who: String,
+    track: String,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut t = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        t.all = t.all.saturating_sub(1);
+        if let Some(n) = t.each.get_mut(&self.who) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                t.each.remove(&self.who);
+            }
+        }
+        // (a newer fetch of the track may have its own place there)
+        if t.tracks.get(&self.track).is_some_and(|p| p.strong_count() == 0) {
+            t.tracks.remove(&self.track);
+        }
+    }
+}
+
+/// A track's bytes with what keeps its place (the place, or the fetch that has it): whoever still
+/// has a part of them, the connection's own write buffer too, keeps the place.
+struct Placed {
+    bytes: bytes::Bytes,
+    _keeps: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl AsRef<[u8]> for Placed {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn placed(bytes: impl Into<bytes::Bytes>, keeps: Arc<dyn std::any::Any + Send + Sync>) -> bytes::Bytes {
+    bytes::Bytes::from_owner(Placed {
+        bytes: bytes.into(),
+        _keeps: keeps,
+    })
 }
 
 /// How a fetch is getting on: bytes in so far, and how it ended.
@@ -40,7 +142,12 @@ pub(crate) struct Fetch {
     bytes: Mutex<(Vec<u8>, Option<bytes::Bytes>)>,
     progress: tokio::sync::watch::Sender<Progress>,
     mime: Mutex<String>,
-    cancel: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// Set once nobody waits for it: it stops at its next chunk.
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Since when nobody waits for it, as last looked at ([`Fetch::alone_for`]).
+    alone: Mutex<Option<std::time::Instant>>,
+    since: std::time::Instant,
+    place: Arc<Place>,
     /// The whole track's length, when the service says (then an ask answered as it comes has a
     /// length and ranges: the player seeks, and starts where a song was, on its first play).
     total: Mutex<Option<u64>>,
@@ -59,8 +166,22 @@ const UNWANTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Fetch {
-    fn cancel_flag(&self, c: Arc<std::sync::atomic::AtomicBool>) {
-        *self.cancel.lock().expect("fetch cancel") = Some(c);
+    fn give_up(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How long nobody has waited for it, as far as it was looked at.
+    fn alone_for(&self) -> std::time::Duration {
+        let mut alone = self.alone.lock().expect("fetch alone");
+        if self.progress.receiver_count() > 0 {
+            *alone = None;
+            return Default::default();
+        }
+        alone.get_or_insert_with(std::time::Instant::now).elapsed()
+    }
+
+    fn given_up(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The track's media type, once the fetch knows it (before its first bytes).
@@ -77,12 +198,7 @@ impl Fetch {
             b.0.len()
         };
         self.progress.send_replace(Progress::Running(n));
-        !self
-            .cancel
-            .lock()
-            .expect("fetch cancel")
-            .as_ref()
-            .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        !self.given_up()
     }
 
     /// Bytes `from..` up to `max`, as they are now.
@@ -130,74 +246,276 @@ impl Fetch {
     }
 }
 
-fn fetches() -> &'static Mutex<HashMap<String, Arc<Fetch>>> {
-    static F: OnceLock<Mutex<HashMap<String, Arc<Fetch>>>> = OnceLock::new();
-    F.get_or_init(Default::default)
+/// What is asked for.
+#[derive(Clone, Copy)]
+pub(crate) struct Ask<'a> {
+    /// The fetch asks join: one per key.
+    pub(crate) key: &'a str,
+    /// Whose place it takes: the person themselves (`Who::own`), whichever sign-in it plays with.
+    pub(crate) who: &'a str,
+    /// The track, as [`Streams::kept`] names it.
+    pub(crate) track: &'a str,
+    pub(crate) mime: &'a str,
+    /// The app player's next song, asked for while one plays.
+    pub(crate) ahead: bool,
 }
 
-/// The fetch of `key` under way, or `None` with a new one started: `start` runs on a blocking
-/// thread, pushes the track into the fetch it gets and answers how it ended; `keep` gets the
-/// whole track and its media type when it ended well (before any ask hears it ended, so the next
-/// ask finds it kept). The map forgets the fetch once it has ended.
-pub(crate) fn join_or_start(
-    key: &str,
-    mime: &str,
-    ahead: bool,
-    start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
-    keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
-) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
-    let mut map = fetches().lock().expect("fetches");
-    if let Some(f) = map.get(key) {
-        let rx = f.progress.subscribe();
-        return (f.clone(), rx);
+#[derive(Default)]
+struct Fetches {
+    running: HashMap<String, Arc<Fetch>>,
+    /// Ended well, while an answer of theirs is still being sent: asked for again (a player that
+    /// lost its connection), the track is there and needs no other place.
+    ended: HashMap<String, Weak<Fetch>>,
+}
+
+/// The node's tracks under way, and the places they and their answers take.
+#[derive(Default)]
+pub struct Streams {
+    fetches: Arc<Mutex<Fetches>>,
+    taken: Arc<Mutex<Taken>>,
+}
+
+/// An ask's wait for a place: since it began, or since it ended another fetch for it.
+struct Wait {
+    since: std::time::Instant,
+    ended: bool,
+}
+
+impl Default for Wait {
+    fn default() -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            ended: false,
+        }
     }
-    let (tx, rx) = tokio::sync::watch::channel(Progress::Running(0));
-    let f = Arc::new(Fetch {
-        bytes: Mutex::new((Vec::new(), None)),
-        progress: tx,
-        mime: Mutex::new(mime.to_string()),
-        cancel: Mutex::new(None),
-        total: Mutex::new(None),
-        ahead,
-    });
-    map.insert(key.to_string(), f.clone());
-    // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
-    // to download ends, and the fetch stops at its next chunk
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (watch_f, watch_cancel) = (f.clone(), cancel.clone());
-    tokio::spawn(async move {
-        let mut alone = None::<tokio::time::Instant>;
-        loop {
-            if !matches!(*watch_f.progress.borrow(), Progress::Running(_)) {
-                return;
-            }
-            if watch_f.progress.receiver_count() > 0 {
-                alone = None;
-            } else if alone.get_or_insert_with(tokio::time::Instant::now).elapsed() >= UNWANTED_FOR {
-                watch_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+}
+
+/// What `get` finds, asked again for [`PLACE_WITHIN`].
+async fn within<T>(mut get: impl FnMut() -> Option<T>) -> Result<T, Full> {
+    let until = tokio::time::Instant::now() + PLACE_WITHIN;
+    loop {
+        if let Some(t) = get() {
+            return Ok(t);
         }
-    });
-    let (f2, key2) = (f.clone(), key.to_string());
-    f.cancel_flag(cancel.clone());
-    tokio::task::spawn_blocking(move || {
-        // A song started by hand waits at most the gate's urgent wait for another download of the
-        // account; the app player's next song (`ahead`) as long as that one takes. Either ends
-        // once nobody waits for it
-        let end = pm_sources::readahead::with_context(Some(cancel), ahead, || start(&f2));
-        if end.is_ok() {
-            keep(f2.finish(), f2.mime());
+        if tokio::time::Instant::now() >= until {
+            return Err(Full);
         }
-        // Off the map first: an ask from now on reads the whole track from the stream cache
-        fetches().lock().expect("fetches").remove(&key2);
-        f2.progress.send_replace(match end {
-            Ok(()) => Progress::Done,
-            Err(e) => Progress::Failed(e),
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+impl Streams {
+    /// A place for `ask`, if there is one; `share`: the one its track has already.
+    fn take(&self, ask: &Ask<'_>, share: bool) -> Option<Arc<Place>> {
+        let Ask { who, track, .. } = *ask;
+        let left = if ask.ahead { BY_HAND } else { 0 };
+        let mut t = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        if share {
+            if let Some(p) = t.tracks.get(track).and_then(Weak::upgrade) {
+                return Some(p);
+            }
+        }
+        if t.all + left >= PLACES || t.each.get(who).is_some_and(|n| *n + left >= PLACES_EACH) {
+            return None;
+        }
+        t.all += 1;
+        *t.each.entry(who.to_string()).or_default() += 1;
+        let place = Arc::new(Place {
+            taken: self.taken.clone(),
+            who: who.to_string(),
+            track: track.to_string(),
         });
-    });
-    (f, rx)
+        t.tracks.insert(track.to_string(), Arc::downgrade(&place));
+        Some(place)
+    }
+
+    /// The places taken (tests wait for a number of them).
+    #[cfg(test)]
+    pub(crate) fn places_taken(&self) -> usize {
+        self.taken.lock().unwrap().all
+    }
+
+    /// End what `ask` could have the place of: the fetches nobody waits for, without their usual
+    /// grace; and for a song started by hand, one at a time, this person's oldest other one of
+    /// which nothing has come yet: someone going through songs wants the last one, and the app's
+    /// asks for those before it are still there.
+    fn make_room(&self, fetches: &Fetches, ask: &Ask<'_>, wait: &mut Wait) {
+        let left = if ask.ahead { BY_HAND } else { 0 };
+        let node_full = self.taken.lock().unwrap_or_else(|e| e.into_inner()).all + left >= PLACES;
+        for f in fetches.running.values() {
+            if (node_full || f.place.who == ask.who) && f.alone_for() >= ALONE_FOR {
+                f.give_up();
+            }
+        }
+        let mine = || fetches.running.values().filter(|f| f.place.who == ask.who);
+        let ending = wait.ended || mine().any(|f| f.given_up() || f.progress.receiver_count() == 0);
+        if ask.ahead || (ending && wait.since.elapsed() < ENDING_FOR) {
+            return;
+        }
+        let oldest = mine()
+            .filter(|f| !f.ahead && !f.given_up() && *f.progress.borrow() == Progress::Running(0))
+            .min_by_key(|f| f.since);
+        if let Some(f) = oldest {
+            f.give_up();
+            *wait = Wait {
+                since: std::time::Instant::now(),
+                ended: true,
+            };
+        }
+    }
+
+    /// The fetch of `ask.key` under way, or a new one started once it has a place: `start` runs on
+    /// a blocking thread, pushes the track into the fetch it gets and answers how it ended; `keep`
+    /// gets the whole track and its media type when it ended well (before any ask hears it ended,
+    /// so the next ask finds it kept). The fetch is forgotten once it has ended and its answers
+    /// are sent.
+    pub(crate) async fn join_or_start(
+        &self,
+        ask: Ask<'_>,
+        start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
+        keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
+    ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full> {
+        let (mut run, mut wait) = (Some((start, keep)), Wait::default());
+        within(|| {
+            let mut fetches = self.fetches.lock().expect("fetches");
+            let running = fetches.running.get(ask.key).filter(|f| !f.given_up()).cloned();
+            if let Some(f) = running.or_else(|| fetches.ended.get(ask.key)?.upgrade()) {
+                let rx = f.progress.subscribe();
+                *f.alone.lock().expect("fetch alone") = None;
+                return Some((f, rx));
+            }
+            let Some(place) = self.take(&ask, false) else {
+                self.make_room(&fetches, &ask, &mut wait);
+                return None;
+            };
+            let (start, keep) = run.take()?;
+            Some(self.begin(&mut fetches, &ask, place, start, keep))
+        })
+        .await
+    }
+
+    fn begin(
+        &self,
+        fetches: &mut Fetches,
+        ask: &Ask<'_>,
+        place: Arc<Place>,
+        start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
+        keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
+    ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
+        let (tx, rx) = tokio::sync::watch::channel(Progress::Running(0));
+        let ahead = ask.ahead;
+        let f = Arc::new(Fetch {
+            bytes: Mutex::new((Vec::new(), None)),
+            progress: tx,
+            mime: Mutex::new(ask.mime.to_string()),
+            cancel: Default::default(),
+            alone: Default::default(),
+            since: std::time::Instant::now(),
+            place,
+            total: Mutex::new(None),
+            ahead,
+        });
+        fetches.running.insert(ask.key.to_string(), f.clone());
+        // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
+        // to download ends, and the fetch stops at its next chunk
+        let (watched, all) = (Arc::downgrade(&f), self.fetches.clone());
+        tokio::spawn(async move {
+            while let Some(f) = watched.upgrade() {
+                if !matches!(*f.progress.borrow(), Progress::Running(_)) {
+                    return;
+                }
+                if f.alone_for() >= UNWANTED_FOR {
+                    // (nobody joins it between this look and its end)
+                    let _all = all.lock().expect("fetches");
+                    if f.progress.receiver_count() == 0 {
+                        f.give_up();
+                        return;
+                    }
+                }
+                drop(f);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        });
+        let (f2, key2, all) = (f.clone(), ask.key.to_string(), self.fetches.clone());
+        tokio::task::spawn_blocking(move || {
+            // A song started by hand waits at most the gate's urgent wait for another download of the
+            // account; the app player's next song (`ahead`) as long as that one takes. Either ends
+            // once nobody waits for it. (One that panics ends as failed: its place goes back too)
+            let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pm_sources::readahead::with_context(Some(f2.cancel.clone()), ahead, || start(&f2))?;
+                let whole = f2.finish();
+                // (given up: there may be a newer fetch of the track, which keeps its own)
+                if !f2.given_up() {
+                    keep(whole, f2.mime());
+                }
+                Ok(())
+            }))
+            .unwrap_or_else(|_| {
+                pm_sources::readahead::with_context(None, false, || ());
+                Err("the fetch broke off".into())
+            });
+            // Off the map with its end said: an ask from now on reads the whole track, from the
+            // stream cache or from what is still being sent
+            let mut all = all.lock().expect("fetches");
+            if all.running.get(&key2).is_some_and(|f| Arc::ptr_eq(f, &f2)) {
+                all.running.remove(&key2);
+                all.ended.retain(|_, f| f.strong_count() > 0);
+                if end.is_ok() {
+                    all.ended.insert(key2, Arc::downgrade(&f2));
+                }
+            }
+            f2.progress.send_replace(match end {
+                Ok(()) => Progress::Done,
+                Err(e) => Progress::Failed(e),
+            });
+        });
+        (f, rx)
+    }
+
+    /// The track of `ask` kept whole, to answer with, and its media type (`find` looks it up;
+    /// none: not kept). It takes a place, or shares the one the track has.
+    pub(crate) async fn kept(
+        &self,
+        ask: Ask<'_>,
+        find: impl Fn() -> Option<(bytes::Bytes, String)>,
+    ) -> Result<Option<(bytes::Bytes, String)>, Full> {
+        let mut wait = Wait::default();
+        within(|| {
+            let fetches = self.fetches.lock().expect("fetches");
+            // (looked up again at each try: an ask that waits holds none of it)
+            let Some((bytes, mime)) = find() else {
+                return Some(None);
+            };
+            let Some(place) = self.take(&ask, true) else {
+                self.make_room(&fetches, &ask, &mut wait);
+                return None;
+            };
+            Some(Some((placed(bytes, place), mime)))
+        })
+        .await
+    }
+}
+
+/// The whole track and its media type once `f` has ended, however long it takes.
+pub(crate) async fn whole(
+    f: Arc<Fetch>,
+    mut rx: tokio::sync::watch::Receiver<Progress>,
+) -> Result<(bytes::Bytes, String), String> {
+    loop {
+        let p = rx.borrow_and_update().clone();
+        match p {
+            Progress::Done => {
+                let b = f.whole().ok_or("the track went missing")?;
+                let mime = f.mime();
+                return Ok((placed(b, f), mime));
+            }
+            Progress::Failed(e) => return Err(e),
+            Progress::Running(_) => {}
+        }
+        if rx.changed().await.is_err() {
+            return Err("the fetch stopped".into());
+        }
+    }
 }
 
 /// What an ask gets: the whole track, or the answer to send now (as it comes, or an error).
@@ -243,7 +561,10 @@ pub(crate) async fn answer(
                 return Answer::Failed("the service did not start sending the track".into());
             }
             Progress::Done => match f.whole() {
-                Some(b) => return Answer::Whole(b, f.mime()),
+                Some(b) => {
+                    let mime = f.mime();
+                    return Answer::Whole(placed(b, f), mime);
+                }
                 None => return Answer::Failed("the track went missing".into()),
             },
             Progress::Failed(e) => return Answer::Failed(e),
@@ -253,7 +574,7 @@ pub(crate) async fn answer(
                 // From the start always; from elsewhere only with a known length to say it in
                 match (from, to, f.total()) {
                     (Some(0), None, total) => return Answer::Now(following(f, rx, 0, total)),
-                    (Some(at), to, Some(total)) if at < total && to.is_none_or(|end| end + 1 == total) => {
+                    (Some(at), to, Some(total)) if at < total && to.is_none_or(|end| end == total - 1) => {
                         return Answer::Now(following(f, rx, at, Some(total)))
                     }
                     _ => {}
@@ -290,20 +611,23 @@ fn following(
                 let chunk = f.slice(at, 256 << 10);
                 if !chunk.is_empty() {
                     let next = at + chunk.len();
+                    let chunk = placed(chunk, f.clone());
                     return Some((Ok::<_, std::io::Error>(chunk), (f, rx, next, false)));
                 }
                 let p = rx.borrow_and_update().clone();
                 match p {
                     Progress::Done => {
                         let rest = f.slice(at, usize::MAX);
-                        return (!rest.is_empty()).then(|| (Ok(rest), (f.clone(), rx, at, true)));
+                        return (!rest.is_empty())
+                            .then(|| (Ok(placed(rest, f.clone())), (f.clone(), rx, at, true)));
                     }
                     Progress::Failed(m) => return Some((Err(std::io::Error::other(m)), (f, rx, at, true))),
                     Progress::Running(_) => {
                         if rx.changed().await.is_err() {
                             // Ended meanwhile: one more look at the bytes, then the progress
                             let rest = f.slice(at, usize::MAX);
-                            return (!rest.is_empty()).then(|| (Ok(rest), (f.clone(), rx, at, true)));
+                            return (!rest.is_empty())
+                                .then(|| (Ok(placed(rest, f.clone())), (f.clone(), rx, at, true)));
                         }
                     }
                 }
@@ -345,19 +669,30 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+
+    /// An ask of `who`'s for `track`.
+    fn ask<'a>(who: &'a str, track: &'a str) -> Ask<'a> {
+        Ask {
+            key: track,
+            who,
+            track,
+            mime: "audio/flac",
+            ahead: false,
+        }
+    }
 
     /// A fetch that takes `chunks` × 50 ms, counting how many times it was started.
-    fn slow(
+    async fn slow(
+        streams: &Streams,
         key: &str,
         chunks: usize,
         starts: Arc<AtomicUsize>,
     ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
         let kept = KEPT.get_or_init(Default::default).clone();
         let k2 = key.to_string();
-        join_or_start(
-            key,
-            "audio/flac",
-            false,
+        let started = streams.join_or_start(
+            ask("t", key),
             move |f| {
                 starts.fetch_add(1, Ordering::SeqCst);
                 f.set_mime("audio/mp4");
@@ -368,7 +703,8 @@ mod tests {
                 Ok(())
             },
             move |b, mime| kept.lock().unwrap().push((k2, b.len(), mime)),
-        )
+        );
+        started.await.unwrap()
     }
 
     /// What `keep` got: key, bytes, media type.
@@ -380,9 +716,10 @@ mod tests {
         WHOLE_WITHIN_MS_FOR_TESTS.store(150, Ordering::Relaxed);
         let starts = Arc::new(AtomicUsize::new(0));
         let started = std::time::Instant::now();
-        let (f, rx) = slow("t/a-slow-track", 40, starts.clone());
+        let streams = Streams::default();
+        let (f, rx) = slow(&streams, "t/a-slow-track", 40, starts.clone()).await;
         // A second ask (the player asking again) joins the same fetch
-        let (f2, rx2) = slow("t/a-slow-track", 40, starts.clone());
+        let (f2, rx2) = slow(&streams, "t/a-slow-track", 40, starts.clone()).await;
         let Answer::Now(r) = answer(f, rx, &axum::http::HeaderMap::new()).await else {
             panic!("not answered as it comes");
         };
@@ -414,7 +751,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_fast_track_is_answered_whole() {
         let starts = Arc::new(AtomicUsize::new(0));
-        let (f, rx) = slow("t/a-fast-track", 1, starts);
+        let (f, rx) = slow(&Streams::default(), "t/a-fast-track", 1, starts).await;
         assert!(
             matches!(answer(f, rx, &axum::http::HeaderMap::new()).await, Answer::Whole(b, _) if b.len() == 1000)
         );
@@ -423,10 +760,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_known_length_lets_the_player_seek_on_the_first_play() {
         WHOLE_WITHIN_MS_FOR_TESTS.store(150, Ordering::Relaxed);
-        let (f, rx) = join_or_start(
-            "t/known-length",
-            "audio/flac",
-            false,
+        let streams = Streams::default();
+        let started = streams.join_or_start(
+            ask("t", "t/known-length"),
             |f| {
                 f.set_total(Some(40_000));
                 for i in 0..40u8 {
@@ -437,6 +773,7 @@ mod tests {
             },
             |_, _| {},
         );
+        let (f, rx) = started.await.unwrap();
         let mut h = axum::http::HeaderMap::new();
         h.insert(header::RANGE, "bytes=5000-".parse().unwrap());
         let Answer::Now(r) = answer(f, rx, &h).await else {
@@ -454,11 +791,10 @@ mod tests {
     /// to the track's end (`bytes=N-<last>`, as Safari asks) is taken as an open one.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_known_length_is_answered_at_its_first_bytes_and_a_range_to_the_end_too() {
-        let fetch = |key: &str| {
-            join_or_start(
-                key,
-                "audio/flac",
-                false,
+        let streams = Streams::default();
+        let fetch = |key: &'static str| {
+            streams.join_or_start(
+                ask("t", key),
                 |f| {
                     f.set_total(Some(40_000));
                     for i in 0..40u8 {
@@ -472,7 +808,7 @@ mod tests {
         };
         // (4 s in all: longer than any wait for the whole track, the real 3 s or a test's)
         let started = std::time::Instant::now();
-        let (f, rx) = fetch("t/known-first-bytes");
+        let (f, rx) = fetch("t/known-first-bytes").await.unwrap();
         let Answer::Now(r) = answer(f, rx, &axum::http::HeaderMap::new()).await else {
             panic!("not answered as it comes");
         };
@@ -482,7 +818,7 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(r.headers()[header::CONTENT_LENGTH], "40000");
-        let (f, rx) = fetch("t/known-range-to-end");
+        let (f, rx) = fetch("t/known-range-to-end").await.unwrap();
         let mut h = axum::http::HeaderMap::new();
         h.insert(header::RANGE, "bytes=1000-39999".parse().unwrap());
         let Answer::Now(r) = answer(f, rx, &h).await else {
@@ -492,5 +828,431 @@ mod tests {
         assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 1000-39999/40000");
         let body = r.into_body().collect().await.unwrap().to_bytes();
         assert_eq!((body.len(), body[0]), (39_000, 1));
+    }
+
+    /// Fetches held until `go`, each of 8 parts of `part` bytes, the first sent at once.
+    struct Held {
+        streams: Streams,
+        starts: Arc<AtomicUsize>,
+        go: Arc<std::sync::atomic::AtomicBool>,
+        part: usize,
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // (a test's end waits for its fetches)
+            self.go();
+        }
+    }
+
+    type Got = Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full>;
+
+    impl Held {
+        /// [`Held::get`], and its first part is there.
+        async fn begun(&self, who: &str, track: &str) -> Got {
+            let (f, rx) = self.get(who, track).await?;
+            let mut first = rx.clone();
+            first.wait_for(|p| *p != Progress::Running(0)).await.unwrap();
+            Ok((f, rx))
+        }
+
+        /// A fetch of `ask` that waits (for its account's turn, say) until it is given up, or `go`.
+        async fn waits(&self, ask: Ask<'_>) -> Got {
+            let go = self.go.clone();
+            let start = move |f: &Fetch| {
+                while !f.given_up() && !go.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err("given up".into())
+            };
+            self.streams.join_or_start(ask, start, |_, _| {}).await
+        }
+
+        fn new(part: usize) -> Self {
+            Self {
+                streams: Streams::default(),
+                starts: Default::default(),
+                go: Default::default(),
+                part,
+            }
+        }
+
+        async fn get(&self, who: &str, track: &str) -> Got {
+            let (starts, go, part) = (self.starts.clone(), self.go.clone(), self.part);
+            let start = move |f: &Fetch| {
+                starts.fetch_add(1, Ordering::SeqCst);
+                f.set_total(Some(8 * part as u64));
+                f.push(&vec![0; part]);
+                while !go.load(Ordering::SeqCst) {
+                    if f.given_up() {
+                        return Err("given up".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                for i in 1..8 {
+                    f.push(&vec![i; part]);
+                }
+                Ok(())
+            };
+            self.streams
+                .join_or_start(ask(who, track), start, |_, _| {})
+                .await
+        }
+
+        fn go(&self) {
+            self.go.store(true, Ordering::SeqCst);
+        }
+
+        fn taken(&self) -> usize {
+            self.streams.places_taken()
+        }
+
+        /// The places taken come to `n`, soon.
+        async fn comes_to(&self, n: usize) {
+            for _ in 0..100 {
+                if self.taken() == n {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("{} places taken, not {n}", self.taken());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_person_and_the_node_have_their_places() {
+        let h = Held::new(1000);
+        let mut held = Vec::new();
+        for n in 0..PLACES_EACH {
+            held.push(h.begun("ann", &format!("ann/{n}")).await.unwrap());
+        }
+        assert!(h.get("ann", "ann/more").await.is_err());
+        // A song under way is joined without a place of its own
+        held.push(h.get("ann", "ann/0").await.unwrap());
+        // Others still get theirs, until the node has no more
+        for n in PLACES_EACH..PLACES {
+            let who = format!("person {}", n / PLACES_EACH);
+            held.push(h.begun(&who, &format!("{who}/{n}")).await.unwrap());
+        }
+        assert!(h.get("zoe", "zoe/1").await.is_err());
+        assert_eq!(
+            h.starts.load(Ordering::SeqCst),
+            PLACES,
+            "a refused ask starts nothing"
+        );
+        drop(held);
+        h.comes_to(0).await;
+        assert!(h.streams.taken.lock().unwrap().each.is_empty());
+        assert!(h.streams.taken.lock().unwrap().tracks.is_empty());
+    }
+
+    /// This song and the next on three devices, each changing to another song, and one paused
+    /// since long before the others started: nothing is refused, and the paused one plays on to
+    /// its end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_player_keeps_its_song_to_the_end() {
+        use futures_util::StreamExt;
+        let h = Held::new(1000);
+        let (f, rx) = h.get("ann", "tab/this").await.unwrap();
+        let Answer::Now(r) = answer(f, rx, &axum::http::HeaderMap::new()).await else {
+            panic!("not answered as it comes");
+        };
+        let mut paused = r.into_body().into_data_stream();
+        assert_eq!(paused.next().await.unwrap().unwrap().len(), 1000);
+        let mut others = Vec::new();
+        for track in [
+            "tab/next",
+            "phone/this",
+            "phone/next",
+            "laptop/this",
+            "laptop/next",
+            "phone/changed to",
+            "laptop/changed to",
+            "tab/changed to",
+        ] {
+            others.push(h.begun("ann", track).await.unwrap());
+        }
+        // Its fetch ends while it is paused, and more is asked for than there is room for
+        h.go();
+        assert!(h.get("ann", "tv/this").await.is_err());
+        drop(others);
+        let mut n = 1000;
+        while let Some(part) = paused.next().await {
+            n += part.unwrap().len();
+        }
+        assert_eq!(n, 8000);
+        drop(paused);
+        h.comes_to(0).await;
+    }
+
+    /// Someone skipping through songs: each skipped one makes room for the next.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn skipping_through_songs_is_never_refused() {
+        let h = Held::new(1000);
+        for n in 0..2 * PLACES_EACH {
+            let started = std::time::Instant::now();
+            let song = h
+                .get("ann", &format!("ann/{n}"))
+                .await
+                .expect("room after a skip");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2), "song {n}");
+            drop(song);
+        }
+        h.go();
+        h.comes_to(0).await;
+    }
+
+    /// The same in the app, whose asks for the songs gone past stay until they are answered: the
+    /// last song wanted gets the place of the oldest still waiting. A next song asked for ahead
+    /// of time ends none, and is not ended for one started by hand.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_last_song_wanted_goes_before_the_ones_gone_past() {
+        let h = Held::new(1000);
+        let playing = h.begun("ann", "ann/playing").await.unwrap();
+        let next = |track: &'static str| Ask {
+            ahead: true,
+            ..ask("ann", track)
+        };
+        // Each ask waits for its answer, as a request does
+        let asked = |(f, rx)| tokio::spawn(whole(f, rx));
+        let ahead = asked(h.waits(next("ann/next")).await.unwrap());
+        let mut songs = Vec::new();
+        for n in 2..PLACES_EACH {
+            let song = h.waits(ask("ann", &format!("ann/{n}"))).await;
+            songs.push(asked(song.unwrap()));
+        }
+        assert!(h.waits(next("ann/another next")).await.is_err());
+        assert!(songs.iter().all(|s| !s.is_finished()));
+        for n in 0..3 {
+            let song = h.waits(ask("ann", &format!("ann/wanted {n}"))).await;
+            songs.push(asked(song.expect("the last one wanted")));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        for (n, song) in songs.iter().enumerate() {
+            assert_eq!(song.is_finished(), n < 3, "song {n}");
+        }
+        assert!(!playing.0.given_up() && !ahead.is_finished());
+    }
+
+    /// The next songs asked for ahead of time leave places for songs started by hand.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn songs_asked_for_ahead_leave_room_for_ones_started_by_hand() {
+        let h = Held::new(1000);
+        let mut held = Vec::new();
+        for n in 0..PLACES_EACH - BY_HAND {
+            held.push(h.begun("ann", &format!("ann/{n}")).await.unwrap());
+        }
+        let next = Ask {
+            ahead: true,
+            ..ask("ann", "ann/next")
+        };
+        assert!(h.waits(next).await.is_err());
+        for n in 0..BY_HAND {
+            held.push(h.begun("ann", &format!("ann/by hand {n}")).await.unwrap());
+        }
+        assert!(h.get("ann", "ann/one more").await.is_err());
+    }
+
+    /// A player that seeks closes its answer and asks again: with every place taken, an ask that
+    /// waits for one doesn't take its song's meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_seek_keeps_its_place() {
+        let h = Held::new(1000);
+        let (song, rx) = h.begun("ann", "ann/song").await.unwrap();
+        let mut held = Vec::new();
+        for n in 1..PLACES_EACH {
+            held.push(h.begun("ann", &format!("ann/{n}")).await.unwrap());
+        }
+        let seek = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(rx);
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            h.get("ann", "ann/song").await.unwrap()
+        };
+        let (more, (again, _rx)) = tokio::join!(h.get("ann", "ann/more"), seek);
+        assert!(more.is_err());
+        assert!(Arc::ptr_eq(&song, &again));
+        assert!(!again.given_up());
+    }
+
+    /// The last part of an answer sent as it comes keeps the place until it is let go, although
+    /// the answer is over (its connection may still hold it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_last_part_of_an_answer_keeps_the_place() {
+        let h = Held::new(1000);
+        let (f, rx) = h.begun("ann", "ann/song").await.unwrap();
+        let Answer::Now(r) = answer(f, rx, &Default::default()).await else {
+            panic!("not answered as it comes");
+        };
+        h.go();
+        let parts: Vec<_> = futures_util::StreamExt::collect(r.into_body().into_data_stream()).await;
+        let last = parts.into_iter().last().unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(h.taken(), 1);
+        drop(last);
+        h.comes_to(0).await;
+    }
+
+    /// A song skipped and asked for again while its fetch is ending gets a new one, and the old
+    /// one's end doesn't take the new one away.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_asked_for_again_never_joins_a_fetch_that_is_ending() {
+        let h = Held::new(1000);
+        let (old, rx) = h.get("ann", "ann/song").await.unwrap();
+        drop(rx);
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let slow = h
+            .streams
+            .join_or_start(
+                ask("ann", "ann/slow"),
+                move |_| {
+                    let _ = held.recv();
+                    Err("its end came late".into())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        for (f, key) in [(old, "ann/song"), (slow.0, "ann/slow")] {
+            f.give_up();
+            let (new, rx) = h.get("ann", key).await.unwrap();
+            assert!(!Arc::ptr_eq(&f, &new), "{key}");
+            if key == "ann/slow" {
+                hold.send(()).unwrap();
+                while matches!(*f.progress.borrow(), Progress::Running(_)) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                let (again, _) = h.get("ann", key).await.unwrap();
+                assert!(Arc::ptr_eq(&new, &again), "the new fetch is still there to join");
+            }
+            drop(rx);
+        }
+    }
+
+    /// Asked for again while an answer of it is still open (a phone that changed networks): the
+    /// same bytes, no other fetch and no other place, however often.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_still_being_sent_is_not_fetched_again() {
+        let h = Held::new(1000);
+        h.go();
+        let (f, rx) = h.get("ann", "ann/song").await.unwrap();
+        let (open, _) = whole(f, rx).await.unwrap();
+        for _ in 0..2 * PLACES_EACH {
+            let (f, rx) = h.get("ann", "ann/song").await.unwrap();
+            let Answer::Whole(again, _) = answer(f, rx, &Default::default()).await else {
+                panic!("not whole");
+            };
+            assert_eq!(again.as_ptr(), open.as_ptr());
+        }
+        assert_eq!((h.starts.load(Ordering::SeqCst), h.taken()), (1, 1));
+        drop(open);
+        h.comes_to(0).await;
+        let _again = h.begun("ann", "ann/song").await.unwrap();
+        assert_eq!(h.starts.load(Ordering::SeqCst), 2, "nothing of it is kept");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_that_panics_gives_its_place_back() {
+        let streams = Streams::default();
+        for _ in 0..=PLACES_EACH {
+            let (f, rx) = streams
+                .join_or_start(ask("ann", "ann/broken"), |_| panic!("a test's"), |_, _| {})
+                .await
+                .unwrap();
+            assert!(whole(f, rx).await.is_err());
+        }
+    }
+
+    /// Over a real connection: an answer whose client reads nothing keeps its place although the
+    /// server has handed all of it to the connection, both when it comes and when it is whole;
+    /// read to the end, or its client gone, it gives it back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_nobody_reads_keeps_its_place() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // (64 MiB: far more than the sockets hold)
+        let h = Arc::new(Held::new(8 << 20));
+        let h2 = h.clone();
+        let app = axum::Router::new().route(
+            "/{track}",
+            axum::routing::get(move |axum::extract::Path(track): axum::extract::Path<String>| {
+                let h = h2.clone();
+                async move {
+                    let (f, rx) = h.get("ann", &track).await.unwrap();
+                    if track.starts_with("whole") {
+                        let (b, mime) = whole(f, rx).await.unwrap();
+                        return crate::ranged_response(&Default::default(), b, &mime);
+                    }
+                    match answer(f, rx, &Default::default()).await {
+                        Answer::Now(r) => r,
+                        _ => panic!("not answered as it comes"),
+                    }
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let open = |track: &'static str| async move {
+            let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+            let ask = format!("GET /{track} HTTP/1.1\r\nhost: t\r\nconnection: close\r\n\r\n");
+            c.write_all(ask.as_bytes()).await.unwrap();
+            let mut start = [0u8; 12];
+            c.read_exact(&mut start).await.unwrap();
+            assert_eq!(&start, b"HTTP/1.1 200");
+            c
+        };
+        let coming = [open("now-1").await, open("now-2").await];
+        h.go();
+        let whole = [open("whole-1").await, open("whole-2").await];
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(h.taken(), 4, "none is read yet");
+        for (left, [mut read, gone]) in [(2, coming), (0, whole)] {
+            drop(gone);
+            let mut all = Vec::new();
+            read.read_to_end(&mut all).await.unwrap();
+            assert!(all.len() > 64 << 20, "{}", all.len());
+            h.comes_to(left).await;
+        }
+    }
+
+    /// Answers from a track the node kept share one place, and it is another's once they are gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_from_a_kept_track_share_one_place() {
+        let h = Held::new(1000);
+        let track = bytes::Bytes::from(vec![7u8; 5000]);
+        let mut held = Vec::new();
+        for n in 1..PLACES_EACH {
+            held.push(h.begun("ann", &format!("ann/{n}")).await.unwrap());
+        }
+        let find = || Some((track.clone(), "audio/flac".to_string()));
+        let (one, _) = h
+            .streams
+            .kept(ask("ann", "ann/kept"), find)
+            .await
+            .unwrap()
+            .unwrap();
+        let (two, _) = h
+            .streams
+            .kept(ask("ann", "ann/kept"), find)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(one.as_ptr(), track.as_ptr(), "not a copy");
+        assert_eq!(h.taken(), PLACES_EACH);
+        assert!(h.streams.kept(ask("ann", "ann/other"), find).await.is_err());
+        assert!(h
+            .streams
+            .kept(ask("ann", "ann/not-kept"), || None)
+            .await
+            .unwrap()
+            .is_none());
+        drop(one);
+        assert_eq!(h.taken(), PLACES_EACH, "a part of it still holds the place");
+        let part = two.slice(10..20);
+        drop(two);
+        assert_eq!(h.taken(), PLACES_EACH);
+        drop(part);
+        assert_eq!(h.taken(), PLACES_EACH - 1);
+        assert!(h.streams.kept(ask("ann", "ann/other"), find).await.is_ok());
     }
 }

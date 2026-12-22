@@ -1618,3 +1618,124 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
     assert_eq!(body.len(), 256 * (64 << 10));
     server.abort();
 }
+
+/// A person's songs under way have a limit: with this song and the next on three devices, a
+/// seventh asked for ahead is answered 503 with `Retry-After` and asks Qobuz nothing; a song joined
+/// under way takes no more room; a paused player keeps its song to the end; and a song given up
+/// makes room.
+#[tokio::test(flavor = "multi_thread")]
+async fn qobuz_songs_under_way_have_a_limit_for_each_person() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use futures_util::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(AtomicUsize::new(0));
+    // Songs come one after another; each stops after its first part until `go`
+    let (go, going) = tokio::sync::watch::channel(false);
+    let mock = Router::new()
+        .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
+        .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
+        .route("/user/login", get(|| async {
+            Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1222, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+        }))
+        .route("/track/getFileUrl", get({
+            let (file_base, asked) = (base.clone(), asked.clone());
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                let base = file_base.clone();
+                // (the sign-in's own probe of the app is not a song of this test)
+                if q["track_id"].starts_with("12220") {
+                    asked.fetch_add(1, SeqCst);
+                }
+                async move { Json(serde_json::json!({"url": format!("{base}/file/{}", q["track_id"])})) }
+            }
+        }))
+        .route("/file/{id}", get(move |Path(_): Path<String>| {
+            let going = going.clone();
+            async move {
+                let parts = futures_util::stream::unfold((0usize, going), |(i, mut going)| async move {
+                    if i == 4 {
+                        return None;
+                    }
+                    if i > 0 {
+                        going.wait_for(|g| *g).await.ok()?;
+                    }
+                    Some((Ok::<_, std::convert::Infallible>(bytes::Bytes::from(vec![i as u8; 64 << 10])), (i + 1, going)))
+                });
+                axum::response::Response::builder()
+                    .header("content-length", (4usize * (64 << 10)).to_string())
+                    .body(Body::from_stream(parts))
+                    .unwrap()
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (st, q) = call(
+        &app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/login",
+        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    let ask = |n: usize, ahead: bool| {
+        let mut req = Request::builder().uri(format!("/v1/sources/qobuz/stream/12220{n}"));
+        if ahead {
+            req = req.header("x-pm-ahead", "1");
+        }
+        let app = app.clone();
+        tokio::spawn(async move { app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap() })
+    };
+    // One song playing (its player paused after the first part), five more waiting their turn
+    let first = ask(1, false).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let mut paused = first.into_body().into_data_stream();
+    let begun = paused.next().await.unwrap().unwrap().len();
+    let waiting: Vec<_> = (2..=6).map(|n| ask(n, true)).collect();
+    while s.streams.places_taken() < 6 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let refused = tokio::time::timeout(Duration::from_secs(10), ask(7, true))
+        .await
+        .expect("a seventh song is answered, not left waiting")
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(refused.headers().contains_key("retry-after"));
+    assert_eq!(asked.load(SeqCst), 1, "only the first song was asked for so far");
+    // The song playing, asked for again (another device, a player that lost its connection)
+    let again = tokio::time::timeout(Duration::from_secs(2), ask(1, false))
+        .await
+        .expect("a song under way is joined at once")
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    // One given up makes room for another
+    let mut waiting = waiting;
+    waiting.pop().unwrap().abort();
+    let next = ask(8, true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!next.is_finished(), "it waits its turn now, with a place");
+    // The paused player goes on: every byte of its song is there
+    go.send(true).unwrap();
+    let mut n = begun;
+    while let Some(part) = paused.next().await {
+        n += part.unwrap().len();
+    }
+    assert_eq!(n, 4 * (64 << 10), "the paused song plays to its end");
+    for w in waiting.into_iter().chain([next]) {
+        let r = tokio::time::timeout(Duration::from_secs(20), w)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes().len(),
+            4 * (64 << 10)
+        );
+    }
+    server.abort();
+}

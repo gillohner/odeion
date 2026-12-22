@@ -259,6 +259,8 @@ pub struct NodeState {
     pub mb_base: std::sync::RwLock<String>,
     /// The MusicBrainz proxy's cache and queue (`/mb/ws/2`, mbproxy.rs).
     pub mb_proxy: crate::mbproxy::Proxy,
+    /// The TIDAL and Qobuz tracks on their way to browsers and the app's player (growing.rs).
+    pub streams: crate::growing::Streams,
     /// OpenStreetMap Nominatim origin for the Home city (tests: a mock).
     pub nominatim_base: std::sync::RwLock<String>,
     /// The library identification job's progress.
@@ -581,6 +583,7 @@ impl NodeState {
             }),
             mb_base: std::sync::RwLock::new("https://musicbrainz.org/ws/2".into()),
             mb_proxy: Default::default(),
+            streams: Default::default(),
             nominatim_base: std::sync::RwLock::new("https://nominatim.openstreetmap.org".into()),
             identify: Mutex::new(Default::default()),
             identify_waiting: Default::default(),

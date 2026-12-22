@@ -23,6 +23,8 @@ struct Homeserver {
     inventory: usize,
     status: StatusCode,
     stall: bool,
+    /// What the owner's public profile is.
+    profile: Mutex<Vec<u8>>,
     requests: Mutex<Vec<(Method, String, bool)>>,
 }
 
@@ -30,6 +32,9 @@ async fn answer(State(hs): State<Arc<Homeserver>>, request: Request) -> Response
     let path = request.uri().path();
     if path == "/info" {
         return axum::Json(serde_json::json!({"features": []})).into_response();
+    }
+    if path == "/pub/social/v1/profile.json" {
+        return hs.profile.lock().unwrap().clone().into_response();
     }
     // Only the fake session accepted at setup may read the private namespace.
     let expected = format!("{}=health-test-cookie", hs.owner);
@@ -109,6 +114,7 @@ impl Fixture {
             inventory,
             status,
             stall,
+            profile: Default::default(),
             requests: Default::default(),
         });
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -164,6 +170,7 @@ impl Fixture {
             .restore_session(&format!("{}:health-test-cookie", hs.owner))
             .await
             .unwrap();
+        let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
         let sync = Arc::new(PubkySync::from_session(
             NodeHomeserver::from_pubky(pubky),
             session,
@@ -198,6 +205,7 @@ impl Fixture {
             Library::open(&db).unwrap(),
             pm_zones::OutputRegistry::new(),
         );
+        node.set_homeserver(homeserver);
         node.set_sync(Some(sync.clone()));
         Self {
             hs,
@@ -206,6 +214,18 @@ impl Fixture {
             server,
             _dir: dir,
         }
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .header("authorization", "Bearer node-health-test")
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
     }
 
     async fn health(&self) -> serde_json::Value {
@@ -332,4 +352,34 @@ async fn a_backup_held_back_is_an_error_not_ok() {
         requests.iter().any(|(_, uri, _)| uri.ends_with("settings.json")),
         "the copy was read: {requests:?}"
     );
+}
+
+/// JSON `layers` objects deep, each inside a string of the one around it.
+fn nested(layers: usize) -> String {
+    let mut s = "1".to_string();
+    for _ in 0..layers {
+        let t = format!("{}{s}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        s = format!(r#"{{"$serde_json::private::RawValue":"{t}"}}"#);
+    }
+    s
+}
+
+/// Someone Nexus doesn't know has their profile read from their homeserver. One nested too deep
+/// is no profile, and the node goes on.
+#[tokio::test]
+async fn a_profile_nested_too_deep_is_no_profile() {
+    let fixture = Fixture::new(0).await;
+    let page = format!("/v1/profiles/{}", fixture.hs.owner);
+    *fixture.hs.profile.lock().unwrap() = br#"{"name":"Ada","bio":"Sings"}"#.to_vec();
+    let (status, person) = fixture.get(&page).await;
+    assert_eq!(status, StatusCode::OK, "{person}");
+    assert_eq!(person["bio"], "Sings", "{person}");
+    *fixture.hs.profile.lock().unwrap() = nested(300).into_bytes();
+    let (status, person) = fixture.get(&page).await;
+    assert_eq!(status, StatusCode::OK, "{person}");
+    assert!(person["bio"].is_null(), "{person}");
+    let (status, _) = fixture.get("/v1/info").await;
+    assert_eq!(status, StatusCode::OK);
 }

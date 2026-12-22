@@ -2731,3 +2731,244 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
     let (st, _) = call(&app, "GET", "/v1/sources/tidal/discover", None).await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
+
+/// The TIDAL songs under way have a limit for each person, whoever else plays; an answer left
+/// unread keeps its place, also for a song the node kept, and gives it back when it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn tidal_songs_under_way_have_a_limit_for_each_person() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // Songs being sent, each held until `go`
+    let sending = Arc::new(AtomicUsize::new(0));
+    let (go, going) = tokio::sync::watch::channel(false);
+    let manifest_base = base.clone();
+    let count = sending.clone();
+    let mock = Router::new()
+        .route("/trackManifests/{id}", get(move |Path(id): Path<String>| {
+            let base = manifest_base.clone();
+            async move {
+                Json(serde_json::json!({"data": {"id": id, "type": "trackManifests", "attributes": {
+                    "uri": format!("{base}/hls/{id}/media.m3u8"), "formats": ["FLAC"], "trackPresentation": "FULL", "hash": "h"}}}))
+            }
+        }))
+        .route("/hls/{id}/media.m3u8", get(|| async { "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:1.0,\nfirst\n#EXTINF:1.0,\nseg\n#EXT-X-ENDLIST\n" }))
+        .route("/hls/{id}/first", get(|| async { "song " }))
+        .route("/hls/{id}/seg", get(move |Path(id): Path<String>| {
+            let (count, mut going) = (count.clone(), going.clone());
+            async move {
+                count.fetch_add(1, SeqCst);
+                let _ = going.wait_for(|g| *g).await;
+                id
+            }
+        }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    let anna = accounts::mint(&s, anna).unwrap();
+    let app = router(s.clone());
+    let ask = |n: usize, token: &str| {
+        let req = Request::builder()
+            .uri(format!("/v1/sources/tidal/stream/12220{n}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        tokio::spawn(async move { app.oneshot(req).await.unwrap() })
+    };
+    let answered = |r: tokio::task::JoinHandle<Response>| async move {
+        tokio::time::timeout(Duration::from_secs(10), r)
+            .await
+            .expect("answered, not left waiting")
+            .unwrap()
+    };
+    let sent = |n: usize| {
+        let sending = sending.clone();
+        async move {
+            for _ in 0..200 {
+                if sending.load(SeqCst) == n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("{} songs asked for, not {n}", sending.load(SeqCst));
+        }
+    };
+    // Song 1 is fetched and read, and kept by the node; the others wait
+    go.send(true).unwrap();
+    let r = answered(ask(1, "s3cret")).await;
+    assert_eq!(
+        &r.into_body().collect().await.unwrap().to_bytes()[..],
+        b"song 122201"
+    );
+    go.send(false).unwrap();
+    let mut songs: Vec<_> = (2..=9).map(|n| ask(n, "s3cret")).collect();
+    sent(9).await;
+    // Kept or not, a song being sent takes a place
+    let kept = answered(ask(1, "s3cret")).await;
+    assert_eq!(kept.status(), StatusCode::OK);
+    // One under way asked for again joins; a tenth is refused; Anna's own is fetched
+    let same = ask(2, "s3cret");
+    let r = answered(ask(10, "s3cret")).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(sending.load(SeqCst), 9, "TIDAL was asked for no other song");
+    let annas = ask(10, &anna);
+    sent(10).await;
+    drop(kept);
+    songs.push(ask(10, "s3cret"));
+    sent(11).await;
+    go.send(true).unwrap();
+    assert_eq!(answered(annas).await.status(), StatusCode::OK);
+    assert_eq!(answered(same).await.status(), StatusCode::OK);
+    let mut unread = Vec::new();
+    for r in songs {
+        let r = answered(r).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        unread.push(r);
+    }
+    // Whole answers nobody reads keep their places; one read to its end gives its back
+    let r = answered(ask(11, "s3cret")).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let read = unread.remove(0).into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&read[..], b"song 122202");
+    // (its bytes are the node's own until the last holder lets them go)
+    drop(read);
+    assert_eq!(answered(ask(11, "s3cret")).await.status(), StatusCode::OK);
+}
+
+/// A full track too big for the node to hold is refused before it is downloaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tidal_track_too_big_to_hold_is_refused_at_once() {
+    use base64::Engine;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let manifest = base64::engine::general_purpose::STANDARD.encode(format!(
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file.flac"]}}"#
+    ));
+    let mock = Router::new()
+        .route("/v1/tracks/{id}/playbackinfopostpaywall", get(move || {
+            let manifest = manifest.clone();
+            async move {
+                Json(serde_json::json!({"assetPresentation": "FULL", "manifestMimeType": "application/vnd.tidal.bts", "manifest": manifest}))
+            }
+        }))
+        .route("/file.flac", get(|| async {
+            let first = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"fLaC"))]);
+            let rest = futures_util::stream::pending();
+            use futures_util::StreamExt;
+            axum::response::Response::builder()
+                .header("content-length", (301u64 << 20).to_string())
+                .body(Body::from_stream(first.chain(rest)))
+                .unwrap()
+        }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "AT".into(),
+            expires_at: pm_library::db::now_unix() + 3600,
+            user_id: Some("too-big-1222".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let (st, r) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call(&router(s), "GET", "/v1/sources/tidal/stream/12229", None),
+    )
+    .await
+    .expect("refused at once, not streamed");
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("larger"), "{r}");
+}
+
+/// Someone going through songs in the app: with every place taken, the last one wanted ends the
+/// oldest still waiting its turn. That one is said to be given up, and TIDAL's official stream
+/// (a preview) is never fetched and kept in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tidal_song_gone_past_gives_its_place_and_plays_no_preview() {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let official = Arc::new(AtomicUsize::new(0));
+    let (files, count) = (base.clone(), official.clone());
+    let mock = Router::new()
+        .route("/v1/tracks/{id}/playbackinfopostpaywall", get(move |Path(id): Path<String>| {
+            let manifest = base64::engine::general_purpose::STANDARD.encode(format!(
+                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{files}/file/{id}"]}}"#
+            ));
+            async move {
+                Json(serde_json::json!({"assetPresentation": "FULL", "manifestMimeType": "application/vnd.tidal.bts", "manifest": manifest}))
+            }
+        }))
+        .route("/file/{id}", get(|Path(id): Path<String>| async move { format!("song {id}") }))
+        .route("/trackManifests/{id}", get(move || {
+            count.fetch_add(1, SeqCst);
+            async { StatusCode::NOT_FOUND }
+        }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = two_people_node(dir.path(), &base).await;
+    point_tidal_at(&s, &base, false);
+    let session = tidal_unofficial::Session {
+        access_token: "AT".into(),
+        expires_at: pm_library::db::now_unix() + 3600,
+        user_id: Some("gone-past-1222".into()),
+        country: "CH".into(),
+        ..Default::default()
+    };
+    let account = pm_sources::tidal::full::gate_account(&session);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(session);
+    });
+    let app = router(s.clone());
+    let ask = |n: usize| {
+        let req = Request::builder()
+            .uri(format!("/v1/sources/tidal/stream/12221{n}"))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        tokio::spawn(async move { app.oneshot(req).await.unwrap() })
+    };
+    // Another download has the account's turn: each song waits for it
+    let turn = tokio::task::spawn_blocking(move || pm_sources::readahead::acquire(&account).unwrap())
+        .await
+        .unwrap();
+    let mut songs = Vec::new();
+    for n in 1..=9 {
+        songs.push(ask(n));
+        while s.streams.places_taken() < n {
+            turn.touch();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let wanted = ask(10);
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        while !songs[0].is_finished() {
+            turn.touch();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        songs.remove(0).await.unwrap()
+    })
+    .await
+    .expect("the oldest gives its place");
+    assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+    drop(turn);
+    let r = wanted.await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"song 1222110");
+    for song in songs {
+        assert_eq!(song.await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(official.load(SeqCst), 0, "no preview in a song's place");
+}

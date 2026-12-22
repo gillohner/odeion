@@ -13,9 +13,8 @@
 //! The column names come from Roon's documentation of its export and have to be checked against a
 //! real export when one is available (`~/roon-export/`).
 
-use crate::import::{parse_duration, split_record, ImportError};
-use calamine::{DataType, Reader, Xlsx};
-use std::io::Cursor;
+use crate::import::{open_xlsx, parse_duration, split_record, ImportError};
+use calamine::{DataType, Reader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,8 +161,7 @@ fn tables(bytes: &[u8], file_name: Option<&str>) -> Result<Vec<Table>, ImportErr
     let is_xlsx =
         bytes.starts_with(b"PK\x03\x04") || file_name.is_some_and(|n| n.to_lowercase().ends_with(".xlsx"));
     if is_xlsx {
-        let mut wb = calamine::open_workbook_from_rs::<Xlsx<_>, _>(Cursor::new(bytes.to_vec()))
-            .map_err(|e| ImportError::Xlsx(e.to_string()))?;
+        let mut wb = open_xlsx(bytes)?;
         return Ok(wb
             .worksheets()
             .into_iter()

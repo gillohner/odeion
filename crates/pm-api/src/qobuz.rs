@@ -547,12 +547,18 @@ pub(crate) async fn stream(
     // Use one snapshot for the request and its response type, even if quality changes in flight.
     let format = format_id(&load(&s.library.lock().expect("library poisoned"), &who));
     let mime = content_type_for(format);
-    let key = format!("qobuz/{}/{id}/{format}", who.tag());
+    let (person, tag) = (who.own().tag(), who.tag());
+    let key = format!("qobuz/{tag}/{id}/{format}");
     let (s2, id2, who2) = (s.clone(), id.clone(), who.clone());
-    let (fetch, rx) = crate::growing::join_or_start(
-        &key,
+    let ask = crate::growing::Ask {
+        key: &key,
+        who: &person,
+        track: &key,
         mime,
         ahead,
+    };
+    let started = s.streams.join_or_start(
+        ask,
         move |f| {
             use std::io::Read;
             // (the status to answer, then the words)
@@ -616,6 +622,9 @@ pub(crate) async fn stream(
         // (not kept after it is sent: each play asks Qobuz for its file again, as before)
         |_, _| {},
     );
+    let Ok((fetch, rx)) = started.await else {
+        return Ok(crate::growing::come_back_later());
+    };
     match crate::growing::answer(fetch, rx, &headers).await {
         crate::growing::Answer::Whole(b, mime) => {
             let mut resp = crate::ranged_response(&headers, b, &mime);

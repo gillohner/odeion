@@ -709,6 +709,35 @@ mod tests {
         assert!(validate_social(&bad, &id, Root::Priv, &owner()).is_err());
     }
 
+    /// JSON `layers` objects deep, each inside a string of the one around it.
+    fn nested(layers: usize) -> String {
+        let mut s = "1".to_string();
+        for _ in 0..layers {
+            let t = format!("{}{s}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            s = format!(r#"{{"$serde_json::private::RawValue":"{t}"}}"#);
+        }
+        s
+    }
+
+    /// Someone's collection with a very deep unknown member is read or refused like any other.
+    #[test]
+    fn a_public_playlist_with_a_very_deep_member_is_read_or_refused() {
+        let pl = playlist(2);
+        let id = id_of(pl.created_at);
+        let v1 = to_v1(&MusicContent::Playlist(pl)).unwrap();
+        let V1Post::Social(post) = &v1 else { panic!() };
+        let edit = v1.version_path(&id, Some(&id), Root::Priv, &owner()).unwrap();
+        let (_, edit_id) = parse_version(&edit).unwrap();
+        let (_, body) = publish_plan(post, &id, &edit_id, &owner()).unwrap();
+        let plain = serde_json::to_string(&body).unwrap();
+        assert!(read_public_playlist(plain.as_bytes(), &id, &edit_id, &owner()).is_some());
+        let deep = format!("{},\"note\":{}}}", plain.strip_suffix('}').unwrap(), nested(300));
+        assert!(deep.len() < 1 << 20, "within what the node reads of a post");
+        let _ = read_public_playlist(deep.as_bytes(), &id, &edit_id, &owner());
+    }
+
     #[test]
     fn foreign_collections_and_posts_are_not_playlists() {
         let id = id_of(t0());
