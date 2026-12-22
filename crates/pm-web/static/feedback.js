@@ -84,18 +84,24 @@
       h('button', { class: 'btn fb-item', type: 'button', role: 'menuitem', text: 'My reports', onclick: () => { if (closeMenu) closeMenu(); mine(); } }),
     ];
     const m = h('div', { class: 'fb-menu', role: 'menu', 'aria-label': 'Help' }, items);
-    closeMenu = () => { m.remove(); helpBtn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside, true); closeMenu = null; };
+    closeMenu = () => { m.remove(); helpBtn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onEsc, true); closeMenu = null; };
     // A press on Help itself (its icon included) is left to Help's own click, which closes the menu
     const outside = (e) => { if (!m.contains(e.target) && !helpBtn.contains(e.target)) closeMenu(); };
+    const onEsc = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || m.closest('[inert]') || document.querySelector('dialog[open]')) return;
+      e.preventDefault(); e.stopPropagation();
+      if (closeMenu) closeMenu();
+      helpBtn.focus();
+    };
     m.addEventListener('keydown', (e) => {
       const i = items.indexOf(document.activeElement);
-      if (e.key === 'Escape') { e.preventDefault(); if (closeMenu) closeMenu(); helpBtn.focus(); }
-      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
       else if (e.key === 'Tab' && closeMenu) closeMenu();
     });
     helpBtn.after(m);
     helpBtn.setAttribute('aria-expanded', 'true');
     document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', onEsc, true);
     items[0].focus();
   };
 

@@ -62,6 +62,7 @@ const manyFixtures = { '/playlists/c2': { body: manyDetail } };
 async function open(browser, width, opts = {}) {
   const { page, context, state } = await fx.create(browser, width, opts);
   if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  if (opts.init) await opts.init(context);
   if (opts.motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
   const net = { up: true, sock: null };
   await context.routeWebSocket(/\/v1\/events/, (ws) => { if (!net.up) { ws.close(); return; } net.sock = ws; ws.send(snapshot); });
@@ -466,6 +467,31 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
         await page.screenshot({ path: path.join(SHOTS, `zoom-200-select-360x${h}.png`) });
         await context.close();
       }
+      // Without selection or TIDAL at 200% text on short screens: one-line bar keeps the same height and place across retries
+      for (const h of [350, 400]) {
+        const tag = `360×${h} text 200% no selection`;
+        const { page, context, net } = await open(zoomed, 360, { mobile: true });
+        await page.addStyleTag({ content: 'html { text-size-adjust: 200% !important; -webkit-text-size-adjust: 200% !important; }' });
+        await page.setViewportSize({ width: 360, height: h });
+        net.drop();
+        check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+        const readPair = () => page.evaluate(async () => {
+          const cb = document.querySelector('#connbar'); const t = cb.querySelector('.connbar-text');
+          const out = {};
+          for (const txt of ['Node offline · retrying in 12 s', 'Node offline · retrying…']) {
+            t.textContent = txt; window.dispatchEvent(new Event('resize'));
+            for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+            if (t.textContent !== txt) return 'again';
+            out[txt] = { low: cb.classList.contains('low'), h: Math.round(cb.offsetHeight) };
+          }
+          return out;
+        });
+        let p = 'again'; for (let i = 0; i < 20 && p === 'again'; i++) p = await readPair();
+        const a = p && p !== 'again' ? p['Node offline · retrying in 12 s'] : null;
+        const b = p && p !== 'again' ? p['Node offline · retrying…'] : null;
+        check(!!a && !!b && a.low === b.low && a.h === b.h, `${tag}: retrying countdown and "retrying…" keep the same height and place (${JSON.stringify(p)})`);
+        await context.close();
+      }
     } finally { await zoomed.close(); }
     // TIDAL's player on a very short screen, where its head is at the top: the connection bar, up there too,
     // ends left of its Close, with the short and the long text
@@ -490,22 +516,59 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       if (text !== 'Reconnecting…') await page.screenshot({ path: path.join(SHOTS, `tidal-short-${w}x${h}.png`) });
       await context.close();
     }
-    // TIDAL's player open and Now playing over it: the bar is in the middle at the top there, as without the player,
-    // and Now playing's own Close, at the left, takes taps
-    for (const w of [360, 412]) {
-      const tag = `${w} TIDAL's player under Now playing`;
-      const { page, context, net } = await open(browser, w, { mobile: true });
+    // TIDAL's player open and Now playing over it: while Now playing's Close is above TIDAL's panel (including
+    // 360×360 and 360×375), the bar stays centered and Close, More, TIDAL's Close, and Retry now all take taps;
+    // when TIDAL's panel covers Now playing's Close (360×300, 360×330), the bar moves left of TIDAL's Close
+    for (const [w, h] of [[360, 640], [412, 640], [360, 360], [360, 375]]) {
+      const tag = `${w}×${h} TIDAL's player under Now playing`;
+      const { page, context, net } = await open(browser, w, {
+        mobile: true, tracks: [fx.track],
+        init: (ctx) => ctx.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]), JSON.stringify({ index: 0, id: 1, pos: 0 })]),
+      });
+      await page.setViewportSize({ width: w, height: h });
       await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
-      const v = await until(() => page.evaluate(() => {
-        const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose');
-        if (!el || !document.body.classList.contains('np-open') || cb.classList.contains('low') || !/^Reconnecting/.test(cb.textContent.trim())) return null;
-        const r = cb.getBoundingClientRect(); const c = el.getBoundingClientRect(); const at = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
-        return { l: Math.round(r.left), r: Math.round(r.right), mid: Math.abs((r.left + r.right) / 2 - innerWidth / 2) <= 1, close: !!at && (at === el || el.contains(at)) };
-      }), 4000);
-      check(!!v && v.mid && v.close, `${tag}: the bar stays in the middle and Close takes taps (${JSON.stringify(v)})`);
+      const read = () => page.evaluate(async () => {
+        const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose'); const mr = document.querySelector('#npmore');
+        if (!el || !mr || !document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
+        const txt = 'Node offline · retrying in 12 s';
+        cb.querySelector('.connbar-text').textContent = txt;
+        window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (cb.querySelector('.connbar-text').textContent !== txt) return null;
+        const hits = (q) => { const node = document.querySelector(q); const b = node.getBoundingClientRect(); return [0.1, 0.5, 0.9].map((fx) => { const at = document.elementFromPoint(b.left + b.width * fx, b.top + b.height / 2); return !!at && (at === node || node.contains(at)); }); };
+        const r = cb.getBoundingClientRect();
+        return { l: Math.round(r.left), r: Math.round(r.right), mid: Math.abs((r.left + r.right) / 2 - innerWidth / 2) <= 1, closeHits: hits('#npclose'), moreHits: hits('#npmore'), embedCloseHits: hits('#embedclose'), retryHits: hits('#connretry') };
+      });
+      const v = await until(read, 4000);
+      check(!!v && v.mid && v.closeHits.every(Boolean) && v.moreHits.every(Boolean) && v.embedCloseHits.every(Boolean) && v.retryHits.every(Boolean), `${tag}: the bar stays in the middle and Close, More, TIDAL Close, and Retry now all take taps (${JSON.stringify(v)})`);
+      await context.close();
+    }
+    for (const [w, h] of [[360, 300], [360, 330]]) {
+      const tag = `${w}×${h} TIDAL under Now playing`;
+      const { page, context, net } = await open(browser, w, { mobile: true });
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      // Stop the 1 s paint timer before opening Now playing so we verify first-open placement without any timer or resize tick
+      await page.evaluate(() => { const hi = setInterval(() => {}, 1e6); for (let i = 1; i <= hi; i++) clearInterval(i); });
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      const read = (txt) => page.evaluate(async (txt) => {
+        const cb = document.querySelector('#connbar');
+        if (!document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
+        if (txt) { cb.querySelector('.connbar-text').textContent = txt; window.dispatchEvent(new Event('resize')); }
+        for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+        const hits = (q) => { const node = document.querySelector(q); const b = node.getBoundingClientRect(); return [0.1, 0.5, 0.9].map((fx) => { const at = document.elementFromPoint(b.left + b.width * fx, b.top + b.height / 2); return !!at && (at === node || node.contains(at)); }); };
+        const r = cb.getBoundingClientRect();
+        return { l: Math.round(r.left), r: Math.round(r.right), closeHits: hits('#embedclose'), retryHits: hits('#connretry') };
+      }, txt);
+      const first = await until(() => read(null), 4000);
+      check(!!first && first.l === 16 && first.closeHits.every(Boolean) && first.retryHits.every(Boolean), `${tag}: on first open (no resize/tick), the bar takes its left place clear of TIDAL Close (${JSON.stringify(first)})`);
+      const v = await until(() => read('Node offline · retrying in 12 s'), 4000);
+      check(!!v && v.l === 16 && v.closeHits.every(Boolean) && v.retryHits.every(Boolean), `${tag}: with retrying text, the bar keeps its left place, and TIDAL Close and Retry now both take taps (${JSON.stringify(v)})`);
       await context.close();
     }
     // The node there (no bar): a toast on screen moves up with a mini player that grows

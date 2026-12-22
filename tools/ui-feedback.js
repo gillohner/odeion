@@ -118,6 +118,20 @@ const afterIntake = async (browser) => {
       ok(await page.getByRole('menuitem', { name: 'My reports' }).evaluate((el) => el === document.activeElement), `${w} ArrowDown moves to My reports`);
       await page.keyboard.press('Escape');
       ok(await page.getByRole('menu').count() === 0 && await help.evaluate((el) => el === document.activeElement), `${w} Escape closes Help and focus returns to ?`);
+      // Escape closes Help even when focus has moved onto the page, unless Help's host is inert
+      await page.keyboard.press('Enter');
+      await page.getByRole('menu').waitFor();
+      await page.locator('main').evaluate((el) => { el.tabIndex = -1; el.focus(); });
+      await page.keyboard.press('Escape');
+      ok(await page.getByRole('menu').count() === 0 && await help.evaluate((el) => el === document.activeElement), `${w} Escape closes Help when focus is on the page`);
+      await page.keyboard.press('Enter');
+      await page.getByRole('menu').waitFor();
+      await page.locator('#top').evaluate((el) => { el.inert = true; });
+      await page.keyboard.press('Escape');
+      ok(await page.getByRole('menu').count() === 1, `${w} Escape leaves an inert Help menu alone`);
+      await page.locator('#top').evaluate((el) => { el.inert = false; });
+      await page.keyboard.press('Escape');
+      ok(await page.getByRole('menu').count() === 0 && await help.evaluate((el) => el === document.activeElement), `${w} Escape closes Help once no longer inert`);
       if (phone) { const b = await help.boundingBox(); ok(b.height >= 36 && b.width >= 36, `${w} ? is at least 36 px to touch (${b.width}×${b.height})`); }
 
       // The dialog: where it goes, details off, nothing sent empty

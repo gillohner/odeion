@@ -181,6 +181,14 @@ const measureBar = (page) => page.evaluate(() => {
         await page.waitForSelector('.fb-menu', { state: 'detached' });
         const afterHelp = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), count: document.querySelector('.selbar .selcount')?.textContent }));
         check(afterHelp.bar && /^1 song/.test(afterHelp.count || ''), `${at}: Escape closes Help menu without ending selection ("${afterHelp.count}")`);
+        // Help menu open with focus moved to the page: Escape still closes only Help, keeping selection open
+        await page.click('.topbar .fb-help');
+        await page.waitForSelector('.fb-menu');
+        await page.evaluate(() => document.querySelector('#search').focus());
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.fb-menu', { state: 'detached' });
+        const afterHelpPage = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), count: document.querySelector('.selbar .selcount')?.textContent }));
+        check(afterHelpPage.bar && /^1 song/.test(afterHelpPage.count || ''), `${at}: Escape closes Help menu with focus on page without ending selection ("${afterHelpPage.count}")`);
         // visualViewport scroll updates --selbar-bottom too (e.g. soft keyboard pan).
         const vv = await page.evaluate(() => {
           const b0 = parseFloat(document.documentElement.style.getPropertyValue('--selbar-bottom')) || 0;

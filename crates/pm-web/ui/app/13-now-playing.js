@@ -9,14 +9,16 @@
     if (open && !was) { const a = document.activeElement; npReturn = a && a !== document.body && !overlay.contains(a) ? a : null; }
     overlay.hidden = !open;
     document.body.classList.toggle('np-open', open);
-    // (a toast on screen moves with the bars: Now playing hides the mini player and the tabs)
-    // (and the connection bar: above them, or at the top while they are hidden)
-    placeConnbar();
-    { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     // (what it covers is out of reach for Tab and screen readers while it is open: the side bar, the
     // page and the phone's tabs; a desktop's player bar is not under it and stays)
     $$('.shell > .sidebar, .shell > .content, .shell > .bottomnav').forEach((el) => { el.inert = open; });
-    if (open) { if (!was) { transients.push(npTr); pushTransient(); } renderNowPlaying(); return; }
+    if (open) { if (!was) { transients.push(npTr); pushTransient(); } renderNowPlaying(); }
+    // (a toast on screen moves with the bars: Now playing hides the mini player and the tabs)
+    // (and the connection bar: above them, or at the top while they are hidden; after
+    // renderNowPlaying so #npclose exists on the first open)
+    placeConnbar();
+    { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
+    if (open) return;
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
     if (npCompact()) state.npSheet = null;

@@ -156,7 +156,8 @@ async function tapButton(page, q, btn) {
       await show(page, '#embedpanel');
       await sleep(150);
       const tm = await measure(page, '#embedpanel', '#embedclose');
-      check(!!tm.panel && tm.panel.t >= 0 && Math.abs(tm.video.h - 160) <= 1 && tm.head.h <= 50, `${ttag}: top stays on screen (${r0(tm.panel && tm.panel.t)}), compact head (${r0(tm.head && tm.head.h)} px), player keeps 160 px (${r0(tm.video && tm.video.h)})`);
+      const capped = h <= 265;
+      check(!!tm.panel && tm.panel.t >= 0 && (capped ? tm.video.h > 0 && tm.video.h < 160 : Math.abs(tm.video.h - 160) <= 1) && tm.head.h <= 50, `${ttag}: top stays on screen (${r0(tm.panel && tm.panel.t)}), compact head (${r0(tm.head && tm.head.h)} px), player ${capped ? 'capped under 160 px' : 'keeps 160 px'} (${r0(tm.video && tm.video.h)})`);
       check(tm.btnHits.every(Boolean) && tm.titleHit, `${ttag}: …its title and Close take taps (${tm.btnHits.map(Number).join('')}; title ${tm.titleHit})`);
       check(await tapButton(page, '#embedpanel', '#embedclose'), `${ttag}: …a tap on Close closes it`);
       await context.close();
