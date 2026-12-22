@@ -100,18 +100,20 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     const stillIn = async () => !(await page.isVisible('#loginpage')) && await page.evaluate(() => !!localStorage.getItem('pm.token') && window.__sameLoad === true);
 
     const until = async (fn) => { for (let i = 0; i < 30 && !fn(); i++) await page.waitForTimeout(100); return fn(); };
+    const pauseClock = async (offsets) => {
+      for (let i = 0; ; i++) {
+        const t = await page.evaluate(() => Date.now()) + offsets[i];
+        try { await page.clock.pauseAt(t); return t; } catch (e) { if (i === offsets.length - 1) throw e; }
+      }
+    };
     // 1. The node answers nothing: 15 s in all (the renewal question's 5, then the session end's)
     const noAnswer = async (what, pressAt) => {
       const asks = deletes.length; const cut0 = await cuts(); // (before this Log out's session end is asked)
       // The page's clock stands still until the stop is checked (as in case 5): only the jumps
       // below move it, so a look's real time adds nothing and a limit later than the jumps fails
-      // (with the clock running in real time, the looks let a 20 s limit pass). Retry pauseAt with
-      // small offsets ([100, 20, 20]) and count the 16.5 s from the press
-      let pausedAt = 0;
-      for (let i = 0; ; i++) {
-        const t = await page.evaluate(() => Date.now()) + [100, 20, 20][i];
-        try { await page.clock.pauseAt(t); pausedAt = t; break; } catch (e) { if (i === 2) throw e; }
-      }
+      // (with the clock running in real time, the looks let a 20 s limit pass). Escalate the
+      // pauseAt lead if a slow runner passes an offset over IPC, and count the 16.5 s from pressAt
+      const pausedAt = await pauseClock([100, 250, 500, 1000]);
       let atPress = Math.max(0, pausedAt - pressAt);
       const jumpTo = async (ms) => { const d = Math.max(0, ms - atPress); if (d) { await page.clock.fastForward(d); atPress += d; } };
       await jumpTo(4000); await page.waitForTimeout(200);
@@ -245,7 +247,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         // mid-case, the "Couldn't log out" dialog up before waitBoth's jumps, so they no longer
         // measured the limit; a moment ahead, as the clock runs on meanwhile, read again if that
         // moment had passed before the pause: pauseAt refuses a time behind the clock)
-        for (let i = 0; ; i++) { try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000); break; } catch (e) { if (i === 2) throw e; } }
+        await pauseClock([1000, 2000, 4000]);
         const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
         await page.click('#logout'); await page.clock.fastForward(300); await page.waitForTimeout(100);
         check(await spins('#logout'), `${at}: drawn again: Settings' Log out shows its loader while it waits`);

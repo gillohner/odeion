@@ -122,8 +122,8 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         await page.route('**/v1/playlists', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) }));
         await page.click('.selbar [data-sel="playlist"]');
         await page.waitForSelector('#loginpage:not([hidden])', { timeout: 5000 });
-        const left = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), boxes: document.querySelectorAll('.selbox').length, selecting: document.querySelectorAll('.selecting').length }));
-        check(!left.bar && left.boxes === 0 && left.selecting === 0, `sign-out (showLogin) ends selection and removes .selbar (${JSON.stringify(left)})`);
+        const left = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), boxes: document.querySelectorAll('.selbox').length, selecting: document.querySelectorAll('.selecting').length, dialogs: document.querySelectorAll('dialog[open]').length }));
+        check(!left.bar && left.boxes === 0 && left.selecting === 0 && left.dialogs === 0, `sign-out (showLogin) ends selection, removes .selbar, and opens no dialog (${JSON.stringify(left)})`);
         check(state.errors.length === 0, `sign-out: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
       } finally { await context.close(); }
     }
