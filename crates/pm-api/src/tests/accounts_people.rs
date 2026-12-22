@@ -2139,3 +2139,35 @@ async fn keyed_urls_open_with_their_own_key_only() {
         "an empty secret matches nothing"
     );
 }
+
+/// JSON `layers` objects deep, each inside a string of the one around it.
+fn nested(layers: usize) -> String {
+    let mut s = "1".to_string();
+    for _ in 0..layers {
+        let t = format!("{}{s}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        s = format!(r#"{{"$serde_json::private::RawValue":"{t}"}}"#);
+    }
+    s
+}
+
+/// Preferences nested too deep are refused like any other that don't fit, and the node goes on.
+#[tokio::test]
+async fn preferences_nested_too_deep_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    let token = accounts::mint(&s, anna).unwrap();
+    let app = router(s);
+    let req = Request::builder()
+        .method("PUT")
+        .uri("/v1/me/prefs")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(nested(300)))
+        .unwrap();
+    let r = app.clone().oneshot(req).await.unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
+    let (st, _, _) = send_as(&app, "GET", "/v1/info", Some(&token), &[], None).await;
+    assert_eq!(st, StatusCode::OK);
+}
