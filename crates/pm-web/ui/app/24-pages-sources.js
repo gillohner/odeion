@@ -1,5 +1,8 @@
         case 'sources': {
-          const keepSrcFocus = state.srcTabFocus; const keepSrcScroll = state.srcNavScroll;
+          // (the list's place, from the press on a tab, or as it stands now when the page is drawn again,
+          // after a source is switched on or off: it went back to the top, another switch under the finger)
+          const navWas = $('.src-nav', main); const tabWas = navWas && $('.set-tab.on', navWas)?.dataset.srctab;
+          const keepSrcFocus = state.srcTabFocus; const keepSrcScroll = state.srcNavScroll || (navWas ? navWas.scrollTop : 0);
           state.srcTabFocus = false; state.srcNavScroll = 0;
           // One tab per service with its on/off switch, laid out like Settings (STEWARD-UX-SOURCES.md).
           // Off hides a source everywhere; its tab stays (dimmed) so it can be switched on again.
@@ -85,14 +88,17 @@
           if (srcNav) {
             if (!phone && keepSrcScroll) srcNav.scrollTop = keepSrcScroll;
             const activeTab = $('.set-tab.on', srcNav);
-            if (!phone) revealSideTab(srcNav, activeTab);
-            if (keepSrcFocus && activeTab) activeTab.focus({ preventScroll: true });
+            if (!phone && !(activeTab && tabWas === activeTab.dataset.srctab)) revealSideTab(srcNav, activeTab);
+            // (only when nothing else took the focus while the page was read: a search begun meanwhile keeps it)
+            if (keepSrcFocus && activeTab && lostFocus()) { activeTab.focus({ preventScroll: true }); revealSideTab(srcNav, activeTab); }
             srcNav.onkeydown = (e) => {
-              const all = $$('[data-srctab]', srcNav).filter((b) => b.offsetParent !== null);
+              const all = $$('[data-srctab]', srcNav).filter((b) => !b.closest('details:not([open])'));
               const j = sideTabKeyIndex(e, all, document.activeElement);
               if (j < 0) return;
               e.preventDefault();
               if (phone) { all[j].focus(); return; }
+              // (focus moves at once, so the next press goes on from there while the page is read)
+              all[j].focus({ preventScroll: true }); revealSideTab(srcNav, all[j]);
               state.srcTabFocus = true;
               state.srcNavScroll = srcNav.scrollTop;
               all[j].click();

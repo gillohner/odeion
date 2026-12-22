@@ -118,8 +118,10 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       const jumpTo = async (ms) => { const d = Math.max(0, ms - atPress); if (d) { await page.clock.fastForward(d); atPress += d; } };
       await jumpTo(4000); await page.waitForTimeout(200);
       check(deletes.length === asks, `${at}: ${what}: 4 s on it still waits for the renewal code (${deletes.length - asks} session ends asked)`);
-      await jumpTo(5500);
-      check(await until(() => deletes.length === asks + 1), `${at}: ${what}: after 5 s it goes on without the code and asks the node to end the session (${deletes.length - asks})`);
+      // (the press itself lands a moment after pressAt was read, later on a busy machine, and the 5 s run from
+      // it: the clock goes on by up to 1 s more, half a second at a time, before it counts as not asked)
+      let went = false; for (const ms of [5500, 6000, 6500]) { await jumpTo(ms); if ((went = await until(() => deletes.length === asks + 1))) break; }
+      check(went, `${at}: ${what}: after 5 s it goes on without the code and asks the node to end the session (${deletes.length - asks})`);
       await jumpTo(14000);
       check(!(await asked(300)) && await cuts() === cut0, `${at}: ${what}: 14 s on it still waits for the node (${await cuts() - cut0} stopped)`);
       // The jump past 15 s and a 3 s look, then (as waitBoth steps for cases 4 and 5) at most 1 s

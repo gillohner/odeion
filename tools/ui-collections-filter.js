@@ -47,7 +47,7 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
         const { page, context, state } = await fx.create(browser, width, { collections: list, fixtures: { '/playlists': { body: list } }, ...(phone ? { mobile: true } : {}) });
         try {
           await fx.go(page, '/playlists');
-          await page.waitForSelector('#pllist [data-pl]', { timeout: 8000 });
+          await page.waitForSelector('.main [data-pl]', { timeout: 8000 });
           check(await page.locator('#filter').count() === 0, `${width}: with 12 collections there is no filter`);
           check(!state.errors.length, `${width} 12: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
@@ -66,7 +66,7 @@ const noneLine = (page) => page.evaluate(() => document.querySelector('.main .fi
       });
       try {
         await fx.go(page, '/playlists');
-        await page.waitForSelector('#pllist [data-pl]', { timeout: 8000 });
+        await page.waitForSelector('.main [data-pl]', { timeout: 8000 });
         const f = page.locator('.page-head #filter');
         check(await f.count() === 1, `${width}: with 13 collections the head has a filter`);
         if (!await f.count()) continue;

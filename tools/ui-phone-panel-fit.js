@@ -66,7 +66,7 @@ const measure = (page, q, btn) => page.evaluate(({ q, btn }) => {
     player: vis(document.querySelector('.player')) ? r(document.querySelector('.player')) : null,
     btnHits: hits(document.querySelector(btn)), titleHit: hits(p.querySelector('strong'))[0],
     searchHit: vis(search) ? hits(search.closest('.search') || search)[0] : null,
-    ytLine: q === '#ytpanel' ? (() => { const m = p.querySelector('.embedhead .muted'); const t = m && m.firstChild; const head = (m && m.textContent || '').split(' · ')[0]; if (!t || t.nodeType !== 3) return { text: '', fits: false }; const rng = document.createRange(); rng.setStart(t, 0); rng.setEnd(t, head.length); return { text: m.textContent, fits: rng.getBoundingClientRect().right <= m.getBoundingClientRect().right + 0.5 }; })() : null,
+    ytLine: q === '#ytpanel' ? (() => { const m = p.querySelector('.embedhead .muted'); const t = m && m.firstChild; const head = (m && m.textContent || '').split(' · ')[0]; if (!t || t.nodeType !== 3) return { text: '', fits: false }; const rng = document.createRange(); rng.setStart(t, 0); rng.setEnd(t, head.length); const box = rng.getBoundingClientRect(); return { text: m.textContent, fits: m.getClientRects().length > 0 && box.width > 40 && box.height > 5 && box.right <= m.getBoundingClientRect().right + 0.5 }; })() : null,
   };
 }, { q, btn });
 // A real tap (mouse) in the middle of the panel's button does what it says

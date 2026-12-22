@@ -87,7 +87,7 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
         await page.evaluate(() => { document.querySelector('#main').scrollTop = 400; });
         await page.waitForTimeout(100);
         const mScrolled = await navMetrics(page, '#settab-playback');
-        check(mScrolled && mScrolled.navBottom <= mScrolled.playerTop, `${tag} Settings: sticky .set-nav stays above player bar while panel is scrolled (${mScrolled && mScrolled.navBottom} <= ${mScrolled && mScrolled.playerTop})`);
+        check(mScrolled && mScrolled.mainScrollTop > 0 && mScrolled.navBottom <= mScrolled.playerTop, `${tag} Settings: sticky .set-nav stays above player bar while panel is scrolled (by ${mScrolled && mScrolled.mainScrollTop} px; ${mScrolled && mScrolled.navBottom} <= ${mScrolled && mScrolled.playerTop})`);
 
         // Open a bottom tab directly (/settings/about) and check it is revealed without scrolling #main
         await fx.go(page, '/settings/about');
@@ -162,6 +162,76 @@ const navMetrics = (page, activeSel) => page.evaluate((sel) => {
       } finally {
         await context.close();
       }
+    }
+
+    // 1b. Sources: a switch near the list's end keeps the list where it is (it went back to the top, with
+    // another source's switch under the finger); a search begun while a source's page is read keeps the
+    // focus; quick presses each go one on; the tabs in a closed Turned off group are passed over
+    {
+      const tag = '1280x720';
+      const list = MANY_SOURCES.map((x) => ({ ...x }));
+      const { context, page, state } = await fx.create(browser, 1280, { fixtures: { ...COMMON_FIXTURES, '/sources': { body: list } } });
+      try {
+        let hold = null;
+        await page.route('**/v1/sources', async (r) => { if (hold) await hold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); });
+        await page.route('**/v1/sources/*/enabled', (r) => { const id = new URL(r.request().url()).pathname.split('/').at(-2); list.find((x) => x.id === id).enabled = JSON.parse(r.request().postData()).enabled; return r.fulfill({ contentType: 'application/json', body: '{}' }); });
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await fx.go(page, '/sources/library');
+        await page.waitForSelector('#srctab-library.on'); await page.waitForTimeout(200);
+        const top0 = await page.evaluate(() => { const n = document.querySelector('.src-nav'); n.scrollTop = 1e6; return Math.round(n.scrollTop); });
+        await page.click('.src-nav [data-src-on="jellyfin"]');
+        await page.waitForSelector('.src-tabrow.off #srctab-jellyfin'); await page.waitForTimeout(250);
+        const top1 = await page.evaluate(() => Math.round(document.querySelector('.src-nav').scrollTop));
+        check(top0 > 40 && Math.abs(top1 - top0) <= 2, `${tag} Sources: switching a source off keeps the list where it is (${top0} → ${top1})`);
+        // The page's read held back: the search takes the focus meanwhile and keeps it
+        await page.focus('#srctab-tidal');
+        let go; hold = new Promise((r) => { go = r; });
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(50); await page.focus('#search');
+        go(); hold = null;
+        await page.waitForSelector('#srctab-tidal.on'); await page.waitForTimeout(150);
+        const at1 = await page.evaluate(() => document.activeElement && document.activeElement.id);
+        check(at1 === 'search', `${tag} Sources: a search begun while the page is read keeps the focus (${at1})`);
+        // Three presses one after another before the page is drawn: three tabs on
+        await page.focus('#srctab-tidal');
+        hold = new Promise((r) => { go = r; });
+        await page.evaluate(() => { for (let i = 0; i < 3; i++) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); });
+        go(); hold = null;
+        await page.waitForSelector('#srctab-deezer.on', { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(150);
+        const at2 = await page.evaluate(() => ({ on: document.querySelector('.set-tab.on')?.id, foc: document.activeElement && document.activeElement.id }));
+        check(at2.on === 'srctab-deezer' && at2.foc === 'srctab-deezer', `${tag} Sources: three quick ArrowDown presses open the third tab on (${at2.on}, focus ${at2.foc})`);
+        // Three turned off: a closed group, whose tabs End passes over
+        for (const id of ['plex', 'archive']) list.find((x) => x.id === id).enabled = false;
+        await fx.go(page, '/sources/library'); await page.waitForSelector('.src-offgroup:not([open])'); await page.waitForTimeout(150);
+        await page.focus('#srctab-library'); await page.keyboard.press('End');
+        await page.waitForSelector('#srctab-audiobookshelf.on', { timeout: 5000 }).catch(() => {});
+        const at3 = await page.evaluate(() => ({ on: document.querySelector('.set-tab.on')?.id, open: !!document.querySelector('.src-offgroup[open]') }));
+        check(at3.on === 'srctab-audiobookshelf' && !at3.open, `${tag} Sources: End opens the last source that is on, not one in the closed Turned off group (${at3.on}, group open ${at3.open})`);
+        check(!state.errors.length, `${tag} Sources: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
+
+    // 1c. A short, wide window (a phone on its side), in either layout: the list is not a strip but keeps
+    // its height and scrolls with the page, so the last tab is reached by scrolling and by the keyboard
+    for (const [w, h, layout] of [[800, 360, 'desktop'], [800, 360, 'phone'], [844, 390, 'phone'], [780, 280, 'desktop']]) {
+      const tag = `${w}x${h} ${layout} layout`;
+      const { context, page, state } = await fx.create(browser, w, { fixtures: COMMON_FIXTURES });
+      try {
+        await context.addInitScript((l) => { try { localStorage.setItem('pm.layout', l); } catch { /* none */ } }, layout);
+        await page.setViewportSize({ width: w, height: h });
+        for (const [p, first, last] of [['/settings/accounts', 'settab-accounts', 'settab-remote'], ['/sources/library', 'srctab-library', 'srctab-audiobookshelf']]) {
+          await fx.go(page, p); await page.waitForSelector(`#${first}.on`); await page.waitForTimeout(200);
+          const s = await page.evaluate((last) => { const n = document.querySelector('.set-nav'); const l = document.getElementById(last); l.scrollIntoView({ block: 'nearest', behavior: 'instant' }); const r = l.getBoundingClientRect(); const a = document.elementFromPoint(r.left + 40, r.top + r.height / 2); return { shell: document.documentElement.dataset.shell, h: n.clientHeight, all: n.scrollHeight, hit: !!a && l.contains(a) }; }, last);
+          check(s.shell === layout && s.h >= s.all - 1 && s.h > 300 && s.hit, `${tag} ${p}: the tab list keeps its height (${s.h} of ${s.all} px, shell ${s.shell}) and its last tab, scrolled to, takes a tap (${s.hit})`);
+          await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
+          await page.focus(`#${first}`); await page.keyboard.press('End');
+          await page.waitForSelector(`#${last}.on`, { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(250);
+          const e = await page.evaluate((id) => { const main = document.querySelector('#main').getBoundingClientRect(); const pl = document.querySelector('.player').getBoundingClientRect(); const e = document.getElementById(id); const r = e && e.getBoundingClientRect(); return !!r && r.height > 20 && r.top >= main.top - 1 && r.bottom <= Math.min(main.bottom, pl.top) + 1; }, last); const foc = await page.evaluate(() => document.activeElement && document.activeElement.id);
+          check(e && foc === last, `${tag} ${p}: End opens the last tab and brings it into view (${foc}, in view ${e})`);
+        }
+        await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}-${layout}.png`) });
+        check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
     }
 
     // 2. Narrow/phone layout (<= 720 px) keeps the mobile card layout

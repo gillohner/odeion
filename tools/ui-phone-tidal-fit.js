@@ -155,7 +155,6 @@ function checkPlace(m, tag) {
   for (const [w, h, room] of [[360, 640, true], [412, 780, true], [360, 520, true], [360, 460, true], [360, 400, false]]) {
     const tag = `YouTube open too ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
-    await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
     await fx.go(page, '/tracks');
     await page.setViewportSize({ width: w, height: h }); await sleep(400);
     // (TIDAL's first: on a short screen YouTube's panel is over the song's ⋯)
@@ -193,10 +192,27 @@ function checkPlace(m, tag) {
       const a = await both();
       check(!a.td && a.ytmin && a.yttitle, `${tag}: …a tap on TIDAL's Close closes it, then YouTube's title and Make the video smaller take a tap (${!a.td}, ${a.yttitle}, ${a.ytmin})`);
     }
-    // Turn the phone with both panels open: no ResizeObserver loop error
-    await page.setViewportSize({ width: h, height: w }); await sleep(350);
-    const roLoop = await page.evaluate(() => window.__roLoop);
-    check(roLoop === 0, `${tag}: turning with both panels open logs no ResizeObserver loop error (${roLoop})`);
+    await context.close();
+  }
+  // A window made narrower, from the desktop layout to the phone's, with both panels open: TIDAL's head goes
+  // from its wrapped title to two lines, so its height (--embed-h) changes and YouTube's panel, whose room
+  // that leaves, with it. No ResizeObserver loop error (setting the height in the observer's own call logged one)
+  for (const h of [520, 560]) {
+    const tag = `both open 640→360×${h}`;
+    const { page, context } = await fx.create(browser, 640, { mobile: true, touch: true, tracks: [longTrack], fixtures });
+    await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: 640, height: h }); await sleep(400);
+    await openPanel(page);
+    await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+    await sleep(300);
+    const eh = () => page.evaluate(() => ({ eh: parseFloat(document.documentElement.style.getPropertyValue('--embed-h')), yt: document.querySelector('#ytpanel').getBoundingClientRect().height, both: !document.querySelector('#embedpanel').hidden && !document.querySelector('#ytpanel').hidden, shell: document.documentElement.dataset.shell }));
+    const a = await eh();
+    await page.evaluate(() => { window.__roLoop = 0; });
+    await page.setViewportSize({ width: 360, height: h }); await sleep(400);
+    const b = await eh(); const roLoop = await page.evaluate(() => window.__roLoop);
+    check(a.both && b.both && b.shell === 'phone' && Math.abs(a.eh - b.eh) > 4 && b.yt > 50, `${tag}: TIDAL's panel changes its height (${a.eh} → ${b.eh} px), both stay open`);
+    check(roLoop === 0, `${tag}: …and no ResizeObserver loop error is logged (${roLoop})`);
     await context.close();
   }
 

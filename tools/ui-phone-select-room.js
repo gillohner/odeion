@@ -32,6 +32,8 @@ const detail = {
   local_tracks: []
 };
 const fixtures = { '/playlists/c1': { body: detail } };
+const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+const zone = { id: 'linn', name: 'Linn', output: 'upnp:linn', transport: 'playing', queue: tracks.map((t) => ({ id: t.id, uri: `track:${t.id}`, title: t.title, artist: 'Sefa' })), queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: { item: { id: 1, uri: 'track:1', title: 'Song 1', artist: 'Sefa', duration_ms: 230000 }, index: 0, position_ms: 61000, duration_ms: 230000, source_format: fmt, output_format: fmt, signal_path: { stages: [] }, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } };
 
 const measureBar = (page) => page.evaluate(() => {
   const sb = document.querySelector('.selbar')?.getBoundingClientRect();
@@ -84,6 +86,8 @@ const measureBar = (page) => page.evaluate(() => {
           const v = await measureBar(page);
           return v.selBottom != null && v.playerTop != null && v.selBottom <= v.playerTop - 7 ? v : null;
         }, 1500) || await measureBar(page);
+        const big = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.selbar .selcount')).fontSize));
+        check(big > 13 * (zoom / 100) - 1, `${at}: the text is that size (the count at ${big} px)`);
         check(
           m.selBottom != null && m.playerTop != null && Math.abs((m.playerTop - m.selBottom) - 8) <= 1.5,
           `${at}: selection bar sits 8 px above mini player (selbar bottom ${r0(m.selBottom)}, player top ${r0(m.playerTop)})`
@@ -121,6 +125,41 @@ const measureBar = (page) => page.evaluate(() => {
           m1.playerTop < m0.playerTop - 20 && Math.abs((m1.playerTop - m1.selBottom) - 8) <= 1.5 && m1.titleHit,
           `${at}: after mini player grows, bar moves up to stay 8 px above it (${r0(m1.selBottom)} vs ${r0(m1.playerTop)}, titleHit ${m1.titleHit})`
         );
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+      } finally { await context.close(); }
+    }
+
+    // 2b. Now playing opened while selecting: the bar is out of the way (it lay on Up next, Lyrics and
+    // More, its Remove under the finger), and is back 8 px above the mini player once it closes
+    {
+      const at = '360×640 Now playing while selecting';
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: zone.queue } }, tracks, collections: [summary] });
+      await page.setViewportSize({ width: 360, height: 640 });
+      try {
+        // (a song playing: its Now playing has the three buttons at the bottom)
+        await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+        await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.evaluate(() => document.querySelector('#plsongs .selbox input').click());
+        await page.click('#np');
+        await page.waitForSelector('#nowplaying:not([hidden]) .np-dock'); await page.waitForTimeout(400);
+        const n = await page.evaluate(() => {
+          const dock = [...document.querySelectorAll('#nowplaying .np-dock button')].filter((b) => b.getClientRects().length);
+          const own = (b) => { const r = b.getBoundingClientRect(); const a = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!a && (a === b || b.contains(a)); };
+          const s = document.querySelector('.selbar'); const r = s.getBoundingClientRect(); const a = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { open: document.body.classList.contains('np-open'), dock: dock.length, own: dock.filter(own).length, shown: getComputedStyle(s).visibility !== 'hidden', takes: !!a && s.contains(a) };
+        });
+        check(n.open && !n.shown && !n.takes, `${at}: the selection's bar is not over it (shown ${n.shown}, takes taps ${n.takes})`);
+        check(n.dock >= 3 && n.own === n.dock, `${at}: its bottom buttons take taps (${n.own} of ${n.dock})`);
+        await page.screenshot({ path: path.join(SHOTS, 'now-playing-360.png') });
+        await page.click('#npclose');
+        await page.waitForSelector('#nowplaying', { state: 'hidden' });
+        const v = await until(async () => { const m = await measureBar(page); return m.selBottom != null && m.playerTop > 0 && Math.abs((m.playerTop - m.selBottom) - 8) <= 1.5 ? m : null; }, 1500) || await measureBar(page);
+        const back = await page.evaluate(() => ({ shown: getComputedStyle(document.querySelector('.selbar')).visibility, count: document.querySelector('.selbar .selcount').textContent }));
+        check(back.shown === 'visible' && /^1 song/.test(back.count) && Math.abs((v.playerTop - v.selBottom) - 8) <= 1.5, `${at}: closed, the bar is back 8 px above the mini player with its song (${r0(v.selBottom)} vs ${r0(v.playerTop)}, "${back.count}")`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
       } finally { await context.close(); }
     }

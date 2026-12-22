@@ -112,10 +112,13 @@ async function phone(browser, width, android) {
     await page.screenshot({ path: path.join(SHOTS, `select-bar-${width}${android ? '-android' : ''}.png`) });
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(over <= 0, `${at}: nothing runs past the screen (${over})`);
+    // (the room under the list while selecting: a spacer at #main's end; a kept place, data-hold, has one too)
+    await page.evaluate(() => { window.foot = () => { const m = document.querySelector('#main'); return m.hasAttribute('data-hold') ? 0 : Math.round(parseFloat(getComputedStyle(m, '::after').height)) || 0; }; });
+    const foot1 = await page.evaluate(() => Math.round(parseFloat(getComputedStyle(document.querySelector('#main'), '::after').height)) || 0);
     await page.click('.selbar [data-sel="cancel"]');
     await page.waitForTimeout(100);
-    const after = await page.evaluate(() => ({ pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), v: document.documentElement.style.getPropertyValue('--selbar'), bar: !!document.querySelector('.selbar') }));
-    check(!after.bar && after.pad === pad0 && !after.v, `${at}: Stop selecting puts the page's end back (${pad0} → ${after.pad} px, --selbar "${after.v}")`);
+    const after = await page.evaluate(() => ({ pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), v: document.documentElement.style.getPropertyValue('--selbar'), bar: !!document.querySelector('.selbar'), left: document.querySelectorAll('.selecting').length, foot: foot() })).catch(() => null);
+    check(after && !after.bar && after.pad === pad0 && !after.v && !after.left && foot1 > 100 && after.foot === 0, `${at}: Stop selecting puts the page's end back (padding ${pad0} → ${after && after.pad} px, the room under the list ${foot1} → ${after && after.foot} px, --selbar "${after && after.v}")`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
 }
@@ -154,6 +157,13 @@ async function phone(browser, width, android) {
           const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
           check(over <= 0, `${at}: nothing runs past the screen (${over})`);
           await page.screenshot({ path: path.join(SHOTS, `select-bar-${w}-text${zoom}.png`) });
+          // (the mini player is taller there, so the bar sits higher: an open panel still ends above it)
+          if (w === 412) for (const q of ['#ytpanel', '#embedpanel']) {
+            await page.evaluate((q) => { document.querySelector(q).hidden = false; }, q); await page.waitForTimeout(200);
+            const p = await page.evaluate((q) => { const p = document.querySelector(q).getBoundingClientRect(); return { h: p.height, b: p.bottom, s: document.querySelector('.selbar').getBoundingClientRect().top }; }, q);
+            check(p.h > 100 && p.b <= p.s + 0.5, `${at}: ${q} (${p.h.toFixed(0)} px tall) ends above the bar (${p.b.toFixed(0)} <= ${p.s.toFixed(0)})`);
+            await page.evaluate((q) => { document.querySelector(q).hidden = true; }, q);
+          }
           check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
@@ -195,8 +205,8 @@ async function phone(browser, width, android) {
       for (const q of ['#ytpanel', '#embedpanel']) {
         await page.evaluate((q) => { if (q === '#ytpanel') document.querySelector('#yttitle').textContent = 'A video'; document.querySelector(q).hidden = false; }, q);
         await page.waitForTimeout(100);
-        const ov = await page.evaluate((q) => { const p = document.querySelector(q).getBoundingClientRect(); const s = document.querySelector('.selbar').getBoundingClientRect(); return { pBottom: p.bottom, sTop: s.top }; }, q);
-        check(ov.pBottom <= ov.sTop + 0.5, `1280 desktop: selecting lifts ${q} above the bar (${ov.pBottom.toFixed(0)} <= ${ov.sTop.toFixed(0)})`);
+        const ov = await page.evaluate((q) => { const p = document.querySelector(q).getBoundingClientRect(); const s = document.querySelector('.selbar').getBoundingClientRect(); const btn = document.querySelector(q === '#ytpanel' ? '#ytmin' : '#embedclose'); const b = btn.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { pH: p.height, pBottom: p.bottom, sTop: s.top, hit: !!a && (a === btn || btn.contains(a)) }; }, q);
+        check(ov.pH > 100 && ov.pBottom <= ov.sTop + 0.5 && ov.hit, `1280 desktop: selecting lifts ${q} (${ov.pH.toFixed(0)} px tall) above the bar (${ov.pBottom.toFixed(0)} <= ${ov.sTop.toFixed(0)}), its button takes a tap (${ov.hit})`);
         await page.evaluate((q) => { document.querySelector(q).hidden = true; }, q);
       }
       check(!state.errors.length, `1280 desktop: no page errors (${state.errors.join('; ')})`);
@@ -220,6 +230,50 @@ async function phone(browser, width, android) {
           return { pBottom: p.bottom, sTop: s.top, hit: !!at && (at === btn || btn.contains(at)) };
         }, [q, small]);
         check(r.pBottom <= r.sTop + 0.5 && r.hit, `${at}: panel lifts above the bar (${r.pBottom.toFixed(0)} <= ${r.sTop.toFixed(0)}), button takes a tap (${r.hit})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    // A phone on its side, or a short window, has the desktop layout: the lift ends where the panel's head is
+    // still on the screen, under the top bar (it went off the top, Close or Make the video smaller with it)
+    for (const [w, h, q, title] of [[915, 412, '#ytpanel', 'A video'], [740, 360, '#embedpanel', 'A song'], [900, 600, '#ytpanel', 'A long title that goes on and on (Official Video)'], [900, 600, '#embedpanel', 'A long title that goes on and on']]) {
+      const at = `${w}×${h} desktop layout selecting + ${q}`;
+      const { page, context, state } = await fx.create(browser, w, { fixtures, tracks, collections: [summary] });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.setViewportSize({ width: w, height: h });
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.evaluate(([q, title]) => { document.querySelector(q === '#ytpanel' ? '#yttitle' : '#embedtitle').textContent = title; document.querySelector(q).hidden = false; }, [q, title]);
+        await page.waitForTimeout(200);
+        const top0 = await page.evaluate((q) => document.querySelector(q).getBoundingClientRect().top, q);
+        await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+        await page.waitForSelector('.selbar'); await page.waitForTimeout(250);
+        const r = await page.evaluate((q) => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; const p = document.querySelector(q).getBoundingClientRect(); return { shell: document.documentElement.dataset.shell, h: p.height, top: p.top, floor: document.querySelector('.topbar').getBoundingClientRect().bottom, hit: hits(q === '#ytpanel' ? '#ytmin' : '#embedclose') }; }, q);
+        check(r.shell === 'desktop' && r.h > 100 && r.hit && (r.top >= r.floor + 7 || Math.abs(r.top - top0) < 1), `${at}: the panel's top stays under the top bar, or where it was (${top0.toFixed(0)} → ${r.top.toFixed(0)}, the top bar to ${r.floor.toFixed(0)}), its button takes a tap (${r.hit})`);
+        await page.screenshot({ path: path.join(SHOTS, `select-panel-${w}x${h}-${q.slice(1)}.png`) });
+        // (YouTube's open too: its button, above TIDAL's panel before the selection, still takes a tap)
+        if (h === 600 && q === '#embedpanel') {
+          await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A long title that goes on and on (Official Video)'; document.querySelector('#ytpanel').hidden = false; }); await page.waitForTimeout(250);
+          const two = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; return { min: hits('#ytmin'), close: hits('#embedclose') }; });
+          check(two.min && two.close, `${at}: with YouTube's open too, Make the video smaller and TIDAL's Close take a tap (${two.min}/${two.close})`);
+        }
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    // Both open on a phone of middling height: no room for all, but both heads' buttons take a tap (TIDAL's
+    // panel, lifted, hid YouTube's title and Make the video smaller)
+    for (const [w, h] of [[360, 480], [360, 520], [360, 560], [360, 600]]) {
+      const at = `${w}×${h} phone selecting + both panels`;
+      const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures, tracks, collections: [summary] });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.setViewportSize({ width: w, height: h });
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; document.querySelector('#embedpanel').hidden = false; });
+        await page.waitForTimeout(250);
+        const r = await page.evaluate(() => { const hits = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const a = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!a && (a === el || el.contains(a)); }; const yt = document.querySelector('#ytpanel').getBoundingClientRect(); const td = document.querySelector('#embedpanel').getBoundingClientRect(); return { ytTop: yt.top, ytBottom: yt.bottom, tdTop: td.top, floor: document.querySelector('.topbar').getBoundingClientRect().bottom, min: hits('#ytmin'), title: hits('#yttitle'), close: hits('#embedclose') }; });
+        check(r.ytBottom - r.ytTop > 50 && r.ytBottom <= r.tdTop - 7 && r.ytTop >= r.floor + 7 && r.min && r.title && r.close, `${at}: YouTube's head is above TIDAL's panel (${r.ytTop.toFixed(0)}–${r.ytBottom.toFixed(0)}, TIDAL from ${r.tdTop.toFixed(0)}), its title, Make the video smaller and TIDAL's Close take a tap (${r.title}/${r.min}/${r.close})`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

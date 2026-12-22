@@ -378,14 +378,16 @@
   // (a phone's connection bar goes above it while it shows: placeConnbar, once the selection's
   // scroll padding is gone too: the page's foot's room for a YouTube panel counts it)
   // (on a phone the bar sits 8 px above the actual mini player and tabs instead of a fixed height,
-  // so a larger Android font size or taller mini player never lets it cover the mini player's title)
+  // so a larger Android font size or taller mini player never lets it cover the mini player's title;
+  // on a very short screen no higher than leaves its own top, All and Stop selecting, on the screen)
   const placeSelbar = () => {
     if (!selBar) return;
     const root = document.documentElement;
     if (root.dataset.shell !== 'phone') { root.style.removeProperty('--selbar-bottom'); return; }
     const bars = bottomBars();
     const top = bars.length ? Math.min(window.innerHeight, ...bars.map((el) => el.getBoundingClientRect().top)) : window.innerHeight;
-    root.style.setProperty('--selbar-bottom', `${Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16)}px`);
+    const want = Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16);
+    root.style.setProperty('--selbar-bottom', `${Math.max(16, Math.min(want, window.innerHeight - selBar.offsetHeight - 8))}px`);
   };
   const endSelect = () => { const had = !!selBar; if (selBar) { selBar.ro.disconnect(); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) window.visualViewport.removeEventListener('resize', selBar.onResize); selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
   const enableSelect = (section, songs, opts = {}) => {

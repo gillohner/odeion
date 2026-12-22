@@ -1162,7 +1162,17 @@ html[data-shell="phone"] #genreshead > .count { order: 2; }
 
 /* TIDAL's embedded player, docked above the transport bar (and above the selection bar while selecting). */
 .embedpanel { position: fixed; right: 16px; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 32px)); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); z-index: var(--z-bar); overflow: hidden; }
-html:not([data-shell="phone"]) body:has(.selbar) .embedpanel { bottom: calc(var(--player) + 14px + var(--selbar, 0px) + 8px + env(safe-area-inset-bottom, 0px)); }
+/* (the lift ends where the panel's top is 8 px under the top bar, never lower than without it: on a phone on its
+   side the head, with Close or Make the video smaller, went off the top of the screen) */
+html:not([data-shell="phone"]) body:has(.selbar) .embedpanel {
+  --panel-h: var(--embed-h, 0px);
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--player) + 14px + var(--selbar, 0px) + 8px + env(safe-area-inset-bottom, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--panel-h))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--player) + 14px + var(--selbar, 0px) + 8px + env(safe-area-inset-bottom, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--panel-h))));
+}
+html:not([data-shell="phone"]) body:has(.selbar) .ytpanel { --panel-h: calc(var(--yt-head, 0px) + min(440px, 100vw - 32px) * 9 / 16 + 2px); }
+html:not([data-shell="phone"]) body:has(.selbar) .ytpanel.small { --panel-h: calc(var(--yt-head, 0px) + min(360px, 100vw - 32px) * 9 / 16 + 2px); }
+/* (both open: TIDAL's no higher than YouTube's, whose head shows above it, as without a selection) */
+html:not([data-shell="phone"]) body:has(.selbar) #ytpanel:not([hidden], .small) ~ #embedpanel { --panel-h: max(var(--embed-h, 0px), calc(var(--yt-head, 0px) + min(440px, 100vw - 32px) * 9 / 16 + 2px)); }
 .embedhead { display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2h) var(--sp-3); border-bottom: 1px solid var(--line); }
 .embedhead .muted { flex: 1; }
 .embedpanel iframe { width: 100%; height: 160px; border: 0; display: block; background: #000; }
@@ -1171,16 +1181,17 @@ html:not([data-shell="phone"]) body:has(.selbar) .embedpanel { bottom: calc(var(
    under the top bar (its height, --embed-h, is set by the script); on a short screen it goes lower, at
    most down to where it was. Its player keeps its size: its own controls and sign-in are inside it */
 html[data-shell="phone"] #embedpanel {
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(150px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(150px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
 }
 /* (with YouTube's panel open too, it stays where it was, 96 px up: at 150 it hid all of YouTube's,
    its title and Make the video smaller among it) */
 html[data-shell="phone"] #ytpanel:not([hidden]) ~ #embedpanel { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
-/* (…and while selecting, both panels lift above the selection bar where they fit under the top bar) */
+/* (…and while selecting, both panels lift above the selection bar, its place --selbar-bottom, where they fit under
+   the top bar; TIDAL's only as far as leaves YouTube's head its room: it covered Make the video smaller) */
 html[data-shell="phone"] body:has(.selbar) #ytpanel:not([hidden]) ~ #embedpanel {
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(135px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(135px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--yt-head, 0px) - 2px - 8px - var(--embed-h, 0px))));
+  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--yt-head, 0px) - 2px - 8px - var(--embed-h, 0px))));
 }
 
 
@@ -1821,10 +1832,14 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .icon-btn.sm .ic { width: 15px; height: 15px; }
 @media not all and (max-width: 720px) {
   /* Keep sticky Settings and Sources side tabs inside the visible main area above the player bar
-     so bottom tabs stay reachable on shorter viewports and don't clip behind the bar. */
-  .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 114px); max-height: calc(100dvh - var(--topbar) - var(--player) - 114px); overflow-y: auto; }
-  html[data-shell="phone"] .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 150px); max-height: calc(100dvh - var(--topbar) - var(--player) - 150px); }
-  html[data-shell="phone"] .main:has(> .libnav) .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 216px); max-height: calc(100dvh - var(--topbar) - var(--player) - 216px); }
+     so bottom tabs stay reachable on shorter viewports and don't clip behind the bar. Not in a
+     window under 560 px high (a phone on its side): there the list would be a strip, or nothing,
+     so it keeps its height and scrolls with the page, as before */
+  @media (min-height: 560px) {
+    .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 114px); max-height: calc(100dvh - var(--topbar) - var(--player) - 114px); overflow-y: auto; }
+    html[data-shell="phone"] .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 150px); max-height: calc(100dvh - var(--topbar) - var(--player) - 150px); }
+    html[data-shell="phone"] .main:has(> .libnav) .set-nav { max-height: calc(100vh - var(--topbar) - var(--player) - 216px); max-height: calc(100dvh - var(--topbar) - var(--player) - 216px); }
+  }
   /* (inside: the side-tab list scrolls, so an outer offset clips the ring's sides) */
   .set-tab:focus-visible, .src-offgroup > summary:focus-visible { outline-offset: -2px; }
 }
@@ -1992,7 +2007,7 @@ html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-
    --yt-head, and TIDAL's panel's, --embed-h, are set by the script (--yt-headbox: the head with the
    panel's borders). --yt-want: where its bottom goes when there is room; --yt-top: the room's top edge, from the bottom */
 html[data-shell="phone"] .ytpanel {
-  --yt-want: calc(150px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px));
+  --yt-want: calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px));
   --yt-top: calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px);
   --yt-headbox: calc(var(--yt-head, 0px) + 2px);
   --yt-up: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(var(--yt-want), calc(var(--yt-top) - var(--yt-headbox))));
@@ -2015,7 +2030,7 @@ html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
    a short screen its head too, Make the video smaller among it. Where both heads cannot fit, YouTube's
    stays under the top bar and TIDAL's is drawn over it: its Close takes a tap, and then YouTube's does) */
 html[data-shell="phone"] #ytpanel:not([hidden]):has(~ #embedpanel:not([hidden])) { --yt-want: calc(96px + env(safe-area-inset-bottom, 0px) + var(--embed-h, 0px) + 8px); }
-html[data-shell="phone"] body:has(.selbar) #ytpanel:not([hidden]):has(~ #embedpanel:not([hidden])) { --yt-want: calc(135px + env(safe-area-inset-bottom, 0px) + var(--selbar, 0px) + var(--embed-h, 0px) + 8px); }
+html[data-shell="phone"] body:has(.selbar) #ytpanel:not([hidden]):has(~ #embedpanel:not([hidden])) { --yt-want: calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px) + var(--embed-h, 0px) + 8px); }
 /* (made smaller on a phone, only the video changes: half as tall, and never more than half of the
    room it had. It made the video taller on a short screen: the panel already filled its room, so the
    line it hid went to the video. On a phone the panel keeps its width and its head, that line in it) */
@@ -2230,8 +2245,8 @@ html[data-shell="phone"] .page-head { align-items: center; }
 .main > .page-head + .chips, .main > .page-head + .listbar { margin-top: var(--sp-3); }
 /* Songs and Albums: the filter takes the row's free width, so Play all and Add music (its icon on a
    phone) sit beside it instead of Add music wrapping onto a row of its own. A filter on its own
-   (Artists, Genres) keeps its 200 px size when there is room, and shrinks beside a filtered count
-   like "Genres 16 · 3 shown" instead of dropping under the heading. With Android's font size at
+   (Artists, Collections) keeps its 200 px size when there is room, and shrinks beside a filtered count
+   like "Artists 16 · 3 shown", down to 120 px, before it drops under the heading. With Android's font size at
    200 % on a 360 px phone the row may be narrower than its items' widest sizes. */
 html[data-shell="phone"] .page-head > .actions:has(> #filter) { flex: 1 1 120px; min-width: 0; justify-content: flex-end; }
 html[data-shell="phone"] .page-head > .actions > #filter { flex: 0 1 200px; width: auto; min-width: 0; }
@@ -2243,6 +2258,9 @@ html[data-shell="phone"] #main .btn.file-btn { white-space: normal; max-width: 1
 html[data-shell="phone"] .player .np-art .src-badge, html[data-shell="phone"] .player .np-art .src-badges { display: none; }
 html[data-shell="phone"] .player .zone-btn { min-height: 44px; }
 html[data-shell="phone"] body.np-open .player { display: none; }
+/* (a selection's bar waits unseen while Now playing covers the page: it lay on Up next, Lyrics and More.
+   Hidden, not gone: its height, --selbar, stays, and with it the page's place) */
+html[data-shell="phone"] body.np-open .selbar { visibility: hidden; }
 html[data-shell="phone"] .np-transport { display: flex; align-items: center; justify-content: center; gap: var(--sp-3h); margin-top: var(--sp-2h); }
 html[data-shell="phone"] .np-transport .icon-btn { width: 44px; height: 44px; }
 html[data-shell="phone"] .np-transport .icon-btn.play { width: 56px; height: 56px; }

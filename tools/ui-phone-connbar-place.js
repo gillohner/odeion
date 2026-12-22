@@ -396,7 +396,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
     // room at the page's foot is at most what leaves 48 px between the page's scroll paddings: the page's
     // padding was taller than the page, which reached over the mini player; while selecting (the
     // selection's taller padding with it) over the tabs too, whose top edge took no taps. (The
-    // selection's own padding still reaches past the mini player there: not this room's)
+    // selection's own room is inside the page's scroll, so the page ends at the mini player then too)
     for (const [w, h, hs] of [[360, 262, 316], [560, 262, 322]]) {
       const tag = `${w}×${h} the bar alone`;
       const { page, context, net } = await open(browser, 360, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
@@ -413,7 +413,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
       // (once the selection's bar has its height in --selbar: before that its padding is not counted yet)
       const selSet = () => page.evaluate(() => { const b = document.querySelector('.selbar'); return !!b && b.offsetHeight > 0 && near(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--selbar')) || 0, b.offsetHeight); function near(a, c) { return Math.abs(a - c) <= 0.6; } });
-      const okSel = (v) => v.barLow && v.lift === 0 && near(v.room, v.want, 1) && v.tabs === true;
+      const okSel = (v) => v.barLow && v.lift === 0 && near(v.room, v.want, 1) && v.mainB <= v.low + 0.5 && v.tabs === true;
       const d2 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selSet() }; return v.sel && okSel(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selSet() };
       check(d2.sel && okSel(d2), `${w}×${hs} the bar alone: while selecting (its bar there: ${d2.sel}), the selection's taller scroll padding is counted, and the tabs' top edge takes taps (${say(d2)})`);
       await page.screenshot({ path: path.join(SHOTS, `short-bar-select-${w}x${hs}.png`) });

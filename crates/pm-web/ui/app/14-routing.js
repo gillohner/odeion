@@ -24,10 +24,12 @@
   // `<prefix>-<key>`. The view's address is `/<view>/<key>` (add the view to the router).
   //   const t = sideTabs({ view: 'sources', title: 'Sources', tabs, prefix: 'src' });
   //   main.innerHTML = t.page(t.panel('tidal', html) + …); t.wire(main);
-  // Scroll a side-tab button into view inside its own scrolling list without shifting #main, and
+  // Scroll a side-tab button into view inside its own scrolling list without shifting #main (in a
+  // short window the list doesn't scroll by itself: there the page moves to a tab with the focus), and
   // resolve ArrowDown/ArrowUp/Home/End keys when focus sits on one of those tabs.
   const revealSideTab = (nav, el) => {
-    if (!nav || !el || nav.scrollHeight <= nav.clientHeight) return;
+    if (!nav || !el) return;
+    if (nav.scrollHeight <= nav.clientHeight) { if (el === document.activeElement) el.scrollIntoView({ block: 'nearest' }); return; }
     const nr = nav.getBoundingClientRect(); const r = el.getBoundingClientRect();
     if (r.top < nr.top) nav.scrollTop -= nr.top - r.top + 4;
     else if (r.bottom > nr.bottom) nav.scrollTop += r.bottom - nr.bottom + 4;
