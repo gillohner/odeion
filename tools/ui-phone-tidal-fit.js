@@ -216,6 +216,53 @@ function checkPlace(m, tag) {
     await context.close();
   }
 
+  // Very short phone screens (< 320 px high, e.g. split screen or on-screen keyboard): TIDAL hides
+  // its hint line, tightens head padding, and drops its bottom floor so the title and Close stay on screen
+  for (const [w, h] of [[360, 300], [360, 280], [412, 260]]) {
+    const tag = `very short ${w}×${h}`;
+    const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
+    await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: w, height: 640 }); await sleep(350);
+    await openPanel(page);
+    await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
+    await sleep(250);
+    await page.evaluate(() => { window.__roLoop = 0; });
+    await page.setViewportSize({ width: w, height: h }); await sleep(350);
+    const r = await page.evaluate(() => {
+      const box = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height }; };
+      const el = document.querySelector('#embedclose');
+      const cb = el.getBoundingClientRect();
+      const pts = [[cb.left + cb.width / 2, cb.top + cb.height / 2], [cb.left + cb.width / 2, cb.top + 2], [cb.left + cb.width / 2, cb.bottom - 2]];
+      const hits = pts.map(([x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); });
+      const mu = document.querySelector('#embedpanel .embedhead .muted');
+      const ti = document.querySelector('#embedtitle');
+      const tb = ti.getBoundingClientRect();
+      const tiAt = document.elementFromPoint(tb.left + 8, tb.top + tb.height / 2);
+      return {
+        roLoop: window.__roLoop,
+        panel: box('#embedpanel'), head: box('#embedpanel .embedhead'), frame: box('#embedframe'),
+        mutedShown: !!(mu && mu.getClientRects().length),
+        closeHits: hits,
+        titleHit: !!tiAt && (tiAt === ti || ti.contains(tiAt)),
+      };
+    });
+    check(r.panel.top >= 1.5 && r.head.h <= 50 && !r.mutedShown && Math.abs(r.frame.h - 160) < 1, `${tag}: panel top stays on screen (${r.panel.top.toFixed(1)}), compact head (${r.head.h.toFixed(1)} px), muted hidden, player 160 px`);
+    check(r.closeHits.every(Boolean) && r.titleHit, `${tag}: Close (middle/top/bottom ${r.closeHits.map(Number).join('')}) and title (${r.titleHit}) take taps`);
+    check(r.roLoop === 0, `${tag}: no ResizeObserver loop error (${r.roLoop})`);
+    await page.locator('#embedclose').click(); await sleep(250);
+    const after = await page.evaluate(() => {
+      const td = document.querySelector('#embedpanel');
+      const btn = document.querySelector('#ytmin');
+      const b = btn.getBoundingClientRect();
+      const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return { closed: td.hidden && !td.getClientRects().length, ytMinTap: !!at && (at === btn || btn.contains(at)) };
+    });
+    check(after.closed && after.ytMinTap, `${tag}: closing TIDAL reveals YouTube's Make the video smaller (${after.closed}, ${after.ytMinTap})`);
+    if (w === 360 && h === 300) await page.screenshot({ path: path.join(SHOTS, 'tidal-very-short-360x300.png') });
+    await context.close();
+  }
+
   // A desktop width keeps the panel where it was: 96 px up, its own size
   {
     const { page, context } = await fx.create(browser, 1280, { tracks: [track], fixtures });

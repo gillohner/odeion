@@ -1182,17 +1182,20 @@ html:not([data-shell="phone"]) body:has(.selbar) #ytpanel.small:not([hidden]) ~ 
    under the top bar (its height, --embed-h, is set by the script); on a short screen it goes lower, at
    most down to where it was. Its player keeps its size: its own controls and sign-in are inside it */
 html[data-shell="phone"] #embedpanel {
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+  --embed-vh: 100vh;
+  --embed-floor: max(0px, min(calc(96px + env(safe-area-inset-bottom, 0px)), calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - 2px - var(--embed-h, 0px))));
+  bottom: max(var(--embed-floor), min(calc(max(150px + env(safe-area-inset-bottom, 0px), var(--selbar-bottom, 0px) + 8px) + var(--selbar, 0px)), calc(var(--embed-vh) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--embed-h, 0px))));
+}
+@supports (height: 100dvh) {
+  html[data-shell="phone"] #embedpanel { --embed-vh: 100dvh; }
 }
 /* (with YouTube's panel open too, it stays where it was, 96 px up: at 150 it hid all of YouTube's,
    its title and Make the video smaller among it) */
-html[data-shell="phone"] #ytpanel:not([hidden]) ~ #embedpanel { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+html[data-shell="phone"] #ytpanel:not([hidden]) ~ #embedpanel { bottom: var(--embed-floor); }
 /* (…and while selecting, both panels lift above the selection bar, its place --selbar-bottom, where they fit under
    the top bar; TIDAL's only as far as leaves YouTube's head its room: it covered Make the video smaller) */
 html[data-shell="phone"] body:has(.selbar) #ytpanel:not([hidden]) ~ #embedpanel {
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px)), calc(100vh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--yt-head, 0px) - 2px - 8px - var(--embed-h, 0px))));
-  bottom: max(calc(96px + env(safe-area-inset-bottom, 0px)), min(calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px)), calc(100dvh - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--yt-head, 0px) - 2px - 8px - var(--embed-h, 0px))));
+  bottom: max(var(--embed-floor), min(calc(var(--selbar-bottom, 127px) + 8px + var(--selbar, 0px)), calc(var(--embed-vh) - var(--topbar) - env(safe-area-inset-top, 0px) - 8px - var(--yt-head, 0px) - 2px - 8px - var(--embed-h, 0px))));
 }
 
 
@@ -2026,6 +2029,14 @@ html[data-shell="phone"] .ytpanel {
 html[data-shell="phone"] .embedpanel > .embedhead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
 html[data-shell="phone"] .embedpanel > .embedhead > :is(strong, .muted) { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-shell="phone"] .embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2 / span 2; }
+/* On a very short phone screen (< 320 px, e.g. split screen or on-screen keyboard), TIDAL's
+   player cannot shrink below 160 px, so hide its hint line and tighten head padding to keep
+   its title and Close inside the screen. */
+@media (max-height: 319px) {
+  html[data-shell="phone"] #embedpanel > .embedhead { padding-block: var(--sp-1); }
+  html[data-shell="phone"] #embedpanel > .embedhead > .muted { display: none; }
+  html[data-shell="phone"] #embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2; }
+}
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
 /* (with TIDAL's panel open too, YouTube's goes above it, 8 px apart: TIDAL's covered its video, and on
    a short screen its head too, Make the video smaller among it. Where both heads cannot fit, YouTube's
