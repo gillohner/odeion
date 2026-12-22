@@ -155,11 +155,43 @@ const measureBar = (page) => page.evaluate(() => {
         check(n.open && !n.shown && !n.takes, `${at}: the selection's bar is not over it (shown ${n.shown}, takes taps ${n.takes})`);
         check(n.dock >= 3 && n.own === n.dock, `${at}: its bottom buttons take taps (${n.own} of ${n.dock})`);
         await page.screenshot({ path: path.join(SHOTS, 'now-playing-360.png') });
+        // Pressing Escape while Now playing is open closes only Now playing, leaving selection open.
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#nowplaying', { state: 'hidden' });
+        const vEsc = await until(async () => { const m = await measureBar(page); return m.selBottom != null && m.playerTop > 0 && Math.abs((m.playerTop - m.selBottom) - 8) <= 1.5 ? m : null; }, 1500) || await measureBar(page);
+        const backEsc = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), shown: document.querySelector('.selbar') && getComputedStyle(document.querySelector('.selbar')).visibility, count: document.querySelector('.selbar .selcount')?.textContent }));
+        check(backEsc.bar && backEsc.shown === 'visible' && /^1 song/.test(backEsc.count || '') && Math.abs((vEsc.playerTop - vEsc.selBottom) - 8) <= 1.5, `${at}: Escape closes Now playing without ending selection (${r0(vEsc.selBottom)} vs ${r0(vEsc.playerTop)}, "${backEsc.count}")`);
+        await page.click('#np');
+        await page.waitForSelector('#nowplaying:not([hidden]) .np-dock'); await page.waitForTimeout(200);
         await page.click('#npclose');
         await page.waitForSelector('#nowplaying', { state: 'hidden' });
         const v = await until(async () => { const m = await measureBar(page); return m.selBottom != null && m.playerTop > 0 && Math.abs((m.playerTop - m.selBottom) - 8) <= 1.5 ? m : null; }, 1500) || await measureBar(page);
         const back = await page.evaluate(() => ({ shown: getComputedStyle(document.querySelector('.selbar')).visibility, count: document.querySelector('.selbar .selcount').textContent }));
         check(back.shown === 'visible' && /^1 song/.test(back.count) && Math.abs((v.playerTop - v.selBottom) - 8) <= 1.5, `${at}: closed, the bar is back 8 px above the mini player with its song (${r0(v.selBottom)} vs ${r0(v.playerTop)}, "${back.count}")`);
+        // Pressing Escape on an open dialog (e.g. Tag…) or Help menu closes only that layer, leaving selection open.
+        await page.click('.selbar [data-sel="tag"]');
+        await page.waitForSelector('dialog[open]');
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('dialog[open]', { state: 'detached' });
+        const afterDlg = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), count: document.querySelector('.selbar .selcount')?.textContent }));
+        check(afterDlg.bar && /^1 song/.test(afterDlg.count || ''), `${at}: Escape closes Tag dialog without ending selection ("${afterDlg.count}")`);
+        await page.click('.topbar .fb-help');
+        await page.waitForSelector('.fb-menu');
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.fb-menu', { state: 'detached' });
+        const afterHelp = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), count: document.querySelector('.selbar .selcount')?.textContent }));
+        check(afterHelp.bar && /^1 song/.test(afterHelp.count || ''), `${at}: Escape closes Help menu without ending selection ("${afterHelp.count}")`);
+        // visualViewport scroll updates --selbar-bottom too (e.g. soft keyboard pan).
+        const vv = await page.evaluate(() => {
+          const b0 = parseFloat(document.documentElement.style.getPropertyValue('--selbar-bottom')) || 0;
+          if (!window.visualViewport) return { ok: true, b0, b1: b0 };
+          Object.defineProperty(window.visualViewport, 'height', { value: 360, configurable: true });
+          Object.defineProperty(window.visualViewport, 'offsetTop', { value: 0, configurable: true });
+          window.visualViewport.dispatchEvent(new Event('scroll'));
+          const b1 = parseFloat(document.documentElement.style.getPropertyValue('--selbar-bottom')) || 0;
+          return { ok: b1 > b0 + 100, b0, b1 };
+        });
+        check(vv.ok, `${at}: visualViewport scroll updates --selbar-bottom (${vv.b0} → ${vv.b1})`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
       } finally { await context.close(); }
     }
@@ -194,7 +226,7 @@ const measureBar = (page) => page.evaluate(() => {
           return { barTop: bar.top, topBottom: document.querySelector('.topbar').getBoundingClientRect().bottom, lastBottom: last.getBoundingClientRect().bottom, boxOwn: !!hit && (hit === box || hit.closest('.selbox') === box.closest('.selbox')) };
         });
         const fitsRow = end.barTop - end.topBottom >= 50;
-        check(end.lastBottom <= end.barTop && (!fitsRow || end.boxOwn), `${at}: scrolling to end clears last song above bar (${r0(end.lastBottom)} <= ${r0(end.barTop)}, boxOwn ${end.boxOwn})`);
+        check(end.lastBottom <= end.barTop && (w === 360 && h === 400 ? fitsRow && end.boxOwn : !fitsRow || end.boxOwn), `${at}: scrolling to end clears last song above bar (${r0(end.lastBottom)} <= ${r0(end.barTop)}, fitsRow ${fitsRow}, boxOwn ${end.boxOwn})`);
         await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
         await page.click('.selbar [data-sel="cancel"]');
         await page.waitForTimeout(100);

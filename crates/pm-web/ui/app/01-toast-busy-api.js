@@ -34,6 +34,7 @@
   // whether or not the bar shows (its last songs were under the panel, out of reach): 8 px above it)
   const embedPanels = () => [...document.querySelectorAll('.embedpanel')].filter((el) => !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
   let connbarWas = '';
+  let onConnbarPlace = null;
   const placeConnbar = () => {
     const cb = document.getElementById('connbar'); if (!cb) return;
     const root = document.documentElement;
@@ -45,7 +46,7 @@
       const top = Math.min(low, ...embedPanels().map(topOf));
       lift = low - top;
       if (!cb.hidden) bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
-      if (bottom != null && lift > 0) {
+      if (bottom != null) {
         const tb = document.querySelector('.topbar');
         const floor = tb && tb.getClientRects().length ? tb.getBoundingClientRect().bottom : 0;
         if (window.innerHeight - bottom - cb.offsetHeight < floor + 8) bottom = null;
@@ -79,6 +80,7 @@
     const now = `${barsTop}|` + (cb.hidden ? 'hidden' : `${cb.classList.contains('low')}|${cb.style.getPropertyValue('--connbar-bottom')}|${cb.offsetHeight}|${connbarSeen(cb)}`);
     if (now === connbarWas) return;
     connbarWas = now;
+    if (onConnbarPlace) onConnbarPlace();
     const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
   };
   // (the mini player, the tabs and the panels change height or show and hide without a resize: the

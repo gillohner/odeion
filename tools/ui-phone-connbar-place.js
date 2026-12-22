@@ -397,7 +397,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
     // padding was taller than the page, which reached over the mini player; while selecting (the
     // selection's taller padding with it) over the tabs too, whose top edge took no taps. (The
     // selection's own room is inside the page's scroll, so the page ends at the mini player then too)
-    for (const [w, h, hs] of [[360, 262, 316], [560, 262, 322]]) {
+    for (const [w, h, hs, hsFit] of [[360, 262, 316, 420], [560, 262, 322, 420]]) {
       const tag = `${w}×${h} the bar alone`;
       const { page, context, net } = await open(browser, 360, { mobile: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
       await page.setViewportSize({ width: w, height: h });
@@ -413,10 +413,18 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
       // (once the selection's bar has its height in --selbar: before that its padding is not counted yet)
       const selSet = () => page.evaluate(() => { const b = document.querySelector('.selbar'); return !!b && b.offsetHeight > 0 && near(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--selbar')) || 0, b.offsetHeight); function near(a, c) { return Math.abs(a - c) <= 0.6; } });
-      const okSel = (v) => v.barLow && v.lift === 0 && near(v.room, v.want, 1) && v.mainB <= v.low + 0.5 && v.tabs === true;
-      const d2 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selSet() }; return v.sel && okSel(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selSet() };
-      check(d2.sel && okSel(d2), `${w}×${hs} the bar alone: while selecting (its bar there: ${d2.sel}), the selection's taller scroll padding is counted, and the tabs' top edge takes taps (${say(d2)})`);
+      // (at 316 / 322 high while selecting, the connection bar doesn't fit below the top bar, so it goes to the top)
+      const okTop = (v) => !v.barLow && v.lift === 0 && v.room === 0 && v.mainB <= v.low + 0.5 && v.tabs === true;
+      const d2 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selSet() }; return v.sel && okTop(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selSet() };
+      const retryTop = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const r = document.querySelector('#connbar').getBoundingClientRect(); const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return { t: r.top, b: r.bottom, hit: !!at && !!at.closest('#connretry') }; });
+      check(d2.sel && okTop(d2) && retryTop.t >= 0 && retryTop.b <= hs && retryTop.hit, `${w}×${hs} the bar alone: while selecting (its bar there: ${d2.sel}), the connection bar moves to the top and Retry now takes taps (${say(d2)}, bar ${r0(retryTop.t)}–${r0(retryTop.b)}, hit ${retryTop.hit})`);
       await page.screenshot({ path: path.join(SHOTS, `short-bar-select-${w}x${hs}.png`) });
+      // (a touch taller: the bar fits low above the selection bar under the top bar, and its room is still capped)
+      await page.setViewportSize({ width: w, height: hsFit });
+      const okSel = (v) => v.barLow && v.lift === 0 && near(v.room, v.want, 1) && v.room > 0 && v.room < v.ask && v.mainB <= v.low + 0.5 && v.tabs === true;
+      const d2b = await until(async () => { const v = { ...(await roomRead(page)), sel: await selSet() }; return v.sel && okSel(v) ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selSet() };
+      check(d2b.sel && okSel(d2b), `${w}×${hsFit} the bar alone: while selecting, the bar fits low and the selection's taller scroll padding is counted (${say(d2b)})`);
+      await page.setViewportSize({ width: w, height: hs });
       await page.keyboard.press('Escape');
       const selOn = () => page.evaluate(() => !!document.querySelector('.selbar, .selecting'));
       const d3 = await until(async () => { const v = { ...(await roomRead(page)), sel: await selOn() }; return !v.sel && ok(v) && v.room > 0 ? v : null; }, 3000) || { ...(await roomRead(page)), sel: await selOn() };
@@ -424,6 +432,35 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       check(!sel3 && ok(d3) && d3.room > 0, `${w}×${hs} the bar alone: selection ended (its bar gone: ${!sel3}): the bar's room comes back (${say(d3)})`);
       await context.close();
     }
+    // 200% text while selecting on short screens (360×316, 360×400, 360×440): the connection bar
+    // goes to the top rather than over the top bar or off screen, and does not cover All or Stop selecting.
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const h of [316, 400, 440]) {
+        const tag = `360×${h} text 200% selecting`;
+        const { page, context, net } = await open(zoomed, 360, { mobile: true, tracks, collections: [summary], fixtures, path: '/playlist/c1' });
+        await page.addStyleTag({ content: 'html { text-size-adjust: 200% !important; -webkit-text-size-adjust: 200% !important; }' });
+        await page.setViewportSize({ width: 360, height: h });
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+        await page.waitForSelector('.selbar');
+        net.drop();
+        check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+        const z = await until(() => page.evaluate(() => {
+          const cb = document.querySelector('#connbar');
+          const sb = document.querySelector('.selbar');
+          if (!cb || cb.hidden || !sb) return null;
+          const hit = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
+          const r = cb.getBoundingClientRect();
+          const s = sb.getBoundingClientRect();
+          const big = parseFloat(getComputedStyle(sb.querySelector('.selcount')).fontSize);
+          return !cb.classList.contains('low') && r.top >= 0 && r.bottom <= innerHeight && s.top >= r.bottom && hit('#connretry') && hit('.selbar [data-sel="all"]') && hit('.selbar [data-sel="cancel"]') ? { big, cbT: r.top, cbB: r.bottom, sbT: s.top, sbB: s.bottom } : null;
+        }), 3000);
+        check(!!z && z.big > 24, `${tag}: connection bar stays at top without covering All/Stop selecting and Retry now takes taps (${JSON.stringify(z)})`);
+        await page.screenshot({ path: path.join(SHOTS, `zoom-200-select-360x${h}.png`) });
+        await context.close();
+      }
+    } finally { await zoomed.close(); }
     // The node there (no bar): a toast on screen moves up with a mini player that grows
     {
       const { page, context } = await open(browser, 360, { mobile: true });
