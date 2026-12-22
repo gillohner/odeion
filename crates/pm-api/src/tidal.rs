@@ -2622,13 +2622,26 @@ pub(crate) async fn stream(
     if who == Who::Nobody {
         return Err(ApiError::new(StatusCode::FORBIDDEN, not_connected(&who)));
     }
-    let key = format!("{}/{id}", who.tag());
-    let cached = {
+    let (person, tag) = (who.own().tag(), who.tag());
+    let key = format!("{tag}/{id}");
+    let find = || {
         let mut c = stream_cache().lock().expect("stream cache");
         c.retain(|(_, at, _, _)| at.elapsed() < STREAM_CACHE_TTL);
         c.iter()
             .find(|(k, _, _, _)| *k == key)
             .map(|(_, _, b, mime)| (b.clone(), mime.clone()))
+    };
+    let ask = crate::growing::Ask {
+        key: &key,
+        who: &person,
+        track: &key,
+        mime: "audio/flac",
+        // The app's player asking for the next song while one plays: an early open (it waits for
+        // the account's download under way, however long)
+        ahead: headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1"),
+    };
+    let Ok(cached) = s.streams.kept(ask, find).await else {
+        return Ok(crate::growing::come_back_later());
     };
     // Full tracks (unofficial) first when switched on; any trouble falls back to the official
     // stream (a preview), as on the node. The fetch runs on its own (one per track and person,
@@ -2638,13 +2651,8 @@ pub(crate) async fn stream(
         && crate::tidal_unofficial::load(&s.library.lock().expect("library poisoned"), &who).enabled
     {
         let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
-        // The app's player asking for the next song while one plays: an early open (it waits for
-        // the account's download under way, however long)
-        let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
-        let (fetch, rx) = crate::growing::join_or_start(
-            &key,
-            "audio/flac",
-            ahead,
+        let started = s.streams.join_or_start(
+            ask,
             move |f| {
                 use std::io::Read;
                 let ep = endpoints(&s2);
@@ -2658,6 +2666,10 @@ pub(crate) async fn stream(
                         return Err("not available".into());
                     }
                 };
+                // (one too big to hold is refused before it is downloaded)
+                if full.length.is_some_and(|n| n > STREAM_MAX_BYTES as u64) {
+                    return Err("track larger than the proxy allows".into());
+                }
                 f.set_mime(full.mime);
                 f.set_total(full.length);
                 let mut buf = vec![0u8; 256 << 10];
@@ -2689,6 +2701,9 @@ pub(crate) async fn stream(
                 );
             },
         );
+        let Ok((fetch, rx)) = started.await else {
+            return Ok(crate::growing::come_back_later());
+        };
         match crate::growing::answer(fetch, rx, &headers).await {
             crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
             crate::growing::Answer::Now(resp) => return Ok(resp),
@@ -2742,37 +2757,46 @@ pub(crate) async fn stream(
             }
             .to_string();
             let uri = m.uri.clone();
-            let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-                use std::io::Read;
-                let client = crate::sources::http_client();
-                let mut reader = crate::hls::HlsReader::open(client, &uri)?;
-                let mut out = Vec::new();
-                let mut buf = vec![0u8; 256 * 1024];
-                loop {
-                    let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
+            // One fetch however many asks join it, as for a full track; answered once it is whole
+            let (official, key2) = (format!("{key}/official"), key.clone());
+            let ask = crate::growing::Ask {
+                key: &official,
+                mime: &mime,
+                ..ask
+            };
+            let started = s.streams.join_or_start(
+                ask,
+                move |f| {
+                    use std::io::Read;
+                    let client = crate::sources::http_client();
+                    let mut reader = crate::hls::HlsReader::open(client, &uri)?;
+                    let mut buf = vec![0u8; 256 * 1024];
+                    let mut n = 0usize;
+                    loop {
+                        let k = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                        if k == 0 {
+                            return Ok(());
+                        }
+                        n += k;
+                        if n > STREAM_MAX_BYTES {
+                            return Err("track larger than the proxy allows".into());
+                        }
+                        if !f.push(&buf[..k]) {
+                            return Err("nobody plays it any more".into());
+                        }
                     }
-                    out.extend_from_slice(&buf[..n]);
-                    if out.len() > STREAM_MAX_BYTES {
-                        return Err("track larger than the proxy allows".into());
-                    }
-                }
-                Ok(out)
-            })
-            .await
-            .map_err(|e| upstream(e.to_string()))?
-            .map_err(upstream)?;
-            let bytes = bytes::Bytes::from(bytes);
-            keep_stream(
-                &mut stream_cache().lock().expect("stream cache"),
-                (
-                    key.clone(),
-                    std::time::Instant::now(),
-                    bytes.clone(),
-                    mime.clone(),
-                ),
+                },
+                move |whole, mime| {
+                    keep_stream(
+                        &mut stream_cache().lock().expect("stream cache"),
+                        (key2, std::time::Instant::now(), whole, mime),
+                    );
+                },
             );
+            let Ok((fetch, rx)) = started.await else {
+                return Ok(crate::growing::come_back_later());
+            };
+            let (bytes, mime) = crate::growing::whole(fetch, rx).await.map_err(upstream)?;
             tracing::info!(track = %id, bytes = bytes.len(), presentation = %m.presentation, "TIDAL stream fetched for a browser");
             (bytes, mime)
         }
