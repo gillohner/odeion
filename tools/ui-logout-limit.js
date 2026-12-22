@@ -68,7 +68,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     const dlg = page.locator('dialog.dialog[open]');
     const logOut = async () => {
       await page.click('#me');
+      const atMs = await page.evaluate(() => Date.now());
       await page.locator('.popover.menu .pop-item', { hasText: 'Log out' }).click();
+      return atMs;
     };
     const asked = (ms = 1500) => dlg.waitFor({ timeout: ms }).then(() => true).catch(() => false);
     // Once the clock is past the limit: before the question, the menu's history entry goes first,
@@ -99,30 +101,36 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
     const until = async (fn) => { for (let i = 0; i < 30 && !fn(); i++) await page.waitForTimeout(100); return fn(); };
     // 1. The node answers nothing: 15 s in all (the renewal question's 5, then the session end's)
-    const noAnswer = async (what) => {
+    const noAnswer = async (what, pressAt) => {
       const asks = deletes.length; const cut0 = await cuts(); // (before this Log out's session end is asked)
       // The page's clock stands still until the stop is checked (as in case 5): only the jumps
       // below move it, so a look's real time adds nothing and a limit later than the jumps fails
-      // (with the clock running in real time, the looks let a 20 s limit pass). 100 ms ahead, then
-      // 250 and 400 if that moment had passed (pauseAt refuses a time behind the clock); not case
-      // 5's 1000, which would put the 4 s check past the renewal code's 5 s limit
-      for (let i = 0; ; i++) { try { await page.clock.pauseAt(await page.evaluate(() => Date.now()) + [100, 250, 400][i]); break; } catch (e) { if (i === 2) throw e; } }
-      await page.clock.fastForward(4000); await page.waitForTimeout(200);
+      // (with the clock running in real time, the looks let a 20 s limit pass). Retry pauseAt with
+      // small offsets ([100, 20, 20]) and count the 16.5 s from the press
+      let pausedAt = 0;
+      for (let i = 0; ; i++) {
+        const t = await page.evaluate(() => Date.now()) + [100, 20, 20][i];
+        try { await page.clock.pauseAt(t); pausedAt = t; break; } catch (e) { if (i === 2) throw e; }
+      }
+      let atPress = Math.max(0, pausedAt - pressAt);
+      const jumpTo = async (ms) => { const d = Math.max(0, ms - atPress); if (d) { await page.clock.fastForward(d); atPress += d; } };
+      await jumpTo(4000); await page.waitForTimeout(200);
       check(deletes.length === asks, `${at}: ${what}: 4 s on it still waits for the renewal code (${deletes.length - asks} session ends asked)`);
-      await page.clock.fastForward(1500);
+      await jumpTo(5500);
       check(await until(() => deletes.length === asks + 1), `${at}: ${what}: after 5 s it goes on without the code and asks the node to end the session (${deletes.length - asks})`);
-      await page.clock.fastForward(8500);
+      await jumpTo(14000);
       check(!(await asked(300)) && await cuts() === cut0, `${at}: ${what}: 14 s on it still waits for the node (${await cuts() - cut0} stopped)`);
       // The jump past 15 s and a 3 s look, then (as waitBoth steps for cases 4 and 5) at most 1 s
-      // more in 500 ms steps with a look after each: a loaded CI runner once ran the page's stop
-      // only after the next 500 ms jump ("0 stopped" after the look; the dialog came with that
-      // jump). The check says how much more it took; that it still waits at 14 s is checked above
-      await page.clock.fastForward(1500);
+      // more in 500 ms steps (at most 16.5 s from the press) with a look after each: a loaded CI
+      // runner once ran the page's stop only after the next 500 ms jump ("0 stopped" after the look;
+      // the dialog came with that jump). The check says how much more it took; that it still waits
+      // at 14 s is checked above
+      await jumpTo(15500);
       let cut = 0; let more = 0;
       for (let look = 30; ; look = 15) {
         for (let i = 0; i < look && !(cut = await cuts() - cut0); i++) await page.waitForTimeout(100);
-        if (cut || more >= 1000) break;
-        await page.clock.fastForward(500); more += 500;
+        if (cut || atPress + 500 > 16500) break;
+        await page.clock.fastForward(500); atPress += 500; more += 500;
       }
       check(cut === 1, `${at}: ${what}: at 15 s it stops waiting for the node (${cut} stopped${more ? `, ${more} ms more on the clock` : ''})`);
       await page.clock.resume(); // (the dialog's wait and the cases after it: the clock runs in real time again)
@@ -133,15 +141,16 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       check(d.title === 'Couldn’t log out' && d.text === 'The node didn’t answer. You are still logged in.' && d.go.join() === 'Try again', `${at}: ${what}: "Couldn’t log out", that the node didn't answer, still logged in, Try again (${d.title} | ${d.text} | ${d.go})`);
       return true;
     };
-    await logOut();
+    const press0 = await logOut();
     check(await until(() => renewals.length === 1), `${at}: the owner's Log out asks for the renewal code first (${renewals.length} asks)`);
-    if (await noAnswer('Log out')) {
+    if (await noAnswer('Log out', press0)) {
       await page.screenshot({ path: path.join(SHOTS, `${at}-no-answer.png`) });
       // Try again: the same limit once more
       const r0 = renewals.length;
+      const press1 = await page.evaluate(() => Date.now());
       await dlg.locator('.choice').click();
       check(await until(() => renewals.length === r0 + 1) && await dlg.count() === 0, `${at}: Try again asks the node again (${renewals.length - r0} renewal asks)`);
-      if (await noAnswer('Try again')) {
+      if (await noAnswer('Try again', press1)) {
         await page.keyboard.press('Escape'); await page.waitForTimeout(200);
         check(await dlg.count() === 0 && await stillIn(), `${at}: Escape leaves the person logged in, on the same page`);
       }

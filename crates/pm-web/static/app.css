@@ -803,6 +803,8 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 18px; }
 .card h3 { margin-bottom: var(--sp-2h); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--sp-4); }
+/* Genres uses auto-fill so 1–2 filter matches keep card width instead of stretching across the page */
+.cards.genres { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
 .zone-card { display: flex; flex-direction: column; gap: var(--sp-3); }
 .zone-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
 .zone-card .zc-head { display: flex; align-items: center; gap: var(--sp-2h); min-height: 24px; } /* the height a state pill gives it, with or without one */
@@ -2202,10 +2204,13 @@ html[data-shell="phone"] .page-head { align-items: center; }
 .main > .page-head + .chips, .main > .page-head + .listbar { margin-top: var(--sp-3); }
 /* Songs and Albums: the filter takes the row's free width, so Play all and Add music (its icon on a
    phone) sit beside it instead of Add music wrapping onto a row of its own. A filter on its own
-   (Artists) keeps its place beside the heading. The row may be narrower than its items' widest
-   sizes: with Android's font size at 200 % on a 360 px phone it kept 360 px, so + ran past the screen. */
-html[data-shell="phone"] .page-head > .actions:has(> #filter):has(> .btn) { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
-html[data-shell="phone"] .page-head > .actions:has(> .btn) > #filter { flex: 1 1 120px; width: auto; min-width: 0; max-width: 360px; }
+   (Artists, Genres) keeps its 200 px size when there is room, and shrinks beside a filtered count
+   like "Genres 16 · 3 shown" instead of dropping under the heading. With Android's font size at
+   200 % on a 360 px phone the row may be narrower than its items' widest sizes. */
+html[data-shell="phone"] .page-head > .actions:has(> #filter) { flex: 1 1 120px; min-width: 0; justify-content: flex-end; }
+html[data-shell="phone"] .page-head > .actions > #filter { flex: 0 1 200px; width: auto; min-width: 0; }
+html[data-shell="phone"] .page-head > .actions:has(> #filter):has(> .btn) { flex-basis: auto; }
+html[data-shell="phone"] .page-head > .actions:has(> .btn) > #filter { flex: 1 1 120px; max-width: 360px; }
 /* A file button with a long label (Playlists' Import) wraps rather than running off the screen at a
    large font size */
 html[data-shell="phone"] #main .btn.file-btn { white-space: normal; max-width: 100%; }
@@ -2874,7 +2879,7 @@ html[data-shell="phone"] :is(.libtabs .chip, #libadd, [data-addmusic]) { min-hei
 
 /* Log in (signed out): one screen instead of the app. Touch screens open Pubky Ring first,
    computers show the QR code first. */
-body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.signedout .overlay, body.signedout .popover, body.signedout .embedpanel, body.signedout .scrim { display: none !important; }
+body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.signedout .overlay, body.signedout .popover, body.signedout .embedpanel, body.signedout .scrim, body.signedout .selbar { display: none !important; }
 .loginpage { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--sp-6) var(--sp-4); box-sizing: border-box; background: var(--bg); }
 .logincard { width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-3); }
 .logincard h1 { font-size: var(--fs-2xl); margin: var(--sp-1) 0 0; }

@@ -124,6 +124,9 @@ async function importButton(browser, width, k) {
         await fx.go(page, '/artists'); await page.waitForSelector('#filter'); await page.waitForTimeout(300);
         const a = await page.evaluate(() => { const f = document.querySelector('#filter').getBoundingClientRect(); const h = document.querySelector('#main .page-head h2').getBoundingClientRect(); return { w: f.width, beside: f.top < h.bottom, fits: document.documentElement.scrollWidth <= innerWidth }; });
         check(a.beside && Math.abs(a.w - 200) < 1 && a.fits, `browser-${width} Artists: the filter stays beside the heading, 200 px wide (${a.w.toFixed(0)} px, beside: ${a.beside})`);
+        await page.fill('#filter', '1'); await page.waitForTimeout(150);
+        const af = await page.evaluate(() => { const f = document.querySelector('#filter').getBoundingClientRect(); const h = document.querySelector('#main .page-head h2').getBoundingClientRect(); return { w: f.width, beside: f.top < h.bottom, fits: document.documentElement.scrollWidth <= innerWidth }; });
+        check(af.beside && af.fits, `browser-${width} Artists filtered: the filter shrinks to stay beside the heading (${af.w.toFixed(0)} px, beside: ${af.beside})`);
       } finally { await context.close(); }
     }
     // A wide phone layout (599 px): Songs' filter, Play all and + stay on the heading's row
