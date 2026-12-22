@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **Genres has a filter, as Songs, Albums and Artists do.** A library whose files carry more than a dozen genres now gets a "Filter genres" box at the top of the Genres page ("Filter" on a phone). Typing shows only the genres whose name has what you typed, in any case; the count beside the heading says how many show, a line says when none does, and Escape empties the box. Before, finding one genre among hundreds meant scrolling through all of them. With 12 genres or fewer there is no box. Tests: `tools/ui-genres-filter.js`.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.
