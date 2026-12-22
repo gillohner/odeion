@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-22
+
+- **Two layout checks name what went wrong.** The check of where the connection bar sits on a phone now fails when a selection does not end, or when the album page it opens does not draw its songs, and says which one; before, the album case could pass on a page that never drew. The player bar's links check now says a link is disabled, after 2 seconds, instead of waiting up to 7 seconds and failing without a reason. Test-only.
+
 ### 2026-12-19
 
 - **The player bar's links check no longer leaves a late tab open.** Its Ctrl+click and middle click on a song, album or artist link waited up to 7 seconds for the link but only 4 seconds for the new tab, so a click that went through late opened a tab the check didn't see: that tab stayed open behind the checks after it. The click now waits up to 3 seconds and its tab gets 4 seconds after the click, and every tab but the app's own is closed after each try. Tests: `tools/ui-np-links.js`.
