@@ -137,7 +137,9 @@ impl Decoder {
             (Some(n), _, _) => Some(n * 1000 / sample_rate as u64),
             (None, Some(tb), Some(d)) => tb.calc_duration(d).map(|t| t.as_millis() as u64),
             _ => None,
-        };
+        }
+        // A fragmented MP4 (TIDAL's DASH tracks) may say 0: its length is unknown, not zero
+        .filter(|ms| *ms > 0);
 
         let opts = AudioDecoderOptions::default().verify(true);
         let decoder = symphonia::default::get_codecs()

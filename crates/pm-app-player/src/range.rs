@@ -261,6 +261,9 @@ pub(crate) mod tests {
     pub struct Mode {
         /// Answer 200 with the whole body, ignoring Range.
         pub no_ranges: bool,
+        /// While set, answer as for a song still on its way: 200 from the start, without its
+        /// length or ranges; after this long since the server started, as usual.
+        pub whole_after_ms: u64,
         /// Break off the first body after this many bytes.
         pub break_at: Option<usize>,
         /// ... and every body after it before its first byte.
@@ -280,6 +283,7 @@ pub(crate) mod tests {
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let (asked2, ct) = (asked.clone(), content_type.to_string());
         let broke = Arc::new(AtomicUsize::new(0));
+        let started = std::time::Instant::now();
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(s) = s else { continue };
@@ -307,7 +311,12 @@ pub(crate) mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(mode.delay_ms));
                     let mut w = s;
                     let len = body.len();
+                    let on_its_way = started.elapsed().as_millis() < u128::from(mode.whole_after_ms);
                     let (head, part) = match from {
+                        _ if on_its_way => (
+                            format!("HTTP/1.1 200 OK\r\ncontent-type: {ct}\r\nconnection: close\r\n\r\n"),
+                            &body[..],
+                        ),
                         Some(a) if !mode.no_ranges && a >= len => {
                             let _ = write!(w, "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-range: bytes */{len}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                             return;
