@@ -17,8 +17,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The reaches "Tags from" offers.
-pub const REACHES: [&str; 4] = ["me", "following", "friends", "all"];
 /// How long one network answer is reused (the editor previews on every change).
 const CACHE: Duration = Duration::from_secs(300);
 /// Most taggers named per item.
@@ -72,43 +70,7 @@ pub struct FeedRef {
 
 /// Checks `reach`, `tags`, `match` and `network_limit`.
 pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
-    if !REACHES.contains(&r.reach.as_str()) {
-        return Err(ApiError::bad_request("Tags from: me, following, friends or all"));
-    }
-    if r.reach != "me" && r.tags.is_empty() {
-        return Err(ApiError::bad_request(
-            "Tags from the network need at least one tag",
-        ));
-    }
-    if r.tags.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 tags"));
-    }
-    for t in &r.tags {
-        let clean = t.trim().trim_start_matches('#');
-        if clean.chars().count() > pubky_social_specs::VALIDATION_LIMITS.tag_label_max_length {
-            return Err(ApiError::bad_request(format!(
-                "Tags are at most {} characters",
-                pubky_social_specs::VALIDATION_LIMITS.tag_label_max_length
-            )));
-        }
-    }
-    if r.reach != "me"
-        && pubky_music_specs::feed_tags(&r.tags)
-            .map_err(ApiError::bad_request)?
-            .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
-    {
-        return Err(ApiError::bad_request("Up to 5 tags"));
-    }
-    if !matches!(r.tags_match.as_str(), "any" | "all") {
-        return Err(ApiError::bad_request("match is any or all"));
-    }
-    if r.reach != "me" && r.tags_match == "all" && r.tags.len() > 3 {
-        return Err(ApiError::bad_request("Every tag at once works with up to 3 tags"));
-    }
-    if r.network_limit.is_some_and(|n| n == 0 || n > 100) {
-        return Err(ApiError::bad_request("network_limit is 1 to 100"));
-    }
-    Ok(())
+    pm_pubky::smart_rules::check_rules(r).map_err(ApiError::bad_request)
 }
 
 type CacheKey = (Vec<String>, String, String, Option<String>);

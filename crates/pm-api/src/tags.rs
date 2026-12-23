@@ -23,10 +23,8 @@ use std::sync::Arc;
 /// Trim and lowercase a label, then validate it as a social v1 tag for any valid URL; returns
 /// the tag object (with the normalized label) and its id (the hash of `url:label`).
 pub(crate) fn make_tag_url(url: &str, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
-    let label = label.trim().to_lowercase();
-    let (tag, id, _) = pm_pubky::v1::music_tag(url, &label, pm_pubky::ids::now_micros())
-        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
-    Ok((tag, id))
+    pm_pubky::tags_util::make_tag_url(url, label)
+        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))
 }
 
 /// Trim and lowercase a label, then validate it as a social v1 tag; returns the tag object
@@ -109,10 +107,7 @@ fn unmatched_track(lib: &Library, r: &TagRef) -> Result<Option<i64>, ApiError> {
 
 /// A label as pubky.app keeps it (lowercase, trimmed, validated).
 pub(crate) fn normal_label(label: &str) -> Result<String, ApiError> {
-    let label = label.trim().trim_start_matches('#');
-    let probe = MusicUri::parse("https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000000")
-        .expect("valid");
-    Ok(make_tag(&probe, label)?.0.label)
+    pm_pubky::tags_util::normal_label(label).map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))
 }
 
 fn listener(c: &Caller) -> Option<&str> {

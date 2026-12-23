@@ -366,6 +366,15 @@ pub fn read_public_playlist(bytes: &[u8], id: &str, edit_id: &str, owner: &Pubky
     Some(p)
 }
 
+/// Read back the user's own stored playlist from a private or public social v1 post body.
+pub fn read_own_playlist(bytes: &[u8], id: &str, edit_id: &str) -> Option<Playlist> {
+    let post: PubkySocialPost = serde_json::from_slice(bytes).ok()?;
+    let MusicContent::Playlist(p) = from_social(&post, id, edit_id)? else {
+        return None;
+    };
+    Some(<Playlist as crate::schemas::Validatable>::sanitize(p))
+}
+
 /// A node object read back from a v1 social post (`id` and `edit_id` from its path): a playlist
 /// from a music collection, a text review from a note that embeds a music URL. `None` for
 /// anything else, or anything that does not validate.

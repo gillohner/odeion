@@ -9,6 +9,7 @@
 //! a node's token to the node's page. Other apps on the phone can reach `127.0.0.1` too.
 
 pub mod account;
+pub mod collections;
 pub mod data;
 pub mod files;
 pub mod home;
@@ -16,10 +17,12 @@ pub mod item;
 pub mod library;
 pub mod qobuz;
 pub mod search;
+pub mod smart;
 pub mod songs;
 pub mod store;
 pub mod stream;
 pub mod svc_downloads;
+pub mod tags;
 pub mod tidal;
 pub mod ui;
 pub mod vault;
@@ -32,7 +35,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use pm_sources::tidal::full::{BrowserClient, Client};
 use serde_json::{json, Value};
@@ -45,6 +48,8 @@ pub const CAPABILITIES: &[&str] = &[
     "items",
     "sources",
     "bookmarks",
+    "collections",
+    "tags",
     "listens",
     "songs",
     "add-songs",
@@ -367,6 +372,77 @@ pub fn router(phone: Arc<Phone>) -> Router {
             "/v1/favourites",
             get(data::bookmarks).put(data::add).delete(data::remove),
         )
+        .route(
+            "/v1/bookmarks",
+            get(data::bookmarks).put(data::add).delete(data::remove),
+        )
+        .route("/v1/playlists", get(collections::list).post(collections::create))
+        .route(
+            "/v1/collections",
+            get(collections::list).post(collections::create),
+        )
+        .route("/v1/playlists/from-queue", post(collections::from_queue))
+        .route("/v1/collections/from-queue", post(collections::from_queue))
+        .route(
+            "/v1/playlists/{id}",
+            get(collections::get)
+                .put(collections::update)
+                .delete(collections::delete),
+        )
+        .route(
+            "/v1/collections/{id}",
+            get(collections::get)
+                .put(collections::update)
+                .delete(collections::delete),
+        )
+        .route("/v1/playlists/{id}/visibility", put(collections::visibility))
+        .route("/v1/collections/{id}/visibility", put(collections::visibility))
+        .route("/v1/playlists/{id}/items", post(collections::add_items))
+        .route("/v1/collections/{id}/items", post(collections::add_items))
+        .route(
+            "/v1/playlists/{id}/items/{index}",
+            delete(collections::remove_item),
+        )
+        .route(
+            "/v1/collections/{id}/items/{index}",
+            delete(collections::remove_item),
+        )
+        .route("/v1/playlists/{id}/play-from", get(collections::play_from))
+        .route("/v1/collections/{id}/play-from", get(collections::play_from))
+        .route("/v1/shared/following", get(collections::following))
+        .route("/v1/shared/resolve", get(collections::resolve_shared))
+        .route("/v1/shared/{user}/playlists", get(collections::list_shared))
+        .route("/v1/shared/{user}/collections", get(collections::list_shared))
+        .route("/v1/shared/{user}/playlists/{id}", get(collections::get_shared))
+        .route("/v1/shared/{user}/collections/{id}", get(collections::get_shared))
+        .route(
+            "/v1/shared/{user}/collections/{id}/duplicate",
+            post(collections::duplicate),
+        )
+        .route(
+            "/v1/shared/{user}/playlists/{id}/duplicate",
+            post(collections::duplicate),
+        )
+        .route("/v1/profiles/{id}", get(collections::profile))
+        .route(
+            "/v1/profiles/{id}/follow",
+            put(collections::follow).delete(collections::unfollow),
+        )
+        .route("/v1/smart", get(smart::list).post(smart::create))
+        .route("/v1/smart/preview", post(smart::preview))
+        .route(
+            "/v1/smart/{id}",
+            get(smart::get).put(smart::update).delete(smart::delete),
+        )
+        .route("/v1/smart/{id}/tracks", get(smart::tracks))
+        .route("/v1/tags", get(tags::list).put(tags::put).delete(tags::delete))
+        .route("/v1/tags/bulk", post(tags::bulk))
+        .route("/v1/tags/rename", post(tags::rename))
+        .route("/v1/tags/merge", post(tags::merge))
+        .route("/v1/tags/suggestions", get(tags::suggestions))
+        .route("/v1/search/tags", get(tags::search_tags))
+        .route("/v1/discover/tag/{label}", get(tags::discover_tag))
+        .route("/v1/discover/co-tags", get(tags::co_tags))
         .route("/v1/library/history", post(data::played))
         .route("/v1/offline", get(songs::listing))
         .route("/v1/phone/storage", get(files::status).put(files::choose))

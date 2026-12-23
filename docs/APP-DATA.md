@@ -59,9 +59,10 @@ social and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`), 
 and `/pub/pubky.app/:rw` for the move from older objects (`pm_pubky::homeserver::LOGIN_CAPABILITIES`). The
 desktop app asks Ring only for `/priv/pubky.music/:r`, to read the node record and find the person's node.
 Phone mode (the Android app without a node, ADR 0018) asks for `/priv/pubky.music/vault/:rw`,
-`/priv/pubky.music/prefs.json:rw`, `/priv/pubky.music/files/:rw`, `/priv/pubky.music/node.json:r`,
-`/priv/pubky.music/settings.json:r` (for the listen history setting) and the social
-and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`) (`pm_pubky::homeserver::PHONE_CAPABILITIES`).
+`/priv/pubky.music/prefs.json:rw` (which also carries `smart_collections`), `/priv/pubky.music/files/:rw`, `/priv/pubky.music/node.json:r`,
+`/priv/pubky.music/settings.json:r` (for the listen history setting), the social
+and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`), and ONLY `/pub/pubky.app/follows/:rw`
+so follows made on a phone are indexed by today's Nexus without asking for all of `/pub/pubky.app/` (`pm_pubky::homeserver::PHONE_CAPABILITIES`).
 
 ## Settings groups
 Settings is in four groups, the same in the app, the API and this page (`GET /v1/node` lists them):

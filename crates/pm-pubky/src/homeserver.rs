@@ -1246,6 +1246,45 @@ impl NodeHomeserver {
         Ok(())
     }
 
+    /// Write or delete a follow record in both `/pub/social/v1/follows/<id>.json` and
+    /// `/pub/pubky.app/follows/<id>` (so Nexus sees the follow today).
+    pub async fn write_follow(
+        &self,
+        session: &PubkySession,
+        id: &str,
+        on: bool,
+    ) -> Result<(), HomeserverError> {
+        use pubky_social_specs::traits::HasIdPath;
+        Self::parse_key(id)?;
+        let v1_path = pubky_social_specs::PubkySocialFollow::create_path(id);
+        let legacy_path = format!("/pub/pubky.app/follows/{id}");
+        if on {
+            self.write_object(session, &v1_path, &pubky_social_specs::PubkySocialFollow::new())
+                .await?;
+            if let Err(e) = self
+                .write_object(session, &legacy_path, &pubky_app_specs::PubkyAppFollow::new())
+                .await
+            {
+                tracing::warn!(%legacy_path, error = %e, "followed on v1 only");
+            }
+            Ok(())
+        } else {
+            let gone = |r: Result<(), HomeserverError>| match r {
+                Err(e) if e.is_not_found() => Ok(()),
+                r => r,
+            };
+            gone(self.delete(session, &v1_path).await)?;
+            if let Err(e) = gone(self.delete(session, &legacy_path).await) {
+                if is_capability_error(&e.to_string()) {
+                    tracing::warn!(%legacy_path, error = %e, "unfollowed on v1 only");
+                } else {
+                    return Err(e);
+                }
+            }
+            Ok(())
+        }
+    }
+
     // ---- private files (audio the user keeps on their homeserver) ----
 
     /// Upload bytes to a private path (`/priv/…`). Audio never goes under
@@ -1663,9 +1702,11 @@ pub const LOGIN_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.mu
 
 /// What the app asks for in phone mode (no node): the sources vault (named on its own, as
 /// `crates/pm-appdata/VAULT.md` requires), the shared preferences, the files folder, the node's
-/// record (read only: whether the homeserver is a node's own), and the social and music posts
-/// (Collections, Bookmarks, listens, reviews). Never `/priv/pubky.music/` as a whole.
-pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw";
+/// record (read only: whether the homeserver is a node's own), the social and music posts
+/// (Collections, Bookmarks, listens, reviews, tags, v1 follows), and ONLY `/pub/pubky.app/follows/`
+/// so follows made on a phone are indexed by today's Nexus without opening `/pub/pubky.app/`.
+/// Never `/priv/pubky.music/` as a whole.
+pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw,/pub/pubky.app/follows/:rw";
 
 /// The capabilities in `wanted` (a list like [`LOGIN_CAPABILITIES`]) that `granted` does not
 /// cover. A granted `scope:actions` covers a wanted one when its scope is the same folder or a
@@ -1851,6 +1892,19 @@ mod capability_tests {
         // homeserver that normalises can't drop the vault or anything else
         let caps: pubky::Capabilities = LOGIN_CAPABILITIES.parse().unwrap();
         assert_eq!(caps.normalize().to_string(), LOGIN_CAPABILITIES);
+        let phone_caps: pubky::Capabilities = PHONE_CAPABILITIES.parse().unwrap();
+        let phone_str = phone_caps.normalize().to_string();
+        assert_eq!(phone_str, PHONE_CAPABILITIES);
+        assert!(
+            phone_str.contains("/pub/pubky.app/follows/:rw"),
+            "phone mode asks for legacy follows folder"
+        );
+        assert!(
+            !PHONE_CAPABILITIES
+                .split(',')
+                .any(|c| c == "/pub/pubky.app/:rw" || c == "/priv/pubky.music/:rw"),
+            "phone mode never asks for whole /pub/pubky.app/ or /priv/pubky.music/"
+        );
         assert_eq!(
             missing_capabilities(&["/pub/social/v1/:r"], "/pub/social/v1/:rw"),
             vec!["/pub/social/v1/:rw".to_string()],

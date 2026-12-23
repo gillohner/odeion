@@ -26,111 +26,10 @@ pub const KEY_PREFIX: &str = "smart.";
 /// [`KEY_PREFIX`], so it isn't a smart playlist and isn't in the settings copy.
 pub const GONE_FEEDS_KEY: &str = "smart_feeds.gone";
 
-/// One rule. `field`: `genre`, `artist`, `year`, `bookmark`, `plays`, `last_played`, `tag`.
-/// `favourite` is the older name of `bookmark` (rules saved before 2026-10-26 keep it).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Rule {
-    pub field: String,
-    /// `is`, `contains`, `between`, `at_least`, `at_most`, `within_days`, `not_within_days`.
-    #[serde(default)]
-    pub op: String,
-    #[serde(default)]
-    pub value: serde_json::Value,
-    /// `between`: the upper end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<serde_json::Value>,
-}
-
-/// Something a playlist grows from: `{kind: track|artist|album|genre, id}`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Seed {
-    pub kind: String,
-    pub id: i64,
-    /// What the page showed for it (kept for the editor).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-/// What to leave out.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct Exclude {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub artists: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub genres: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tracks: Vec<i64>,
-    /// Songs played within this many days.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub played_within_days: Option<u32>,
-}
-
-impl Exclude {
-    fn is_empty(&self) -> bool {
-        self.artists.is_empty()
-            && self.genres.is_empty()
-            && self.tracks.is_empty()
-            && self.played_within_days.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Rules {
-    #[serde(default)]
-    pub rules: Vec<Rule>,
-    /// Start from these; the pool is then what the library finds similar to them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seeds: Vec<Seed>,
-    /// Stop adding songs once this many minutes are reached (after sorting).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minutes: Option<u32>,
-    #[serde(default, skip_serializing_if = "Exclude::is_empty")]
-    pub exclude: Exclude,
-    /// `all` (default) or `any`.
-    #[serde(default = "all")]
-    pub matches: String,
-    /// `random` (default), `most_played`, `least_recent`, `newest`, `title`.
-    #[serde(default = "random")]
-    pub sort: String,
-    /// At most this many songs (default 100, up to 1000).
-    #[serde(default = "hundred")]
-    pub limit: usize,
-    /// Whose tags count (TASK-pinakes-social-ux.md E2): `me` (the default: the library alone),
-    /// `following`, `friends` or `all`, with `tags` and `match` (smart_network.rs).
-    #[serde(default = "me", skip_serializing_if = "is_me")]
-    pub reach: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    /// `any` (default) or `all` of `tags`.
-    #[serde(default = "any", rename = "match", skip_serializing_if = "is_any")]
-    pub tags_match: String,
-    /// How many network items a preview lists (30 by default, up to 100).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_limit: Option<usize>,
-}
-
-fn me() -> String {
-    "me".into()
-}
-fn is_me(r: &str) -> bool {
-    r == "me"
-}
-fn any() -> String {
-    "any".into()
-}
-fn is_any(m: &str) -> bool {
-    m == "any"
-}
-
-fn all() -> String {
-    "all".into()
-}
-fn random() -> String {
-    "random".into()
-}
-fn hundred() -> usize {
-    100
-}
+use pm_pubky::smart_rules::{
+    check_rules, norm_isrc, norm_tag, norm_url, num_val as num, service_label, text_val as text,
+};
+pub use pm_pubky::smart_rules::{Exclude, Rule, Rules, Seed};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SmartPlaylist {
@@ -215,59 +114,11 @@ struct Facts {
     now: i64,
 }
 
-fn num(v: &serde_json::Value) -> Option<i64> {
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-}
-
-fn text(v: &serde_json::Value) -> String {
-    v.as_str().unwrap_or_default().trim().to_lowercase()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Yes,
     No,
     Unknown,
-}
-
-fn norm_tag(s: &str) -> String {
-    s.trim().trim_start_matches('#').to_lowercase()
-}
-
-fn norm_isrc(s: &str) -> String {
-    s.trim()
-        .chars()
-        .filter(|c| *c != '-' && *c != ' ')
-        .collect::<String>()
-        .to_uppercase()
-}
-
-fn norm_url(u: &str) -> String {
-    let mut s = u
-        .trim()
-        .trim_end_matches('/')
-        .replace("://www.", "://")
-        .replace("://open.", "://")
-        .replace("://play.", "://")
-        .replace("://listen.", "://")
-        .to_lowercase();
-    s = s.replace("tidal.com/browse/", "tidal.com/");
-    s
-}
-
-fn service_label(src: &str) -> String {
-    match src {
-        "library" => "Library".into(),
-        "tidal" => "TIDAL".into(),
-        "qobuz" => "Qobuz".into(),
-        "spotify" => "Spotify".into(),
-        "deezer" => "Deezer".into(),
-        "bandcamp" => "Bandcamp".into(),
-        "soundcloud" => "SoundCloud".into(),
-        "jamendo" => "Jamendo".into(),
-        other => other.to_string(),
-    }
 }
 
 fn is_song_kind(kind: &str) -> bool {
@@ -724,35 +575,8 @@ fn eval_rule(rule: &Rule, e: &PoolEntry, f: &Facts) -> Check {
 }
 
 fn check(r: &Rules) -> Result<(), ApiError> {
-    if r.tags.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 tags"));
-    }
-    if r.seeds.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 seeds"));
-    }
-    if r.exclude.artists.len() > 100 || r.exclude.genres.len() > 100 || r.exclude.tracks.len() > 500 {
-        return Err(ApiError::bad_request("Too many exclusions"));
-    }
+    check_rules(r).map_err(ApiError::bad_request)?;
     crate::smart_network::check(r)?;
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
-        return Err(ApiError::bad_request(
-            "A smart playlist needs at least one tag, rule, or seed",
-        ));
-    }
-    if r.rules.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 rules"));
-    }
-    for rule in &r.rules {
-        if !matches!(
-            rule.field.as_str(),
-            "genre" | "artist" | "year" | "bookmark" | "favourite" | "plays" | "last_played" | "tag"
-        ) {
-            return Err(ApiError::bad_request(format!(
-                "No rule about \u{201c}{}\u{201d}",
-                rule.field
-            )));
-        }
-    }
     Ok(())
 }
 

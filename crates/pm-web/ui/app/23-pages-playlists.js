@@ -94,7 +94,7 @@
             ...(mine ? [] : [
               { label: 'From tags…', icon: 'tag', run: () => setView('smart-edit', 'new') },
               { label: 'From the queue…', icon: 'queue', run: createFromQueue },
-              { label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() },
+              ...(!phoneMode() || offers('library') ? [{ label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() }] : []),
             ]),
             { label: 'Open shared link…', icon: 'external', run: openSharedLink },
           ]);

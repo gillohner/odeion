@@ -13,16 +13,12 @@ use crate::{ApiError, ApiResult};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
+use pm_pubky::collections_util::{self as util, FollowedRead, Found, ReadError};
+pub use pm_pubky::collections_util::{parse_link, parse_post, parse_social_post, LIST_MAX};
 use pm_pubky::homeserver::{ListBounds, NodeHomeserver};
-use pm_pubky::{v1, Playlist, Visibility};
+use pm_pubky::{v1, Playlist};
 use serde::Serialize;
 use std::sync::Arc;
-
-/// At most this many shared collections are listed per person.
-const LIST_MAX: usize = 50;
-/// At most this many of a person's public posts are read to find them: a person with many
-/// notes still shows their collections (the posts are filtered by kind before the cap).
-const READ_MAX: usize = 1000;
 
 /// A test-sized shared listing: this many entries when not 0 (the pages follow), so a test
 /// needs a few hundred posts, not thousands.
@@ -41,38 +37,12 @@ fn bounds() -> ListBounds {
     }
 }
 
-/// A person (and maybe one post) from what someone pasted: `pubky://<key>/pub/social/v1/posts/<id>`,
-/// `pubky<key>` or the bare key.
-pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
-    let t = input.trim();
-    let rest = t.strip_prefix("pubky://").unwrap_or(t);
-    let (key, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let key = key.strip_prefix("pubky").filter(|k| k.len() == 52).unwrap_or(key);
-    if key.len() != 52 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
+fn read_err(e: ReadError) -> ApiError {
+    match e {
+        ReadError::NotFound(m) => ApiError::not_found(m),
+        ReadError::Unprocessable(m) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, m),
+        ReadError::BadGateway(m) => ApiError::new(StatusCode::BAD_GATEWAY, m),
     }
-    let id = path
-        .strip_prefix("pub/social/v1/posts/")
-        .map(|p| p.split('/').next().unwrap_or("").to_string())
-        .filter(|id| v1::micros_of(id).is_some());
-    Some((key.to_ascii_lowercase(), id))
-}
-
-/// The author and id of a public post link an item holds (`pubky://<key>/pub/…/posts/<id>`).
-pub fn parse_post(uri: &str) -> Option<(String, String)> {
-    let rest = uri.strip_prefix("pubky://")?;
-    let (key, path) = rest.split_once('/')?;
-    let id = path.strip_prefix("pub/")?.rsplit_once("/posts/")?.1;
-    (key.len() == 52 && v1::micros_of(id).is_some()).then(|| (key.to_string(), id.to_string()))
-}
-
-/// The author and id of a social collection post link (`pubky://<key>/pub/social/v1/posts/<id>`).
-pub fn parse_social_post(uri: &str) -> Option<(String, String)> {
-    let rest = uri.strip_prefix("pubky://")?;
-    let (key, path) = rest.split_once('/')?;
-    let id = path.strip_prefix("pub/social/v1/posts/")?;
-    (!id.contains('/') && key.len() == 52 && v1::micros_of(id).is_some())
-        .then(|| (key.to_string(), id.to_string()))
 }
 
 fn homeserver(s: &NodeState) -> Result<NodeHomeserver, ApiError> {
@@ -101,63 +71,19 @@ async fn read_all(
     owner: &v1::PubkyId,
 ) -> Result<Found<(String, Playlist)>, ApiError> {
     let hs = homeserver(s)?;
-    let (heads, complete) = hs
-        .v1_heads(key, v1::Root::Pub, v1::SOCIAL_NAMESPACE, None, bounds())
+    util::read_all_public(&hs, key, owner, bounds())
         .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("their homeserver: {e}")))?;
-    let mut newest: Vec<(String, v1::Head)> = heads.into_iter().collect();
-    newest.sort_by(|a, b| b.1.edit_id.cmp(&a.1.edit_id));
-    let hs = &hs;
-    Ok(gather(newest, complete, |(id, head)| async move {
-        read_post(hs, key, owner, &id, &head).await
-    })
-    .await)
+        .map_err(read_err)
 }
 
-/// What reading someone's posts found: the collections, and how many posts couldn't be read
-/// (their homeserver didn't answer, or answered with an error) or whether the listing itself
-/// was cut, while fewer than [`LIST_MAX`] collections were found.
-#[derive(Debug, PartialEq)]
-struct Found<T> {
-    list: Vec<T>,
-    failed: usize,
-    cut: bool,
-}
-
-/// [`read_all`]'s reading: `posts` newest first (at most [`READ_MAX`] are read), each through
-/// `read` (`Err`: not read, `Ok(None)`: not a collection); `complete` is whether the listing was
-/// whole.
-async fn gather<P, T, F, Fut>(mut posts: Vec<P>, complete: bool, read: F) -> Found<T>
+#[cfg(test)]
+async fn gather<P, T, E, F, Fut>(posts: Vec<P>, complete: bool, read: F) -> Found<T>
 where
     P: Clone,
     F: Fn(P) -> Fut,
-    Fut: std::future::Future<Output = Result<Option<T>, ()>>,
+    Fut: std::future::Future<Output = Result<Option<T>, E>>,
 {
-    let mut cut = !complete || posts.len() > READ_MAX;
-    posts.truncate(READ_MAX);
-    let mut list = Vec::new();
-    let mut failed = 0;
-    for batch in posts.chunks(pm_pubky::homeserver::FETCH_AT_ONCE) {
-        let read = futures_util::future::join_all(batch.iter().cloned().map(&read)).await;
-        for r in read {
-            match r {
-                Ok(Some(t)) => list.push(t),
-                Ok(None) => {}
-                Err(()) => failed += 1,
-            }
-        }
-        if list.len() >= LIST_MAX {
-            list.truncate(LIST_MAX);
-            // Enough found: what wasn't read, or wasn't listed, can't change what is shown
-            return Found {
-                list,
-                failed: 0,
-                cut: false,
-            };
-        }
-    }
-    cut &= list.len() < LIST_MAX;
-    Found { list, failed, cut }
+    util::gather(posts, complete, read).await
 }
 
 /// The answer to a listing of someone's collections. Nothing found while posts couldn't be read
@@ -187,48 +113,18 @@ fn answer<T: serde::Serialize>(found: Found<T>) -> Result<axum::response::Respon
 /// Set on a listing that may miss some collections ([`answer`]).
 const PARTIAL: &str = "x-partial";
 
-/// One public post: `Ok(Some(_))` when it is a collection the node can read, `Ok(None)` when it
-/// is something else, `Err` when it couldn't be read.
-async fn read_post(
+async fn read_one(s: &NodeState, key: &str, owner: &v1::PubkyId, id: &str) -> Result<Playlist, ApiError> {
+    let hs = homeserver(s)?;
+    read_one_raw(&hs, key, owner, id).await.map_err(read_err)
+}
+
+async fn read_one_raw(
     hs: &NodeHomeserver,
     key: &str,
     owner: &v1::PubkyId,
     id: &str,
-    head: &v1::Head,
-) -> Result<Option<(String, Playlist)>, ()> {
-    let bytes = hs
-        .get_bytes(key, &head.path, Visibility::Public, None)
-        .await
-        .map_err(|e| tracing::debug!(key, id, "a shared post couldn't be read: {e}"))?;
-    Ok(v1::read_public_playlist(&bytes, id, &head.edit_id, owner).map(|p| (id.to_string(), p)))
-}
-
-/// One post by id: only that post's folder (`{posts_dir}{id}/`, its versions) is listed, so a
-/// post older than the newest ones the bounded account listing keeps still opens.
-async fn read_one(s: &NodeState, key: &str, owner: &v1::PubkyId, id: &str) -> Result<Playlist, ApiError> {
-    if v1::micros_of(id).is_none() {
-        return Err(ApiError::not_found("no shared playlist with that id"));
-    }
-    let hs = homeserver(s)?;
-    let dir = format!("{}{id}/", v1::posts_dir(v1::Root::Pub, v1::SOCIAL_NAMESPACE));
-    let listing = hs
-        .list_tree(key, &dir, Visibility::Public, None, bounds())
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("their homeserver: {e}")))?;
-    let heads = v1::heads(listing.entries);
-    let head = heads
-        .get(id)
-        .ok_or_else(|| ApiError::not_found("no shared playlist with that id (it may be private again)"))?;
-    let bytes = hs
-        .get_bytes(key, &head.path, Visibility::Public, None)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("their homeserver: {e}")))?;
-    v1::read_public_playlist(&bytes, id, &head.edit_id, owner).ok_or_else(|| {
-        ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "that post is not a playlist this node can read",
-        )
-    })
+) -> Result<Playlist, ReadError> {
+    util::read_one_public(hs, key, owner, id, bounds()).await
 }
 
 /// A public collection's name, for "In collections" on item pages: one read of the author's
@@ -301,24 +197,13 @@ pub(crate) async fn fetch_post_collections(
     s: &Arc<NodeState>,
     pairs: Vec<(String, String)>,
 ) -> Vec<FollowedCollection> {
-    let mut targets: Vec<(String, v1::PubkyId, String, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (key, id) in pairs {
-        if !seen.insert((key.clone(), id.clone())) {
-            continue;
-        }
-        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
-            continue;
-        };
-        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
-        targets.push((key, owner, id, link));
-        if targets.len() >= LIST_MAX {
-            break;
-        }
-    }
-    let reads = fetch_following(targets, |key, owner, id| {
+    let targets = util::followed_targets(pairs);
+    let reads = util::fetch_following(targets, |key, owner, id| {
         let s = s.clone();
-        async move { read_one(&s, &key, &owner, &id).await }
+        async move {
+            let hs = homeserver(&s).map_err(|e| ReadError::BadGateway(e.message))?;
+            read_one_raw(&hs, &key, &owner, &id).await
+        }
     })
     .await;
     let lib = s.library.lock().expect("library poisoned");
@@ -354,15 +239,7 @@ pub(crate) async fn following(
     Ok(Json(out))
 }
 
-struct FollowedRead {
-    user: String,
-    id: String,
-    link: String,
-    playlist: Option<Playlist>,
-    gone: bool,
-    note: Option<String>,
-}
-
+#[cfg(test)]
 async fn fetch_following<F, Fut>(
     targets: Vec<(String, v1::PubkyId, String, String)>,
     fetch: F,
@@ -371,86 +248,17 @@ where
     F: Fn(String, v1::PubkyId, String) -> Fut + Clone,
     Fut: std::future::Future<Output = Result<Playlist, ApiError>>,
 {
-    use futures_util::StreamExt;
-    let total = targets.len();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
-    let mut pending_meta: Vec<(String, String, String)> = targets
-        .iter()
-        .map(|(k, _, id, link)| (k.clone(), id.clone(), link.clone()))
-        .collect();
-    let mut done: std::collections::HashMap<(String, String), FollowedRead> =
-        std::collections::HashMap::with_capacity(total);
-
-    let mut stream = futures_util::stream::iter(targets.into_iter().enumerate().map(
-        |(idx, (key, owner, id, link))| {
-            let fetch = fetch.clone();
-            async move {
-                let res = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    fetch(key.clone(), owner, id.clone()),
-                )
-                .await;
-                let row = match res {
-                    Ok(Ok(p)) => FollowedRead {
-                        user: key,
-                        id,
-                        link,
-                        playlist: Some(p),
-                        gone: false,
-                        note: None,
-                    },
-                    Ok(Err(e))
-                        if matches!(e.status, StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY) =>
-                    {
-                        FollowedRead {
-                            user: key,
-                            id,
-                            link,
-                            playlist: None,
-                            gone: true,
-                            note: Some("This collection isn’t shared any more.".into()),
-                        }
-                    }
-                    Ok(Err(e)) => FollowedRead {
-                        user: key,
-                        id,
-                        link,
-                        playlist: None,
-                        gone: false,
-                        note: Some(e.message),
-                    },
-                    Err(_) => FollowedRead {
-                        user: key,
-                        id,
-                        link,
-                        playlist: None,
-                        gone: false,
-                        note: Some("Their homeserver didn’t answer in time".into()),
-                    },
-                };
-                (idx, row)
-            }
-        },
-    ))
-    .buffer_unordered(4);
-
-    while let Ok(Some((_, row))) = tokio::time::timeout_at(deadline, stream.next()).await {
-        done.insert((row.user.clone(), row.id.clone()), row);
-    }
-
-    pending_meta
-        .drain(..)
-        .map(|(user, id, link)| {
-            done.remove(&(user.clone(), id.clone())).unwrap_or(FollowedRead {
-                user,
-                id,
-                link,
-                playlist: None,
-                gone: false,
-                note: Some("Their homeserver didn’t answer in time".into()),
+    util::fetch_following(targets, |k, o, id| {
+        let fetch = fetch.clone();
+        async move {
+            fetch(k, o, id).await.map_err(|e| match e.status {
+                StatusCode::NOT_FOUND => ReadError::NotFound(e.message),
+                StatusCode::UNPROCESSABLE_ENTITY => ReadError::Unprocessable(e.message),
+                _ => ReadError::BadGateway(e.message),
             })
-        })
-        .collect()
+        }
+    })
+    .await
 }
 
 fn build_followed(lib: &pm_library::Library, reads: Vec<FollowedRead>) -> Vec<FollowedCollection> {

@@ -286,31 +286,12 @@ fn local_tracks(lib: &Library, id: &str) -> Vec<Track> {
 
 /// Items from URIs: music URLs, links to public Pubky posts, or web links.
 pub(crate) fn parse_uris(uris: &[String]) -> Result<Vec<PlaylistItem>, ApiError> {
-    uris.iter()
-        .map(|u| {
-            let uri = pm_pubky::schemas::item_uri(u).map_err(|e| {
-                ApiError::bad_request(format!(
-                    "{u}: not a music link, a public Pubky post or a web link ({e})"
-                ))
-            })?;
-            Ok(PlaylistItem::of(uri))
-        })
-        .collect()
+    pm_pubky::collections_util::parse_item_uris(uris).map_err(ApiError::bad_request)
 }
 
 /// A layout as given: `list`, `grid` or `visual`; empty means the default list.
 pub(crate) fn checked_layout(layout: &str) -> Result<Option<String>, ApiError> {
-    let l = layout.trim().to_ascii_lowercase();
-    if l.is_empty() {
-        return Ok(None);
-    }
-    if !pm_pubky::schemas::LAYOUTS.contains(&l.as_str()) {
-        return Err(ApiError::bad_request(format!(
-            "layout must be one of {}",
-            pm_pubky::schemas::LAYOUTS.join(", ")
-        )));
-    }
-    Ok(Some(l))
+    pm_pubky::collections_util::checked_layout(layout).map_err(ApiError::bad_request)
 }
 
 /// The library track for a playlist item, if any.
