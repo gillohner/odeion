@@ -4,7 +4,16 @@
   const zonePop = $('#zonepop');
   let zOpener = '#zonebtn'; // the button that opened it (the bar's, or Now playing's) gets the focus back
   const zoneAnchor = () => { const op = $(zOpener); return op && op.getClientRects().length ? op : $('#zonebtn'); };
-  const closePop = (fromBack) => { if (zonePop.hidden) return; const had = focusWasIn(zonePop); zonePop.hidden = true; $('#scrim').hidden = true; if (fromBack !== true) popTransient(); focusBack(had, zoneAnchor()); zOpener = '#zonebtn'; };
+  const zonePopKey = (el) => (!el ? null : el === zonePop ? '#zonepop' : el.dataset.zone != null ? `[data-zone="${CSS.escape(el.dataset.zone)}"]` : el.dataset.move != null ? `[data-move="${CSS.escape(el.dataset.move)}"]` : el.id ? `#${CSS.escape(el.id)}` : null);
+  const zonePopFirst = () => $('.pop-item.on:not([disabled])', zonePop) || $('.pop-item:not([disabled])', zonePop);
+  const barZoneOrNext = () => ['#zonebtn', '#toggle', '#np'].map((s) => $(s)).find((el) => el && !el.disabled && el.getClientRects().length);
+  const trackAct = () => {
+    let acted = false;
+    const mark = () => { acted = true; };
+    for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
+    return { get acted() { return acted; }, stop() { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); } };
+  };
+  const closePop = (fromBack) => { if (zonePop.hidden) return; const had = focusWasIn(zonePop); zonePop.hidden = true; $('#scrim').hidden = true; const op = $(zOpener); if (op && op.hasAttribute('aria-expanded')) op.setAttribute('aria-expanded', 'false'); if (fromBack !== true) popTransient(); focusBack(had, zoneAnchor()); zOpener = '#zonebtn'; };
   // What a device is, in words (owner, 2026-10-29: the line showed raw ids like airplay:9056…):
   // the protocol of its output id, and the device's maker and model when the node knows them
   // (`model` in GET /v1/outputs); the id itself stays as the tooltip.
@@ -191,10 +200,14 @@
   const moveTo = async (target) => {
     const from = state.zone;
     if (target === from || moving) return;
+    const fromPop = !zonePop.hidden && keyedLast && zonePop.contains(document.activeElement);
+    const tracker = fromPop ? trackAct() : null;
     // (a new queue there and none here, whichever way it moves: a late start asked on either zone
     // before the move's write starts nothing; a move refused before it writes changes nothing)
     const moved = () => { askQueue(target); askQueue(from); };
-    moving = true; moveTarget = target; $$('[data-move]', zonePop).forEach((b) => { b.disabled = true; });
+    moving = true; moveTarget = target;
+    $$('[data-move]', zonePop).forEach((b) => { b.disabled = true; if (b.dataset.move === target) b.innerHTML = '<span class="spin"></span> Moving…'; });
+    if (fromPop) zonePop.focus({ preventScroll: true });
     // Zone to zone can take a while (the node opens the track first): say so at once when the menu is closed
     // (the message goes when the node answers: the menu opened meanwhile is drawn again instead of a
     // toast, and the message stayed over it, saying it still moved)
@@ -259,13 +272,15 @@
       renderZoneName(); renderBar(); refreshQueue();
       const name = (currentZone() || {}).name || target;
       moving = false; // before the menu draws again, so its Move here buttons are on
-      if (!zonePop.hidden) renderZonePop(); else toast(`Moved to ${name}`);
+      const focusMove = fromPop && (document.activeElement === zonePop || (tracker && !tracker.acted && (!document.activeElement || document.activeElement === document.body)));
+      if (!zonePop.hidden) renderZonePop(null, focusMove ? `[data-zone="${CSS.escape(target)}"]` : null); else toast(`Moved to ${name}`);
     } catch (e) {
       moving = false;
       startFail(e.message, true);
       if (resume) browserResume();
-      if (!zonePop.hidden) renderZonePop(e.message); else toast(e.message, 'error');
-    } finally { moving = false; if (said) toastDone(said); }
+      const focusMove = fromPop && (document.activeElement === zonePop || (tracker && !tracker.acted && (!document.activeElement || document.activeElement === document.body)));
+      if (!zonePop.hidden) renderZonePop(e.message, focusMove ? `[data-move="${CSS.escape(target)}"]` : null); else toast(e.message, 'error');
+    } finally { moving = false; if (tracker) tracker.stop(); if (said) toastDone(said); }
   };
   // Listening together on this node (presence.rs): who you listen along with, with Leave, and who
   // sees what you play. The node keeps it; the page asks every 20 s and when zones come or go.
@@ -273,8 +288,11 @@
   // [value, label, note, icon]: the choices have their own icons (nobody else, people, everyone)
   const VISIBLE = [['hidden', 'Only you', 'nobody else sees what you play', 'eye-off'], ['followed', 'People you follow', 'on Pubky', 'people'], ['everyone', 'Everyone on this node', '', 'eye']];
   const renderAlong = () => {
-    const a = state.along; $('#along').hidden = !a;
+    const a = state.along;
+    const had = !a && keyedLast && $('#along').contains(document.activeElement);
+    $('#along').hidden = !a;
     if (a) $('#alongname').textContent = personName(a);
+    if (had) { const nxt = barZoneOrNext(); if (nxt) nxt.focus({ preventScroll: true }); }
     npAlongSync(); // (Now playing's Leave, where the bar's chip is out of reach)
   };
   // Follow your music: into the group it plays on (you host it or listen along) from your own
@@ -312,19 +330,27 @@
   // The node's own words name the reason (along already, someone else's zone, a maker's group,
   // a zone that is gone); a 403 gets a plain sentence
   const ALONG_ERRORS = { 403: 'That zone isn’t open to you.' };
-  const renderListening = () => {
+  const renderListening = (focusKey) => {
     const wrap = $('#h-listenwrap'); if (!wrap || state.view !== 'home') return;
+    const ae = document.activeElement;
+    const hadFocus = !!focusKey || (keyedLast && wrap.contains(ae));
+    const keepKey = focusKey || (hadFocus ? (ae.dataset.alongkey || null) : null);
     const others = (state.presence || []).filter((l) => !l.you);
-    if (!others.length) { wrap.innerHTML = ''; return; }
+    if (!others.length) { wrap.innerHTML = ''; if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) focusPage(); return; }
     wrap.innerHTML = `<section class="section" id="h-listening"><div class="section-head"><h3>Listening now</h3></div><div class="list">${others.map((l, k) => {
       const name = personName(l);
       const face = l.avatar ? `<img class="thumb round" src="${esc(imgSrc(l.avatar))}" alt="" loading="lazy" data-err="hide">` : `<div class="avatar" aria-hidden="true">${esc(initials(name))}</div>`;
       const what = l.title ? ` to <b>${esc(l.title)}</b>${l.artist ? ` <span class="muted">· ${esc(l.artist)}</span>` : ''}` : '';
       const joining = state.joiningAlong === l.key;
-      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm" data-alongjoin="${k}" ${joining ? 'disabled aria-label="Joining…"' : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
+      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'disabled aria-label="Joining…"' : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
       return `<div class="list-row listening">${face}${l.image ? `<img class="thumb" src="${esc(imgSrc(l.image))}" alt="" loading="lazy" data-err="hide">` : ''}<div class="grow"><div class="name">${esc(name)} is listening${what}</div>${l.zone ? `<div class="sub">on ${esc(l.zone.name)}${l.playing === false ? ' · paused' : ''}</div>` : ''}</div>${act}</div>`;
     }).join('')}</div></section>`;
     $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => joinAlong(others[Number(b.dataset.alongjoin)], b));
+    if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) {
+      const btn = (keepKey && $(`[data-alongjoin][data-alongkey="${CSS.escape(keepKey)}"]`, wrap)) || $('[data-alongjoin]:not([disabled])', wrap);
+      if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+      else if (!btn) { const h = $('#h-listening h3'); if (h) focusPage(h); else focusPage(); }
+    }
   };
   // Listen along from a zone that is free to join: a node zone (This browser can't join a group),
   // not one someone else is listening on (joining stops what plays there) and not a listen-along
@@ -340,6 +366,11 @@
     showMenu(b, [{ title: skip.size ? 'Someone listens there: listen from' : 'Listen from' }, ...mine.map((z) => ({ label: z.name, icon: 'zone', run: () => doJoinAlong(l, z.id, b, skip) }))], { all: true });
   };
   const doJoinAlong = async (l, zone, b, skip = new Set()) => {
+    const wrap = $('#h-listenwrap');
+    const ae = document.activeElement;
+    const had = !!(keyedLast && wrap && (wrap.contains(ae) || (b && ae === b)));
+    const tracker = had ? trackAct() : null;
+    const still = () => had && tracker && !tracker.acted && state.view === 'home' && (!document.activeElement || document.activeElement === document.body);
     // The row may be drawn again while this runs (a zone came, the 20 s poll): it stays "Joining…"
     state.joiningAlong = l.key; renderListening();
     try {
@@ -349,8 +380,14 @@
       state.joiningAlong = null;
       toast(`Listening along with ${personName(l)}`);
       await refreshAlong();
+      if (still()) {
+        const leave = $('#alongleave');
+        if (!$('#along').hidden && leave && leave.getClientRects().length) leave.focus({ preventScroll: true });
+        else { const h = $('#h-listening h3'); if (h) focusPage(h); }
+      }
     } catch (e) {
-      state.joiningAlong = null; renderListening();
+      state.joiningAlong = null;
+      renderListening(still() ? l.key : null);
       // Someone else's music plays on that zone: pick another of yours
       if (e.status === 409 && /someone else/i.test(e.raw || e.message)) {
         skip.add(zone); toast(e.message, 'error');
@@ -360,6 +397,8 @@
         return;
       }
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
+    } finally {
+      if (tracker) tracker.stop();
     }
   };
   const LEAVE_ALONG_MS = 15000; const LEAVE_ALONG_LATE = 'The node didn’t answer, so you may still be listening along. Try again in a moment.';
@@ -381,6 +420,8 @@
     // left a Listen along button (the node offers none while you listen along) without waiting for
     // the read every 20 s, and what an older read dropped for this leave (hosting) comes back with it
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
+    const fromBar = keyedLast && document.activeElement === b;
+    const tracker = fromBar ? trackAct() : null;
     state.leavingAlong = true; b.disabled = true; npLeaveBusy(true);
     const ac = new AbortController(); ac.signal.why = new Error(LEAVE_ALONG_LATE);
     // (lg.gen: the Log in screen moves it on, so a log in since is seen; a new app password keeps the session)
@@ -400,6 +441,11 @@
       toast(`You left ${personName(a)}'s music`); left = true;
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
       clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false);
+      if (tracker) tracker.stop();
+      if (fromBar && tracker && !tracker.acted && !gone() && (!document.activeElement || document.activeElement === document.body)) {
+        if (left || $('#along').hidden) { const nxt = barZoneOrNext(); if (nxt) nxt.focus({ preventScroll: true }); }
+        else b.focus({ preventScroll: true });
+      }
       if (cut !== null && lg.gen !== gen && !signedOut() && !accountForgotten) refreshAlong();
     }
     if ((left || ac.signal.aborted) && !gone()) refreshAlong();
@@ -430,17 +476,23 @@
       + `<button class="pop-item" id="zpsleep">${icon('moon')}<span><span class="name">${esc(sleepLabel() === 'Sleep' ? 'Sleep timer' : sleepLabel())}</span><span class="sub">pause after a while</span></span></button>`
       + (isOffline() || !offers('along') ? '' : `<div class="pop-title">Listening together</div><button class="pop-item" id="zpvisible">${icon('people')}<span><span class="name">Who sees what you play</span><span class="sub">${esc((VISIBLE.find((x) => x[0] === (state.presenceVisible || 'hidden')) || VISIBLE[0])[1])}</span></span></button>`);
   };
-  const renderZonePop = (err) => {
+  const renderZonePop = (err, focusSel = null) => {
+    const ae = document.activeElement;
+    const keepKey = focusSel || (keyedLast && zonePop.contains(ae) ? zonePopKey(ae) : null);
+    const top = zonePop.scrollTop;
     zonePopErr = err || null;
     zonePop.innerHTML = zonePopDrawn = zonePopHtml(zonePopErr);
     // (their menu opens at the button the picker was opened with, which has the focus back)
     const zs = $('#zpsleep', zonePop); if (zs) zs.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Sleep timer' }, ...[15, 30, 45, 60, 90].map((m) => ({ label: `${m} minutes`, icon: 'moon', run: () => setSleep(m * 60) })), { label: 'Off', icon: 'close', run: () => setSleep(null) }]); };
     const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note, ic]) => ({ label, note, icon: ic, on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
-    $$('[data-move]', zonePop).forEach((b) => b.onclick = () => { b.disabled = true; b.innerHTML = '<span class="spin"></span> Moving…'; moveTo(b.dataset.move); });
+    $$('[data-move]', zonePop).forEach((b) => b.onclick = () => moveTo(b.dataset.move));
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
       state.zone = b.dataset.zone; localStorage.setItem('pm.zone', state.zone); state.zonePicked = true;
       closePop(); renderZoneName(); renderBar(); refreshQueue();
     });
+    zonePop.scrollTop = top;
+    if (keepKey === '#zonepop') zonePop.focus({ preventScroll: true });
+    else if (keepKey) { const b = $(keepKey, zonePop) || zonePopFirst(); if (b) b.focus({ preventScroll: true }); }
   };
   // The open menu follows the zones (a zone that went stayed in it, and a tap on it picked a zone no
   // longer there; one that came was missing; a state word stayed old). Drawn again only when what it
@@ -450,19 +502,34 @@
     if (zonePop.hidden) return;
     const html = zonePopHtml(zonePopErr);
     if (html === zonePopDrawn) return;
-    const f = document.activeElement; const had = zonePop.contains(f) ? f : null;
-    const key = had && (had.dataset.zone != null ? `[data-zone="${CSS.escape(had.dataset.zone)}"]` : had.dataset.move != null ? `[data-move="${CSS.escape(had.dataset.move)}"]` : had.id ? `#${CSS.escape(had.id)}` : null);
-    const top = zonePop.scrollTop;
     renderZonePop(zonePopErr);
-    zonePop.scrollTop = top;
-    if (had) { const b = (key && $(key, zonePop)) || $('.pop-item.on', zonePop) || $('.pop-item', zonePop); if (b) b.focus({ preventScroll: true }); }
   };
-  $('#zonebtn').onclick = () => {
+  zonePop.addEventListener('keydown', (e) => {
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('.pop-item')) { e.preventDefault(); return; }
+    if (e.code === 'Space' && document.activeElement === zonePop) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.stopPropagation(); return; }
+    const items = $$('.pop-item:not([disabled])', zonePop); const i = items.indexOf(document.activeElement); const n = items.length;
+    if (e.key === 'Tab') {
+      if (!n || e.altKey || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      const step = e.shiftKey ? -1 : 1;
+      items[i < 0 ? (e.shiftKey ? n - 1 : 0) : (i + step + n) % n].focus({ preventScroll: true });
+      return;
+    }
+    const to = !n ? null : e.key === 'ArrowDown' ? (i + 1) % n : e.key === 'ArrowUp' ? (i <= 0 ? n - 1 : i - 1) : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : null;
+    if (to == null || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault(); e.stopPropagation(); items[to].focus({ preventScroll: true });
+  });
+  const openZonePop = (opener = '#zonebtn') => {
     if (!zonePop.hidden) { closePop(); return; }
     closeJobPop();
     renderZonePop();
-    { const a = document.activeElement; zOpener = a && a.id === 'npzone' ? '#npzone' : '#zonebtn'; }
-    zonePop.hidden = false; $('#scrim').hidden = false; pushTransient();
+    zOpener = opener;
+    zonePop.hidden = false; $('#scrim').hidden = false;
+    { const op = $(zOpener); if (op && op.hasAttribute('aria-expanded')) op.setAttribute('aria-expanded', 'true'); }
+    pushTransient();
+    if (keyedLast) { const first = zonePopFirst(); if (first) first.focus({ preventScroll: true }); }
     // The devices' models: the owner's output list, fetched once
     if (isOwner() && !state.outputs) loadOutputs().then(() => { followZonePop(); renderBar(); }).catch(() => {});
   };
+  $('#zonebtn').onclick = () => openZonePop('#zonebtn');

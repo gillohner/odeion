@@ -278,10 +278,10 @@
     if (!np) {
       setTimeout(setArtTint, 0); // no cover: no tint
       // (the phone's bar has no zone button or sound pill: both are here, also with nothing playing)
-      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${shellMode() === 'phone' ? '<button class="btn primary" type="button" id="npfind">Search music</button>' : ''}${npLeaveIdle() ? `<button class="btn ${state.leavingAlong ? 'is-busy is-spinning' : ''}" id="npleave"${state.leavingAlong ? ' disabled aria-busy="true"' : ''}>${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
+      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="${!zonePop.hidden && zOpener === '#npzone'}" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${shellMode() === 'phone' ? '<button class="btn primary" type="button" id="npfind">Search music</button>' : ''}${npLeaveIdle() ? `<button class="btn ${state.leavingAlong ? 'is-busy is-spinning' : ''}" id="npleave"${state.leavingAlong ? ' disabled aria-busy="true"' : ''}>${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
       $('#npclose').onclick = () => toggleNowPlaying();
       $('#npq').onclick = () => setView('queue');
-      $('#npzone').onclick = () => $('#zonebtn').click();
+      $('#npzone').onclick = () => openZonePop('#npzone');
       { const sb = $('#npsound'); if (sb) sb.onclick = () => openQPanel('#npsound'); }
       // (it covers a phone's tabs: its way to music is one press, the Search tab's own)
       { const fb = $('#npfind'); if (fb) fb.onclick = searchTab; }
@@ -348,7 +348,7 @@
     const under = one && sheet ? ' inert' : ''; // (what the phone's sheet covers)
     overlay.innerHTML = `
       <div class="np-page np2${sheet && !one ? ' has-sheet' : ''}${one ? ' compact' : ''}">
-        <div class="np-top"${under}><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close (swipe down)">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-label="Playing on ${esc(z.name)}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z.name)}</span></button><span class="spacer"></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" id="npmore" aria-label="More" title="More">${icon('more')}</button></div>
+        <div class="np-top"${under}><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close (swipe down)">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="${!zonePop.hidden && zOpener === '#npzone'}" aria-label="Playing on ${esc(z.name)}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z.name)}</span></button><span class="spacer"></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" id="npmore" aria-label="More" title="More">${icon('more')}</button></div>
         <div class="np-body"${under}>
           <section class="np-player" aria-label="Now playing">
             <div class="np-big">${itemArt(it, '', npSvc(np))}</div>
@@ -413,7 +413,7 @@
     // (a drag that ends without a change, or is cancelled, lets go too)
     for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) sk.addEventListener(ev, () => { setTimeout(() => { delete sk.dataset.dragging; }, 0); }, { passive: true });
     $('#npclose').onclick = () => toggleNowPlaying();
-    $('#npzone').onclick = () => $('#zonebtn').click();
+    $('#npzone').onclick = () => openZonePop('#npzone');
     const openSheet = (k) => {
       state.npSheet = k; renderNowPlaying();
       const f = $(`.np-sheet-tabs [data-npsheet="${npSheetNow()}"]`, overlay); if (f) f.focus({ preventScroll: true });

@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Play to, Listening now, and Leave keep keyboard focus where you are.** Opening Play to with the keyboard moves focus into the zone list, Arrow keys move between its items without skipping songs, and moving what plays keeps focus on Move here if the move fails or moves to the picked zone when it works. On Home, Listening now keeps focus on Listen along across refreshes and failures and moves to Leave once you join; Leave in the player bar returns focus to Leave if leaving fails and to the zone button (or Play on a phone) once you leave. Tests: `tools/ui-zones-focus.js`.
+
 ### 2026-12-23
 
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.

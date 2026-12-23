@@ -248,6 +248,7 @@ ui-settings-headings.js settings-headings-shots
 ui-dense-row-text-zoom.js dense-row-text-zoom-shots
 ui-phone-sources-library.js phone-sources-library-shots
 ui-picker-spinner.js picker-spinner-shots
+ui-zones-focus.js zones-focus-shots
 ui-sound-panel-align.js sound-panel-align-shots
 ui-accounts-said-once.js accounts-said-once-shots
 ui-source-album-actions.js source-album-actions-shots
