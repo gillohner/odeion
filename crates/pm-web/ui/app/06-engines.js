@@ -77,7 +77,8 @@
     // the stream doesn't say it (TIDAL). By URL, of src and of the song handed ahead: the app may go
     // on to that one while the page sleeps, and no song gets the length of another
     let shownLengths = ''; let aheadMs = 0;
-    // The first word of a song being opened after another one: a seek missed since is its own
+    // The first word of a song being opened after another one, or the last before a play that may
+    // open it again: a seek missed since is this open's own
     let opened = null;
     // A seek that didn't work stops nothing: said once
     const sayMissed = (was) => { if (was && was.url === src && st && st.url === src && st.missed_seeks > was.missed_seeks) toast('Couldn’t move to that place in the song.', 'error'); };
@@ -99,7 +100,8 @@
       nativeCommand = d.id; external = null;
       if (d.action === 'pause') ++seq;
       if (d.action === 'play') { if (st && st.url === src) at = st.position_ms / 1000; held = false; want = true; external = { id: d.id, seq }; }
-      else if (d.action === 'pause') { held = true; want = false; opening = false; fire('pause'); }
+      // (the open's own answer comes to nothing then: a seek missed until now is said here)
+      else if (d.action === 'pause') { if (opening) sayMissed(opened); held = true; want = false; opening = false; fire('pause'); }
       else if (d.action === 'resume') held = false;
     });
     window.addEventListener('pmdesktop:native-failed', (e) => {
@@ -196,7 +198,7 @@
           if (opening) { want = true; call('native_play').catch(() => {}); return; }
           want = true; const tok = ++seq; const pos = this.currentTime; const prior = st;
           // (a play can reopen the song: after the node took the output, a break, the end)
-          opening = true;
+          opening = true; opened = prior;
           try { await call('native_play'); } catch (e) {
             if (tok !== seq) return;
             opening = false; want = false; if (e && e.overtaken) return;

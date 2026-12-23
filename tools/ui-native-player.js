@@ -295,6 +295,26 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const other = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
       const shown = await p.evaluate(() => window.__toastsShown);
       check(other.length === 1 && shown === 1 && /Couldn’t move to that place/.test(other[0]) && !(await now(p)).paused, `${at}: a move refused while another song still opens is said once (${JSON.stringify(other)}, ${shown} shown)`);
+      // The song paused and played on, with such a pause before that is answered: nothing was missed since
+      await noToast(p); await watchToasts(p);
+      await p.evaluate(() => {
+        const invoke = window.__TAURI_INTERNALS__.invoke; let once = false; window.__app.transport = 'paused'; window.__send();
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd !== 'native_play' || once) return invoke(cmd, args); once = true; window.__cutPlay = true; window.dispatchEvent(new CustomEvent('pmdesktop:native-command', { detail: { id: 999, action: 'pause' } })); };
+      });
+      await waitFor(async () => (await now(p)).paused, 3000);
+      await p.click('#toggle'); await waitFor(() => p.evaluate(() => window.__cutPlay === true), 3000); await sleep(300);
+      const again = await p.evaluate(() => ({ cut: !!window.__cutPlay, said: window.__toastsSeen.map((x) => x.text) }));
+      check(again.cut && again.said.length === 0, `${at}: an older miss isn't said again as the song plays on (${JSON.stringify(again)})`);
+      // … also when a pause from the lock screen comes before that answer
+      await noToast(p); await watchToasts(p);
+      await p.evaluate((q) => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd !== 'native_load') return invoke(cmd, args); setTimeout(() => window.dispatchEvent(new CustomEvent('pmdesktop:native-command', { detail: { id: 1000, action: 'pause' } })), 50); const v = await invoke(cmd, args); window.__app.transport = 'paused'; window.__send(); return v; };
+        return window.pmPlayer.play(q);
+      }, queue(3).slice(2));
+      await waitFor(() => p.evaluate(() => window.__toastsSeen.length > 0), 3000); await sleep(400);
+      const cut = await p.evaluate(() => ({ said: window.__toastsSeen.map((x) => x.text), shown: window.__toastsShown }));
+      check(cut.said.length === 1 && cut.shown === 1 && /Couldn’t move to that place/.test(cut.said[0]) && (await now(p)).paused, `${at}: … and with a pause from the lock screen before that answer (${JSON.stringify(cut)})`);
       check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
     }
