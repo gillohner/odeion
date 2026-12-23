@@ -181,9 +181,10 @@ def find(pred, timeout, what):
             log("notifications refused")
             time.sleep(1)
             continue
-        # A loaded runner can show "Pixel Launcher isn't responding" over the app; the dump then
-        # holds only that dialog. Wait for the system app instead of timing out behind it. The
-        # app's own ANR is a failure, never waited out.
+        # Another app's "isn't responding" dialog over the app: the dump then holds only that
+        # dialog. The launcher is closed (waiting for it does not help: see not_responding in
+        # android-endpoint.py), any other app is waited for. The app's own ANR is a failure, never
+        # waited out.
         anr = next((n for n in nodes if re.search(r"isn\S{0,6}t responding", n)), None)
         if anr:
             title = re.search(r'text="([^"]*)"', anr).group(1)
@@ -191,9 +192,11 @@ def find(pred, timeout, what):
                 shot("app-not-responding")
                 raise RuntimeError(f"the app itself is not responding ({title!r})")
             wait = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_wait"|text="Wait"', n)), None)
-            if wait:
-                adb("shell", "input", "tap", *map(str, center(wait)))
-                log(f"a system app was not responding ({title!r}): tapped Wait")
+            close = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_close"|text="Close app"', n)), None)
+            launcher = close if re.search(r"\blauncher", title, re.I) else None
+            if launcher or wait:
+                adb("shell", "input", "tap", *map(str, center(launcher or wait)))
+                log(f"a system app was not responding ({title!r}): tapped {'Close app' if launcher else 'Wait'}")
                 time.sleep(2)
                 continue
         hit = next((n for n in nodes if pred(n)), None)

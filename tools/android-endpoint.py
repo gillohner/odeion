@@ -156,7 +156,18 @@ def emulator_route(wait=90):
         time.sleep(3)
 
 
-def prepare_node_transport():
+def guest_address():
+    """The emulator's own LAN address, from its route to the runner."""
+    src = re.search(r"\bsrc ([0-9.]+)\b", emulator_route())
+    if not src:
+        raise RuntimeError("cannot find the emulator's LAN address for the fixture")
+    guest = ipaddress.IPv4Address(src.group(1))
+    if guest.is_loopback or guest.is_unspecified or not guest.is_private:
+        raise RuntimeError("the emulator fixture needs a private non-loopback LAN address")
+    return str(guest)
+
+
+def prepare_node_transport(wait=60):
     """Wire the emulator to this runner's fixture before starting the app, without a fallback.
 
     Run 42581763874 reached connect_manual but timed out at 10.0.2.2 while the host node
@@ -168,19 +179,26 @@ def prepare_node_transport():
     if node.scheme != "http" or node.hostname not in ("127.0.0.1", "localhost"):
         raise RuntimeError("PM_TEST_NODE must name the HTTP fixture on the runner's loopback")
     port = node.port or 80
-    route = emulator_route()
-    src = re.search(r"\bsrc ([0-9.]+)\b", route)
-    if not src:
-        raise RuntimeError("cannot find the emulator's LAN address for the fixture")
-    guest = ipaddress.IPv4Address(src.group(1))
-    if guest.is_loopback or guest.is_unspecified or not guest.is_private:
-        raise RuntimeError("the emulator fixture needs a private non-loopback LAN address")
+    guest = guest_address()
     log(f"diagnostic host alias without a token: {guest_http_status('10.0.2.2', port)}")
     # On the device, reverse tcp:<port> listens on all interfaces. Use its LAN address:
     # loopback would make player::plan test the node-on-this-machine mode instead.
     adb("reverse", "--no-rebind", "tcp:17788", f"tcp:{port}")
     reverse_installed = True
-    status = guest_http_status(str(guest), 17788)
+    end = time.monotonic() + wait
+    waited = False
+    while True:
+        status = guest_http_status(guest, 17788)
+        # Only "exit 1" is tried again: `nc` failed, normally because it could not connect. Seconds
+        # after boot the emulator's network is still coming up, and its address can still change (run
+        # 51227488058). Any answer, or none within the time, is final.
+        if status != "exit 1" or time.monotonic() > end:
+            break
+        if not waited:
+            log("the emulator cannot connect yet; waiting for its network")
+            waited = True
+        time.sleep(3)
+        guest = guest_address()
     if status != "401":
         raise RuntimeError(f"emulator fixture preflight must refuse an absent token with 401; got {status}")
     log("emulator fixture reachable through adb reverse; an absent token is refused (401)")
@@ -288,11 +306,20 @@ def registered():
 PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 
+# The home app, in its dialog's title ("Pixel Launcher isn't responding")
+LAUNCHER = re.compile(r"\blauncher", re.I)
+
+
 def not_responding(nodes):
     """An "isn't responding" dialog in a dump: None when there is none; ("app", title, None) when it
-    is the app's own (a failure, never waited out); ("system", title, its Wait button or None) for
-    another app's. A loaded CI emulator shows "Pixel Launcher isn't responding" over the app, and
-    the dump then holds only that dialog: every wait behind it timed out (runs 45034884139, twice)."""
+    is the app's own (a failure, never waited out); ("system", title, the button to tap or None) for
+    another app's: Close app for the launcher, Wait for any other. The dump holds only the dialog,
+    so nothing behind it is found while it shows (runs 45034884139, twice).
+
+    Waiting for the launcher does not help. emulator-runner presses a key as soon as the emulator
+    has booted; on API 35 the launcher, still starting, can take more than Android's 5 s to answer
+    it, and then never does: after each Wait the dialog was back 5 s later, for the whole run, while
+    the launcher itself went on working. Closed, it is started again when the home screen is needed."""
     anr = next((n for n in nodes if re.search(r'text="[^"]*isn\S{0,6}t responding', n)), None)
     if not anr:
         return None
@@ -300,7 +327,8 @@ def not_responding(nodes):
     if re.search(r"odeion|pubky", title, re.I):
         return ("app", title, None)
     wait = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_wait"|text="Wait"', n)), None)
-    return ("system", title, wait)
+    close = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_close"|text="Close app"', n)), None)
+    return ("system", title, (close if LAUNCHER.search(title) else None) or wait)
 
 
 def update_offer(nodes):
@@ -320,7 +348,7 @@ def update_offer(nodes):
 def ui_nodes(evidence=False):
     """The screen's nodes; Android 13+'s notification prompt, whenever it shows, is refused, the
     app's own update question is answered with Later (the APK under test is what is checked, not
-    a newer edge), and another app's "isn't responding" dialog is answered with Wait. The app's own such dialog
+    a newer edge), and another app's "isn't responding" dialog is answered (see not_responding). The app's own such dialog
     raises AppNotResponding, except with `evidence` (the screen as it is, for a failure's
     artifact: saving it must not hide the failure being reported)."""
     for _ in range(4):
@@ -349,7 +377,8 @@ def ui_nodes(evidence=False):
         if stuck and stuck[2]:
             x, y = center(stuck[2])
             adb("shell", "input", "tap", str(x), str(y))
-            log(f"a system app was not responding ({stuck[1]!r}): tapped Wait")
+            said = re.search(r'\stext="([^"]*)"', stuck[2])
+            log(f"a system app was not responding ({stuck[1]!r}): tapped {said.group(1) if said else 'its button'}")
             time.sleep(2)
             continue
         return nodes
@@ -637,6 +666,44 @@ def pick(name, what):
     raise RuntimeError(f"timed out waiting for {what}")
 
 
+def app_in_front(displays, pkg=PKG):
+    """(True, why) when the focused window in `dumpsys window displays` is the app's own (on every
+    display that names one). The app's "Application Not Responding: <package>" window is not."""
+    said = [s.strip() for s in re.findall(r"\bmCurrentFocus=([^\n]*)", displays)]
+    held = [s for s in said if s != "null"]
+    if not held:
+        return False, "no window has the focus"
+    other = next((s for s in held if f" {pkg}/" not in s), None)
+    return (False, f"the focus is on {other}") if other else (True, f"the app has the focus ({held[0]})")
+
+
+def focus_now():
+    """app_in_front() of the screen as it is. Only the `displays` part: up to Android 14 the whole
+    `dumpsys window` starts with the state saved at the last "isn't responding", its focus included."""
+    return app_in_front(adb("shell", "dumpsys", "window", "displays"))
+
+
+def press_volume_up():
+    """KEYCODE_VOLUME_UP, once, with the app in front. Android gives a volume key to the focused window:
+    with a system dialog over the app the key never reached the zone the page controls (runs
+    51224913018, 51277740720). A dialog is answered first; the key is never sent a second time, so a
+    press that does nothing, or two steps, still fails."""
+    last = "not looked at"
+
+    def in_front():
+        nonlocal last
+        ok, last = focus_now()
+        if not ok:
+            ui_nodes()
+        return ok
+
+    try:
+        until("the app in front for the volume key", in_front, timeout=60)
+    except RuntimeError as e:
+        raise RuntimeError(f"{e}; {last}") from None
+    adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")
+
+
 def media_controls(zid, track):
     """The system's media controls while the phone's zone plays (see the module's doc)."""
     title = track.get("title") or ""
@@ -653,7 +720,7 @@ def media_controls(zid, track):
     until("the zone paused", lambda: zone_state(zid).get("transport") == "paused", timeout=15)
     _, top = set_stream_music(0)
     until("the zone's level at 0 %", lambda: zone_percent(zid) == 0, timeout=20)
-    adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")
+    press_volume_up()
     until("KEYCODE_VOLUME_UP: Android's media volume one step up", lambda: (stream_music() or (None,))[0] == 1, timeout=10)
     want = percent_of(1, top)
     until(f"the zone's level read back at {want} %", lambda: zone_percent(zid) == want, timeout=20)
@@ -699,8 +766,12 @@ def media_controls(zid, track):
         diagnose("network-zone")
         raise
     before = stream_music()
-    adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")
-    until("KEYCODE_VOLUME_UP: the network zone at 4 %", lambda: zone_percent(nz["id"]) == 4, timeout=20)
+    press_volume_up()
+    try:
+        until("KEYCODE_VOLUME_UP: the network zone at 4 %", lambda: zone_percent(nz["id"]) == 4, timeout=20)
+    except RuntimeError as e:
+        raise RuntimeError(f"{e}: it is at {zone_percent(nz['id'])} %, Android's media volume {before} -> {stream_music()}, "
+                           f"{focus_now()[1]}") from None
     assert stream_music() == before, f"Android's media volume moved too: {before} -> {stream_music()}"
     log("volume key on the network zone: its own volume 3 -> 4 %, Android's media volume untouched")
     shot("8-network-zone")
@@ -1652,7 +1723,7 @@ def self_test():
     check(named("Play Tone")('<node text="" content-desc="Play Tone, Play from here" />'), "a name with the tooltip after it")
     check(not named("More")('<node subtext="More" content-desc="" />'), "REJECT: another attribute ending in text")
     check(next((n for n in row if named("More")(n)), None) is row[3], "a bare More is only the node named More")
-    # Another app's "isn't responding" dialog is waited out; the app's own is a failure
+    # The launcher's "isn't responding" dialog is closed, another app's waited out; the app's own is a failure
     def dialog(title):
         return re.findall(r"<node [^>]*>", _ui(
             ("android", "android:id/alertTitle", title, ""), ("android", "android:id/aerr_close", "Close app", ""),
@@ -1660,11 +1731,25 @@ def self_test():
 
     launcher = not_responding(dialog("Pixel Launcher isn't responding"))
     check(launcher is not None and launcher[0] == "system" and launcher[1] == "Pixel Launcher isn't responding"
-          and 'aerr_wait' in (launcher[2] or ""), "a system app not responding: its Wait button is found")
+          and 'aerr_close' in (launcher[2] or ""), "the launcher not responding: its Close app button is found")
+    check('aerr_wait' in (not_responding(dialog("Pixel Launcher isn't responding")[:1] + dialog("x")[2:])[2] or ""),
+          "the launcher's dialog without a Close app button: its Wait button")
+    other = not_responding(dialog("System UI isn't responding"))
+    check(other is not None and other[0] == "system" and 'aerr_wait' in (other[2] or ""), "another system app not responding: its Wait button, never Close app")
     check(not_responding(dialog("Pixel Launcher isn&apos;t responding"))[0] == "system", "the same with the apostrophe escaped")
     own = not_responding(dialog("Odeion isn't responding"))
     check(own is not None and own[0] == "app" and own[2] is None, "REJECT: the app's own dialog is a failure, never waited out")
     check(not_responding(re.findall(r"<node [^>]*>", SAMPLE_APP_HOME)) is None, "no dialog on the app's own page")
+    # A volume key is pressed only with the app's own window in front
+    window = "  mCurrentFocus=Window{{8e2b11 u0 {}}}\n  mFocusedApp=ActivityRecord{{91d3 u0 " + PKG + "/.MainActivity t9}}\n"
+    app_window = window.format(f"{PKG}/{PKG}.MainActivity")
+    check(app_in_front(app_window)[0], "the app's window has the focus")
+    check(app_in_front("  mCurrentFocus=null\n" + app_window)[0], "the same beside a display with nothing focused")
+    check(not app_in_front(window.format("Application Not Responding: com.google.android.apps.nexuslauncher"))[0],
+          "REJECT: the launcher's dialog over the app (the app still mFocusedApp)")
+    check(not app_in_front(window.format(f"Application Not Responding: {PKG}"))[0], "REJECT: the app's own dialog is not the app's window")
+    check(not app_in_front(window.format("NotificationShade") + app_window)[0], "REJECT: another window focused on another display line")
+    check(not app_in_front("  mCurrentFocus=null\n")[0] and not app_in_front("")[0], "REJECT: nothing focused, or no mCurrentFocus")
     # The app's own update question is answered with Later; the same words on a page are no dialog
     offer = re.findall(r"<node [^>]*>", _ui(
         (PKG, "android:id/alertTitle", "Update Odeion", ""), (PKG, "android:id/message", "Odeion 0.2.4-637 is available", ""),
