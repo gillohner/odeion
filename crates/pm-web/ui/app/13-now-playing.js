@@ -275,7 +275,8 @@
     if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
   };
   const renderNowPlaying = () => {
-    if (!overlay.hidden && $('#npseek[data-dragging], #npvol[data-dragging]', overlay)) return;
+    if (!overlay.hidden && $('#npseek[data-dragging], #npvol[data-dragging]', overlay)) { state.npNeedsRedraw = true; return; }
+    state.npNeedsRedraw = false;
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
     const barWas = !barAway(); // (a song starting under 900 px takes the bar away: what it opened goes too)
@@ -701,7 +702,7 @@
     if (np && !s) { renderNowPlaying(); return; }
     if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if (!np || !s || s.dataset.dragging) return;
-    if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying.lastTitle = np.stream_title; renderNowPlaying(); }
+    if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying(); }
     if ((z.transport || '') !== (overlay.dataset.transport || '')) {
       overlay.dataset.transport = z.transport || '';
       const playing = z.transport === 'playing';
@@ -710,6 +711,6 @@
     s.value = np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0; setFill(s);
     const p = $('#nppos'); if (p) p.textContent = fmt(np.position_ms);
     followLyrics(np.position_ms);
-    renderNowPlaying.lastItem = np.item;
+    if (!state.npNeedsRedraw) renderNowPlaying.lastItem = np.item;
   }, 500);
 

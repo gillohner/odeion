@@ -607,7 +607,7 @@
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();
       const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
-      if ((shownZone || shownZoneName) && changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
+      if (changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
     }
     if (isBrowser()) { browserStep(action); return; }
     if (!state.zones[state.zone]) {
@@ -628,10 +628,11 @@
       const nextAction = shownAction || (zt.transport === 'playing' ? 'pause' : 'play');
       action = { action: nextAction };
       if (nextAction === 'pause' || (zt.now_playing && prevTransport === 'paused')) {
+        const existingPend = state.pendingTransport && state.pendingTransport.get(zid);
         zt.transport = nextAction === 'pause' ? 'paused' : 'playing';
         optimisticPlay = true;
         if (!state.pendingTransport) state.pendingTransport = new Map();
-        state.pendingTransport.set(zid, zt.transport);
+        state.pendingTransport.set(zid, { wanted: zt.transport, real: existingPend ? existingPend.real : prevTransport });
         if (state.starting && state.starting.zone === zid) startDone(true);
         if (state.bumpZonesSeq) state.bumpZonesSeq();
         renderBar();
@@ -650,21 +651,30 @@
     transportAsk.set(zid, seq0);
     try {
       const st = await api('POST', `/zones/${zid}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
-      if (state.pendingTransport && transportAsk.get(zid) === seq0) state.pendingTransport.delete(zid);
+      const pend = state.pendingTransport && state.pendingTransport.get(zid);
+      if (transportAsk.get(zid) === seq0 && state.pendingTransport) state.pendingTransport.delete(zid);
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       const prevZ = state.zones[zid];
-      if (transportAsk.get(zid) === seq0) applyAnswer(st, ev0);
+      if (transportAsk.get(zid) === seq0) {
+        if (evOf(zid) === ev0) applyAnswer(st, ev0);
+        else if (pend && state.zones[zid]) state.zones[zid].transport = (st && st.id === zid) ? st.transport : pend.real;
+      }
       if (st && st.id) checkZoneStart(prevZ, st);
       renderBar();
       if (action.action === 'next' || action.action === 'previous') refreshQueue(false);
       if (!$('#nowplaying').hidden) renderNowPlaying();
       if (state.view === 'zones') render();
     } catch (e) {
-      const stillPending = state.pendingTransport && state.pendingTransport.get(zid) === zt.transport;
-      if (state.pendingTransport && transportAsk.get(zid) === seq0) state.pendingTransport.delete(zid);
-      if (transportAsk.get(zid) === seq0 && (evOf(zid) === ev0 || stillPending)) {
-        if (optimisticPlay && state.zones[zid]) { zt.transport = prevTransport; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); if (state.view === 'zones') render(); }
-        if (action.action === 'seek' && prevPos != null && state.zones[zid] && zt.now_playing) { zt.now_playing.position_ms = prevPos; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); }
+      const pend = state.pendingTransport && state.pendingTransport.get(zid);
+      if (transportAsk.get(zid) === seq0) {
+        if (state.pendingTransport) state.pendingTransport.delete(zid);
+        const liveZ = state.zones[zid];
+        if (liveZ) {
+          if (pend) liveZ.transport = pend.real;
+          else if (optimisticPlay && evOf(zid) === ev0) liveZ.transport = prevTransport;
+          if (action.action === 'seek' && prevPos != null && liveZ.now_playing && evOf(zid) === ev0) liveZ.now_playing.position_ms = prevPos;
+          renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); if (state.view === 'zones') render();
+        }
       }
       // (Play pressed on an empty queue while a station or a page's Play is still on its way to the
       // zone: the node has no queue yet and says so; that start's own wait goes on and says how it went)

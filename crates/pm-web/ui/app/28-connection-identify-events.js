@@ -49,7 +49,7 @@
     pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false,
     seq: null, boot: null, libRev: null, downSince: 0, waiters: [],
     httpOk: false, httpFallback: false, httpPoll: null, httpWsRetry: null, httpPollCount: 0,
-    connectTimer: null, wakePingTimer: null, wakeUntil: 0, wakeWsRetried: false, wsFailures: 0,
+    connectTimer: null, wakePingTimer: null, wakeUntil: 0, wakeWsRetried: false, wsFailures: 0, zonesFailures: 0,
   };
   const HOLD_MS = 8000;
   const nodeLabel = () => (state.info ? `${state.info.name} · ${countOf(state.info.library.tracks, 'songs')}` : 'Connected');
@@ -75,18 +75,30 @@
       if (was !== bar.hidden && toastBox.classList.contains('show')) placeToast(toastBox);
     }
   };
-  const whenConnected = () => {
+  const whenConnected = (startedAt = Date.now()) => {
+    const left = () => HOLD_MS - (Date.now() - startedAt);
+    const expired = () => new Error('Not connected to the node, so nothing was changed. Try again when it is back.');
+    if (left() <= 0) return Promise.reject(expired());
     const wakeWait = Date.now() < link.wakeUntil && link.wakeP;
     if (wakeWait) {
-      return link.wakeP.then(() => {
+      let wt;
+      return Promise.race([
+        link.wakeP,
+        new Promise((_, reject) => { wt = setTimeout(() => reject(expired()), left()); }),
+      ]).then(() => {
+        clearTimeout(wt);
+        if (left() <= 0) throw expired();
         if (!link.ever || link.up || link.httpOk) return undefined;
-        return whenConnected();
-      });
+        return whenConnected(startedAt);
+      }, (e) => { clearTimeout(wt); throw e; });
     }
     if (!link.ever || link.up || link.httpOk) return Promise.resolve();
     linkHint();
     return new Promise((resolve, reject) => {
-      const w = { resolve, timer: setTimeout(() => { link.waiters = link.waiters.filter((x) => x !== w); reject(new Error('Not connected to the node, so nothing was changed. Try again when it is back.')); }, HOLD_MS) };
+      const w = {
+        resolve: () => { if (left() <= 0) reject(expired()); else resolve(); },
+        timer: setTimeout(() => { link.waiters = link.waiters.filter((x) => x !== w); reject(expired()); }, left()),
+      };
       link.waiters.push(w);
     });
   };
@@ -143,46 +155,66 @@
   let lastSocketSeq = 0;
   let lastAppliedZonesSeq = 0;
   state.bumpZonesSeq = () => { lastSocketSeq = ++zonesReadSeq; };
+  const zonesTimeoutMs = () => Math.min(30000, 4000 + Math.min(link.zonesFailures, 6) * 4000);
   const apiTimed = (method, path, ms = 4000) => {
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), ms);
+    const timer = setTimeout(() => ac.abort(new Error(`Nothing came for ${Math.round(ms / 1000)} s`)), ms);
     return api(method, path, undefined, { signal: ac.signal }).finally(() => clearTimeout(timer));
+  };
+  const noteRemovedGroups = (oldZones, nextZones, activeId) => {
+    if (activeId && !nextZones[activeId]) {
+      const oldZ = oldZones[activeId];
+      if ((oldZ && groupMemberIds(oldZ).length) || isGroupId(activeId)) {
+        if (!state.removedGroups) state.removedGroups = new Set();
+        state.removedGroups.add(activeId);
+      }
+    }
   };
   const applyZonesHttp = (zones, reason, readSeq) => {
     if (link.up && reason !== 'wake') return;
     if (readSeq != null && (readSeq < lastSocketSeq || readSeq < lastAppliedZonesSeq)) return;
     if (readSeq != null) lastAppliedZonesSeq = readSeq;
     const oldZones = state.zones || {};
-    const prevActive = oldZones[state.zone];
+    const prevZoneId = state.zone;
+    const prevActive = oldZones[prevZoneId];
     const prevIds = Object.keys(oldZones).sort().join(',');
     const nextZones = {};
     for (const z of (zones || [])) {
       const prev = oldZones[z.id];
       const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
       if (keepVol) volRecordSuppressed(z.id, z.volume);
-      const pendTr = prev && state.pendingTransport && state.pendingTransport.get(z.id);
+      const pend = state.pendingTransport && state.pendingTransport.get(z.id);
       const nextZ = keepVol ? { ...z, volume: prev.volume } : z;
-      if (pendTr && nextZ.transport !== pendTr) nextZ.transport = prev.transport;
+      if (pend) {
+        pend.real = z.transport;
+        if (z.transport === pend.wanted) state.pendingTransport.delete(z.id);
+        else nextZ.transport = pend.wanted;
+      }
       nextZones[z.id] = nextZ;
       countEvent(z.id);
       checkZoneStart(prev, nextZones[z.id]);
     }
     state.zones = nextZones;
+    noteRemovedGroups(oldZones, nextZones, prevZoneId);
     markZonesSeen();
     ensureZone(); renderZoneName();
+    const zoneMoved = state.zone !== prevZoneId;
     for (const nz of Object.values(nextZones)) syncVolumeSliders(nz);
     const cur = state.zones[state.zone];
     const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
     const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
-    const queueChanged = !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
-    if (reason === 'wake' || (cur && queueChanged)) {
+    const queueChanged = zoneMoved || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
+    if (reason === 'wake' || (cur && queueChanged) || (zoneMoved && isBrowser())) {
       refreshQueue(queueChanged || state.view === 'queue');
     }
     renderBar(); followZonePop();
-    const npChanged = !isBrowser() && (prevActive || cur)
+    const npChanged = zoneMoved || (!isBrowser() && (prevActive || cur)
       ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
-      : false;
-    if (!overlay.hidden && (npChanged || reason === 'wake') && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+      : false);
+    if (!overlay.hidden && (npChanged || reason === 'wake')) {
+      if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
+      else renderNowPlaying();
+    }
     const nextIds = Object.keys(nextZones).sort().join(',');
     const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
       const oz = oldZones[nz.id];
@@ -193,45 +225,55 @@
   const refreshStateHttp = async (reason) => {
     if (signedOut() || isOffline() || phoneMode()) return false;
     const seq = ++zonesReadSeq;
-    const [infoRes, zonesRes] = await Promise.allSettled([apiTimed('GET', '/info'), apiTimed('GET', '/zones')]);
+    const zMs = zonesTimeoutMs();
+    const [infoRes, zonesRes] = await Promise.allSettled([apiTimed('GET', '/info'), apiTimed('GET', '/zones', zMs)]);
     if (signedOut() || (link.up && reason !== 'wake')) return false;
     const gotInfo = infoRes.status === 'fulfilled';
     const gotZones = zonesRes.status === 'fulfilled';
-    if (!gotInfo && !gotZones) { link.httpOk = false; return false; }
-    link.httpOk = true; link.ever = true; link.downSince = 0; clearInterval(link.tick);
+    if (!gotInfo && !gotZones) { link.httpOk = false; link.zonesFailures++; return false; }
     if (gotInfo) { state.info = infoRes.value; watchScan(state.info); }
+    if (!gotZones) {
+      link.httpOk = false;
+      link.zonesFailures++;
+      if (!link.up && Date.now() >= link.wakeUntil) setConn('wait', `Nothing came for ${Math.round(zMs / 1000)} s`);
+      return false;
+    }
+    link.zonesFailures = 0;
+    link.httpOk = true; link.ever = true; link.downSince = 0; clearInterval(link.tick);
     setConn('ok', nodeLabel());
     flushWaiters();
-    if (gotZones) applyZonesHttp(zonesRes.value, reason, seq);
+    applyZonesHttp(zonesRes.value, reason, seq);
     return true;
   };
   const startHttpFallback = () => {
     if (phoneMode() || isOffline() || signedOut() || link.up || link.httpFallback) return;
     clearTimeout(link.retry); link.retry = null; clearRetryAt(); clearInterval(link.tick);
     link.httpFallback = true; link.ever = true; link.httpPollCount = 0; link.downSince = 0;
-    setConn('ok', nodeLabel());
-    flushWaiters();
+    if (link.httpOk) { setConn('ok', nodeLabel()); flushWaiters(); }
     link.httpPoll = setInterval(async () => {
       if (link.up || signedOut() || phoneMode() || document.visibilityState === 'hidden' || link.pollInFlight) return;
       link.pollInFlight = true;
       link.httpPollCount++;
       const seq = ++zonesReadSeq;
+      const zMs = zonesTimeoutMs();
       try {
-        const zones = await apiTimed('GET', '/zones');
+        const zones = await apiTimed('GET', '/zones', zMs);
         if (link.up || signedOut()) return;
+        link.zonesFailures = 0;
         link.httpOk = true; link.downSince = 0; clearInterval(link.tick);
         setConn('ok', nodeLabel());
         applyZonesHttp(zones, 'poll', seq);
         if (link.httpPollCount % 4 === 0) {
-          apiTimed('GET', '/info').then((info) => { state.info = info; watchScan(info); if (!link.up) setConn('ok', nodeLabel()); }).catch(() => {});
+          apiTimed('GET', '/info').then((info) => { state.info = info; watchScan(info); if (!link.up && link.httpOk) setConn('ok', nodeLabel()); }).catch(() => {});
         }
         flushWaiters();
       } catch {
+        link.httpOk = false;
+        link.zonesFailures++;
         try {
           const info = await apiTimed('GET', '/info');
-          if (!link.up) { state.info = info; link.httpOk = true; link.downSince = 0; clearInterval(link.tick); setConn('ok', nodeLabel()); }
+          if (!link.up) { state.info = info; watchScan(info); setConn('wait', `Nothing came for ${Math.round(zMs / 1000)} s`); }
         } catch {
-          link.httpOk = false;
           stopHttpFallback();
           if (!link.up) goneDown();
         }
@@ -241,7 +283,7 @@
     }, HTTP_FALLBACK_MS);
     link.httpWsRetry = setInterval(() => {
       if (link.up || signedOut() || phoneMode() || document.visibilityState === 'hidden') return;
-      if (!link.ws || link.ws.readyState !== 0) openEvents();
+      if (!link.ws || link.ws.readyState > 1) openEvents();
     }, WS_RETRY_IN_FALLBACK_MS);
   };
   const handleWsUnavailable = async () => {
@@ -321,7 +363,8 @@
     clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
     stopHttpFallback();
     lastSocketSeq = ++zonesReadSeq;
-    link.httpOk = true; link.wsFailures = 0;
+    link.httpOk = true; link.wsFailures = 0; link.zonesFailures = 0;
+    if (state.pendingTransport) state.pendingTransport.clear();
     const first = link.boot == null;
     const restarted = !first && ev.boot != null && ev.boot !== link.boot;
     const libChanged = !first && (restarted || (ev.library_rev != null && ev.library_rev !== link.libRev));
@@ -337,6 +380,7 @@
       snapZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
     }
     state.zones = snapZones;
+    noteRemovedGroups(prevZones, snapZones, state.zone);
     ev.zones.forEach((z) => countEvent(z.id)); markZonesSeen(); ensureZone(); renderZoneName();
     const wasUp = link.up;
     link.up = true; link.ever = true; link.attempt = 0; link.downSince = 0; clearInterval(link.tick);
@@ -576,7 +620,7 @@
       // without a token the first refusal alone opens Log in, with its reason. Each is read where it
       // was before; one that fails with /info is no unhandled rejection.)
       const early = state.token ? { me: api('GET', '/me').then((value) => ({ value }), (error) => ({ error })), zones: api('GET', '/zones') } : null;
-      if (early) early.zones.catch(() => {});
+      if (early) { early.zones.catch(() => {}); if (!state.zonesSeen && barKept().title) renderBar(); }
       state.info = await api('GET', '/info');
       document.body.classList.toggle('offline', isOffline());
       if (isOffline()) {
@@ -703,15 +747,25 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/v1/events${tokenQ()}`);
     link.ws = ws;
-    const connectMs = (link.boot == null && link.wsFailures >= 1) ? WS_CONNECT_MS : Math.min(7000, WS_CONNECT_MS + Math.min(link.wsFailures, 2) * 1500);
-    // Limit how long a WebSocket may sit in CONNECTING (or pre-snapshot) before falling back to HTTP.
-    link.connectTimer = setTimeout(() => {
+    const connectMs = Math.min(16000, WS_CONNECT_MS + Math.min(link.wsFailures, 6) * 2000);
+    const armConnectTimer = (ms) => {
+      clearTimeout(link.connectTimer);
+      link.connectTimer = setTimeout(() => {
+        if (link.ws !== ws || link.up) return;
+        dropSocket();
+        link.httpOk = false;
+        link.wsFailures++;
+        handleWsUnavailable();
+      }, ms);
+    };
+    // Limit how long a WebSocket may sit in CONNECTING before falling back to HTTP.
+    armConnectTimer(connectMs);
+    ws.onopen = () => {
       if (link.ws !== ws || link.up) return;
-      dropSocket();
-      link.httpOk = false;
-      link.wsFailures++;
-      handleWsUnavailable();
-    }, connectMs);
+      // Restart the limit once the socket opens so a slow large-queue snapshot gets its own growing window.
+      const snapMs = Math.min(30000, 6000 + Math.min(link.wsFailures, 6) * 4000);
+      armConnectTimer(snapMs);
+    };
     ws.onclose = () => {
       if (link.ws === ws) {
         clearTimeout(link.connectTimer); link.connectTimer = null;
@@ -759,11 +813,12 @@
         const keepVol = old && typeof volPending === 'function' && volPending(ev.state.id);
         if (keepVol) volRecordSuppressed(ev.state.id, ev.state.volume);
         let nextZone = keepVol ? { ...ev.state, volume: old.volume } : ev.state;
-        const pendTr = old && state.pendingTransport && state.pendingTransport.get(ev.state.id);
-        if (pendTr) {
-          if (ev.state.transport === pendTr) state.pendingTransport.delete(ev.state.id);
-          else if (nextZone === ev.state) nextZone = { ...ev.state, transport: old.transport };
-          else nextZone.transport = old.transport;
+        const pend = state.pendingTransport && state.pendingTransport.get(ev.state.id);
+        if (pend) {
+          pend.real = ev.state.transport;
+          if (ev.state.transport === pend.wanted) state.pendingTransport.delete(ev.state.id);
+          else if (nextZone === ev.state) nextZone = { ...ev.state, transport: pend.wanted };
+          else nextZone.transport = pend.wanted;
         }
         state.zones[ev.state.id] = nextZone; countEvent(ev.state.id);
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
@@ -796,6 +851,14 @@
         // A group of yours went: rebuilt (follow it) or ended (back to your own zone). Ask first,
         // then fall back as for any zone that goes
         lastSocketSeq = ++zonesReadSeq;
+        const old = state.zones[ev.zone];
+        const wasGroup = !!(old && groupMemberIds(old).length) || isGroupId(ev.zone);
+        if (wasGroup) {
+          if (!state.removedGroups) state.removedGroups = new Set();
+          state.removedGroups.add(ev.zone);
+          if (state.wantedZone === ev.zone) state.wantedZone = '';
+          try { if (safeGetStorage('pm.zone') === ev.zone) localStorage.removeItem('pm.zone'); } catch {}
+        }
         const yours = ev.zone === state.zone && (state.along || state.hosting || state.alongHome);
         delete state.zones[ev.zone]; countEvent(ev.zone);
         if (yours) refreshAlong().finally(() => { ensureZone(); renderZoneName(); renderBar(); followZonePop(); refreshQueue(); });

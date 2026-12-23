@@ -351,6 +351,21 @@
         return;
       }
       if (!cur) {
+        let savedGroup = false;
+        try { savedGroup = safeGetStorage('pm.zoneGroup') === state.zone; } catch {}
+        if (isGroupId(state.zone) || savedGroup || (state.removedGroups && state.removedGroups.has(state.zone))) {
+          if (state.wantedZone === state.zone) state.wantedZone = '';
+          try { if (safeGetStorage('pm.zone') === state.zone) localStorage.removeItem('pm.zone'); localStorage.removeItem('pm.zoneGroup'); } catch {}
+          const best = pickNodeZone();
+          state.zone = best || BROWSER;
+          if (best) {
+            state.wantedZone = best;
+            const bz = state.zones[best];
+            if (bz) state.wantedZoneName = bz.name;
+          }
+          queueShown();
+          return;
+        }
         if (state.zone && !state.wantedZone && saved === state.zone) state.wantedZone = state.zone;
         // Keep picked zone selected and shown as unavailable so it restores automatically when it returns.
         queueShown();
@@ -363,15 +378,20 @@
     if (browserPlaying()) return;
     if (!isBrowser() && !state.zones[state.zone]) { state.zone = BROWSER; queueShown(); }
   };
-  const selectZone = (id, explicit = true) => {
+  const selectZone = (id, explicit = true, save = true) => {
     state.zone = id;
     try {
-      localStorage.setItem('pm.zone', id);
-      if (explicit) {
-        if (id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
-        else localStorage.removeItem('pm.zonePicked');
-      } else if (id !== BROWSER) {
-        localStorage.removeItem('pm.zonePicked');
+      if (save) {
+        localStorage.setItem('pm.zone', id);
+        const sz = state.zones && state.zones[id];
+        if (sz && groupMemberIds(sz).length) localStorage.setItem('pm.zoneGroup', id);
+        else localStorage.removeItem('pm.zoneGroup');
+        if (explicit) {
+          if (id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
+          else localStorage.removeItem('pm.zonePicked');
+        } else if (id !== BROWSER) {
+          localStorage.removeItem('pm.zonePicked');
+        }
       }
     } catch { /* storage unavailable */ }
     if (id !== BROWSER) {
@@ -424,41 +444,17 @@
     } catch { _volWritable = true; }
     return _volWritable;
   };
+  const isGroupId = (id) => /^(?:(?:sonos|bluos|heos)-)?group:/.test(String(id || ''));
   const groupMemberIds = (z) => {
     if (!z || !z.output) return [];
     const m = /^(?:(?:sonos|bluos|heos)-)?group:(.+)$/.exec(z.output);
     return m ? m[1].split('+').filter(Boolean) : [];
-  };
-  const groupMemberOutputs = (z) => {
-    const ids = groupMemberIds(z);
-    if (!ids.length || !state.outputs) return [];
-    const outs = ids.map((id) => state.outputs.find((o) => o.id === id));
-    return outs.every(Boolean) ? outs : [];
   };
   const groupMemberZones = (z) => {
     const ids = groupMemberIds(z);
     if (!ids.length) return [];
     const all = Object.values(state.zones || {});
     return ids.map((oid) => all.find((mz) => mz.id !== z.id && mz.output === oid)).filter(Boolean);
-  };
-  const isCompleteGroup = (z) => {
-    const ids = groupMemberIds(z);
-    return ids.length > 0 && groupMemberZones(z).length === ids.length;
-  };
-  const derivedGroupVol = (z, kind, r) => {
-    if (!isCompleteGroup(z)) return null;
-    const mzs = groupMemberZones(z);
-    const mvs = mzs.map((mz) => mz.volume || null);
-    if (kind === 'percent' && mvs.every((mv) => mv && mv.percent != null)) {
-      const avg = Math.round(mvs.reduce((s, mv) => s + mv.percent, 0) / mvs.length);
-      return { percent: Math.min(100, Math.max(0, avg)), muted: mvs.every((mv) => mv.muted) };
-    }
-    if (kind === 'db' && mvs.every((mv) => mv && mv.db != null)) {
-      const st = r && r.step ? r.step : 1;
-      const avg = Math.round((mvs.reduce((s, mv) => s + mv.db, 0) / mvs.length) / st) * st;
-      return { db: Math.min(r.max, Math.max(r.min, avg)), muted: mvs.every((mv) => mv.muted) };
-    }
-    return null;
   };
   const zoneVolume = (z) => {
     if (!z) return null;
@@ -469,41 +465,19 @@
       return { kind: 'db', min: -60, max: 0, step: 1, value: Math.max(-60, Math.round(20 * Math.log10(audio.volume || 0.001))), muted: !!audio.muted };
     }
     const out = (state.outputs || []).find((o) => o.id === z.output);
-    let hv = out && out.caps && out.caps.hw_volume;
-    if (!hv && groupMemberIds(z).length) {
-      if (state.outputs) {
-        const members = groupMemberOutputs(z);
-        if (members.length && members.every((o) => o.caps && o.caps.hw_volume)) {
-          const mVols = members.map((o) => o.caps.hw_volume);
-          const allDb = mVols.every((x) => (typeof x === 'string' ? x : x && x.kind) === 'db');
-          if (allDb) {
-            const mins = mVols.map((x) => (typeof x === 'object' && x.min != null ? x.min : -60));
-            const maxs = mVols.map((x) => (typeof x === 'object' && x.max != null ? x.max : 0));
-            const steps = mVols.map((x) => (typeof x === 'object' && x.step != null ? x.step : 1));
-            hv = { kind: 'db', min: Math.max(...mins), max: Math.min(...maxs), step: Math.max(...steps) };
-          } else {
-            hv = 'percent';
-          }
-        }
-      } else if (!isOwner() && isCompleteGroup(z)) {
-        const mvs = groupMemberZones(z).map((mz) => mz.volume || null);
-        hv = mvs.every((mv) => mv && mv.db != null) ? 'db' : 'percent';
-      }
-    }
+    const hv = out && out.caps && out.caps.hw_volume;
     const hk = typeof hv === 'string' ? hv : hv && hv.kind;
-    let v = z.volume || null;
+    const v = z.volume || null;
     // No level yet and no output list to say the scale (a listener never gets one): a plain 0–100
     // slider still lets them set a level; the owner's bar waits for the list instead
     const kind = v && v.percent != null ? 'percent' : v && v.db != null ? 'db' : hk === 'db' ? 'db' : hk === 'percent' ? 'percent' : (!state.outputs && !isOwner()) ? 'percent' : null;
     if (!kind) return null;
-    const range = kind === 'percent' ? { kind, min: 0, max: 100, step: 1 } : (hv && typeof hv === 'object' ? hv : { min: -60, max: 0, step: 1 });
-    const derived = derivedGroupVol(z, kind, range);
-    if (derived) v = derived;
     if (kind === 'percent') return { kind, min: 0, max: 100, step: 1, value: v && v.percent != null ? v.percent : null, muted: !!(v && v.muted) };
-    return { kind, min: range.min, max: range.max, step: range.step || 1, value: v && v.db != null ? Math.min(range.max, Math.max(range.min, v.db)) : null, muted: !!(v && v.muted) };
+    const r = hk === 'db' && hv && typeof hv === 'object' ? hv : { min: -60, max: 0, step: 1 };
+    return { kind, min: r.min, max: r.max, step: r.step || 1, value: v && v.db != null ? Math.min(r.max, Math.max(r.min, v.db)) : null, muted: !!(v && v.muted) };
   };
   const volAttrsHtml = (r) => (r ? `min="${r.min}" max="${r.max}" step="${r.step}" value="${r.value == null ? r.min : r.value}"` : 'min="-60" max="0" step="1" value="-60"');
-  const volStepHtml = (z, dir) => `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`;
+  const volStepHtml = (z, dir) => (groupMemberIds(z).length ? '' : `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`);
   // A zone id inside an attribute selector (no CSS.escape: ui-smoke's jsdom has none)
   const cssStr = (v) => String(v).replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   const levelText = (r) => (!r ? '' : r.muted ? 'Muted' : r.value == null ? 'Level unknown' : r.kind === 'percent' ? `${Math.round(r.value)} %` : `${Math.round(r.value)} dB`);
@@ -533,11 +507,6 @@
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
       // (asked on every event of the zone: the same level and mute as shown write nothing)
       const words = levelText(r); for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) if (t.textContent !== words) t.textContent = words;
-    }
-    if (z.id !== BROWSER && z.output && !groupMemberIds(z).length) {
-      for (const gz of Object.values(state.zones || {})) {
-        if (gz.id !== z.id && gz.output && groupMemberIds(gz).includes(z.output)) syncVolumeSliders(gz);
-      }
     }
   };
   const VOL_THROTTLE_MS = 150;
@@ -596,20 +565,6 @@
     }
     if (z.id === BROWSER && appVolume()) { const p = Math.round(clamped); audio.volume = 1; window.pmDesktop.mediaVolume = p; try { window.OdeionAndroid.setMediaVolume(p); } catch { /* the app's side is gone */ } syncVolumeSliders(z, from); return; }
     if (z.id === BROWSER) { audio.volume = Math.pow(10, clamped / 20); syncVolumeSliders(z, from); return; }
-    if (groupMemberIds(z).length) {
-      const mzs = groupMemberZones(z);
-      const base = from && from._groupVal != null ? from._groupVal : r.value;
-      if (isCompleteGroup(z) && base != null && mzs.every((mz) => { const mr = zoneVolume(mz); return mr && mr.value != null; })) {
-        const delta = clamped - base;
-        if (from) from._groupVal = clamped;
-        await Promise.all(mzs.map((mz) => {
-          const mr = zoneVolume(mz);
-          return setZoneVol(mz, mr.value + delta, null, flushNow);
-        }));
-        if (!flushNow) syncVolumeSliders(z, from);
-        return;
-      }
-    }
     const body = r.kind === 'percent' ? { percent: Math.round(clamped) } : { db: clamped };
     // Shown as set until the node's read-back arrives (its zone event syncs every slider);
     // coalesce rapid drags so at most one request is in flight per zone without dropping the final level.
@@ -631,16 +586,7 @@
     }
   };
   const stepZoneVol = (z, dir) => {
-    const ids = groupMemberIds(z);
-    if (ids.length) {
-      const members = groupMemberZones(z);
-      if (members.length === ids.length) {
-        for (const mz of members) stepZoneVol(mz, dir);
-      } else {
-        api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: dir > 0 ? 'up' : 'down' }, { repeat: true }).catch((e) => toast(e.message, 'error'));
-      }
-      return;
-    }
+    if (groupMemberIds(z).length) return;
     const r = zoneVolume(z); if (!r) return;
     if (r.value == null && z.id !== BROWSER) {
       api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: dir > 0 ? 'up' : 'down' }, { repeat: true }).catch((e) => toast(e.message, 'error'));
@@ -718,11 +664,11 @@
       if (beginGuardDrag(e.touches[0].clientX, e.touches[0].clientY, null) && !el.hasAttribute('data-zvol')) e.preventDefault();
     }, { passive: false });
     el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
       clearTimeout(dragClearTimer); dragClearTimer = null;
       touchHandledUntil = 0; touchRestoreVal = null;
       const z = zoneOf();
       dragZoneId = z ? z.id : null;
-      el._groupVal = undefined;
       el.dataset.dragging = dragZoneId || '1';
       if (e.pointerType !== 'touch' || !e.isPrimary || !guardTouch()) return;
       if (touchDrag) {
@@ -756,6 +702,9 @@
         setZoneVol(z, clamped, el, false);
       }
     });
+    const maybeRedrawNp = () => {
+      if (el.id === 'npvol' && !$('#nowplaying').hidden && (state.npNeedsRedraw || (typeof npOnSong === 'function' && !npOnSong()))) renderNowPlaying();
+    };
     // Let go: the slider catches up with the zone (after `change`, which follows the pointer)
     const letGo = (e) => {
       if (touchDrag) {
@@ -769,12 +718,11 @@
         done();
         const z = zoneOf();
         if (moved && z && z.id === dz) setZoneVol(z, val, el, true);
-        el._groupVal = undefined;
-        dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); }, 100);
+        dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
         return;
       }
       done();
-      dragClearTimer = setTimeout(() => { dragZoneId = null; el._groupVal = undefined; syncVolumeSliders(zoneOf()); }, 100);
+      dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
     };
     el.addEventListener('pointerup', letGo); el.addEventListener('pointercancel', letGo);
     el.addEventListener('input', () => {
@@ -794,13 +742,13 @@
       dragZoneId = null;
       if (!touchDrag && Date.now() < touchHandledUntil) {
         if (touchRestoreVal != null) { el.value = touchRestoreVal; setFill(el); }
-        el._groupVal = undefined; done(); return;
+        done(); maybeRedrawNp(); return;
       }
-      if (touchDrag && (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId)) { el.value = String(touchDrag.startVal); setFill(el); el._groupVal = undefined; done(); return; }
+      if (touchDrag && (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId)) { el.value = String(touchDrag.startVal); setFill(el); done(); maybeRedrawNp(); return; }
       done();
       if (z && (!expectedZone || z.id === expectedZone)) setZoneVol(z, el.value, el, true);
-      else if (z) { syncVolumeSliders(z); if (!$('#nowplaying').hidden) renderNowPlaying(); }
-      el._groupVal = undefined;
+      else if (z) syncVolumeSliders(z);
+      maybeRedrawNp();
     });
   };
   const volPop = () => $('#volpop');
@@ -823,7 +771,7 @@
     const iosNote = z && z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
     vp.innerHTML = `<div class="pop-title">Volume · ${esc(z ? z.name : 'Zone')}</div>` + (r && z
       ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
-      : `<p class="qp-note">${iosNote}</p>`);
+      : (members.length ? memberHtml : `<p class="qp-note">${iosNote}</p>`));
     const el = $('#volpopvol', vp); if (el) { applyVol(el, r); bindVolSlider(el, currentZone); }
     members.forEach(({ mz, mr }) => {
       const sel = $(`[data-zvol="${cssStr(mz.id)}"]`, vp);

@@ -379,7 +379,7 @@
             const v = $('[data-zvol]', card); if (v) { const zoneOf = () => (zid === BROWSER ? browserState() : state.zones[zid]); applyVol(v, zoneVolume(zoneOf())); bindVolSlider(v, zoneOf); syncVolumeSliders(zoneOf()); const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true'); }
           });
           $$('[data-zsel]', main).forEach((b) => b.onclick = () => { selectZone(b.dataset.zsel, true); renderZoneName(); renderBar(); refreshQueue(); render(); });
-          $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/zones/${encodeURIComponent(b.dataset.zoneDel)}`); toast('Group removed'); if (state.zone === b.dataset.zoneDel) { ensureZone(); renderZoneName(); } render(); } catch (e) { toast(e.message, 'error'); } });
+          $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { const zid = b.dataset.zoneDel; await api('DELETE', `/zones/${encodeURIComponent(zid)}`); toast('Group removed'); if (!state.removedGroups) state.removedGroups = new Set(); state.removedGroups.add(zid); delete state.zones[zid]; if (state.wantedZone === zid) state.wantedZone = ''; try { if (safeGetStorage('pm.zone') === zid) localStorage.removeItem('pm.zone'); } catch {} if (state.zone === zid) { ensureZone(); renderZoneName(); renderBar(); refreshQueue(); } render(); } catch (e) { toast(e.message, 'error'); } });
           $('#zgroup').onclick = () => settingsAt('playback', 'group');
           // Zones opened on a phone (a tab, a link, a reload; not Back or Forward): the zone in use
           // is on screen, not under the mini player (five zones put it a screen down). Once, when

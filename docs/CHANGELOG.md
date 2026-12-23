@@ -4,7 +4,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **iPhone & iPad Safari Home Screen app works reliably as a node remote.** Waking from sleep asks the node over HTTP immediately (no 20 s stall or spurious red banner), drops hung WebSockets, sends button presses over HTTP right away without losing or duplicating them, and falls back to HTTP polling when sockets stay stuck. Cached bar state shows a **Last known** note until live data arrives, phones stay on their remembered speaker zone instead of switching themselves to **This browser**, Now playing/volume popovers add `−`/`+` step buttons with touch jump protection and request coalescing, group zones expose master + member volume sliders, and real WebKit + macOS Safari format CI checks were added (`tools/ui-safari-remote.js`, `tools/ui-webkit-ci.js`, `tools/safari-format-probe.js`).
+- **iPhone & iPad Safari Home Screen app works reliably as a node remote.** Waking from sleep asks the node over HTTP immediately (no 20 s stall or spurious red banner), drops hung WebSockets, sends button presses over HTTP right away without losing or duplicating them, and falls back to HTTP polling when sockets stay stuck. Cached bar state shows a **Last known** note until live data arrives, phones stay on their remembered speaker zone instead of switching themselves to **This browser**, Now playing and single-zone volume popovers add `−`/`+` step buttons with touch jump protection and request coalescing, group volume popovers expose individual member sliders, and WebKit + macOS Safari format CI checks were added (`tools/ui-safari-remote.js`, `tools/ui-webkit-ci.js`, `tools/safari-format-probe.js`).
 
 ### 2026-12-24
 
