@@ -3294,7 +3294,8 @@ html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; ma
      it reached over Play's bottom edge) */
   html[data-shell="phone"] .np-transport .icon-btn { position: relative; }
   html[data-shell="phone"] .track .row-actions .icon-btn { flex: none; }
-  html[data-shell="phone"] .track .row-actions .icon-btn::before { inset: -6px; }
+  /* Match the :is(...) rule above in specificity so Layout > Phone keeps the full 52 px (-6 px) hit area. */
+  html[data-shell="phone"] .tracks .track .row-actions .icon-btn::before { inset: -6px; }
   html[data-shell="phone"] .zone-card .zc-controls > [data-zt="previous"]::before { content: ''; position: absolute; inset: -6px -3px -6px -6px; z-index: var(--z-below); }
   html[data-shell="phone"] .zone-card .zc-controls > [data-zt="toggle"]::before { content: ''; position: absolute; inset: -6px -3px; z-index: var(--z-below); }
   html[data-shell="phone"] .zone-card .zc-controls > [data-zt="next"]::before { content: ''; position: absolute; inset: -6px -6px -6px -3px; z-index: var(--z-below); }
