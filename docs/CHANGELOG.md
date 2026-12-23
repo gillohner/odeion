@@ -6,6 +6,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
+- **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
+- **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
+- **In the Android app, stop and next work at once after a move that failed while paused.** On a slow connection they could wait a few seconds for the song's server.
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.
 - **Holding Enter on Retry failed no longer opens the file chooser.** On a phone's My songs page the focus moves on to Add songs, and the key held down pressed that too. Test: `tools/ui-phone-songs.js`.
 - **In the Android app, a move in a song that doesn't work is said once, and nothing else changes.** The message stayed behind while the song played on: the next pause showed it as its reason, and after a phone call the music didn't go on by itself. The app now says "Couldn't move to that place in the song", the song plays on from where it was, and it goes on after a call. If the connection drops while the app looks for the place, the song also goes on from where it was; it could jump to another part while the bar showed the old one. Test: `tools/ui-native-player.js`.
