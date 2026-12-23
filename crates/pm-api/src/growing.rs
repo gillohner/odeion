@@ -42,7 +42,8 @@ pub(crate) const PLACES: usize = 24;
 
 /// How many more there are for someone with no track open once those are taken: a few people with
 /// many open (paused ones count) don't keep everyone else from playing. (Extra ones the owner has
-/// count in these.)
+/// count in these.) One each: whoever has only such a place starts another song once the app has let
+/// the first one go, so its first try may be refused and the next one, moments later, not.
 const FOR_A_FIRST: usize = 3;
 
 /// How many more than these the owner has.
