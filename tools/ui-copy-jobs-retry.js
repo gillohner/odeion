@@ -45,6 +45,8 @@ async function runWidth(browser, width) {
     gone: new Set(),
     searchAsks: 0,
     startFail: false,
+    startHold: null,
+    editHold: null,
     saving: false,
     albumsMode: 'ok', // 'fail' | 'pages' (1 000, then a last one that waits for albumsHold)
     albumsHold: null,
@@ -63,6 +65,15 @@ async function runWidth(browser, width) {
     mobile: phone,
     tracks: [fx.track, fx.track2],
   });
+  page.setDefaultNavigationTimeout(20000);
+  let lastWs = null; let wsCount = 0;
+  if (width === 1280) {
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      wsCount++; lastWs = ws;
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+    });
+  }
 
   await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
   await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: stateCfg.saving ? 'saving' : 'saved', pending: stateCfg.saving ? 3 : 0 } }) }));
@@ -141,8 +152,12 @@ async function runWidth(browser, width) {
     }
     return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
-  await page.route('**/v1/pubky/files/upload', (r) => {
-    if (!JSON.parse(r.request().postData() || '{}').dry_run) { stateCfg.copies++; if (stateCfg.startFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'j1', state: 'running' }) }); }
+  await page.route('**/v1/library/tracks/*/edit', async (r) => {
+    if (stateCfg.editHold) await stateCfg.editHold.p;
+    return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'edit unavailable' }) });
+  });
+  await page.route('**/v1/pubky/files/upload', async (r) => {
+    if (!JSON.parse(r.request().postData() || '{}').dry_run) { stateCfg.copies++; if (stateCfg.startHold) await stateCfg.startHold.p; if (stateCfg.startFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'j1', state: 'running' }) }); }
     if (stateCfg.totalsFail502 > 0) {
       stateCfg.totalsFail502--;
       return r.fulfill({ status: 502, contentType: 'text/html', body: '<html>502 Bad Gateway</html>' });
@@ -265,6 +280,56 @@ async function runWidth(browser, width) {
       await ask.locator('button', { hasText: 'Delete' }).click();
       check(await until(async () => /209 files/.test(await page.locator('#mmlist').innerText()) && !/Song 0\b/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the deleted song and its count are gone (${(await page.locator('#mmlist').innerText()).slice(0, 60).replace(/\n/g, ' ')})`);
       stateCfg.gone.clear();
+
+      // Delete's place on a "Being added" row when the next page comes
+      const saved199 = files[199];
+      files[199] = { path: '/priv/pubky.music/files/loose-199.flac', name: 'loose-199.flac', size: 12e6, song: null };
+      stateCfg.musicHold = hold();
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mdel="199"]', { timeout: 5000 });
+      await page.click('[data-mmmore]');
+      await page.locator('[data-mdel="199"]').focus();
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!document.querySelector('[data-mdel="199"]'); })), `${tag} My music: Being added row stays drawn again while Show more loads`);
+      stateCfg.musicHold.go(); stateCfg.musicHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 210), `${tag} My music: next page arrives with Being added row`);
+      check(await page.evaluate(() => document.activeElement?.dataset?.mdel === '199'), `${tag} My music: Delete keeps focus on Being added row when next page arrives`);
+      files[199] = saved199;
+
+      // The search field emptied, then a redraw before the answer
+      await fx.go(page, '/library');
+      await page.waitForSelector('#mmq', { timeout: 5000 });
+      await page.fill('#mmq', 'Song 20');
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 11), `${tag} My music: search matches loaded before emptying`);
+      stateCfg.firstHold = hold(); stateCfg.firstAsks = 0;
+      await page.fill('#mmq', '');
+      check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: emptied search asks full list`);
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark; })), `${tag} My music: page drawn again while emptied search waits`);
+      check(await page.isVisible('#mmq') && (await page.inputValue('#mmq')) === '' && await page.evaluate(() => document.activeElement?.id === 'mmq'), `${tag} My music: emptied search field stays visible, empty, and focused across redraw`);
+      stateCfg.firstHold.go(); stateCfg.firstHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: full list returns after emptied search`);
+
+      // A first read or search that never answers: when the connection comes back, My music asks anew
+      const hFirst = hold(); stateCfg.firstHold = hFirst; stateCfg.firstAsks = 0;
+      const ws0 = wsCount;
+      await fx.go(page, '/library');
+      check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: hung first read starts`);
+      stateCfg.firstHold = null;
+      lastWs.close();
+      check(await until(async () => wsCount > ws0 && stateCfg.firstAsks === 2), `${tag} My music: reconnect clears mineSt.next and re-asks first read (${stateCfg.firstAsks})`);
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: re-asked first read draws rows`);
+      hFirst.go();
+
+      const hSearch = hold(); stateCfg.searchHold = hSearch; stateCfg.searchAsks = 0;
+      const ws1 = wsCount;
+      await page.fill('#mmq', 'Song 209');
+      check(await until(async () => stateCfg.searchAsks === 1), `${tag} My music: hung search starts`);
+      stateCfg.searchHold = null;
+      lastWs.close();
+      check(await until(async () => wsCount > ws1 && stateCfg.searchAsks === 2), `${tag} My music: reconnect clears mineSt.next and re-asks search (${stateCfg.searchAsks})`);
+      check((await page.inputValue('#mmq')) === 'Song 209' && await until(async () => (await page.locator('#mmlist .mrow').count()) === 1), `${tag} My music: reconnect search keeps words and shows match`);
+      hSearch.go();
       stateCfg.saving = false;
     }
 
@@ -432,6 +497,44 @@ async function runWidth(browser, width) {
     check(!(await page.isDisabled('#copygo')) && /10 files/.test(await page.locator('#copytotals').innerText()), `${tag} Stale slow artist-tracks failure does not overwrite current totals`);
 
     if (width === 1280) {
+      // Failed start after another selection keeps Copy disabled until the new selection is counted
+      stateCfg.startHold = hold(); stateCfg.startFail = true;
+      await page.click('#copygo');
+      await page.click('[data-cpick="album"]');
+      await until(async () => /Pick what to copy/.test(await page.locator('#copytotals').innerText()));
+      stateCfg.startHold.go(); stateCfg.startHold = null;
+      check(await until(async () => /database busy/.test(await page.locator('#toast').innerText())), `${tag} Copy dialog: failed start after new selection toasts error`);
+      check(await page.isDisabled('#copygo') && /Pick what to copy/.test(await page.locator('#copytotals').innerText()), `${tag} Copy dialog: failed start after new selection does not turn Copy on before its count`);
+      stateCfg.startFail = false;
+
+      // Cancel/Escape while start is on its way does not run done() twice (preserves history)
+      await page.keyboard.press('Escape');
+      await fx.go(page, '/albums');
+      await page.locator('.nav-item[data-view="library"]').first().click();
+      await page.waitForSelector('#pkcopyall', { timeout: 5000 });
+      await page.click('#pkcopyall');
+      await page.click('[data-cpick="all"]');
+      await until(async () => !(await page.isDisabled('#copygo')));
+      stateCfg.startHold = hold();
+      await page.click('#copygo');
+      await page.keyboard.press('Escape');
+      await until(async () => (await page.locator('dialog.copydlg').count()) === 0 && await page.evaluate(() => !(history.state && history.state.transient)));
+      stateCfg.editHold = hold();
+      await page.click('[data-mrow="0"] [data-mmore]');
+      await page.locator('.popover.menu .pop-item', { hasText: 'Edit tags…' }).click();
+      await until(async () => page.evaluate(() => document.querySelector('.popover.menu')?.hidden && !!(history.state && history.state.transient)));
+      stateCfg.startHold.go(); stateCfg.startHold = null;
+      check(await until(async () => await page.isVisible('#jobchip')), `${tag} Copy dialog: Escape while start is in flight still watches started job`);
+      await sleep(150);
+      check(await page.evaluate(() => !!(history.state && history.state.transient)), `${tag} Copy dialog: Escape while start is in flight does not double-pop transient history`);
+      stateCfg.editHold.go(); stateCfg.editHold = null;
+      await until(async () => page.evaluate(() => !(history.state && history.state.transient)));
+      await page.goBack();
+      check(await until(async () => new URL(page.url()).pathname === '/albums'), `${tag} Copy dialog: Escape while start is in flight does not double-pop history (${new URL(page.url()).pathname})`);
+      await fx.go(page, '/library');
+    }
+
+    if (width === 1280) {
       await page.screenshot({ path: path.join(SHOTS, `copy-retry-steady-${tag}.png`) });
     }
     check(await page.evaluate(() => { const de = document.documentElement; const m = document.querySelector('#main'); return de.scrollWidth <= de.clientWidth && m.scrollWidth <= m.clientWidth; }), `${tag} no horizontal overflow`);
@@ -444,14 +547,15 @@ async function runWidth(browser, width) {
 // The copy card: a node that never answers, and a next copy that takes the card over
 async function runJobCases(browser) {
   const J = (id, total, more = {}) => ({ id, kind: 'copy', state: 'running', total, done: 1, failed: 0, skipped: 0, bytes_total: 6e8, bytes_done: 1e8, errors: [], errors_count: 0, speed_bps: 2e6, eta_s: 200, ...more });
-  const cfg = { current: J('j1', 20), last: null, pauses: [], cancels: [], dismissed: 0, after: null };
+  const cfg = { current: J('j1', 20), last: null, pauses: [], cancels: [], dismissed: 0, after: null, pauseOk: false, jobsHang: false };
   const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+  page.setDefaultNavigationTimeout(20000);
   const js = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/v1/pubky', (r) => js(r, { user: KEY, unsynced: 0, needs_resign: false, sync: null }));
-  await page.route('**/v1/pubky/files/upload/*/pause', (r) => { cfg.pauses.push(r.request().url()); }); // (never answered)
+  await page.route('**/v1/pubky/files/upload/*/pause', (r) => { cfg.pauses.push(r.request().url()); if (cfg.pauseOk) { cfg.current.state = 'paused'; return js(r, {}); } }); // (never answered unless pauseOk)
   await page.route('**/v1/pubky/files/jobs/*/cancel', (r) => { cfg.cancels.push(r.request().url()); if (cfg.after) cfg.after(); return js(r, {}); });
   await page.route('**/v1/pubky/files/jobs/last', (r) => { cfg.dismissed++; cfg.last = null; return js(r, {}); });
-  await page.route('**/v1/pubky/files/jobs', (r) => js(r, { current: cfg.current, queued: [], last: cfg.last }));
+  await page.route('**/v1/pubky/files/jobs', (r) => { if (cfg.jobsHang) return; return js(r, { current: cfg.current, queued: [], last: cfg.last }); });
   await page.clock.install();
   const on = () => page.evaluate(() => { const a = document.activeElement; return { act: a.dataset.jact || (a.hasAttribute('data-jobclose') ? 'close' : ''), tag: a.tagName, off: !!a.disabled }; });
   const shows = (root, n) => until(() => page.evaluate(([q, t]) => (document.querySelector(q)?.textContent || '').includes(t), [root, `of ${n} files`]));
@@ -515,14 +619,97 @@ async function runJobCases(browser) {
       await page.keyboard.press('Enter'); await sleep(150);
       check(cfg.dismissed === 0 && cfg.cancels.length === (press ? 1 : 0), `copy card, a copy that ${what}: one more Enter does nothing (dismissed ${cfg.dismissed}, cancelled ${cfg.cancels.length})`);
     }
+    // The follow-up look after an action also times out after 15 s
+    cfg.current = J('j7', 20); cfg.last = null; cfg.pauses = []; cfg.pauseOk = true;
+    await fx.go(page, '/downloads');
+    await shows('#dljob', 20);
+    await page.locator('#dljob [data-jact="pause"]').focus();
+    cfg.jobsHang = true;
+    await page.keyboard.press('Enter');
+    check(await until(async () => cfg.pauses.length === 1) && await page.locator('#dljob [data-jact="pause"]').isDisabled(), 'copy card: Pause sent while follow-up /jobs hangs');
+    await page.clock.fastForward(16000);
+    check(await until(async () => { const a = await on(); return a.act === 'pause' && !a.off; }), `copy card: follow-up /jobs look times out after 15 s and restores Pause (${JSON.stringify(await on())})`);
+    cfg.jobsHang = false;
+    // Dismiss while follow-up /jobs hangs clears the card and chip right away and restores focus
+    cfg.current = null; cfg.last = done('j8'); cfg.dismissed = 0;
+    await fx.go(page, '/downloads');
+    await until(() => page.evaluate(() => !!document.querySelector('#dljob [data-jact="dismiss"]')));
+    await page.locator('#dljob [data-jact="dismiss"]').focus();
+    cfg.jobsHang = true;
+    await page.keyboard.press('Enter');
+    check(await until(async () => cfg.dismissed === 1 && await page.evaluate(() => !document.querySelector('#dljob .jobcard') && document.querySelector('#jobchip').hidden)) && await until(heading), 'copy card: Dismiss while /jobs hangs clears card and chip and restores heading focus');
+    await page.clock.fastForward(16000);
+    check(await page.evaluate(() => !document.querySelector('#dljob .jobcard') && document.querySelector('#jobchip').hidden), 'copy card: Dismiss stays clear after follow-up /jobs timeout');
+    cfg.jobsHang = false;
     check(state.errors.length === 0, `copy card: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
+}
+
+// Clocked checks: failing search > 15 s keeps its words; signing out stops /jobs polling
+async function runClockCases(browser) {
+  // 1. Failing search for > 15 s keeps its words across saving redraws
+  {
+    const files = Array.from({ length: 200 }, (_, i) => ({
+      path: `/priv/pubky.music/files/${i}.flac`, name: `${i}.flac`, size: 30e6,
+      song: { id: 1, title: `Song ${i}`, artist: 'Sefa', album: 'Journey', album_id: 7 },
+    }));
+    const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+    page.setDefaultNavigationTimeout(20000);
+    await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
+    await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saving', pending: 1 } }) }));
+    await page.route('**/v1/me/music*', (r) => {
+      const u = new URL(r.request().url());
+      if (u.searchParams.get('q')) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'search busy' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files, count: 210, bytes: 210 * 30e6 }) });
+    });
+    await page.clock.install();
+    try {
+      await fx.go(page, '/library');
+      await page.waitForSelector('#mmlist .mrow', { timeout: 5000 });
+      await page.fill('#mmq', 'Song 20');
+      await page.clock.fastForward(400);
+      await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+      await page.clock.fastForward(16000);
+      await page.clock.fastForward(3500);
+      await page.waitForTimeout(100);
+      check((await page.inputValue('#mmq')) === 'Song 20', `clock: failing search keeps its words after > 15 s (${await page.inputValue('#mmq')})`);
+      check(state.errors.length === 0, `clock search: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 2. Signing out while a copy runs stops /jobs polling on the Log in screen
+  {
+    let jobsCalls = 0; let refuseJobs = false;
+    const job = { id: 'j1', kind: 'copy', state: 'running', total: 20, done: 1, failed: 0, skipped: 0, bytes_total: 6e8, bytes_done: 1e8, errors: [], errors_count: 0 };
+    const { context, page, state } = await fx.create(browser, 1280, { token: '', tracks: [fx.track] });
+    page.setDefaultNavigationTimeout(20000);
+    await page.route('**/v1/auth/pubky/start', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'a1', url: 'pubkyring://x', owner: KEY, owner_face: { id: KEY, name: 'Owner' } }) }));
+    await page.route('**/v1/auth/pubky/poll*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'pending' }) }));
+    await page.route('**/v1/pubky/files/jobs', (r) => {
+      jobsCalls++;
+      if (refuseJobs) return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ current: job, queued: [], last: null }) });
+    });
+    await page.clock.install();
+    try {
+      await fx.go(page, '/library');
+      await page.waitForSelector('#jobchip:not([hidden])', { timeout: 5000 });
+      refuseJobs = true;
+      await page.clock.fastForward(2500);
+      check(await until(async () => await page.isVisible('#loginpage')), 'clock signout: Log in screen opens');
+      const atLogin = jobsCalls;
+      for (let i = 0; i < 3; i++) { await page.clock.fastForward(4500); await page.waitForTimeout(50); }
+      check(jobsCalls === atLogin, `clock signout: /jobs polling stops on Log in screen (${atLogin} -> ${jobsCalls})`);
+      check(state.errors.length === 0, `clock signout: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
 }
 
 (async () => {
   const browser = await chromium.launch();
   try {
     await runJobCases(browser);
+    await runClockCases(browser);
     for (const w of [1280, 1024, 768, 360]) {
       await runWidth(browser, w);
     }

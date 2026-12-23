@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **My music and Copy to your homeserver recover cleanly after a connection drop, failed start, or sign-out.** When the connection to the node comes back, an unanswered My music load or search starts again instead of holding the list, and a search that keeps failing keeps its words. In Copy to your homeserver, a failed copy start after switching what to copy no longer enables Copy before the new selection is counted, and cancelling while the start is on its way closes the dialog cleanly once. Signing out while a copy runs stops the progress checks on the Log in screen, and the follow-up check after Pause, Resume, Cancel or Dismiss also stops waiting after 15 seconds. Test: `tools/ui-copy-jobs-retry.js`.
+
 ### 2026-12-23
 
 - **On a phone, Edit Home, Play from and the queue are easier to tap.** Each row of Home › Edit Home is a little taller, and its whole name ticks the box. With Settings › Display › Layout on Phone and a mouse, the arrows in Edit Home and Play from, and Play from here and More in the queue, take a click 44 px wide and high. Test: `tools/ui-phone-home-edit-targets.js`.

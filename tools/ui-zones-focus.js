@@ -94,15 +94,15 @@ const K_CAROL = 'c'.repeat(52);
         await page.focus('#zonebtn');
         await page.keyboard.press('Enter');
         await page.waitForSelector('#zonepop:not([hidden])');
-        assert.equal(await page.getAttribute('#zonepop', 'role'), 'dialog', '#zonepop role=dialog');
-        assert.equal(await page.getAttribute('#zonepop', 'aria-label'), 'Play to', '#zonepop aria-label');
-        assert.equal(await page.getAttribute('#zonebtn', 'aria-expanded'), 'true', 'aria-expanded true');
         const initial = await page.evaluate(() => ({
           inPop: document.querySelector('#zonepop')?.contains(document.activeElement),
           zone: document.activeElement?.getAttribute('data-zone'),
         }));
         assert.ok(initial.inPop, 'opening by keyboard focuses inside #zonepop');
         assert.equal(initial.zone, 'z1', 'active zone focused first');
+        assert.equal(await page.getAttribute('#zonepop', 'role'), 'dialog', '#zonepop role=dialog');
+        assert.equal(await page.getAttribute('#zonepop', 'aria-label'), 'Play to', '#zonepop aria-label');
+        assert.equal(await page.getAttribute('#zonebtn', 'aria-expanded'), 'true', 'aria-expanded true');
 
         // Arrow navigation (ArrowDown, ArrowUp, End, Home), Tab wrap, and ArrowLeft/Right isolation
         await page.keyboard.press('ArrowDown');
@@ -239,15 +239,21 @@ const K_CAROL = 'c'.repeat(52);
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
       });
 
+      const alongBtn = (name) => page.locator('#h-listening .list-row', { hasText: name }).locator('[data-alongjoin]');
+      const activeAlongName = () => page.evaluate(() => {
+        const a = document.activeElement;
+        if (!a || !a.hasAttribute('data-alongjoin')) return '';
+        return a.closest('.list-row')?.querySelector('.name')?.textContent || '';
+      });
       try {
         await fx.go(page, '/');
-        await page.waitForSelector(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
+        await alongBtn('Alice').waitFor();
 
         // Focus Alice's Listen along via keyboard (Shift+Tab/Tab ensures keyedLast=true) and trigger a
         // presence poll redraw with Carol inserted above Alice -> focus stays on Alice
-        await page.focus(`[data-alongjoin][data-alongkey="${K_BOB}"]`);
+        await alongBtn('Bob').focus();
         await page.keyboard.press('Shift+Tab');
-        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'focused Alice via Shift+Tab');
+        assert.match(await activeAlongName(), /^Alice\b/, 'focused Alice via Shift+Tab');
         const readsBefore = presenceReads;
         presence = [
           presence[0],
@@ -256,12 +262,12 @@ const K_CAROL = 'c'.repeat(52);
         ];
         wsSend({ type: 'zone', seq: 1, state: Z3 });
         await until(() => presenceReads > readsBefore && page.evaluate(() => /Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
-        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'poll redraw keeps focus on Alice Listen along');
+        assert.match(await activeAlongName(), /^Alice\b/, 'poll redraw keeps focus on Alice Listen along');
 
         // When the focused listener (Carol) disappears on poll redraw -> the heading, never someone else's button
         // (a press meant for Carol would join Alice, and stop what plays here)
         await page.keyboard.press('Shift+Tab');
-        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_CAROL, 'focused Carol via Shift+Tab');
+        assert.match(await activeAlongName(), /^Carol\b/, 'focused Carol via Shift+Tab');
         const readsBeforeDrop = presenceReads;
         presence = presence.filter((p) => p.key !== K_CAROL);
         wsSend({ type: 'zone', seq: 2, state: mkZone('z4', 'Den', 'upnp:d') });
@@ -276,14 +282,14 @@ const K_CAROL = 'c'.repeat(52);
         assert.ok(await until(() => presenceReads > readsHead && page.evaluate(() => /Glue/.test(document.querySelector('#h-listening')?.textContent || ''))), 'drawn once more');
         assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'the heading keeps the focus in the next redraw');
         await page.keyboard.press('Tab');
-        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'Tab goes on to Alice');
+        assert.match(await activeAlongName(), /^Alice\b/, 'Tab goes on to Alice');
 
         // Focus Alice's Listen along and fail -> focus returns to Alice's button
         await page.keyboard.press('Enter');
         await until(() => joinCalls === 1);
-        await until(() => page.evaluate((k) => !document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.disabled, K_ALICE));
-        const afterJoinErr = await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey'));
-        assert.equal(afterJoinErr, K_ALICE, `focus returns to Alice Listen along on failure (${afterJoinErr})`);
+        await until(() => alongBtn('Alice').evaluate((b) => !b.disabled).catch(() => false));
+        const afterJoinErr = await activeAlongName();
+        assert.match(afterJoinErr, /^Alice\b/, `focus returns to Alice Listen along on failure (${afterJoinErr})`);
 
         // Succeed -> focus moves to #alongleave in bar
         joinMode = 'ok';
@@ -313,7 +319,7 @@ const K_CAROL = 'c'.repeat(52);
         assert.equal(afterLeaveOk, 'zonebtn', `focus moves to #zonebtn after leaving (${afterLeaveOk})`);
 
         // Mouse click on Listen along and Leave must NOT steal focus (Space must not re-fire)
-        await page.click(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
+        await alongBtn('Alice').click();
         assert.ok(await until(() => joinCalls === 3 && page.evaluate(() => !document.querySelector('#along').hidden)), 'joined by mouse');
         assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'mouse click on Listen along does not move focus to #alongleave');
         await page.click('#alongleave');
