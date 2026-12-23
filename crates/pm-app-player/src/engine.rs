@@ -42,6 +42,9 @@ pub struct Status {
     pub advanced: u64,
     /// The last thing that went wrong, until the next start.
     pub error: Option<String>,
+    /// Seeks that didn't work so far: the song goes on from where it was, and the page says each
+    /// one once.
+    pub missed_seeks: u64,
     /// The URL could not be played here (opened or decoded): the page plays it itself.
     pub refused: Option<String>,
     /// The node took the output for its own zone: paused here, [`Status::error`] says so.
@@ -111,12 +114,15 @@ struct Page {
     url: Option<String>,
     /// The zone's queue id of `url`.
     current: Option<u64>,
+    /// The one the zone started last: just after a load still the song before it.
+    started: Option<u64>,
     ahead: Option<(String, u64)>,
     /// What the page last said comes next (applied once no load is under way).
     want_ahead: Option<String>,
     ended: u64,
     advanced: u64,
     error: Option<String>,
+    missed_seeks: u64,
     refused: Option<String>,
     /// The node took the output: paused here at this position (a play loads it again there).
     taken_at: Option<u64>,
@@ -170,6 +176,9 @@ impl Page {
 
     /// The zone said `ev`.
     fn on(&mut self, ev: &ZoneEvent) -> Heard {
+        if let ZoneEvent::TrackStarted { item, .. } = ev {
+            self.started = Some(item.id);
+        }
         match ev {
             // The stream broke (the zone ends the song on a decode error, and would go on to the
             // song handed ahead): not its end. The TrackEnded that follows the error is swallowed
@@ -217,6 +226,14 @@ impl Page {
             ZoneEvent::Error { message } => {
                 if self.taken_at.is_some() {
                     return true.into();
+                }
+                // Nothing stopped (nor did a play from the pause, still on its way): no reason to
+                // stay paused after a call, or to show with a later pause. (One of the song before
+                // the one just loaded is of no interest)
+                if message.starts_with(pm_zones::CANNOT_SEEK) {
+                    let its_own = self.started == self.current;
+                    self.missed_seeks += u64::from(its_own);
+                    return its_own.into();
                 }
                 self.error = Some(message.clone());
                 // The output didn't open again for a play from the pause (another format now, the
@@ -283,6 +300,7 @@ impl Page {
             ended: self.ended,
             advanced: self.advanced,
             error: self.error.clone(),
+            missed_seeks: self.missed_seeks,
             refused: self.refused.clone(),
             taken: self.taken_at.is_some(),
             broke: self.broke_at.is_some(),
@@ -1000,6 +1018,7 @@ mod tests {
     use crate::range::tests::{serve, Mode, Now};
     use pm_model::Samples;
     use pm_zones::outputs::{read_wav, NullOutput, WavFileOutput};
+    use pm_zones::{SourceError, SourceFactory};
 
     fn wav_bytes(rate: u32, bits: u16, frames: usize, seed: i64) -> (Vec<u8>, Vec<i32>) {
         let spec = hound::WavSpec {
@@ -1297,6 +1316,26 @@ mod tests {
     /// TIDAL's are.
     const FRAGMENTED: &[u8] = include_bytes!("../tests/fixtures/fragmented.mp4");
 
+    /// The same song as a plain FLAC file that says it is `frames` long.
+    fn plain_flac(frames: u64) -> Vec<u8> {
+        // (its STREAMINFO block, from the MP4's own copy)
+        let at = FRAGMENTED.windows(4).position(|w| w == b"dfLa").unwrap() + 8;
+        let mut out = b"fLaC".to_vec();
+        out.extend(&FRAGMENTED[at..at + 38]);
+        out[4] = 0x80;
+        out[21] = (out[21] & 0xf0) | (frames >> 32) as u8;
+        out[22..26].copy_from_slice(&(frames as u32).to_be_bytes());
+        let mut left = FRAGMENTED;
+        while !left.is_empty() {
+            let size = u32::from_be_bytes(left[..4].try_into().unwrap()) as usize;
+            if &left[4..8] == b"mdat" {
+                out.extend(&left[8..size]);
+            }
+            left = &left[size..];
+        }
+        out
+    }
+
     /// A player on [`FRAGMENTED`], the server's present mood, and what of the song was heard.
     struct Fragmented {
         p: AppPlayer,
@@ -1309,6 +1348,11 @@ mod tests {
 
     impl Fragmented {
         fn new(on_its_way: bool) -> Self {
+            Self::of(FRAGMENTED.to_vec(), "audio/mp4", on_its_way)
+        }
+
+        /// The song in another file.
+        fn of(file: Vec<u8>, content_type: &str, on_its_way: bool) -> Self {
             let src = std::io::Cursor::new(FRAGMENTED);
             let mut d = pm_audio::play::Source::from_media_source(Box::new(src), Some("m4a"), "it").unwrap();
             let mut song = Vec::new();
@@ -1323,7 +1367,7 @@ mod tests {
                 now: Some(now),
                 ..Mode::default()
             };
-            let (url, asked) = serve(FRAGMENTED.to_vec(), "audio/mp4", mode);
+            let (url, asked) = serve(file, content_type, mode);
             let heard: Arc<Mutex<Vec<Vec<i32>>>> = Arc::default();
             let out = Listening {
                 inner: NullOutput::realtime(),
@@ -1388,6 +1432,26 @@ mod tests {
             );
             assert_eq!(st.error, None, "{what}");
             assert_eq!(st.duration_ms, None, "{what}: a length of 0 is none");
+        }
+
+        /// A seek there doesn't work: the song goes on without a jump, as heard for `on` ms more, and the
+        /// page is told once.
+        fn misses(&self, what: &str, at: u64, on: u64) {
+            let (n, missed) = (self.blocks(), self.p.status().missed_seeks);
+            self.p.seek(at);
+            let st = wait(&self.p, what, |s| s.missed_seeks > missed);
+            assert_eq!(
+                (st.missed_seeks, st.error, st.broke),
+                (missed + 1, None, false),
+                "{what}"
+            );
+            let then = st.position_ms + on;
+            wait(&self.p, what, |s| s.position_ms > then);
+            let places = self.places();
+            assert!(
+                places[n - 1..].windows(2).all(|w| w[1].0.abs_diff(w[0].1) <= 2),
+                "{what}: {places:?}"
+            );
         }
 
         /// Seeks there and waits for the sound.
@@ -1515,8 +1579,8 @@ mod tests {
             }
             f.p.seek(14_000);
             f.p.play().unwrap();
-            let st = wait(&f.p, "refused", |s| s.error.is_some());
-            assert!(st.error.unwrap().contains("503") && !st.broke, "{what}");
+            let st = wait(&f.p, "refused", |s| s.missed_seeks == 1);
+            assert_eq!((st.error, st.broke), (None, false), "{what}");
             wait(&f.p, "goes on", |_| f.blocks() > n + 1);
             let places = f.places();
             assert!(places[n].0.abs_diff(from) <= 10, "{what}: {from} {places:?}");
@@ -1535,6 +1599,108 @@ mod tests {
             f.p.seek(14_000);
             f.jumps(&what, n, 14_000);
         }
+    }
+
+    /// A seek that didn't work leaves no reason behind to stay paused: after a call the song goes on by
+    /// itself, and a Play pressed before the zone has said so plays on too.
+    #[test]
+    fn a_seek_that_did_not_work_does_not_keep_the_song_paused() {
+        let f = Fragmented::new(true);
+        f.p.load(&f.url, 0, None).unwrap();
+        wait(&f.p, "playing", |_| f.blocks() > 0);
+        f.set(|n| &n.refuse, true);
+        f.misses("refused", 14_000, 300);
+        f.p.pause_for_focus(true);
+        let st = wait(&f.p, "paused by a call", |s| s.transport == Transport::Paused);
+        assert_eq!(st.error, None);
+        assert!(f.p.focus_pending());
+        f.p.resume_after_focus();
+        wait(&f.p, "on after the call", |s| s.transport == Transport::Playing);
+
+        let mut pg = Page {
+            url: Some("a".into()),
+            current: Some(1),
+            started: Some(1),
+            resuming: Some(61_000),
+            ..Page::default()
+        };
+        let missed = ZoneEvent::Error {
+            message: format!("{} (seek failed: HTTP 503)", pm_zones::CANNOT_SEEK),
+        };
+        let h = pg.on(&missed);
+        assert!(h.tell && !h.stop, "{h:?}");
+        assert_eq!((pg.missed_seeks, &pg.error, pg.broke_at), (1, &None, None));
+        // Another song is loaded and the zone hasn't started it yet: not a miss of that one
+        pg.current = Some(2);
+        assert!(!pg.on(&missed).tell);
+        assert_eq!((pg.missed_seeks, pg.error), (1, None));
+    }
+
+    /// The link is gone while the player looks for a seek's place in the file: the song is asked for
+    /// again where it was, since the reader is somewhere else by then. Not answered either, it is a
+    /// break at that place.
+    #[test]
+    fn a_seek_that_breaks_off_half_way_goes_on_where_the_song_was() {
+        // (one ask and its three more tries)
+        for gone in [4, 1000] {
+            let f = Fragmented::of(plain_flac(160_000), "audio/flac", false);
+            f.p.load(&f.url, 0, None).unwrap();
+            wait(&f.p, "playing", |_| f.blocks() > 0);
+            f.now.gone.store(gone, Ordering::SeqCst);
+            if gone == 4 {
+                // (the decoder plays on for a while from what it had read before)
+                f.misses("ahead", 14_000, 3_000);
+            } else {
+                f.p.seek(14_000);
+                let st = wait(&f.p, "broke", |s| s.broke);
+                let end = f.places().last().unwrap().1;
+                assert!(st.position_ms.abs_diff(end) <= 300, "{st:?}, heard to {end}");
+            }
+        }
+    }
+
+    /// The same while paused: Play then goes on from what was heard last, not from what was read of
+    /// the song by then.
+    #[test]
+    fn a_seek_that_breaks_off_while_paused_goes_back_to_what_was_heard() {
+        let f = Fragmented::of(plain_flac(160_000), "audio/flac", false);
+        let sources = UrlSources::new();
+        let mut s = sources.open(&QueueItem::new(&f.url)).unwrap();
+        while s.place_ms().unwrap() < 2_000 {
+            s.next_block().unwrap().unwrap();
+        }
+        f.now.gone.store(4, Ordering::SeqCst);
+        assert!(matches!(s.seek_ms(14_000), Err(SourceError::Seek(_))));
+        assert_eq!(s.resume_ms(1_000).unwrap(), 1_000);
+        // (asked again once Play is pressed)
+        assert_eq!(s.resume_ms(1_000).unwrap(), 1_000);
+        let b = loop {
+            let b = s.next_block().unwrap().unwrap();
+            if !b.is_empty() {
+                break b;
+            }
+        };
+        let Samples::PcmI32(got) = b.samples else {
+            panic!("not whole numbers");
+        };
+        assert_eq!(got[..64], f.song[8_000..8_064]);
+    }
+
+    /// A stream that comes back as a much shorter one (a preview) isn't moved to: past its end, the
+    /// song would be over. One a little short of the place asked for is the song's end.
+    #[test]
+    fn a_seek_does_not_go_past_the_end_of_a_preview() {
+        let f = Fragmented::new(true);
+        f.p.load(&f.url, 0, None).unwrap();
+        wait(&f.p, "playing", |_| f.blocks() > 0);
+        let instead = |s: u64| *f.now.instead.lock().unwrap() = Some(plain_flac(s * 8_000));
+        f.set(|n| &n.on_its_way, false);
+        instead(3);
+        f.misses("a preview", 14_000, 300);
+        instead(13);
+        f.p.seek(14_000);
+        let st = wait(&f.p, "the end", |s| s.ended == 1);
+        assert_eq!((st.missed_seeks, st.error), (1, None));
     }
 
     /// The stream breaks off while it is read up to the place asked for: it is asked for once more,

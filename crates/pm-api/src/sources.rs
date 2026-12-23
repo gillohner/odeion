@@ -650,6 +650,9 @@ fn read_playlist(resp: reqwest::blocking::Response) -> Result<String, String> {
     read_playlist_within(resp, playlist_for())
 }
 
+/// What a playlist past its time is refused with, whichever of the two threads sees it first.
+const PLAYLIST_TOO_LONG: &str = "the playlist took too long to arrive";
+
 fn read_playlist_within(
     resp: reqwest::blocking::Response,
     limit: std::time::Duration,
@@ -677,7 +680,7 @@ fn read_playlist_within(
                     Err(e) => break Err(e.to_string()),
                 }
                 if started.elapsed() > limit {
-                    break Err("past the deadline".into());
+                    break Err(PLAYLIST_TOO_LONG.into());
                 }
             };
             drop(body);
@@ -686,7 +689,7 @@ fn read_playlist_within(
         .map_err(|e| e.to_string())?;
     match rx.recv_timeout(limit) {
         Ok(r) => Ok(String::from_utf8_lossy(&r?).into_owned()),
-        Err(_) => Err("the playlist took too long to arrive".into()),
+        Err(_) => Err(PLAYLIST_TOO_LONG.into()),
     }
 }
 

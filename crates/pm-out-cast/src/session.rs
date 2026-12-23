@@ -639,6 +639,8 @@ pub(crate) mod tests {
         /// Sends a PLAYING status of its own just before answering PAUSE or PLAY (one it sent
         /// before the command, read after it).
         pub(crate) stale_first: AtomicBool,
+        /// Answers PLAY only once this is off again.
+        pub(crate) holds_play: AtomicBool,
     }
 
     /// A default media receiver over plain TCP that keeps its session across connections.
@@ -712,6 +714,9 @@ pub(crate) mod tests {
                                     let _ = send(&mut w, NS_MEDIA, json!({"type": "INVALID_REQUEST", "requestId": rid, "reason": "INVALID_MEDIA_SESSION_ID"})).await;
                                 }
                                 ("media", "PLAY") => {
+                                    while fake.holds_play.load(Ordering::SeqCst) {
+                                        tokio::time::sleep(Duration::from_millis(5)).await;
+                                    }
                                     let _ = send(&mut w, NS_MEDIA, media_status("PLAYING")).await;
                                 }
                                 ("media", "STOP") => {
@@ -937,6 +942,35 @@ pub(crate) mod tests {
             "{:?}",
             media_log(&fake)
         );
+        session.stop().await;
+    }
+
+    /// Whoever waited for a pause or a play reads the new state: as long as it can't be stored,
+    /// neither is answered.
+    #[tokio::test]
+    async fn a_pause_or_play_is_answered_only_once_its_state_is_there() {
+        let (session, fake, _ctl) = setup().await;
+        // (the receiver's answer comes well within this; short, since the other tests' sessions
+        // wait too)
+        let answered = || std::thread::sleep(Duration::from_millis(100));
+        let held = session.status.lock().unwrap();
+        let mut pause = session.pause();
+        answered();
+        assert!(pause.try_recv().is_err(), "answered before its state was there");
+        drop(held);
+        assert_eq!(pause.await.unwrap(), Paused::Held);
+        assert_eq!(session.status().player_state.as_deref(), Some("PAUSED"));
+
+        fake.holds_play.store(true, Ordering::SeqCst);
+        let mut play = session.play();
+        until(&fake, "1 media PLAY 9").await;
+        let held = session.status.lock().unwrap();
+        fake.holds_play.store(false, Ordering::SeqCst);
+        answered();
+        assert!(play.try_recv().is_err(), "answered before its state was there");
+        drop(held);
+        assert!(play.await.unwrap());
+        assert_eq!(session.status().player_state.as_deref(), Some("PLAYING"));
         session.stop().await;
     }
 

@@ -20,6 +20,9 @@ const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 /// "Previous" within this many ms of the start goes to the previous track;
 /// later it restarts the current one.
 const PREVIOUS_RESTART_MS: u64 = 3_000;
+/// What a [`ZoneEvent::Error`] starts with when a seek didn't work and the track goes on from
+/// where it was (or stays paused there).
+pub const CANNOT_SEEK: &str = "this stream cannot seek";
 
 #[derive(Debug)]
 pub(crate) enum Command {
@@ -59,6 +62,20 @@ struct Current {
     /// The track has given audio (a block): one that ends without is not started again at once
     /// (`Engine::silent`).
     gave_audio: bool,
+    /// Its stream failed after a seek and is being opened again (`source` is an [`Ended`]
+    /// meanwhile).
+    reopening: Option<Reopening>,
+}
+
+/// A track's stream on its way again, to go on from where the track was before the seek its last
+/// one failed on.
+struct Reopening {
+    open: Prefetched,
+    before: u64,
+    /// What the last one failed on.
+    why: SourceError,
+    /// A seek made meanwhile, for the new stream.
+    sought: Option<u64>,
 }
 
 /// What a source is streaming, with the service taken from the item's uri when the source
@@ -701,12 +718,14 @@ impl Engine {
             return;
         };
         let at = c.paused_at_ms.take().unwrap_or(0);
-        if let Err(e) = c.source.resume_ms(at) {
+        // (the place it goes on from: the clock says what is heard, also in a stream that leaves out
+        // what the output held at the pause)
+        c.base_ms = c.source.resume_ms(at).unwrap_or_else(|e| {
             // A live or forward-only stream (internet radio, a controller's HTTP flow): carry on
             // from where it is; only the audio buffered at the pause is skipped.
             tracing::info!(zone = %self.id, "resume without seeking back ({e})");
-        }
-        c.base_ms = at;
+            c.source.place_ms().unwrap_or(at)
+        });
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         self.transport = Transport::Playing;
         // Playing again: a "device gone" pause is over
@@ -830,17 +849,26 @@ impl Engine {
                 return;
             }
         }
-        if let Err(e) = c.source.seek_ms(ms) {
+        // (its stream is being opened again: once it is there)
+        let reopening = c.reopening.as_mut().map(|r| r.sought = Some(ms)).is_some();
+        if let Some(e) = (!reopening).then(|| c.source.seek_ms(ms).err()).flatten() {
             // A stream that cannot seek keeps playing from where it is; the caller hears why.
             tracing::info!(zone = %self.id, "seek not possible: {e}");
-            c.base_ms = c.source.place_ms().unwrap_or(before);
+            // (paused, from what was heard last, as Play does: the source's own place is ahead of
+            // it by what the output held)
+            let place = c.source.place_ms();
+            c.base_ms = match place.and(c.paused_at_ms) {
+                Some(_) => c.source.resume_ms(before).ok().or(c.source.place_ms()),
+                None => place,
+            }
+            .unwrap_or(before);
             if c.paused_at_ms.is_some() {
                 c.paused_at_ms = Some(c.base_ms);
             }
             c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
             self.dirty = true;
             self.emit(ZoneEvent::Error {
-                message: format!("this stream cannot seek ({e})"),
+                message: format!("{CANNOT_SEEK} ({e})"),
             });
             return;
         }
@@ -851,16 +879,19 @@ impl Engine {
         if c.paused_at_ms.is_some() {
             c.paused_at_ms = Some(ms);
         }
-        c.seek_from = Some(c.seek_from.unwrap_or(before));
+        if !reopening {
+            c.seek_from = Some(c.seek_from.unwrap_or(before));
+        }
         self.dirty = true;
         self.emit(ZoneEvent::Seeked { position_ms: ms });
     }
 
     /// The source took a seek, then failed to read (a stream that can't seek but said it could:
-    /// TASK-seek-segmented-streams-1104). The track is opened again and goes on from where it
-    /// was before the seek, and the caller hears that this stream cannot seek. False when that
-    /// isn't possible either (the track then ends as on any read error). A source that says the
-    /// seek failed ([`SourceError::Seek`]) goes on by itself and isn't opened again.
+    /// TASK-seek-segmented-streams-1104). The track is opened again, beside the zone's thread
+    /// ([`Self::reopened`]), and goes on from where it was before the seek, and the caller hears
+    /// that this stream cannot seek. False when this was no seek's failure (the track then ends as
+    /// on any read error). A source that says the seek failed ([`SourceError::Seek`]) goes on by
+    /// itself and isn't opened again.
     fn recover_from_seek(&mut self, e: &SourceError) -> bool {
         let Some(c) = self.current.as_mut() else {
             return false;
@@ -874,25 +905,72 @@ impl Engine {
             self.back_to(before, e);
             return true;
         }
-        let item = c.item.clone();
-        let fresh = match self.factory.open(&item) {
-            Ok(s) => s,
-            Err(open) => {
-                tracing::warn!(zone = %self.id, "reopening after a failed seek: {open}");
-                return false;
-            }
-        };
+        // Its stream is let go first: the new one's download may be waiting for it. (The next track's
+        // open ahead, which may be waiting too, is given up before that, so it doesn't come first)
+        self.drop_prefetch();
         let Some(c) = self.current.as_mut() else {
             return false;
         };
-        if fresh.format() != c.source.format() {
-            return false;
+        c.source = Box::new(Ended {
+            format: c.source.format(),
+            duration_ms: c.source.duration_ms(),
+        });
+        let (index, item) = (c.index, c.item.clone());
+        let open = self.spawn_open(index, item, false);
+        if let Some(c) = self.current.as_mut() {
+            c.reopening = Some(Reopening {
+                open,
+                before,
+                why: e.clone(),
+                sought: None,
+            });
         }
-        let fps = u64::from(fresh.format().frames_per_second());
-        tracing::info!(zone = %self.id, "the stream failed after a seek ({e}); going on from {before} ms");
-        c.source = Box::new(crate::source::SkipFrames::new(fresh, before * fps / 1000));
-        self.back_to(before, e);
         true
+    }
+
+    /// The track's stream is being opened again ([`Self::recover_from_seek`]): a moment for it, then
+    /// the zone looks for a command. Once there, the track goes on; one that doesn't open ends it,
+    /// as on any read error.
+    fn reopened(&mut self) {
+        let Some(c) = self.current.as_mut() else {
+            return;
+        };
+        let Some(mut r) = c.reopening.take() else {
+            return;
+        };
+        if !r.open.settle(PREFETCH_POLL) {
+            c.reopening = Some(r);
+            if self.last_position_publish.elapsed() >= POSITION_INTERVAL {
+                self.publish();
+            }
+            return;
+        }
+        let (before, why) = (r.before, r.why);
+        match r.open.wait() {
+            Ok((fresh, _)) if fresh.format() == c.source.format() => {
+                let fps = u64::from(fresh.format().frames_per_second());
+                tracing::info!(zone = %self.id, "the stream failed after a seek ({why}); going on from {before} ms");
+                c.source = Box::new(crate::source::SkipFrames::new(fresh, before * fps / 1000));
+                self.back_to(before, &why);
+                if let Some(ms) = r.sought {
+                    self.seek(ms);
+                }
+            }
+            other => {
+                let open = other.map_or_else(|e| e.to_string(), |_| "another format now".into());
+                tracing::warn!(zone = %self.id, "reopening after a failed seek: {open}");
+                self.read_failed(&why);
+            }
+        }
+    }
+
+    /// The track can't be read any further: it ends here.
+    fn read_failed(&mut self, e: &SourceError) {
+        tracing::warn!(zone = %self.id, "decode error, ending track: {e}");
+        self.emit(ZoneEvent::Error {
+            message: format!("decode: {e}"),
+        });
+        self.end_of_track();
     }
 
     /// The seek failed (`e`) and the source goes on from `before`: so does the clock, and the caller
@@ -909,7 +987,7 @@ impl Engine {
         self.dirty = true;
         self.emit(ZoneEvent::Seeked { position_ms: before });
         self.emit(ZoneEvent::Error {
-            message: format!("this stream cannot seek ({e})"),
+            message: format!("{CANNOT_SEEK} ({e})"),
         });
     }
 
@@ -1026,7 +1104,9 @@ impl Engine {
     }
 
     fn abort_current(&mut self) {
-        self.current = None;
+        if let Some(r) = self.current.take().and_then(|c| c.reopening) {
+            self.park(r.open);
+        }
         self.drop_prefetch();
         self.incoming = None;
         if let Some(s) = self.sink.as_mut() {
@@ -1184,6 +1264,7 @@ impl Engine {
             format,
             seek_from: None,
             gave_audio: false,
+            reopening: None,
         });
         self.drop_prefetch();
         self.error = None;
@@ -1201,6 +1282,9 @@ impl Engine {
             self.transport = Transport::Stopped;
             return;
         };
+        if cur.reopening.is_some() {
+            return self.reopened();
+        }
         let read = cur.source.next_block();
         // (an empty block: still on its way to where it was sought)
         if matches!(&read, Ok(b) if b.as_ref().is_none_or(|b| !b.is_empty())) {
@@ -1260,13 +1344,7 @@ impl Engine {
                 }
             }
             Ok(None) => self.end_of_track(),
-            Err(e) => {
-                tracing::warn!(zone = %self.id, "decode error, ending track: {e}");
-                self.emit(ZoneEvent::Error {
-                    message: format!("decode: {e}"),
-                });
-                self.end_of_track();
-            }
+            Err(e) => self.read_failed(&e),
         }
     }
 
@@ -1629,6 +1707,7 @@ impl Engine {
             seek_from: None,
             // (it gave the audio of the fade)
             gave_audio: true,
+            reopening: None,
         });
         self.drop_prefetch();
         self.error = None;

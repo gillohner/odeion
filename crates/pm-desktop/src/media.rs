@@ -350,9 +350,12 @@ pub fn session_for_native(p: &PagePlayer, n: NativePlayback, volume: &Value) -> 
     let mut page = p.clone();
     page.paused = !n.playing;
     page.position_ms = n.position_ms;
-    page.duration_ms = n.duration_ms;
+    // (a stream that doesn't say its length, as TIDAL's: the page knows the song's)
+    if n.duration_ms > 0 || !p.native {
+        page.duration_ms = n.duration_ms;
+    }
     let mut s = session_for_page(&page, "This phone");
-    s.can_seek = s.active && n.duration_ms > 0;
+    s.can_seek = s.active && page.duration_ms > 0;
     s.volume = match volume.get("kind").and_then(Value::as_str) {
         Some("percent") => SessionVolume::Local,
         Some("db") => Scale::from_caps(volume)
@@ -806,13 +809,14 @@ pub fn focus_action(change: i64, ducks: bool) -> FocusAction {
 /// `setMediaVolume(value, kind?)`, over the app's message port (`OdeionAndroidPort`, which Android puts
 /// in the main frame of the node's page); and the page's own Media Session API mirrored to the
 /// app (metadata, state, which actions it handles, the `<audio>` element's play, pause, seek and
-/// duration, or native engine timing), as Chrome does for a site. The app's buttons come back as `pmdesktop:media` and call
+/// duration, or native engine timing, with the length the page gives for a stream that doesn't say
+/// its own), as Chrome does for a site. The app's buttons come back as `pmdesktop:media` and call
 /// the page's own action handlers. Nothing else crosses. Android's WebView has no Media Session
 /// API (`navigator.mediaSession` and `MediaMetadata` are missing): there the script puts in a
 /// stand-in that only keeps what the page sets, so the page's calls reach the app all the same (in
 /// the page's own frame only: the app takes the main frame's messages, and an embedded player in a
 /// frame keeps seeing no API, as before).
-pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),dur:ns?(ns.duration_ms||0)/1000:(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
+pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null,pd=0;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),dur:ns?(ns.duration_ms/1000||pd):(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});var sp=ms.setPositionState;ms.setPositionState=function(o){if(sp)sp.call(ms,o);pd=o&&o.duration>0&&isFinite(o.duration)?o.duration:0;soon();};if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
 
 /// `{base}/v1/zones/{id}/{what}`, the id as one path segment.
 pub fn zone_url(base: &str, id: &str, what: &str) -> Option<String> {
@@ -874,6 +878,16 @@ mod tests {
         );
         assert!(s.active && s.can_next && s.can_prev && s.can_seek);
         assert_eq!(s.volume, SessionVolume::Remote { max: 60, current: 36 });
+        // A stream that doesn't say its length (TIDAL's) has the one the page knows, if any
+        for (length, native, want) in [(200_000, true, 200_000), (0, true, 0), (200_000, false, 0)] {
+            let page = PagePlayer {
+                duration_ms: length,
+                native,
+                ..p.clone()
+            };
+            let s = session_for_native(&page, NativePlayback { duration_ms: 0, ..n }, &Value::Null);
+            assert_eq!((s.duration_ms, s.can_seek), (want, want > 0));
+        }
         let paused = session_for_native(&p, NativePlayback { playing: false, ..n }, &Value::Null);
         assert_eq!(
             (paused.state, paused.speed, paused.position_ms),

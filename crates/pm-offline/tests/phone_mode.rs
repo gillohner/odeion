@@ -875,14 +875,19 @@ async fn a_song_by_hand_plays_beside_a_download_and_the_next_songs_early_ask_wai
     // A download of the fixture's TIDAL account (user 42) under way: its turn held, busy
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let b2 = busy.clone();
+    let (has_it, turn) = tokio::sync::oneshot::channel();
     let download = std::thread::spawn(move || {
+        // (its turn, never beside a download of another test here: that one's end would let the
+        // early ask go)
+        pm_sources::readahead::set_ahead(true);
         let hold = pm_sources::readahead::acquire(&pm_sources::readahead::account("tidal", "42")).unwrap();
+        let _ = has_it.send(());
         while b2.load(Ordering::SeqCst) {
             hold.touch();
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    turn.await.unwrap();
     let by_hand = tokio::time::timeout(
         std::time::Duration::from_secs(8),
         f.get("/v1/sources/tidal/stream/2").send(),
