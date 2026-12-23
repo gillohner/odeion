@@ -345,6 +345,7 @@ async fn one(
             Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
         })
     };
+    let fallback_duration_ms = t.duration_ms.filter(|&d| d > 0);
     let p3 = p.clone();
     tokio::task::spawn_blocking(move || {
         let (mut reader, ext) = opened()?;
@@ -372,7 +373,10 @@ async fn one(
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
-        let r = p3.songs().store(&part, &name).map(|_| ());
+        let r = p3
+            .songs()
+            .store_with_duration(&part, &name, fallback_duration_ms)
+            .map(|_| ());
         let _ = std::fs::remove_file(&part);
         r
     })

@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Songs in My songs show their real length.** Fragmented MP4 and FLAC files without a length in their header now work out their length from the file, TIDAL and Qobuz downloads fall back to the service's length when needed, existing songs on the phone are repaired in the background, and rows without a known length leave the time blank instead of showing 0:00.
+
 ### 2026-12-23
 
 - **On a phone, Edit Home, Play from and the queue are easier to tap.** Each row of Home › Edit Home is a little taller, and its whole name ticks the box. With Settings › Display › Layout on Phone and a mouse, the arrows in Edit Home and Play from, and Play from here and More in the queue, take a click 44 px wide and high. Test: `tools/ui-phone-home-edit-targets.js`.

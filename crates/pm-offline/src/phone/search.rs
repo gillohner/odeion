@@ -75,7 +75,7 @@ fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {
             id: format!("lib-{}", s.id),
             track_id: Some(s.id),
             album: s.album.clone(),
-            duration_ms: s.duration_ms,
+            duration_ms: s.duration_ms.filter(|&d| d > 0),
             year: s.year,
             ..Default::default()
         })

@@ -19,12 +19,15 @@ use crate::dsd;
 use crate::error::{LibraryError, Result};
 use pm_model::{AudioFormat, Isrc, Mbid, Upc};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use symphonia::core::checksum::{Crc16Ansi, Crc8Ccitt};
 use symphonia::core::codecs::audio::well_known as codec;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::io::{MediaSourceStream, Monitor};
 use symphonia::core::meta::{MetadataOptions, RawValue, StandardTag, Tag};
+use symphonia::core::units::TimeBase;
 
 /// Everything the scanner wants from a file's tags.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -225,6 +228,7 @@ fn probe_media(
     source: Box<dyn symphonia::core::io::MediaSource>,
     id3: &dyn Fn() -> std::result::Result<id3::Tag, id3::Error>,
 ) -> Result<(FileProbe, TagSet)> {
+    let seekable = source.is_seekable();
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
@@ -239,6 +243,8 @@ fn probe_media(
     let track = format
         .default_track(TrackType::Audio)
         .ok_or_else(|| bad("no audio track".into()))?;
+    let track_id = track.id;
+    let time_base = track.time_base;
     let params = track
         .codec_params
         .as_ref()
@@ -255,18 +261,30 @@ fn probe_media(
     let bits = params
         .bits_per_sample
         .or(params.bits_per_coded_sample)
+        .or_else(|| alac_bits(params))
         .or_else(|| default_bits(params.codec))
         .ok_or_else(|| bad("unknown bit depth".into()))?;
     let audio_format = AudioFormat::pcm(rate, bits as u8, channels as u8);
     audio_format.validate().map_err(|e| bad(e.to_string()))?;
 
-    let duration_ms = track.num_frames.map(|n| n * 1000 / rate as u64).or_else(|| {
-        let tb = track.time_base?;
-        let d = track.duration?;
-        let ts = symphonia::core::units::Timestamp::from(i64::try_from(d.get()).ok()?);
-        let t = tb.calc_time_saturating(ts);
-        Some(t.as_millis().max(0) as u64)
-    });
+    let header_duration_ms = track
+        .num_frames
+        .filter(|&n| n > 0)
+        .map(|n| ts_to_ms(n, None, rate))
+        .or_else(|| {
+            let tb = time_base?;
+            let d = track.duration?;
+            if d.get() == 0 {
+                return None;
+            }
+            let ts = symphonia::core::units::Timestamp::from(i64::try_from(d.get()).ok()?);
+            let t = tb.calc_time_saturating(ts);
+            Some(u64::try_from(t.as_millis().max(0)).unwrap_or(u64::MAX).max(1))
+        });
+
+    let is_isomp4 = format.format_info().short_name == "isomp4";
+    let is_flac = params.codec == codec::CODEC_ID_FLAC;
+    let extra_data = params.extra_data.clone();
 
     let container = match params.codec {
         codec::CODEC_ID_FLAC => "flac",
@@ -310,6 +328,20 @@ fn probe_media(
         }
     }
 
+    let duration_ms = header_duration_ms.or_else(|| {
+        fallback_duration_ms(
+            format,
+            &hint,
+            seekable,
+            track_id,
+            time_base,
+            rate,
+            is_isomp4,
+            is_flac,
+            extra_data.as_deref(),
+        )
+    });
+
     Ok((
         FileProbe {
             container,
@@ -318,6 +350,588 @@ fn probe_media(
         },
         tags,
     ))
+}
+
+fn ts_to_ms(ts: u64, time_base: Option<TimeBase>, rate: u32) -> u64 {
+    let (num, den) = match time_base {
+        Some(tb) => (u128::from(tb.numer.get()), u128::from(tb.denom.get())),
+        None => (1, u128::from(rate)),
+    };
+    let ms = (u128::from(ts) * num * 1000) / den.max(1);
+    u64::try_from(ms).unwrap_or(u64::MAX).max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fallback_duration_ms(
+    mut format: Box<dyn FormatReader>,
+    hint: &Hint,
+    seekable: bool,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+    is_isomp4: bool,
+    is_flac: bool,
+    extra_data: Option<&[u8]>,
+) -> Option<u64> {
+    if is_isomp4 && seekable {
+        let mut mss = format.into_inner();
+        if let Some(ms) = isomp4_fragment_duration_ms(&mut mss, track_id, time_base, rate) {
+            return Some(ms);
+        }
+        return None;
+    }
+    if is_flac && seekable {
+        let mut mss = format.into_inner();
+        if let Some(ms) = flac_tail_duration_ms(&mut mss, rate, extra_data) {
+            return Some(ms);
+        }
+        if mss.seek(SeekFrom::Start(0)).is_ok() {
+            if let Ok(mut f2) = symphonia::default::get_probe().probe(
+                hint,
+                mss,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            ) {
+                return packet_walk_duration_ms(&mut *f2, track_id, time_base, rate);
+            }
+        }
+        return None;
+    }
+    packet_walk_duration_ms(&mut *format, track_id, time_base, rate)
+}
+
+fn packet_walk_duration_ms(
+    format: &mut dyn FormatReader,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+) -> Option<u64> {
+    let mut max_end: Option<u64> = None;
+    while let Ok(Some(pkt)) = format.next_packet() {
+        if pkt.track_id == track_id {
+            let dur = i64::try_from(pkt.dur.get()).unwrap_or(i64::MAX);
+            let end = pkt.pts.get().saturating_add(dur);
+            if end > 0 {
+                let end = end as u64;
+                max_end = Some(max_end.map_or(end, |m| m.max(end)));
+            }
+        }
+    }
+    let end = max_end.filter(|&e| e > 0)?;
+    Some(ts_to_ms(end, time_base, rate))
+}
+
+fn isomp4_fragment_duration_ms(
+    mss: &mut MediaSourceStream<'_>,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+) -> Option<u64> {
+    const MAX_META_BOX: u64 = 16 << 20;
+    let end = mss.seek(SeekFrom::End(0)).ok()?;
+    mss.seek(SeekFrom::Start(0)).ok()?;
+
+    let mut trex_default_dur = 0u32;
+    let mut mdhd_timescale: Option<u32> = None;
+    let mut running_ts = 0u64;
+    let mut max_ts = 0u64;
+    let mut pos = 0u64;
+
+    while end.saturating_sub(pos) >= 8 {
+        let mut hdr_buf = [0u8; 8];
+        if mss.read_exact(&mut hdr_buf).is_err() {
+            break;
+        }
+        let size32 = u64::from(u32::from_be_bytes([hdr_buf[0], hdr_buf[1], hdr_buf[2], hdr_buf[3]]));
+        let typ = [hdr_buf[4], hdr_buf[5], hdr_buf[6], hdr_buf[7]];
+        let (size, hdr_len) = if size32 == 1 {
+            let mut ext = [0u8; 8];
+            if mss.read_exact(&mut ext).is_err() {
+                break;
+            }
+            (u64::from_be_bytes(ext), 16u64)
+        } else if size32 == 0 {
+            (end - pos, 8u64)
+        } else {
+            (size32, 8u64)
+        };
+        let Some(next) = pos.checked_add(size) else {
+            break;
+        };
+        if size < hdr_len || next > end {
+            break;
+        }
+        let payload_len = size - hdr_len;
+        if (&typ == b"moov" || &typ == b"moof") && payload_len <= MAX_META_BOX {
+            let mut buf = vec![0u8; payload_len as usize];
+            if mss.read_exact(&mut buf).is_err() {
+                break;
+            }
+            if &typ == b"moov" {
+                parse_moov_defaults(&buf, track_id, &mut trex_default_dur, &mut mdhd_timescale);
+            } else {
+                parse_moof_duration(
+                    &buf,
+                    track_id,
+                    trex_default_dur,
+                    &mut running_ts,
+                    &mut max_ts,
+                );
+            }
+        } else if mss.seek(SeekFrom::Start(next)).is_err() {
+            break;
+        }
+        pos = next;
+    }
+
+    if max_ts == 0 {
+        return None;
+    }
+    let tb = time_base.or_else(|| mdhd_timescale.and_then(std::num::NonZeroU32::new).map(TimeBase::from_recip));
+    Some(ts_to_ms(max_ts, tb, rate))
+}
+
+fn iter_mp4_boxes(mut data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    std::iter::from_fn(move || {
+        if data.len() < 8 {
+            return None;
+        }
+        let size32 = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        let typ = [data[4], data[5], data[6], data[7]];
+        let (size, hdr) = if size32 == 1 {
+            if data.len() < 16 {
+                return None;
+            }
+            let sz = usize::try_from(u64::from_be_bytes(data[8..16].try_into().ok()?)).ok()?;
+            (sz, 16)
+        } else if size32 == 0 {
+            (data.len(), 8)
+        } else {
+            (size32, 8)
+        };
+        if size < hdr || size > data.len() {
+            return None;
+        }
+        let payload = &data[hdr..size];
+        data = &data[size..];
+        Some((typ, payload))
+    })
+}
+
+fn parse_moov_defaults(
+    moov: &[u8],
+    track_id: u32,
+    trex_default_dur: &mut u32,
+    mdhd_timescale: &mut Option<u32>,
+) {
+    for (typ, p) in iter_mp4_boxes(moov) {
+        if &typ == b"mvex" {
+            for (t2, p2) in iter_mp4_boxes(p) {
+                if &t2 == b"trex" && p2.len() >= 16 {
+                    let tid = u32::from_be_bytes(p2[4..8].try_into().unwrap());
+                    if tid == track_id {
+                        *trex_default_dur = u32::from_be_bytes(p2[12..16].try_into().unwrap());
+                    }
+                }
+            }
+        } else if &typ == b"trak" {
+            let mut tid = None;
+            let mut ts = None;
+            for (t2, p2) in iter_mp4_boxes(p) {
+                if &t2 == b"tkhd" && !p2.is_empty() {
+                    let off = if p2[0] == 0 { 12 } else { 20 };
+                    if p2.len() >= off + 4 {
+                        tid = Some(u32::from_be_bytes(p2[off..off + 4].try_into().unwrap()));
+                    }
+                } else if &t2 == b"mdia" {
+                    for (t3, p3) in iter_mp4_boxes(p2) {
+                        if &t3 == b"mdhd" && !p3.is_empty() {
+                            let off = if p3[0] == 0 { 12 } else { 20 };
+                            if p3.len() >= off + 4 {
+                                ts = Some(u32::from_be_bytes(p3[off..off + 4].try_into().unwrap()));
+                            }
+                        }
+                    }
+                }
+            }
+            if tid == Some(track_id) && ts.is_some() {
+                *mdhd_timescale = ts;
+            }
+        }
+    }
+}
+
+fn parse_moof_duration(
+    moof: &[u8],
+    track_id: u32,
+    trex_default_dur: u32,
+    running_ts: &mut u64,
+    max_ts: &mut u64,
+) {
+    for (typ, traf) in iter_mp4_boxes(moof) {
+        if &typ != b"traf" {
+            continue;
+        }
+        let mut matches_track = false;
+        let mut tfhd_dur: Option<u32> = None;
+        let mut tfdt_base: Option<u64> = None;
+        let mut truns: Vec<&[u8]> = Vec::new();
+        for (t2, p2) in iter_mp4_boxes(traf) {
+            match &t2 {
+                b"tfhd" if p2.len() >= 8 => {
+                    let flags = u32::from_be_bytes([0, p2[1], p2[2], p2[3]]);
+                    let tid = u32::from_be_bytes(p2[4..8].try_into().unwrap());
+                    if tid != track_id {
+                        matches_track = false;
+                        break;
+                    }
+                    matches_track = true;
+                    let mut off = 8;
+                    if flags & 0x01 != 0 {
+                        off += 8;
+                    }
+                    if flags & 0x02 != 0 {
+                        off += 4;
+                    }
+                    if flags & 0x08 != 0 && p2.len() >= off + 4 {
+                        tfhd_dur = Some(u32::from_be_bytes(p2[off..off + 4].try_into().unwrap()));
+                    }
+                }
+                b"tfdt" if p2.len() >= 8 => {
+                    if p2[0] == 0 {
+                        tfdt_base = Some(u64::from(u32::from_be_bytes(p2[4..8].try_into().unwrap())));
+                    } else if p2.len() >= 12 {
+                        tfdt_base = Some(u64::from_be_bytes(p2[4..12].try_into().unwrap()));
+                    }
+                }
+                b"trun" => truns.push(p2),
+                _ => {}
+            }
+        }
+        if !matches_track {
+            continue;
+        }
+        let def_dur = u64::from(tfhd_dur.unwrap_or(trex_default_dur));
+        let mut traf_dur = 0u64;
+        for p in truns {
+            if p.len() < 8 {
+                continue;
+            }
+            let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
+            let count = u32::from_be_bytes(p[4..8].try_into().unwrap()) as usize;
+            let mut off = 8usize;
+            if flags & 0x001 != 0 {
+                off += 4;
+            }
+            if flags & 0x004 != 0 {
+                off += 4;
+            }
+            let has_dur = flags & 0x100 != 0;
+            let stride = ((flags & 0x100 != 0) as usize
+                + (flags & 0x200 != 0) as usize
+                + (flags & 0x400 != 0) as usize
+                + (flags & 0x800 != 0) as usize)
+                * 4;
+            if has_dur {
+                for _ in 0..count {
+                    if off + 4 > p.len() {
+                        break;
+                    }
+                    traf_dur = traf_dur.saturating_add(u64::from(u32::from_be_bytes(
+                        p[off..off + 4].try_into().unwrap(),
+                    )));
+                    off += stride;
+                }
+            } else {
+                traf_dur = traf_dur.saturating_add((count as u64).saturating_mul(def_dur));
+            }
+        }
+        let start = tfdt_base.unwrap_or(*running_ts);
+        let end_ts = start.saturating_add(traf_dur);
+        *running_ts = end_ts;
+        *max_ts = (*max_ts).max(end_ts);
+    }
+}
+
+struct FlacStreamInfo {
+    min_block: u16,
+    max_block: u16,
+    max_frame: usize,
+    rate: u32,
+    channels: u8,
+    bps: u8,
+}
+
+impl FlacStreamInfo {
+    fn parse(extra: &[u8]) -> Option<Self> {
+        if extra.len() < 18 {
+            return None;
+        }
+        let min_block = u16::from_be_bytes([extra[0], extra[1]]);
+        let max_block = u16::from_be_bytes([extra[2], extra[3]]);
+        if min_block == 0 || max_block < min_block {
+            return None;
+        }
+        let max_frame = u32::from_be_bytes([0, extra[7], extra[8], extra[9]]) as usize;
+        let rate = (u32::from(extra[10]) << 12) | (u32::from(extra[11]) << 4) | (u32::from(extra[12]) >> 4);
+        let channels = ((extra[12] >> 1) & 0x07) + 1;
+        let bps = (((extra[12] & 0x01) << 4) | (extra[13] >> 4)) + 1;
+        Some(Self {
+            min_block,
+            max_block,
+            max_frame,
+            rate,
+            channels,
+            bps,
+        })
+    }
+
+    fn is_fixed(&self) -> bool {
+        self.min_block == self.max_block
+    }
+}
+
+fn decode_flac_utf8(buf: &[u8]) -> Option<(u64, usize)> {
+    let b0 = *buf.first()?;
+    if b0 < 0x80 {
+        return Some((u64::from(b0), 1));
+    }
+    let ones = b0.leading_ones() as usize;
+    if !(2..=7).contains(&ones) || buf.len() < ones {
+        return None;
+    }
+    let mask = 0xffu8.checked_shr(ones as u32 + 1).unwrap_or(0);
+    let mut val = u64::from(b0 & mask);
+    for &b in &buf[1..ones] {
+        if (b & 0xC0) != 0x80 {
+            return None;
+        }
+        val = (val << 6) | u64::from(b & 0x3F);
+    }
+    Some((val, ones))
+}
+
+fn parse_flac_frame_header(slice: &[u8], si: &FlacStreamInfo) -> Option<(usize, u64, u16)> {
+    if slice.len() < 6 || slice[0] != 0xFF || (slice[1] & 0xFE) != 0xF8 {
+        return None;
+    }
+    let variable = (slice[1] & 0x01) != 0;
+    if si.is_fixed() == variable {
+        return None;
+    }
+    let desc = u16::from_be_bytes([slice[2], slice[3]]);
+    if (desc & 0x0001) != 0 {
+        return None;
+    }
+    let bs_code = (desc >> 12) & 0x0F;
+    let sr_code = (desc >> 8) & 0x0F;
+    let ch_code = ((desc >> 4) & 0x0F) as u8;
+    let bps_code = (desc >> 1) & 0x07;
+
+    let ch = match ch_code {
+        0..=7 => ch_code + 1,
+        8..=10 => 2,
+        _ => return None,
+    };
+    if ch != si.channels {
+        return None;
+    }
+    let bps = match bps_code {
+        0 => None,
+        1 => Some(8),
+        2 => Some(12),
+        4 => Some(16),
+        5 => Some(20),
+        6 => Some(24),
+        7 => Some(32),
+        _ => return None,
+    };
+    if bps.is_some_and(|b| b != si.bps) {
+        return None;
+    }
+
+    let (seq, seq_len) = decode_flac_utf8(&slice[4..])?;
+    let start_sample = if variable {
+        if seq > 0x000f_ffff_ffff {
+            return None;
+        }
+        seq
+    } else {
+        if seq > 0x7fff_ffff {
+            return None;
+        }
+        seq.checked_mul(u64::from(si.min_block))?
+    };
+    let mut pos = 4 + seq_len;
+
+    let block_samples: u16 = match bs_code {
+        1 => 192,
+        2..=5 => 576 << (bs_code - 2),
+        6 => {
+            let v = *slice.get(pos)?;
+            pos += 1;
+            u16::from(v) + 1
+        }
+        7 => {
+            let v = u16::from_be_bytes([*slice.get(pos)?, *slice.get(pos + 1)?]);
+            if v == 0xFFFF {
+                return None;
+            }
+            pos += 2;
+            v + 1
+        }
+        8..=15 => 256 << (bs_code - 8),
+        _ => return None,
+    };
+    if block_samples == 0 || block_samples > si.max_block {
+        return None;
+    }
+
+    let frame_rate = match sr_code {
+        0 => None,
+        1 => Some(88_200),
+        2 => Some(176_400),
+        3 => Some(192_000),
+        4 => Some(8_000),
+        5 => Some(16_000),
+        6 => Some(22_050),
+        7 => Some(24_000),
+        8 => Some(32_000),
+        9 => Some(44_100),
+        10 => Some(48_000),
+        11 => Some(96_000),
+        12 => {
+            let v = *slice.get(pos)?;
+            pos += 1;
+            Some(u32::from(v) * 1000)
+        }
+        13 => {
+            let v = u16::from_be_bytes([*slice.get(pos)?, *slice.get(pos + 1)?]);
+            pos += 2;
+            Some(u32::from(v))
+        }
+        14 => {
+            let v = u16::from_be_bytes([*slice.get(pos)?, *slice.get(pos + 1)?]);
+            pos += 2;
+            Some(u32::from(v) * 10)
+        }
+        _ => return None,
+    };
+    if frame_rate.is_some_and(|r| r == 0 || r != si.rate) {
+        return None;
+    }
+
+    let crc8_expected = *slice.get(pos)?;
+    let mut crc8 = Crc8Ccitt::new(0);
+    crc8.process_buf_bytes(&slice[..pos]);
+    if crc8.crc() != crc8_expected {
+        return None;
+    }
+    Some((pos + 1, start_sample, block_samples))
+}
+
+fn flac_crc16_matches(frame: &[u8]) -> bool {
+    if frame.len() < 8 {
+        return false;
+    }
+    let (body, tail) = frame.split_at(frame.len() - 2);
+    let expected = u16::from_be_bytes([tail[0], tail[1]]);
+    let mut crc16 = Crc16Ansi::new(0);
+    crc16.process_buf_bytes(body);
+    crc16.crc() == expected
+}
+
+fn flac_tail_duration_ms(
+    mss: &mut MediaSourceStream<'_>,
+    rate: u32,
+    extra_data: Option<&[u8]>,
+) -> Option<u64> {
+    let si = FlacStreamInfo::parse(extra_data?)?;
+    let file_len = mss.seek(SeekFrom::End(0)).ok()?;
+    if file_len == 0 {
+        return None;
+    }
+    let w1 = (si.max_frame.max(32 * 1024) * 4).clamp(128 * 1024, 512 * 1024) as u64;
+    let windows = if file_len > w1 { [w1, 2 * 1024 * 1024] } else { [w1, w1] };
+
+    for &win in &windows {
+        let start = file_len.saturating_sub(win);
+        if mss.seek(SeekFrom::Start(start)).is_err() {
+            return None;
+        }
+        let mut buf = vec![0u8; (file_len - start) as usize];
+        if mss.read_exact(&mut buf).is_err() {
+            continue;
+        }
+        let end_id3 = (buf.len() >= 128 && &buf[buf.len() - 128..buf.len() - 125] == b"TAG")
+            .then(|| buf.len() - 128);
+        let max_scan = si.max_frame.max(256 * 1024);
+
+        let mut cands: Vec<(usize, usize, u64, u16)> = Vec::new();
+        let mut i = 0usize;
+        while i + 6 <= buf.len() {
+            if buf[i] == 0xFF && (buf[i + 1] & 0xFE) == 0xF8 {
+                if let Some((hlen, start_sample, bsamples)) = parse_flac_frame_header(&buf[i..], &si) {
+                    cands.push((i, hlen, start_sample, bsamples));
+                }
+            }
+            i += 1;
+        }
+
+        // Fast path: check from the last candidate backward for a frame whose CRC-16 ends at EOF (or ID3v1).
+        for &(pos, hlen, start_sample, bsamples) in cands.iter().rev() {
+            for end in [Some(buf.len()), end_id3].into_iter().flatten() {
+                if pos + hlen + 2 <= end && end - pos <= max_scan && flac_crc16_matches(&buf[pos..end]) {
+                    let total_samples = start_sample.saturating_add(u64::from(bsamples));
+                    return Some(ts_to_ms(total_samples, None, rate));
+                }
+            }
+        }
+
+        // Fallback within the tail buffer (e.g. trailing APEv2/padding after the last frame):
+        // find the latest pair of adjacent frames linked by CRC-16 and sample continuity.
+        for w in (0..cands.len()).rev() {
+            let (p2, h2, s2, b2) = cands[w];
+            let has_prev = cands[..w].iter().rev().any(|&(p1, h1, s1, b1)| {
+                p2.saturating_sub(p1) <= max_scan
+                    && p1 + h1 + 2 <= p2
+                    && s1.saturating_add(u64::from(b1)) == s2
+                    && flac_crc16_matches(&buf[p1..p2])
+            });
+            if !has_prev {
+                continue;
+            }
+            let limit = (p2 + max_scan).min(buf.len());
+            let mut crc16 = Crc16Ansi::new(0);
+            let body_start = p2 + h2;
+            crc16.process_buf_bytes(&buf[p2..body_start]);
+            for j in body_start..limit.saturating_sub(1) {
+                if crc16.crc() == u16::from_be_bytes([buf[j], buf[j + 1]]) {
+                    let total_samples = s2.saturating_add(u64::from(b2));
+                    return Some(ts_to_ms(total_samples, None, rate));
+                }
+                crc16.process_buf_bytes(&[buf[j]]);
+            }
+        }
+        if start == 0 {
+            break;
+        }
+    }
+    None
+}
+
+fn alac_bits(params: &symphonia::core::codecs::audio::AudioCodecParameters) -> Option<u32> {
+    if params.codec != codec::CODEC_ID_ALAC {
+        return None;
+    }
+    let mut cookie: &[u8] = params.extra_data.as_deref()?;
+    if cookie.len() >= 12 && &cookie[4..8] == b"frma" {
+        cookie = &cookie[12..];
+    }
+    if cookie.len() >= 12 && &cookie[4..8] == b"alac" {
+        cookie = &cookie[12..];
+    }
+    cookie.get(5).copied().filter(|&b| b > 0).map(u32::from)
 }
 
 fn default_bits(id: symphonia::core::codecs::audio::AudioCodecId) -> Option<u32> {
@@ -843,5 +1457,237 @@ mod tests {
         assert_eq!(parse_gain("-7.35 dB"), Some(-7.35));
         assert_eq!(parse_gain("+1.0dB"), Some(1.0));
         assert_eq!(parse_gain("x"), None);
+    }
+
+    fn zero_flac_total_samples(flac: &mut [u8]) {
+        assert_eq!(&flac[..4], b"fLaC");
+        // STREAMINFO starts at offset 8; total_samples is the low 36 bits of bytes 10..18 (file 18..26).
+        flac[8 + 13] &= 0xF0;
+        flac[8 + 14..8 + 18].fill(0);
+    }
+
+    struct MemRemote(std::io::Cursor<Vec<u8>>);
+    impl Read for MemRemote {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Seek for MemRemote {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    impl RemoteRead for MemRemote {
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.0.get_ref().len() as u64)
+        }
+    }
+
+    #[test]
+    fn flac_without_total_samples_works_out_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ietf-60-mono-audio.flac");
+        let (orig_probe, _) = probe_and_read(&src).unwrap();
+        let orig_ms = orig_probe.duration_ms.expect("fixture has duration");
+
+        let mut bytes = std::fs::read(&src).unwrap();
+        zero_flac_total_samples(&mut bytes);
+        let no_total = dir.path().join("no-total.flac");
+        std::fs::write(&no_total, &bytes).unwrap();
+        let (probe, _) = probe_and_read(&no_total).unwrap();
+        assert_eq!(probe.duration_ms, Some(orig_ms));
+
+        // RemoteRead path uses the same tail check
+        let (remote_probe, _) = probe_and_read_from(Path::new("remote.flac"), &|| {
+            Ok(Box::new(MemRemote(std::io::Cursor::new(bytes.clone()))))
+        })
+        .unwrap();
+        assert_eq!(remote_probe.duration_ms, Some(orig_ms));
+
+        // Trailing ID3v1 tag still works out the exact length
+        let mut with_id3 = bytes.clone();
+        with_id3.extend_from_slice(b"TAG");
+        with_id3.extend_from_slice(&[0u8; 125]);
+        let id3_path = dir.path().join("with-id3v1.flac");
+        std::fs::write(&id3_path, &with_id3).unwrap();
+        assert_eq!(probe_and_read(&id3_path).unwrap().0.duration_ms, Some(orig_ms));
+
+        // Arbitrary trailing tag bytes (e.g. APEv2/padding) still match via chained frames
+        let mut with_tail = bytes;
+        with_tail.extend_from_slice(b"APETAGEXtrailing-junk-after-last-frame");
+        let tail_path = dir.path().join("with-tail.flac");
+        std::fs::write(&tail_path, &with_tail).unwrap();
+        assert_eq!(probe_and_read(&tail_path).unwrap().0.duration_ms, Some(orig_ms));
+    }
+
+    fn mp4_box(typ: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let len = (8 + payload.len()) as u32;
+        let mut out = Vec::with_capacity(len as usize);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(typ);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn mp4_fullbox(typ: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(4 + body.len());
+        payload.push(version);
+        payload.extend_from_slice(&flags.to_be_bytes()[1..]);
+        payload.extend_from_slice(body);
+        mp4_box(typ, &payload)
+    }
+
+    fn build_fragmented_alac_mp4(with_fragments: bool) -> Vec<u8> {
+        let mut ftyp_payload = Vec::new();
+        ftyp_payload.extend_from_slice(b"isom");
+        ftyp_payload.extend_from_slice(&512u32.to_be_bytes());
+        ftyp_payload.extend_from_slice(b"isomiso5");
+        let ftyp = mp4_box(b"ftyp", &ftyp_payload);
+
+        // mvhd (v0): creation(4) mod(4) timescale(4) duration(4=0) rate(4) vol(2) res(10) matrix(36) predef(24) next_tid(4)
+        let mut mvhd_body = vec![0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        mvhd_body[16..20].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_body[20..22].copy_from_slice(&0x0100u16.to_be_bytes());
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mvhd = mp4_fullbox(b"mvhd", 0, 0, &mvhd_body);
+
+        // tkhd (v0): creation(4) mod(4) track_id(4=1) res(4) dur(4=0) res(8) layer(2) alt(2) vol(2) res(2) matrix(36) w(4) h(4)
+        let mut tkhd_body = vec![0u8; 80];
+        tkhd_body[8..12].copy_from_slice(&1u32.to_be_bytes());
+        let tkhd = mp4_fullbox(b"tkhd", 0, 7, &tkhd_body);
+
+        // mdhd (v0): creation(4) mod(4) timescale(4=44100) duration(4=0) lang(2) predef(2)
+        let mut mdhd_body = vec![0u8; 20];
+        mdhd_body[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        let mdhd = mp4_fullbox(b"mdhd", 0, 0, &mdhd_body);
+
+        // hdlr
+        let mut hdlr_body = vec![0u8; 20];
+        hdlr_body[4..8].copy_from_slice(b"soun");
+        let hdlr = mp4_fullbox(b"hdlr", 0, 0, &hdlr_body);
+
+        // ALAC SampleEntry inside stsd (36-byte AudioSampleEntry + 36-byte alac magic cookie box)
+        let mut alac_box_body = vec![0u8; 24];
+        alac_box_body[0..4].copy_from_slice(&4096u32.to_be_bytes()); // frameLength
+        alac_box_body[5] = 16; // bitDepth
+        alac_box_body[9] = 2; // numChannels
+        alac_box_body[20..24].copy_from_slice(&44_100u32.to_be_bytes()); // sampleRate
+        let alac_cfg = mp4_fullbox(b"alac", 0, 0, &alac_box_body);
+
+        let mut alac_entry_payload = vec![0u8; 28];
+        alac_entry_payload[6..8].copy_from_slice(&1u16.to_be_bytes()); // data_ref_index
+        alac_entry_payload[16..18].copy_from_slice(&2u16.to_be_bytes()); // channelcount
+        alac_entry_payload[18..20].copy_from_slice(&16u16.to_be_bytes()); // samplesize
+        alac_entry_payload[24..26].copy_from_slice(&44_100u16.to_be_bytes()); // samplerate hi
+        alac_entry_payload.extend_from_slice(&alac_cfg);
+        let alac_entry = mp4_box(b"alac", &alac_entry_payload);
+
+        let mut stsd_body = Vec::new();
+        stsd_body.extend_from_slice(&1u32.to_be_bytes());
+        stsd_body.extend_from_slice(&alac_entry);
+        let stsd = mp4_fullbox(b"stsd", 0, 0, &stsd_body);
+
+        let empty_tbl = mp4_fullbox(b"stts", 0, 0, &0u32.to_be_bytes());
+        let stsc = mp4_fullbox(b"stsc", 0, 0, &0u32.to_be_bytes());
+        let stsz = mp4_fullbox(b"stsz", 0, 0, &[0u8; 8]);
+        let stco = mp4_fullbox(b"stco", 0, 0, &0u32.to_be_bytes());
+        let mut stbl_payload = Vec::new();
+        stbl_payload.extend_from_slice(&stsd);
+        stbl_payload.extend_from_slice(&empty_tbl);
+        stbl_payload.extend_from_slice(&stsc);
+        stbl_payload.extend_from_slice(&stsz);
+        stbl_payload.extend_from_slice(&stco);
+        let stbl = mp4_box(b"stbl", &stbl_payload);
+        let smhd = mp4_fullbox(b"smhd", 0, 0, &[0u8; 4]);
+        let dinf = mp4_box(b"dinf", &mp4_fullbox(b"dref", 0, 0, &0u32.to_be_bytes()));
+        let minf = mp4_box(b"minf", &[smhd, dinf, stbl].concat());
+        let mdia = mp4_box(b"mdia", &[mdhd, hdlr, minf].concat());
+        let trak = mp4_box(b"trak", &[tkhd, mdia].concat());
+
+        // mvex/trex: track_id=1, def_sample_desc=1, def_dur=4410, def_size=4, def_flags=0
+        let mut trex_body = Vec::new();
+        trex_body.extend_from_slice(&1u32.to_be_bytes());
+        trex_body.extend_from_slice(&1u32.to_be_bytes());
+        trex_body.extend_from_slice(&4410u32.to_be_bytes());
+        trex_body.extend_from_slice(&4u32.to_be_bytes());
+        trex_body.extend_from_slice(&0u32.to_be_bytes());
+        let mvex = mp4_box(b"mvex", &mp4_fullbox(b"trex", 0, 0, &trex_body));
+        let moov = mp4_box(b"moov", &[mvhd, trak, mvex].concat());
+
+        let mut out = [ftyp, moov].concat();
+        if !with_fragments {
+            return out;
+        }
+
+        // Fragment 1: 10 samples * default 4410 = 44100 ticks (1000 ms), tfdt=0
+        // Fragment 2: 5 samples with explicit durations [8820; 5] = 44100 ticks (1000 ms), tfdt=44100 -> total 2000 ms
+        for (seq, base_ts, explicit) in [(1u32, 0u64, false), (2u32, 44_100u64, true)] {
+            let mfhd = mp4_fullbox(b"mfhd", 0, 0, &seq.to_be_bytes());
+            let tfhd = mp4_fullbox(b"tfhd", 0, 0, &1u32.to_be_bytes());
+            let tfdt = mp4_fullbox(b"tfdt", 1, 0, &base_ts.to_be_bytes());
+            let trun = if !explicit {
+                mp4_fullbox(b"trun", 0, 0, &10u32.to_be_bytes())
+            } else {
+                let mut body = Vec::new();
+                body.extend_from_slice(&5u32.to_be_bytes());
+                for _ in 0..5 {
+                    body.extend_from_slice(&8820u32.to_be_bytes());
+                }
+                mp4_fullbox(b"trun", 0, 0x100, &body)
+            };
+            let traf = mp4_box(b"traf", &[tfhd, tfdt, trun].concat());
+            let moof = mp4_box(b"moof", &[mfhd, traf].concat());
+            let mdat = mp4_box(b"mdat", &[0u8; 40]);
+            out.extend_from_slice(&moof);
+            out.extend_from_slice(&mdat);
+        }
+        out
+    }
+
+    #[test]
+    fn fragmented_mp4_without_mdhd_or_sidx_computes_duration_from_fragments() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = build_fragmented_alac_mp4(true);
+        let p = dir.path().join("frag.m4a");
+        std::fs::write(&p, &bytes).unwrap();
+        let (probe, _) = probe_and_read(&p).unwrap();
+        assert_eq!(probe.container, "alac");
+        assert_eq!(probe.duration_ms, Some(2000));
+
+        let (remote_probe, _) = probe_and_read_from(Path::new("frag.m4a"), &|| {
+            Ok(Box::new(MemRemote(std::io::Cursor::new(bytes.clone()))))
+        })
+        .unwrap();
+        assert_eq!(remote_probe.duration_ms, Some(2000));
+
+        // Fragmented MP4 with no fragments never answers Some(0)
+        let empty = dir.path().join("empty.m4a");
+        std::fs::write(&empty, build_fragmented_alac_mp4(false)).unwrap();
+        assert_eq!(probe_and_read(&empty).unwrap().0.duration_ms, None);
+
+        // Malformed 64-bit box whose size overflows pos + size stops cleanly without panic or loop
+        let mut bad64 = build_fragmented_alac_mp4(false);
+        bad64.extend_from_slice(&mp4_box(b"mdat", &[]));
+        let offset = bad64.len() as u64;
+        bad64.extend_from_slice(&1u32.to_be_bytes());
+        bad64.extend_from_slice(b"free");
+        bad64.extend_from_slice(&(u64::MAX - offset + 1).to_be_bytes());
+        let bad_path = dir.path().join("overflow64.m4a");
+        std::fs::write(&bad_path, bad64).unwrap();
+        assert_eq!(probe_and_read(&bad_path).unwrap().0.duration_ms, None);
+    }
+
+    #[test]
+    fn submillisecond_sound_is_not_zero_and_empty_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let tiny = dir.path().join("tiny.wav");
+        write_wav(&tiny, 16, 10); // 10 samples at 44.1 kHz < 1 ms
+        assert_eq!(probe_and_read(&tiny).unwrap().0.duration_ms, Some(1));
+
+        let empty = dir.path().join("empty.wav");
+        write_wav(&empty, 16, 0);
+        assert_eq!(probe_and_read(&empty).unwrap().0.duration_ms, None);
     }
 }
