@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-23
+
+- **Your library keeps your place while scanning and makes file uploads clearer.** On Your library › Node library, the 3-second scan refresh no longer clears what you typed in Add a folder, closes the unreadable-files list, or wipes Check my files results and focus, and adding a folder clears the box when done. On My music, empty-state buttons and Upload files' Choose files / Choose a folder buttons now have spacing, Upload files from an empty library or Add music keeps the upload box open and moves focus to the drop zone, and failed uploads show the reason inline with a Retry failed button (stopping queued files on an out-of-space 507 answer). Tests: `tools/ui-library-add-steady.js`.
+
 ### 2026-12-22
 
 - **Bookmarks has a filter, and you can select several bookmarked songs at once.** With more than a dozen bookmarks there is a "Filter bookmarks" box ("Filter" on a phone). It looks through albums, artists, songs and other services, says how many show, and Escape empties it. With text in it, Play songs, Shuffle and a tapped song play only the songs shown. Songs now has Select: play the ticked ones, add them to the queue or a collection, tag them, or remove them from Bookmarks. Tests: `tools/ui-bookmarks-scale.js`.

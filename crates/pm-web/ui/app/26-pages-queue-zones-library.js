@@ -338,6 +338,7 @@
           const owner = isOwner();
           // (Add music's ask is for this drawing only: a page left before it draws forgets it)
           const askAdd = state.libAsk; state.libAsk = false;
+          const focusUpload = state.libUploadFocus; state.libUploadFocus = false;
           const tab = !owner ? 'mine' : state.viewArg === 'node' || state.viewArg === 'import' ? state.viewArg : 'mine';
           const tabsHtml = `<div class="chips libtabs" role="tablist" aria-label="Your library">${[['mine', 'My music'], ...(owner ? [['node', 'Node library'], ['import', 'Import']] : [])].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" role="tab" aria-selected="${tab === k}" aria-controls="libpanel" id="libtab-${k}" data-libtab="${k}">${l}</button>`).join('')}</div>`;
           const head = pageHead('Your library', null, (appDl() ? `<button class="btn" data-dlgo>${icon('download')} Downloads</button>` : '') + (owner ? `<button class="btn primary" id="libadd">${icon('plus')} Add music</button>` : '')) + tabsHtml;
@@ -390,9 +391,8 @@
         const ca = $('#pkcopyall'); if (ca) ca.onclick = () => startUpload();
         const mi = $('#pkmirror'); if (mi) mi.onclick = async () => { mi.disabled = true; await bringFiles(); mi.disabled = false; };
             // Upload: the drop zone, choosing files or a folder, and copying a folder on the machine
-            const showUpload = () => { const s2 = $('#libupload'); s2.hidden = false; s2.scrollIntoView({ block: 'start' }); const z = $('#updrop'); if (z) z.focus(); };
-            $$('[data-libup]', main).forEach((b) => b.onclick = showUpload);
-            $('#libupclose').onclick = () => { state.libUpload = false; $('#libupload').hidden = true; };
+            $$('[data-libup]', main).forEach((b) => b.onclick = openUploadBox);
+            $('#libupclose').onclick = () => { state.libUpload = false; state.libUploadFocus = false; $('#libupload').hidden = true; };
             const drop = $('#updrop');
             if (drop) {
               $('#uppick').onclick = (ev) => { ev.stopPropagation(); $('#upfiles').click(); };
@@ -405,6 +405,7 @@
               drop.ondrop = async (ev) => { ev.preventDefault(); drop.classList.remove('over'); addUploads(await filesFromDrop(ev.dataTransfer)); };
               drawUploads();
             }
+            if (focusUpload) openUploadBox();
             const imp = $('#impform');
             if (imp) imp.onsubmit = async (ev) => {
               ev.preventDefault(); const path = $('#imppath').value.trim(); if (!path) return;
@@ -429,10 +430,19 @@
             const songs = countOf(Number(info.library.tracks || 0).toLocaleString(), 'songs');
             const scanLine = info.scanning ? [`<span class="spin"></span> Scanning… ${songs} so far`]
               : [`${songs} in the library`, ...(lsc ? [`last scan ${ago(lsc.finished_at)}`, ...(lsc.error_count ? [`<button class="lnk" type="button" id="liberrs" aria-controls="scanerrs">${countOf(Number(lsc.error_count).toLocaleString(), 'files')} could not be read</button>`] : [])] : [])];
+            const again = redrawing('library:node');
+            const place = again ? keepPlace() : null;
+            const oldFolder = again ? $('#folderadd', main) : null;
+            const folderState = oldFolder ? { val: oldFolder.value, focused: document.activeElement === oldFolder, s: oldFolder.selectionStart, e: oldFolder.selectionEnd, dir: oldFolder.selectionDirection } : null;
+            const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
+            const oldFix = again ? $('#fixout', main) : null;
             main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
               // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h, k) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${k}">Bring back</button>`)).join('')) : ''));
+            if (folderState) { const fa = $('#folderadd', main); if (fa) fa.value = folderState.val; }
+            if (scanErrsOpen) { const se = $('#scanerrs', main); if (se) se.open = true; }
+            if (oldFix && oldFix.childNodes.length) { const nf = $('#fixout', main); if (nf) nf.replaceWith(oldFix); }
             bindNodeLibrary(idSt);
             // The line's unreadable files: one press opens their list (in Music folders, often a screen
             // down) and goes to it, instead of saying the same count twice with no way between them
@@ -440,6 +450,9 @@
             driveReturn(drv);
             if (toCard) showIdentifyCard();
             $$('[data-unhide]', main).forEach((b) => b.onclick = async () => { b.disabled = true; try { const back = hidden[Number(b.dataset.unhide)].path; const r = await api('POST', '/library/hidden/restore', { path: back }); broughtBack(back); toast(r.scan_started ? 'Back: reading it again' : 'Back with the next scan'); watchScan({ scanning: !!r.scan_started }); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } });
+            state.drawnPage = 'library:node';
+            if (place) place();
+            if (folderState && folderState.focused) { const fa = $('#folderadd', main); if (fa && document.activeElement === fa) { try { fa.setSelectionRange(folderState.s, folderState.e, folderState.dir || 'none'); } catch {} } }
             if (info.scanning) { clearTimeout(state.libPoll); state.libPoll = setTimeout(() => { if (state.view === 'library' && state.viewArg === 'node') render(); }, 3000); }
           } else {
             main.innerHTML = head + libPanel(tab, importHtml());

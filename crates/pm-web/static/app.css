@@ -1697,6 +1697,7 @@ html[data-shell="phone"] .copytotals > #copyretot { flex: none; }
 .sk-row { margin: var(--sp-1) 0; }
 .slow-note { margin: var(--sp-1) 0; }
 .mmsearch { margin: var(--sp-2) 0; }
+.row-btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .mmempty .row-btns { margin-top: var(--sp-3); }
 .rateinput { width: 120px; }
 @media (max-width: 599px) { .ctmeta { display: none; } }
@@ -2126,6 +2127,7 @@ html[data-shell="phone"] .chip { min-height: 40px; }
 html[data-shell="phone"] .track .row-actions .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .q-actions .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
+html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 /* Phones: a page's other buttons (Settings › Library's Add folder and Scan now, Import's Check, a
    notice's Open settings) are 44 px taps, like a dialog's buttons. (Back is no .btn: it keeps its
    height so the page under it doesn't move, and an invisible layer makes it a 44 px tap.) A small button reaches past
@@ -2628,10 +2630,14 @@ body.listener .np-tags, body.listener [data-sel="tag"] { display: none !importan
 .dropzone p { margin: 0; }
 .dropzone > .ic { width: 28px; height: 28px; color: var(--muted); }
 .dropzone.over, .dropzone:focus-visible { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); outline: none; }
+.dropzone .row-btns { justify-content: center; margin-top: var(--sp-1); }
 .uplist { list-style: none; margin: var(--sp-2h) 0; padding: 0; max-height: 280px; overflow: auto; }
 .uplist li { display: flex; gap: var(--sp-2h); align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); min-width: 0; }
-.uplist li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uplist li .grow { flex: 1; min-width: 0; }
+.uplist li .upname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uplist li .joberr { overflow-wrap: anywhere; padding-left: 0; margin: 0; }
 #upbox { margin-top: var(--sp-3); }
+#upbox .row-btns { margin-top: var(--sp-2); }
 .chip-sk { width: 96px; color: transparent; border-color: transparent; }
 .chip-sk::before { content: "\00a0"; }
 #impplan:not(:empty) { margin-top: var(--sp-2h); }
