@@ -560,6 +560,12 @@
         playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback);
       };
     });
+    $$('[data-srow][data-card], [data-srow][data-search]', box).forEach((r) => {
+      r.onclick = (e) => {
+        if (!r.closest('.selecting') || e.target.closest('.selbox, a, button, input')) return;
+        const c = $('.selbox input', r); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); }
+      };
+    });
     fillCards(box);
     // A card's ⋯: open it, copy its link, and the row's own moves (on phones the only way to them)
     $$('[data-cmore]', box).forEach((b) => b.onclick = (e) => {

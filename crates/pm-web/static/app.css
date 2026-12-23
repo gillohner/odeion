@@ -2658,10 +2658,19 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 @media (max-width: 720px) {
   .selecting .track { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); }
   .selecting .track .row-actions { display: none; }
+  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow [data-psrc], .selecting .srow .srcchip.wait, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
 }
+@media not all and (max-width: 720px) {
+  html[data-shell="phone"] .selecting .track { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 2.2fr) minmax(0, 1.4fr) max(92px, 3.3lh) max(64px, 2.3lh); }
+  html[data-shell="phone"] .selecting .track.compact { grid-template-columns: 40px minmax(0, 1fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 1fr) max(92px, 3.3lh) max(64px, 2.3lh); }
+}
+@media (max-width: 720px) {
+  html[data-shell="phone"] .selecting .track { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); }
+}
+html[data-shell="phone"] .selecting .track .row-actions { display: none; }
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
-@media (max-width: 720px) { .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow [data-psrc], .selecting .srow .srcchip.wait, .selecting .srow [data-sfav], .selecting .srow [data-smore] { display: none; } }
+html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > .thumb, html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow [data-psrc], html[data-shell="phone"] .selecting .srow .srcchip.wait, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
 /* One way back (UX review, sweep A17): phones have the back link only; the desktop layout (tablets
    too) has the trail, and Back only where it goes somewhere the trail doesn't */
 html[data-shell="desktop"] .pagebar > .dupback { display: none; }
@@ -2894,6 +2903,11 @@ body.no-collections :is(.nav-item[data-view="playlists"], .selbar [data-sel="pla
 .srcline .chiplink:hover, .srcline .chiplink:focus-visible { color: var(--accent-strong); background: var(--surface-2); opacity: 1; }
 .srcline .chiplink .ic { width: 13px; height: 13px; }
 .srcline .srcmore { font-size: var(--fs-sm); color: var(--muted); }
+html[data-shell="phone"] .srcline { row-gap: var(--sp-2); }
+html[data-shell="phone"] .srcline > .src { position: relative; z-index: var(--z-above); }
+html[data-shell="phone"] .srcline .srcmore { position: relative; isolation: isolate; }
+html[data-shell="phone"] .srcline .srcmore::before { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); z-index: var(--z-below); }
+html[data-shell="phone"] #main > .hero.item-hero .sub, html[data-shell="phone"] .to-global { position: relative; z-index: var(--z-above); }
 
 /* Now playing on one screen (docs/ux/responsive.md, build step 2): the player, and the sheets
    (Queue, Lyrics, Details, Sources, Tags) over it on phones or beside it on tablets and desktops */
@@ -3377,6 +3391,9 @@ html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(-
 /* (and a card's Play-sized picture, which stands in Play's place; a cover-sized one stays with the covers) */
 html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
+html[data-shell="phone"] .srow > :is([data-smore], [data-cmore])::before { inset: 0; }
+html[data-shell="phone"] .srow > [data-lrm] { position: relative; isolation: isolate; }
+@media not all and (pointer: coarse) { html[data-shell="phone"] .srow > [data-lrm]::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); } }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
 html[data-shell="phone"] .list.nums .srow .num { display: block; width: 20px; margin-right: -4px; }
 html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; --list-r: 0px; }
@@ -3404,6 +3421,7 @@ html[data-shell="phone"] #main > .hero.item-hero { grid-template-columns: 112px 
 html[data-shell="phone"] #main > .hero.item-hero > .art { width: 112px; grid-row: 1 / span 5; align-self: start; }
 html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > :is(.eyebrow, h1, .sub, .srcline) { grid-column: 2; margin: 0; min-width: 0; }
+html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > .srcline:has(.srcmore) { margin-top: var(--sp-2h); margin-bottom: var(--sp-3h); }
 html[data-shell="phone"] #main > .hero.item-hero h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero.item-hero .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero.item-hero .eyebrow { font-size: var(--fs-2xs); }
