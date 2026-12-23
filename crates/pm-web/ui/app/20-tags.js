@@ -60,10 +60,10 @@
       if (ref.track_id != null) trackIds.push(ref.track_id);
       else if (ref.uri) uris.push(ref.uri);
     }
-    let added = 0; let skipped = 0;
+    let added = 0; let skipped = 0; let firstErr = null;
     const oneByOne = async () => {
       for (const id of trackIds) {
-        try { await api('PUT', '/tags', { track_id: id, label }); added++; } catch { skipped++; }
+        try { await api('PUT', '/tags', { track_id: id, label }); added++; } catch (e) { if (!firstErr) firstErr = e; skipped++; }
       }
     };
     if (trackIds.length) {
@@ -76,8 +76,9 @@
       }
     }
     for (const uri of uris) {
-      try { await api('PUT', '/tags', { uri, label }); added++; } catch { skipped++; }
+      try { await api('PUT', '/tags', { uri, label }); added++; } catch (e) { if (!firstErr) firstErr = e; skipped++; }
     }
+    if (added === 0 && firstErr) throw firstErr;
     return { added, skipped, total: trackIds.length + uris.length };
   };
 
@@ -113,22 +114,30 @@
     $('#tdclose', d).onclick = () => finish();
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(); });
 
-    let applied = []; let sugg = null; let hsNote = '';
-    const paint = () => {
+    let applied = []; let sugg = null; let hsState = null; let dlgGen = 0;
+    const paint = (refocusLbl = null) => {
       if (!d.isConnected) return;
       const notice = $('#tdnotice', d);
       if (notice) notice.innerHTML = tagNoticeHtml();
       const body = $('#tdbody', d);
+      const hsNote = hsState && (!hsState.connected || hsState.lost)
+        ? `<p class="muted small warn-text">${hsState.lost ? 'Approve this node again in Ring to save your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-tdconnect>${hsState.lost ? 'Approve again' : 'Connect'}</button></p>`
+        : '';
       if (multi) {
         body.innerHTML = applied.length ? `<div class="chips" role="list" aria-label="Tags added now">${applied.map((l) => tagChip(l, { own: true })).join('')}</div>` : '<p class="muted small">Tap a suggested tag below or type one.</p>';
       } else {
-        body.innerHTML = (hsNote || '') + (applied.length
+        body.innerHTML = hsNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
           : '<p class="muted small">No tags on this yet. Tap a suggestion or add one below.</p>');
+        const dc = $('[data-tdconnect]', body);
+        if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = async () => {
             const lbl = b.dataset.tdrm;
+            const rmBtns = $$('[data-tdrm]', body);
+            const idx = rmBtns.indexOf(b);
+            const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || null;
             b.disabled = true;
             try {
               await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
@@ -136,9 +145,9 @@
               changed = true;
               invalidateTagCaches();
               if (sugg) sugg = await api('GET', `/tags/suggestions?${tagTargetQs(target)}`).catch(() => sugg);
-              paint();
+              paint(nextFocus);
               if (onChanged) onChanged();
-            } catch (er) { b.disabled = false; $('#tdmsg', d).textContent = er.message; }
+            } catch (er) { if (d.isConnected) { b.disabled = false; $('#tdmsg', d).textContent = er.message; } }
           };
         });
       }
@@ -146,6 +155,10 @@
       if (suggBox) {
         suggBox.innerHTML = tagSuggestionsHtml(sugg);
         bindTagSuggestions(suggBox, applyLabel);
+      }
+      if ((refocusLbl !== null && d.contains(document.activeElement)) || (refocusLbl && document.activeElement === document.body)) {
+        const to = $(`[data-tdrm="${CSS.escape(refocusLbl)}"]`, d) || $('[data-tsugg]', d) || $('#tdinput', d);
+        if (to) to.focus({ preventScroll: true });
       }
     };
 
@@ -161,16 +174,19 @@
       const msg = $('#tdmsg', d); if (msg) msg.textContent = '';
       if (multi) {
         const res = await sendBulkOrSingle(items, label);
-        changed = true;
-        markTagNoticeSeen(); invalidateTagCaches();
-        toast(`Tagged ${countOf(res.added, 'songs')} #${label}${res.skipped ? ` (${res.skipped} unmatched)` : ''}`);
-        if (onChanged) onChanged();
-        finish();
+        if (res.added > 0) {
+          changed = true;
+          markTagNoticeSeen(); invalidateTagCaches();
+          toast(`Tagged ${countOf(res.added, 'songs')} #${label}${res.skipped ? ` (${res.skipped} unmatched)` : ''}`);
+          if (onChanged) onChanged();
+          finish();
+        } else if (msg) {
+          msg.textContent = `No songs tagged (${res.skipped} need a MusicBrainz match first).`;
+        }
       } else {
         const r = await api('PUT', '/tags', { ...target, label });
         changed = true;
         markTagNoticeSeen(); invalidateTagCaches();
-        if (r && r.needs_connect) { toast('Connect your homeserver to save your tags', 'error'); return; }
         if (!applied.some((x) => x.label === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
         removeFromSug(label);
         if (msg) msg.textContent = `Tagged #${label}`;
@@ -186,7 +202,7 @@
       inp.disabled = true; btn.disabled = true;
       try {
         await applyLabel(val);
-        inp.value = '';
+        if (d.isConnected) inp.value = '';
       } catch (er) {
         const msg = $('#tdmsg', d); if (msg) msg.textContent = er.message;
       } finally {
@@ -194,10 +210,10 @@
       }
     };
 
-    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
-    $('#tdinput', d).focus();
+    showFieldDialog(d, $('#tdinput', d));
 
-    (async () => {
+    const loadDlg = async () => {
+      const mine = ++dlgGen;
       try {
         if (multi) {
           const firstRef = items.map(trackTagTarget).find(Boolean);
@@ -206,24 +222,37 @@
           const qs = tagTargetQs(target);
           const [cur, sug] = await Promise.all([
             api('GET', `/tags?${qs}`),
-            api('GET', `/tags/suggestions?${qs}`).catch(() => ({ mine: [], following: [], genres: [] })),
+            api('GET', `/tags/suggestions?${tagTargetQs(target)}`).catch(() => ({ mine: [], following: [], genres: [] })),
           ]);
+          if (mine !== dlgGen) return;
           applied = cur.tags || [];
+          hsState = cur.homeserver || null;
           sugg = sug;
-          if (cur.homeserver && (!cur.homeserver.connected || cur.homeserver.lost)) {
-            hsNote = '<p class="muted small warn-text">Your homeserver needs approval in My accounts to save tags remotely.</p>';
-          }
         }
         paint();
       } catch (er) {
-        if (d.isConnected) $('#tdbody', d).innerHTML = `<p class="muted small warn-text">${esc(er.message)}</p>`;
+        if (d.isConnected && mine === dlgGen) $('#tdbody', d).innerHTML = `<p class="muted small warn-text">${esc(er.message)}</p>`;
       }
-    })();
+    };
+    loadDlg();
   });
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
+  let yourTagsGen = 0;
   const renderYourTagsPage = async (apiFn) => {
-    loading();
+    const mine = ++yourTagsGen;
+    const live = () => state.view === 'tags' && mine === yourTagsGen;
+    const again = redrawing('tags');
+    const keep = again ? keepPlace(main) : null;
+    const prevFilter = again ? ($('#filter', main)?.value || '') : '';
+    const prevAct = again && main.contains(document.activeElement) ? document.activeElement : null;
+    const prevFocusKey = prevAct?.dataset?.ytrename ? ['rename', prevAct.dataset.ytrename]
+      : prevAct?.dataset?.ytdel ? ['del', prevAct.dataset.ytdel]
+        : prevAct?.dataset?.ytpick ? ['pick', prevAct.dataset.ytpick]
+          : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
+            : prevAct?.id === 'filter' ? ['filter', '']
+              : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
+    if (!again) loading();
     const hsNoteOf = (hs) => {
       if (!hs) return '';
       if (!hs.connected) return '<div class="notice" id="hsnote"><p>Your tags live on your own homeserver. Connect it once to keep your tags synced.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>';
@@ -236,13 +265,13 @@
     try {
       data = await apiFn('GET', '/tags?include_pending=1');
     } catch (e) {
-      if (state.view !== 'tags') return;
+      if (!live()) return;
       main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack('genres');
       retryOn(main, () => render());
       return;
     }
-    if (state.view !== 'tags') return;
+    if (!live()) return;
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -327,9 +356,13 @@
     main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list yourtags-list" id="yourtags"></div>';
     $('[data-back]', main).onclick = () => goBack('genres');
     const hc = $('[data-hsconnect]', main);
-    if (hc) hc.onclick = () => settingsAt('accounts', 'hsconnect');
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
     const f = $('#filter', main);
-    if (f) { f.oninput = drawList; f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; drawList(); f.blur(); } }; }
+    if (f) {
+      if (prevFilter) f.value = prevFilter;
+      f.oninput = drawList;
+      f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; drawList(); f.blur(); } };
+    }
     const mb = $('#ytmerge', main);
     if (mb) {
       mb.onclick = async () => {
@@ -353,4 +386,17 @@
       };
     }
     drawList();
+    if (keep) keep();
+    if (prevFocusKey && (!document.activeElement || document.activeElement === document.body)) {
+      const [kind, k] = prevFocusKey;
+      const escK = k ? CSS.escape(k) : '';
+      const to = kind === 'filter' ? $('#filter', main)
+        : kind === 'merge' ? $('#ytmerge', main)
+          : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
+            : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
+              : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
+                : $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main);
+      if (to) to.focus({ preventScroll: true });
+    }
+    state.drawnPage = 'tags';
   };

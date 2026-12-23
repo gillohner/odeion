@@ -229,7 +229,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => playlistPicker((pl) => addToPlaylist(pl, tracks), (tracks.length === 1 ? tracks[0].title : (tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection', async (name) => { try { const d = await api('POST', '/playlists', { name, track_ids: tracks.map((t) => t.id) }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote(tracks)); } catch (e) { toast(e.message, 'error'); } }) }] : []),
-      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(single ? trackTagTarget(single) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs')) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
       ...(single ? svcDlItems(svcRefOf(single.uri), single.title) : []),
       ...favItem,

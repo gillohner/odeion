@@ -2580,6 +2580,7 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 .danger-text { color: var(--danger, #e05252); }
 @media (max-width: 720px) {
   .chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn { min-height: 40px; }
+  .yourtag-sel { min-width: 40px; }
   .yourtag-row { flex-wrap: wrap; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }
 }

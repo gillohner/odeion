@@ -500,10 +500,14 @@
     b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
     const inp = b.nextElementSibling; const hint = inp.nextElementSibling; const suggEl = hint.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
-    const close = () => { heroDrafts.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
+    let pickingSugg = false;
+    suggEl.onpointerdown = () => { pickingSugg = true; };
+    suggEl.onmousedown = () => { pickingSugg = true; };
+    const close = () => { pickingSugg = false; heroDrafts.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
     const submitLabel = async (label) => {
+      pickingSugg = false;
       inp.disabled = true; heroDrafts.set(dk, label); heroSending.add(dk);
       try {
         await api('PUT', '/tags', { ...g.ref, label });
@@ -521,7 +525,7 @@
       if (e.key !== 'Enter' || e.isComposing || inp.disabled || !inp.value.trim()) return;
       await submitLabel(inp.value.trim());
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); }, 150);
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
     const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();

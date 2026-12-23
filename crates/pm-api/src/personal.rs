@@ -617,7 +617,7 @@ pub(crate) fn needs_connect(lost: bool) -> Response {
     let error = if lost {
         "Your homeserver no longer lets this node in: approve it again (Settings › You › My homeserver)"
     } else {
-        "Connect your homeserver first (Settings › You › My homeserver): your bookmarks and collections are kept there"
+        "Connect your homeserver first (Settings › You › My homeserver): your bookmarks, collections and tags are kept there"
     };
     (
         StatusCode::CONFLICT,
@@ -787,10 +787,10 @@ pub(crate) fn may_keep(key: &str, approver: &str, granted: &[String]) -> Result<
         return Err("approved by another identity than yours");
     }
     if !pm_pubky::homeserver::missing_capabilities(granted, PERSONAL_CAPABILITIES).is_empty() {
-        return Err("not approved for your bookmarks and collections folders");
+        return Err("not approved for your bookmarks, collections and tags folders");
     }
     if granted.iter().any(|g| !within(g, PERSONAL_CAPABILITIES)) {
-        return Err("approved for more than your bookmarks and collections folders: approve only what the node asks for");
+        return Err("approved for more than your bookmarks, collections and tags folders: approve only what the node asks for");
     }
     Ok(())
 }

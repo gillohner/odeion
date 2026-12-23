@@ -473,6 +473,7 @@ fn v1_routes() -> access::Routes {
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
         .route("/smart/{id}/play", post(smart::play))
+        .route("/home/tag", get(home::tag_section))
         .route("/home/{section}", get(home::section))
         .route("/item/{kind}/{id}", get(item::page))
         .route("/item/{kind}/{id}/extras", get(item::page_extras))

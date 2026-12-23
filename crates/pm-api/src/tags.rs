@@ -356,10 +356,16 @@ pub(crate) async fn bulk(
             if ids.is_empty() {
                 return Err(ApiError::bad_request("track_ids cannot be empty"));
             }
+            if ids.len() > 2000 {
+                return Err(ApiError::bad_request("at most 2000 track_ids per request"));
+            }
+            let mut seen = HashSet::with_capacity(ids.len());
             let mut v = Vec::with_capacity(ids.len());
             for &id in ids {
-                if let Some(t) = lib.get_track(pm_model::TrackId(id))? {
-                    v.push(t);
+                if seen.insert(id) {
+                    if let Some(t) = lib.get_track(pm_model::TrackId(id))? {
+                        v.push(t);
+                    }
                 }
             }
             v

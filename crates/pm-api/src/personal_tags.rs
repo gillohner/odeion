@@ -3,7 +3,9 @@
 //! and remove their own tags without touching the owner's tags or homeserver.
 
 use crate::accounts::PERSON_PREFIX;
-use crate::personal::{backend, needs_connect, person_lock, request_started, require_access, PersonalError};
+use crate::personal::{
+    backend, is_lost, mark_lost, needs_connect, person_lock, request_started, require_access, PersonalError,
+};
 use crate::state::NodeState;
 use crate::tags::{make_tag, normal_label};
 use crate::types::*;
@@ -28,8 +30,6 @@ struct Copy {
     items: Vec<PersonalTag>,
     #[serde(default)]
     pending_deletes: Vec<String>,
-    #[serde(default)]
-    lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,8 +83,7 @@ pub(crate) fn pending(s: &NodeState, key: &str) -> Result<usize, ApiError> {
 }
 
 pub(crate) fn behind(s: &NodeState, key: &str) -> Result<bool, ApiError> {
-    let c = load(s, key)?;
-    Ok(c.lost)
+    is_lost(s, key)
 }
 
 fn tag_entries(c: &Copy, filter_uri: Option<&str>) -> Vec<TagEntry> {
@@ -107,9 +106,10 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
     let b = backend(s);
     let mut c = load(s, key)?;
     let connected = b.connected(key);
+    let mut lost = is_lost(s, key)?;
     let mut stale = false;
 
-    if connected && !c.lost {
+    if connected && !lost {
         let dead = Instant::now() + REQUEST_TIME;
         let mut left = CALLS_PER_REQUEST;
 
@@ -126,8 +126,9 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
             let path = format!("{}{}.json", v1::tags_dir(), id);
             match b.remove(key, &path).await {
                 Ok(()) | Err(PersonalError::Rejected(_)) => {}
-                Err(PersonalError::Refused(_)) => {
-                    c.lost = true;
+                Err(PersonalError::Refused(m)) => {
+                    lost = true;
+                    mark_lost(s, key, &m, started).await?;
                     keep_dels.push(id);
                 }
                 Err(_) => {
@@ -140,7 +141,7 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
 
         // 2. Flush pending writes
         for it in &mut c.items {
-            if !it.pending || c.lost {
+            if !it.pending || lost {
                 continue;
             }
             if left == 0 || Instant::now() >= dead {
@@ -158,7 +159,10 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
             let val = serde_json::to_value(&tag).expect("tag serializes");
             match b.write(key, &path, &val).await {
                 Ok(()) => it.pending = false,
-                Err(PersonalError::Refused(_)) => c.lost = true,
+                Err(PersonalError::Refused(m)) => {
+                    lost = true;
+                    mark_lost(s, key, &m, started).await?;
+                }
                 Err(PersonalError::Rejected(_)) => it.pending = false,
                 Err(_) => {
                     stale = true;
@@ -168,7 +172,7 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
         }
 
         // 3. List & pull new remote tags
-        if !c.lost && !stale && left > 0 && Instant::now() < dead {
+        if !lost && !stale && left > 0 && Instant::now() < dead {
             let expected = c.items.iter().any(|t| !t.pending);
             left -= 1;
             match b.list(key, &v1::tags_dir(), expected).await {
@@ -207,8 +211,9 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
                                 }
                             }
                             Ok(None) => {}
-                            Err(PersonalError::Refused(_)) => {
-                                c.lost = true;
+                            Err(PersonalError::Refused(m)) => {
+                                lost = true;
+                                mark_lost(s, key, &m, started).await?;
                                 break;
                             }
                             Err(_) => {
@@ -218,7 +223,10 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
                         }
                     }
                 }
-                Err(PersonalError::Refused(_)) => c.lost = true,
+                Err(PersonalError::Refused(m)) => {
+                    lost = true;
+                    mark_lost(s, key, &m, started).await?;
+                }
                 Err(_) => stale = true,
             }
         }
@@ -228,7 +236,7 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
     let pend = c.items.iter().filter(|t| t.pending).count() + c.pending_deletes.len();
     let hs = PersonalState {
         connected,
-        lost: connected && c.lost,
+        lost: connected && lost,
         pending: pend,
         stale,
     };
@@ -273,7 +281,7 @@ pub(crate) async fn put(
         return Ok(needs_connect(false));
     }
     let mut c = load(s, key)?;
-    if c.lost {
+    if is_lost(s, key)? {
         return Ok(needs_connect(true));
     }
     let (tag, id) = make_tag(uri, label)?;
@@ -291,9 +299,8 @@ pub(crate) async fn put(
     let pend = match b.write(key, &path, &val).await {
         Ok(()) => false,
         Err(PersonalError::NoGrant) => return Ok(needs_connect(false)),
-        Err(PersonalError::Refused(_)) => {
-            c.lost = true;
-            save(s, key, &c, started).await?;
+        Err(PersonalError::Refused(m)) => {
+            mark_lost(s, key, &m, started).await?;
             return Ok(needs_connect(true));
         }
         Err(PersonalError::Rejected(m)) => {
@@ -347,22 +354,29 @@ pub(crate) async fn delete(
         })
         .into_response());
     }
-    if connected && c.lost {
+    let lost = is_lost(s, key)?;
+    if connected && lost {
         return Ok(needs_connect(true));
     }
+    let dead = Instant::now() + REQUEST_TIME;
+    let mut left = CALLS_PER_REQUEST;
     for m in &matches {
         let path = pubky_social_specs::PubkySocialTag::create_path(&m.id);
         let mut queue_del = !connected;
-        if connected && !c.lost {
-            match b.remove(key, &path).await {
-                Ok(()) | Err(PersonalError::Rejected(_)) => {}
-                Err(PersonalError::NoGrant) => return Ok(needs_connect(false)),
-                Err(PersonalError::Refused(_)) => {
-                    c.lost = true;
-                    save(s, key, &c, started).await?;
-                    return Ok(needs_connect(true));
+        if connected && !queue_del {
+            if left == 0 || Instant::now() >= dead {
+                queue_del = true;
+            } else {
+                left -= 1;
+                match b.remove(key, &path).await {
+                    Ok(()) | Err(PersonalError::Rejected(_)) => {}
+                    Err(PersonalError::NoGrant) => return Ok(needs_connect(false)),
+                    Err(PersonalError::Refused(msg)) => {
+                        mark_lost(s, key, &msg, started).await?;
+                        return Ok(needs_connect(true));
+                    }
+                    Err(_) => queue_del = true,
                 }
-                Err(_) => queue_del = true,
             }
         }
         c.items.retain(|t| t.id != m.id);
@@ -395,7 +409,7 @@ pub(crate) async fn bulk(
         return Ok(needs_connect(false));
     }
     let mut c = load(s, key)?;
-    if c.lost {
+    if is_lost(s, key)? {
         return Ok(needs_connect(true));
     }
     let mut existing: HashSet<String> = c.items.iter().map(|t| t.id.clone()).collect();
@@ -404,6 +418,9 @@ pub(crate) async fn bulk(
         ..Default::default()
     };
     let mut seen_uris: HashSet<String> = HashSet::new();
+    let dead = Instant::now() + REQUEST_TIME;
+    let mut left = CALLS_PER_REQUEST;
+    let mut timed_out = false;
     for t in tracks {
         let Some(uri) = t.publishable_uri() else {
             out.skipped_no_identity += 1;
@@ -419,16 +436,21 @@ pub(crate) async fn bulk(
         }
         let path = pubky_social_specs::PubkySocialTag::create_path(&id);
         let val = serde_json::to_value(&tag).expect("tag serializes");
-        let pend = match b.write(key, &path, &val).await {
-            Ok(()) => false,
-            Err(PersonalError::Refused(_)) => {
-                c.lost = true;
-                save(s, key, &c, started).await?;
-                return Ok(needs_connect(true));
+        let pend = if timed_out || left == 0 || Instant::now() >= dead {
+            timed_out = true;
+            true
+        } else {
+            left -= 1;
+            match b.write(key, &path, &val).await {
+                Ok(()) => false,
+                Err(PersonalError::Refused(m)) => {
+                    mark_lost(s, key, &m, started).await?;
+                    return Ok(needs_connect(true));
+                }
+                Err(PersonalError::NoGrant) => return Ok(needs_connect(false)),
+                Err(PersonalError::Rejected(_)) => continue,
+                Err(_) => true,
             }
-            Err(PersonalError::NoGrant) => return Ok(needs_connect(false)),
-            Err(PersonalError::Rejected(_)) => continue,
-            Err(_) => true,
         };
         existing.insert(id.clone());
         c.pending_deletes.retain(|d| d != &id);
@@ -471,7 +493,7 @@ pub(crate) async fn rename_or_merge(
         return Ok(needs_connect(false));
     }
     let mut c = load(s, key)?;
-    if c.lost {
+    if is_lost(s, key)? {
         return Ok(needs_connect(true));
     }
     let old_items: Vec<PersonalTag> = c
@@ -503,9 +525,19 @@ pub(crate) async fn rename_or_merge(
         }
     }
 
-    // 1. Write new tags to the listener's homeserver FIRST; abort without deleting old ones on any failure.
+    // 1. Write new tags to the listener's homeserver FIRST; abort without deleting old ones on any failure or budget expiry.
+    let dead = Instant::now() + REQUEST_TIME;
+    let mut left = CALLS_PER_REQUEST;
     let mut added = 0usize;
     for uri in &need_uris {
+        if left == 0 || Instant::now() >= dead {
+            save(s, key, &c, started).await?;
+            return Err(ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "homeserver took too long while writing new tags; old tags were kept",
+            ));
+        }
+        left -= 1;
         let mu = MusicUri::parse(uri).map_err(|e| ApiError::bad_request(format!("{uri}: {e}")))?;
         let (tag, id) = make_tag(&mu, &to_label)?;
         let path = pubky_social_specs::PubkySocialTag::create_path(&id);
@@ -528,9 +560,9 @@ pub(crate) async fn rename_or_merge(
                 save(s, key, &c, started).await?;
                 return Ok(needs_connect(false));
             }
-            Err(PersonalError::Refused(_)) => {
-                c.lost = true;
+            Err(PersonalError::Refused(m)) => {
                 save(s, key, &c, started).await?;
+                mark_lost(s, key, &m, started).await?;
                 return Ok(needs_connect(true));
             }
             Err(PersonalError::Rejected(m)) => {
@@ -544,18 +576,24 @@ pub(crate) async fn rename_or_merge(
         }
     }
 
-    // 2. Only after ALL new writes succeed, delete the old tags.
+    // 2. Only after ALL new writes succeed, delete the old tags (queueing any beyond request budget).
     let mut removed = 0usize;
+    let mut lost_msg: Option<String> = None;
     for old in &old_items {
         let path = pubky_social_specs::PubkySocialTag::create_path(&old.id);
         let mut queue_del = false;
-        match b.remove(key, &path).await {
-            Ok(()) | Err(PersonalError::Rejected(_)) => {}
-            Err(PersonalError::Refused(_)) => {
-                c.lost = true;
-                queue_del = true;
+        if lost_msg.is_some() || left == 0 || Instant::now() >= dead {
+            queue_del = true;
+        } else {
+            left -= 1;
+            match b.remove(key, &path).await {
+                Ok(()) | Err(PersonalError::Rejected(_)) => {}
+                Err(PersonalError::Refused(m)) => {
+                    lost_msg = Some(m);
+                    queue_del = true;
+                }
+                Err(_) => queue_del = true,
             }
-            Err(_) => queue_del = true,
         }
         c.items.retain(|t| t.id != old.id);
         if queue_del && !c.pending_deletes.contains(&old.id) {
@@ -564,6 +602,9 @@ pub(crate) async fn rename_or_merge(
         removed += 1;
     }
     save(s, key, &c, started).await?;
+    if let Some(m) = lost_msg {
+        mark_lost(s, key, &m, started).await?;
+    }
     Ok(Json(TagEditReport {
         to: to_label,
         updated: old_items.len(),
@@ -874,6 +915,56 @@ mod tests {
         assert!(store
             .keys_under(&format!("{listener_key}:/pub/social/v1/tags/"))
             .is_empty());
+
+        // Shared lost state: mark_lost blocks tag writes (409 needs_connect), and clearing it allows sync again.
+        mark_lost(&s, &listener_key, "fixture revoked", request_started(&s))
+            .await
+            .unwrap();
+        let (st, lost_body) = call_as(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(&l_tok),
+            Some(serde_json::json!({"track_id": t1, "label": "blocked"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{lost_body}");
+        assert_eq!(lost_body["lost"], true);
+        assert_eq!(lost_body["needs_connect"], true);
+
+        // Simulated Ring re-approval clears lost on bookmarks copy -> unblocks tags too.
+        let mut bm: serde_json::Value = serde_json::from_str(
+            &s.library
+                .lock()
+                .unwrap()
+                .get_setting(&format!("person.{listener_key}.bookmarks"))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        bm["lost"] = serde_json::json!(false);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                &format!("person.{listener_key}.bookmarks"),
+                &serde_json::to_string(&bm).unwrap(),
+            )
+            .unwrap();
+        let (st, _) = call_as(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(&l_tok),
+            Some(serde_json::json!({"track_id": t1, "label": "restored"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let _ = call_as(&app, "DELETE", "/v1/tags?label=restored", Some(&l_tok), None).await;
+
+        // Listener can open /v1/home/tag when clicking a tag chip.
+        let (st, _) = call_as(&app, "GET", "/v1/home/tag?labels=nightshift", Some(&l_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
 
         // Party guest and app passwords are both denied tag writes.
         let guest = crate::accounts::Caller {

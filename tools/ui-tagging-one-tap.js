@@ -279,6 +279,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
 
       await fx.go(page, '/tags');
       await page.waitForSelector('[data-ytrow="my-vibe"]');
+      await page.click('[data-ytopen="my-vibe"]');
+      await page.waitForFunction(() => location.pathname === '/tag/my-vibe');
       await context.close();
     }
   } finally {

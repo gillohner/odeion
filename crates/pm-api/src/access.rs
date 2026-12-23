@@ -541,6 +541,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/item/{kind}/{id}/extras"),
             (Get, "/discover/uri"),
             (Get, "/discover/tag/{label}"),
+            (Get, "/home/tag"),
             (Get, "/discover/friends/{viewer}"),
             (Get, "/library/artists/{id}/similar"),
             (Get, "/radio/search"),
@@ -1486,6 +1487,7 @@ mod tests {
                                         | "/tags/suggestions"
                                         | "/tags/rename"
                                         | "/tags/merge"
+                                        | "/home/tag"
                                 );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");

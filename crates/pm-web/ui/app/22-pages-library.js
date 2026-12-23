@@ -237,10 +237,6 @@
           await fill(false);
           break;
         }
-        case 'tags': {
-          await renderYourTagsPage(api);
-          break;
-        }
         case 'tag': {
           // Pinakes matches all of a tag page's labels (match=all), and takes at most 3 that way
           const MATCH_ALL_MAX = 3;

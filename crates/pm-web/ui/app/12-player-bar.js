@@ -616,13 +616,22 @@
     }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
     const curTa = $('#nptagadd', box);
-    const hadTag = !!curTa && document.activeElement === curTa;
-    const tagSel = hadTag ? [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] : null;
-    const hsNote = hs && (!hs.connected || hs.lost) ? '<p class="muted small warn-text">Connect your homeserver in My accounts to keep your own tags.</p>' : '';
+    const act = document.activeElement;
+    const focusInfo = !act || !box.contains(act) ? null
+      : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
+        : act.id === 'nptagbtn' ? { kind: 'btn' }
+          : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm }
+            : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg }
+              : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null;
+    const hsNote = hs && (!hs.connected || hs.lost)
+      ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
+      : '';
     box.innerHTML = pageRow + (target
       ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"><button class="btn sm" type="submit" id="nptagbtn">Add</button></form></div>${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${tagSuggestionsHtml(sug)}</div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
         : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
+    const hc = $('[data-hsconnect]', box);
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost)) && npTagSong === song) fillNpPubky(it, ++npGen); };
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
     $$('[data-nptagrm]', box).forEach((b) => {
@@ -632,20 +641,20 @@
         try {
           await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
           invalidateTagCaches();
-          if (npTagSong === song) fillNpPubky(it);
+          if (npTagSong === song) fillNpPubky(it, ++npGen);
         } catch (er) { toast(er.message, 'error'); if (b.isConnected) b.disabled = false; }
       };
     });
     const saveNpTag = async (label) => {
       const clean = String(label || '').trim().replace(/^#+/, '').toLowerCase();
       if (!clean || !target) return;
-      const r = await api('PUT', '/tags', { ...target, label: clean });
-      if (r && r.needs_connect) { toast('Connect your homeserver to keep your tags', 'error'); return; }
+      await api('PUT', '/tags', { ...target, label: clean });
       markTagNoticeSeen();
       invalidateTagCaches();
       toast(`Tagged #${clean}`);
-      const dr = state.npTagDraft; if (dr && dr.id === it.id && dr.value.trim().toLowerCase() === clean) state.npTagDraft = null;
-      if (npTagSong === song) fillNpPubky(it);
+      const dr = state.npTagDraft;
+      if (dr && dr.id === it.id && dr.value.trim().replace(/^#+/, '').toLowerCase() === clean) state.npTagDraft = null;
+      if (npTagSong === song) fillNpPubky(it, ++npGen);
     };
     const sugBox = $('#nptagsugg', box);
     if (sugBox) bindTagSuggestions(sugBox, saveNpTag);
@@ -654,9 +663,21 @@
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { id: it.id, value: ta.value }; };
       npRestore();
-      if (hadTag && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
-        ta.focus({ preventScroll: true });
-        if (tagSel && ta.value) { try { ta.setSelectionRange(...tagSel); } catch { /* no caret */ } }
+      if (focusInfo && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
+        if (focusInfo.kind === 'input') {
+          ta.focus({ preventScroll: true });
+          if (focusInfo.sel && ta.value) { try { ta.setSelectionRange(...focusInfo.sel); } catch { /* no caret */ } }
+        } else {
+          const escVal = (s) => CSS.escape(s);
+          const to = focusInfo.kind === 'rm'
+            ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || $('[data-nptagrm]', box) || ta
+            : focusInfo.kind === 'sugg'
+              ? $(`[data-tsugg="${escVal(focusInfo.label)}"]`, box) || $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-tsugg]', box) || ta
+              : focusInfo.kind === 'open'
+                ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || ta
+                : $('#nptagbtn', box) || ta;
+          if (to) to.focus({ preventScroll: true });
+        }
       }
       let tagSaving = false;
       tf.onsubmit = async (e) => {
