@@ -1614,6 +1614,15 @@ html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:ha
 /* Row reorder buttons outside the queue (playlist songs), and the up chevron everywhere */
 .ic.up { transform: rotate(180deg); }
 .q-actions { display: inline-flex; gap: var(--sp-0h); flex: none; }
+/* Discover / Bookmarks / Search link-service rows (.list-row > .row-actions): keep Play and More
+   in one flex row with a gap so phone touch layers don't overlap and shrink Play's hit width. */
+.list-row > .row-actions:not(.q-actions) { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) { gap: var(--sp-2); }
+html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn { width: 40px; height: 40px; }
+@media (pointer: coarse) {
+  .list-row > .row-actions:not(.q-actions) { gap: var(--sp-2); }
+  .list-row > .row-actions:not(.q-actions) .icon-btn { width: 40px; height: 40px; flex: none; }
+}
 .q-actions .icon-btn { width: 30px; height: 30px; }
 .q-actions .icon-btn .ic { width: 16px; height: 16px; }
 @media (hover: hover) { .srow .q-actions { opacity: 0; transition: opacity var(--dur-fast); } .srow:hover .q-actions, .srow:focus-within .q-actions { opacity: 1; } }
@@ -1845,6 +1854,7 @@ html[data-shell="phone"] .scanerrs[open] > ul { margin-top: 0; }
 .set-tab.on { background: var(--accent-soft); color: var(--accent-strong); font-weight: var(--fw-semibold); }
 .set-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .set-tab .chev { display: none; margin-left: auto; }
+html[data-shell="phone"] .set-tab { min-height: 44px; }
 .set-body-wrap { min-width: 0; max-width: 860px; }
 .set-title { font-size: var(--fs-xl); margin: 0 0 var(--sp-4); }
 /* A Settings or Sources panel's Back (a phone only) is the Back every other page has (.back: the muted
@@ -2202,6 +2212,9 @@ html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; ins
 html[data-shell="phone"] .chip { min-height: 40px; }
 html[data-shell="phone"] .track .row-actions .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .q-actions .icon-btn { width: 40px; height: 40px; }
+html[data-shell="phone"] .srow .q-actions { gap: var(--sp-2); }
+html[data-shell="phone"] .chips.win .chip { min-width: 40px; justify-content: center; }
+html[data-shell="phone"] :is(.srow > .icon-btn, [data-plplay]) { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
 html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 html[data-shell="phone"] :is(.comment, .comment-form) .btn.sm { min-height: 44px; min-width: 44px; }
@@ -2934,6 +2947,7 @@ body.no-collections :is(.nav-item[data-view="playlists"], .selbar [data-sel="pla
 .np-heart { width: 44px; height: 44px; flex: none; color: var(--fg-2); }
 .np-heart.on { color: var(--accent-strong); }
 @media (pointer: coarse) { .np-zone, .np-sheet-tabs .chip, .np-sheet-foot .btn { min-height: 44px; } }
+html[data-shell="phone"] .np2 .np-top #npq { min-height: 44px; }
 .np-quality { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: 0 var(--sp-3h); border-radius: var(--r-pill); border: 1px solid var(--line-strong); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
 .np-quality:hover { color: var(--fg); border-color: var(--fg-2); }
 .np-quality .qdot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
@@ -3228,7 +3242,31 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      margins, so nothing around it moves (in a line of text, as Now playing's seek, the slider's
      baseline is its bottom edge: it goes down the same 13 px). Buttons next to it keep their own
      taps (they are positioned, so they sit above it) */
-  html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; margin-bottom: -13px; vertical-align: -13px; }
+  .list-row > .row-actions:not(.q-actions) .icon-btn::before { inset: -4px; }
+  html[data-shell="phone"] .srow .q-actions .icon-btn::before { inset: -4px; }
+}
+/* On a phone a slider (volume, seek) is a 44 px tall touch instead of an 18 px strip, on both
+   coarse-touch phones and Layout › Phone: the line and its knob stay in the middle, and the extra
+   13 px above and below are taken back from its margins, so nothing around it moves. */
+html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; margin-bottom: -13px; vertical-align: -13px; }
+/* Layout › Phone on fine-pointer screens (tablets/desktops): give chips, source chips, link-row Open,
+   section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
+   without enlarging what is drawn (avoiding areas owned by open PRs). */
+@media not all and (pointer: coarse) {
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel]) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
+  html[data-shell="phone"] .list-row:not([data-st-row]) > .icon-btn::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+  html[data-shell="phone"] .track .row-actions .icon-btn { flex: none; }
+  html[data-shell="phone"] .track .row-actions .icon-btn::before { inset: -6px; }
+  html[data-shell="phone"] .zone-card .zc-controls > [data-zt="previous"]::before { content: ''; position: absolute; inset: -6px -3px -6px -6px; z-index: var(--z-below); }
+  html[data-shell="phone"] .zone-card .zc-controls > [data-zt="toggle"]::before { content: ''; position: absolute; inset: -6px -3px; z-index: var(--z-below); }
+  html[data-shell="phone"] .zone-card .zc-controls > [data-zt="next"]::before { content: ''; position: absolute; inset: -6px -6px -6px -3px; z-index: var(--z-below); }
+  html[data-shell="phone"] .zone-card .zc-vol > .zc-mute::before { content: ''; position: absolute; inset: -3px -6px -6px -3px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.facets, .facets .facet) { row-gap: var(--sp-2); }
+  @media not all and (max-width: 720px) { html[data-shell="phone"] .scopechips { row-gap: var(--sp-2); } }
+  @media (max-width: 720px) { html[data-shell="phone"] .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); } }
+  html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
+  html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
 }
 /* A button that is its icon on a phone (its label says what it does elsewhere) */
 html[data-shell="phone"] .btn.iconic .btn-label { display: none; }
