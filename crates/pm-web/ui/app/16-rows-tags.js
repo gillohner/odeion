@@ -88,7 +88,7 @@
       // Working on another song when an answer comes: the focus stays there, in its search box with the caret
       // (outside the page, as in the search box or on the player, it stays by itself)
       const on = focusSel && !lostFocus() && !document.activeElement.closest(fallbackSel) ? document.activeElement : null;
-      const spot = (el) => { const f = el.closest('[data-find]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
+      const spot = (el) => { const f = el.closest('[data-find]'); const r = el.closest('.idrow[data-track]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.matches('a.idmb[href]') && r ? `.idrow[data-track="${CSS.escape(r.dataset.track)}"] a.idmb[href="${CSS.escape(el.getAttribute('href'))}"]` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
       const elsewhere = on ? { sel: spot(on), s: on.selectionStart, e: on.selectionEnd } : null;
       const say = `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
       // (on a phone it folds under the title, as Confirm matches' does, so the first choice is on the first screen)

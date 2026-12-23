@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Your place and what you typed stay put across redraws in Select, Home, Wrong match?, Node library, and My music.** Cancelling or failing "Add to collection…" or "Tag…" after the selection bar redraws returns focus to that button even while another action like "Add to queue" is still running. A half-typed city on Home's Concerts card stays when Home redraws, and Home answers asked before the city changed are not kept. In "Wrong match?", focus stays on a MusicBrainz link when another song's search draws results. In Node library, a failed Identify read shows the error instead of "Loading…" while keeping a typed AcoustID key and Check result across further redraws until a card draws or you leave the page. In My music, a copy speed limit save that finishes after a redraw updates or restores the box on screen (unless you typed a newer number) and clears its leave handler so leaving sends nothing again. Tests: `tools/ui-phone-select-redraw.js`, `tools/ui-settings-switches.js`, `tools/ui-wrong-match.js`, `tools/ui-library-add-steady.js`. Added follow-up checks in `tools/ui-smart-summary.js`, `tools/ui-group-outputs-why.js`, `tools/ui-np-links.js`, `tools/ui-phone-page-buttons.js`, `tools/ui-settings-switches.js`, and `tools/ui-library-add-steady.js`.
+
 ### 2026-12-23
 
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.

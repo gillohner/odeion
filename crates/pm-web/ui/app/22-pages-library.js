@@ -26,8 +26,10 @@
           const localSec = (k, title) => `<section class="section" id="h-${k}" ${homeCount(k, undefined, k === 'forgotten' ? 3 : 4) === 0 && (k === 'forgotten' || state.setupShown) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3></div><div class="hbody">${k === 'forgotten' ? rowSkeleton(homeCount(k, undefined, 3)) : tileSkeleton(homeCount(k))}</div></section>`;
           const rowHtml = (k) => { const [, title, opts] = rowOf(k); if (k.startsWith('svc-')) return svcHomeSec(k); if (k === 'lb') return '<div id="h-lbwrap"></div>'; if (k === 'listening') return '<div id="h-listenwrap"></div>'; if (['played', 'added', 'forgotten'].includes(k)) return localSec(k, title); return sec(k, title, opts || {}); };
           const editPanel = state.homeEdit ? `<section class="section homeedit" id="h-edit"><div class="section-head"><h3>Rows on Home</h3><button class="btn sm primary" id="hdone">Done</button></div><div class="list compact">${ordered.map((k, i) => `<div class="list-row"><label class="grow"><input type="checkbox" data-hshow="${k}" ${showRow(k) ? 'checked' : ''}> ${esc(rowOf(k)[1])}</label><button class="icon-btn" data-hup="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} up">${icon('chevron', 'ic up')}</button><button class="icon-btn" data-hdown="${i}" ${i === ordered.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} down">${icon('chevron')}</button></div>`).join('')}</div></section>` : '';
+          if (redrawing('home')) saveCityDraft(main);
           main.innerHTML = pageHead('Home', null, `<button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn()) + editPanel + '<div id="h-setup"></div>'
             + ordered.filter(showRow).map(rowHtml).join('');
+          state.drawnPage = 'home';
           loadSvcHome(main, 'home', ordered.filter(showRow));
           bindShuffleMine(main);
           // Saves go one at a time and the newest layout is the one that ends up saved: while one is
@@ -204,6 +206,7 @@
               if (sc.needs === 'contact') { noContact(el.parentElement); if (pubkyFail.size && !pubkyAsking) failLine(); return; }
               if (sc.error) { pubkyFail.set(name, sc.error); if (!pubkyAsking) failLine(); return; }
               pubkyFail.delete(name); homeCount('f:' + name, 0);
+              saveCityDraft(el);
               el.innerHTML = homeBody(sc, name, false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
               // A Trending row that didn't answer on This week shows its error and Try again only
               // (failLine): its window chips (they ask the whole Home again) come back once it
@@ -230,6 +233,7 @@
           const fill = async (kept) => {
             const sc = await loadHomeSection(section, section.startsWith('trending') ? window || '7d' : null, 60);
             const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el) return;
+            saveCityDraft(el);
             el.innerHTML = homeBody(sc, section, true); el.classList.add('fadein'); bindHome(el, sc);
             retryOn(el, (k) => { holdRow(el); fill(k); });
             focusRetry(el, kept);

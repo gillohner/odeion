@@ -44,6 +44,14 @@
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (it) return discoverPlay(it, null, b); });
   };
+  let cityDraft = null; // { nav, val, focused, s, e, dir }
+  const saveCityDraft = (root = main) => {
+    const ci = $('[data-city]', root);
+    if (!ci) return;
+    cityDraft = ci.value || document.activeElement === ci
+      ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection }
+      : null;
+  };
   const bindHome = (el, sec) => {
     const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist'].includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
@@ -56,19 +64,36 @@
     const cs = $('[data-city-save]', el);
     if (cs) {
       const ci = $('[data-city]', el);
+      if (ci && cityDraft && cityDraft.nav === navGen) {
+        if (cityDraft.val && ci.value !== cityDraft.val) ci.value = cityDraft.val;
+        if (cityDraft.focused && lostFocus()) {
+          ci.focus({ preventScroll: true });
+          try { ci.setSelectionRange(cityDraft.s, cityDraft.e, cityDraft.dir || 'none'); } catch { /* no caret */ }
+        }
+        cityDraft = null;
+      }
       needsText(ci, cs);
-      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
-      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+      if (ci) {
+        ci.addEventListener('input', () => {
+          cityDraft = ci.value ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection } : null;
+        });
+        ci.addEventListener('blur', () => { if (cityDraft && ci.isConnected) cityDraft.focused = false; });
+        ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
+      }
+      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); cityDraft = null; homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
   };
   const homeCache = new Map(); // section|window → { at, sec }
+  let homeCacheGen = 0;
+  { const clear = homeCache.clear.bind(homeCache); homeCache.clear = () => { homeCacheGen++; clear(); }; }
   const loadHomeSection = async (name, window, limit) => {
     const key = `${name}|${window || ''}|${limit || ''}`; const c = homeCache.get(key);
     if (c && Date.now() - c.at < 60000) return c.sec;
+    const gen = homeCacheGen;
     const sec = await api('GET', `/home/${name}?${new URLSearchParams({ ...(window ? { window } : {}), ...(limit ? { limit } : {}) })}`).catch((e) => ({ section: name, items: [], tags: [], error: e.message }));
     sec.items = sec.items || []; sec.tags = sec.tags || [];
     // "Needs a contact / a sign-in" answers are not kept: they change as soon as the owner acts
-    if (!sec.error && !sec.needs) homeCache.set(key, { at: Date.now(), sec });
+    if (gen === homeCacheGen && !sec.error && !sec.needs) homeCache.set(key, { at: Date.now(), sec });
     return sec;
   };
   const mins = (ms) => { if (ms && ms < 60000) return `${Math.round(ms / 1000)} s`; const m = Math.round((ms || 0) / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };

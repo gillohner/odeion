@@ -431,7 +431,13 @@
           finally {
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
-            if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect();
+            if (selOn() && selNow.page === job.page && selNow.where === job.where) {
+              if (closeOnDone && still) endSelect();
+              else if (!closeOnDone && lostFocus()) {
+                const nb = $(`[data-sel="${what}"]`, selBar);
+                if (nb && !nb.disabled) nb.focus({ preventScroll: true });
+              }
+            }
           }
         })();
         job.p = raw.catch(() => {});

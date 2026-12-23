@@ -354,6 +354,10 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.waitForSelector('#rq');
         await page.focus('#rq');
         await page.keyboard.type('jazz');
+        const preImeHits = state.hits.filter((h) => h.v === '/radio/search').length;
+        await page.evaluate(() => document.getElementById('rq').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })));
+        await page.waitForTimeout(80);
+        check(state.hits.filter((h) => h.v === '/radio/search').length === preImeHits, '1024 /radio: IME Enter (keyCode 229) in #rq does not search');
         await page.keyboard.press('Enter');
         await page.waitForSelector('[data-st-row="st3"]:not([data-st-saved]) [data-st-save="st3"]');
         check((await page.evaluate(() => document.activeElement?.id)) === 'rq', '1024 /radio: Enter in #rq keeps focus on #rq');

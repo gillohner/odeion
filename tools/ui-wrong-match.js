@@ -182,7 +182,11 @@ const menuLabels = async (page) => page.$$eval('.popover.menu:not([hidden]) .pop
           const o = await page.evaluate(() => { const el = document.querySelector('.idrow[data-track="101"] form[data-find] input'); return { val: el.value, on: document.activeElement === el, at: el.selectionStart }; });
           check(came && o.val === 'other words' && o.on && o.at === 5, `${at}: a search that ${mode === 'empty' ? 'finds nothing' : 'finds recordings'} leaves another song's words and focus alone (${came}, ${JSON.stringify(o)})`);
         }
-        // (nor does it take the focus from outside the page, as from the player)
+        // (nor does it take the focus from a MusicBrainz link on another song, nor from outside the page)
+        const mbHref = await page.locator('.idrow[data-track="101"] a.idmb').first().getAttribute('href');
+        const drawnMb = await whileOther('dup', () => page.focus('.idrow[data-track="101"] a.idmb'));
+        const keptMb = await page.evaluate(() => { const a = document.activeElement; return a && a.matches('.idrow[data-track="101"] a.idmb') ? a.getAttribute('href') : a?.tagName; });
+        check(drawnMb && keptMb === mbHref, `${at}: a search that finds recordings keeps focus on another song's MusicBrainz link (${drawnMb}, ${keptMb})`);
         await page.evaluate(() => { const b = document.createElement('button'); b.id = 'outside'; b.textContent = 'x'; document.querySelector('.player').append(b); });
         const drawn = await whileOther('dup', () => page.focus('#outside'));
         const out = await page.evaluate(() => document.activeElement?.id);
