@@ -61,6 +61,7 @@ pub mod keep_playing;
 pub use pm_sources::hls;
 pub mod home;
 pub mod identify;
+pub(crate) mod import_file;
 pub mod imports;
 pub mod item;
 pub mod jamendo;
