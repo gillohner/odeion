@@ -44,10 +44,13 @@ const lyrics = { synced: true, source: 'lrclib', lines: Array.from({ length: 40 
 const albumPage = { kind: 'album', id: 'lib-7', uri: null, target: { album_id: 7 }, title: 'Eric Clapton Story', artist: { name: 'Eric Clapton', id: 'lib-31' }, album: null, year: 1990, image: null, source: 'library', source_id: '7', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false,
   songs: queue.map((t, i) => ({ no: i + 1, title: t.title, artist: 'Eric Clapton', duration_ms: t.duration_ms, uri: t.uri, track_id: t.id, id: 'lib-' + t.id, page: 'lib-' + t.id })),
   total_ms: queue.reduce((a, t) => a + t.duration_ms, 0), albums: [], versions: [], also_on: [{ source: 'tidal', url: 'https://tidal.com/browse/album/1', label: 'TIDAL' }, { source: 'qobuz', url: 'https://www.qobuz.com/album/x', label: 'Qobuz' }], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' };
-// Confirm matches: one folder, a song with two candidates and a long file name
+// Confirm matches: one folder, a conflict song with a long file name and a ready song with no note
 const longFile = '/music/Alizee/Moi Lolita/4f14aed932a1a1a6-1-Moi..._Lolita__Single_Version_Extended_Remastered_Edition_.flac';
-const opt = (id, title) => ({ id, track_id: 11, recording_mbid: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, release_mbid: null, title, artist: 'Alizée', release_title: null, score: 0.99, source: 'fingerprint' });
-const sugg = { albums: [{ key: '/music/Alizee/Moi Lolita', album: 'Moi… Lolita', artist: 'Alizée', release: null, ready: 0, conflicts: 1, songs: [{ track: { id: 11, title: 'Moi… Lolita (Single Version)', artists: [{ name: 'Alizée' }], track_no: 1, duration_ms: 266000, file: { path: longFile } }, options: [opt(101, 'Moi… Lolita'), opt(102, 'Moi… Lolita (radio edit)')], status: 'conflict', pick: null }] }], songs: 43, total_albums: 1, offset: 0, next: null };
+const opt = (id, title, tid = 11) => ({ id, track_id: tid, recording_mbid: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`, release_mbid: null, title, artist: 'Alizée', release_title: null, score: 0.99, source: 'fingerprint' });
+const sugg = { albums: [{ key: '/music/Alizee/Moi Lolita', album: 'Moi… Lolita', artist: 'Alizée', release: null, ready: 1, conflicts: 1, songs: [
+  { track: { id: 11, title: 'Moi… Lolita (Single Version)', artists: [{ name: 'Alizée' }], track_no: 1, duration_ms: 266000, file: { path: longFile } }, options: [opt(101, 'Moi… Lolita'), opt(102, 'Moi… Lolita (radio edit)')], status: 'conflict', pick: null },
+  { track: { id: 12, title: 'Gourmandises', artists: [{ name: 'Alizée' }], track_no: 2, duration_ms: 255000, file: { path: '/music/Alizee/Moi Lolita/02-Gourmandises.flac' } }, options: [opt(103, 'Gourmandises', 12)], status: 'ready', pick: 103 },
+] }], songs: 43, total_albums: 1, offset: 0, next: null };
 const libTrack = (t) => ({ id: t.id, title: t.title, artists: [{ id: 31, name: 'Eric Clapton' }], album: { id: 7, title: 'Eric Clapton Story' }, duration_ms: t.duration_ms, file: { container: 'flac', format: fmt } });
 const fixtures = {
   ...Object.fromEntries(queue.map((t) => [`/library/tracks/${t.id}`, { body: libTrack(t) }])),
@@ -271,7 +274,17 @@ const overflow = (page) => page.evaluate(() => {
       return { open: d.open, h: up + dn, spanFree: isSp(topHit) && isSp(midHit) };
     });
     check(pathOpen.open && pathOpen.h >= 44 && pathOpen.spanFree, `${at}: tapping the summary reach opens the full path (${pathOpen.open}, ${Math.round(pathOpen.h)} px open reach, full path uncovered=${pathOpen.spanFree})`);
-    await page.locator('.idpath summary').click();
+    await page.locator('.idpath summary').first().click();
+    // On a song without a note, the file name's 44 px tap layer stays clear of the first choice's top edge
+    const noNote = await page.evaluate(() => {
+      const row = document.querySelector('.idrow[data-track="12"]');
+      row.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const opt1 = row.querySelector('.idopt');
+      const r = opt1.getBoundingClientRect();
+      const atTop = document.elementFromPoint(r.left + r.width / 2, r.top + 1);
+      return { hasNote: !!row.querySelector('.idhold'), optTopHit: !!atTop && !!atTop.closest('.idopt'), takenByPath: !!atTop && !!atTop.closest('.idpath summary') };
+    });
+    check(!noNote.hasNote && noNote.optTopHit && !noNote.takenByPath, `${at}: a song without a note leaves the first choice's top edge free of the file name's tap layer (${JSON.stringify(noNote)})`);
     const ov3 = await overflow(page);
     check(ov3.sw <= ov3.vw && !ov3.out.length, `${at}: nothing on Confirm matches is wider than the screen${ov3.out.length ? ': ' + ov3.out.join(', ') : ''}`);
     check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);

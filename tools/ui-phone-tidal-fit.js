@@ -268,11 +268,13 @@ function checkPlace(m, tag) {
   // Windows <= 265 px high: cap the player iframe so title and Close stay on screen and the tabs stay uncovered
   for (const [w, h] of [[412, 260], [360, 220], [360, 200], [360, 180], [412, 160]]) {
     const tag = `tiny ${w}×${h}`;
+    const withYt = w === 412 && h === 260;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
     await fx.go(page, '/tracks');
     await page.setViewportSize({ width: w, height: 640 }); await sleep(350);
     await openPanel(page);
+    if (withYt) { await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; }); await sleep(200); }
     await page.evaluate(() => { window.__roLoop = 0; });
     await page.setViewportSize({ width: w, height: h }); await sleep(350);
     const r = await page.evaluate(() => {
@@ -280,17 +282,28 @@ function checkPlace(m, tag) {
       const el = document.querySelector('#embedclose'); const cb = el.getBoundingClientRect();
       const hits = [[cb.left + cb.width / 2, cb.top + cb.height / 2], [cb.left + cb.width / 2, cb.top + 2], [cb.left + cb.width / 2, cb.bottom - 2]]
         .map(([x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); });
+      const mu = document.querySelector('#embedpanel .embedhead .muted');
       const ti = document.querySelector('#embedtitle'); const tb = ti.getBoundingClientRect();
       const tiAt = document.elementFromPoint(tb.left + 8, tb.top + tb.height / 2);
       const nav = document.querySelector('#bottomnav').getBoundingClientRect();
       const navAt = document.elementFromPoint(nav.left + nav.width / 4, nav.top + nav.height / 2);
-      return { roLoop: window.__roLoop, panel: box('#embedpanel'), head: box('#embedpanel .embedhead'), frame: box('#embedframe'), nav: box('#bottomnav'), closeHits: hits, titleHit: !!tiAt && (tiAt === ti || ti.contains(tiAt)), navHit: !!navAt && !!navAt.closest('#bottomnav') };
+      return { roLoop: window.__roLoop, panel: box('#embedpanel'), head: box('#embedpanel .embedhead'), frame: box('#embedframe'), nav: box('#bottomnav'), mutedShown: !!(mu && mu.getClientRects().length), closeHits: hits, titleHit: !!tiAt && (tiAt === ti || ti.contains(tiAt)), navHit: !!navAt && !!navAt.closest('#bottomnav') };
     });
-    check(r.panel.top >= 1.5 && r.head.h <= 50 && r.frame.h < 160 && r.panel.bottom <= r.nav.top + 0.5, `${tag}: panel top on screen (${r.panel.top.toFixed(1)}), iframe capped (${r.frame.h.toFixed(1)} px), clear above tabs (${r.panel.bottom.toFixed(1)} <= ${r.nav.top.toFixed(1)})`);
+    check(r.panel.top >= 1.5 && r.head.h <= 50 && !r.mutedShown && r.frame.h < 160 && r.panel.bottom <= r.nav.top + 0.5, `${tag}: panel top on screen (${r.panel.top.toFixed(1)}), muted hidden, iframe capped (${r.frame.h.toFixed(1)} px), clear above tabs (${r.panel.bottom.toFixed(1)} <= ${r.nav.top.toFixed(1)})`);
     check(r.closeHits.every(Boolean) && r.titleHit && r.navHit, `${tag}: Close, title, and bottom tabs take taps (${r.closeHits.map(Number).join('')}, ${r.titleHit}, ${r.navHit})`);
     check(r.roLoop === 0, `${tag}: no ResizeObserver loop error (${r.roLoop})`);
     await page.locator('#embedclose').click(); await sleep(200);
-    check(await page.evaluate(() => document.querySelector('#embedpanel').hidden), `${tag}: Close hides the panel`);
+    if (withYt) {
+      const ytAfter = await page.evaluate(() => {
+        const td = document.querySelector('#embedpanel');
+        const btn = document.querySelector('#ytmin'); const b = btn.getBoundingClientRect();
+        const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        return { closed: td.hidden && !td.getClientRects().length, ytMinTap: !!at && (at === btn || btn.contains(at)) };
+      });
+      check(ytAfter.closed && ytAfter.ytMinTap, `${tag}: closing TIDAL reveals YouTube's Make the video smaller (${ytAfter.closed}, ${ytAfter.ytMinTap})`);
+    } else {
+      check(await page.evaluate(() => document.querySelector('#embedpanel').hidden), `${tag}: Close hides the panel`);
+    }
     await context.close();
   }
 

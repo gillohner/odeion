@@ -516,13 +516,98 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       if (text !== 'Reconnecting…') await page.screenshot({ path: path.join(SHOTS, `tidal-short-${w}x${h}.png`) });
       await context.close();
     }
-    // TIDAL's player open and Now playing over it: while Now playing's Close is above TIDAL's panel (including
-    // 360×360 and 360×375), the bar stays centered and Close, More, TIDAL's Close, and Retry now all take taps;
-    // when TIDAL's panel covers Now playing's Close (360×300, 360×330), the bar moves left of TIDAL's Close
-    for (const [w, h] of [[360, 640], [412, 640], [360, 360], [360, 375]]) {
-      const tag = `${w}×${h} TIDAL's player under Now playing`;
-      const { page, context, net } = await open(browser, w, {
+    // Short / zoomed screen: when the long text doesn't fit on one line, the bar shows "Offline"
+    // whole instead of clipping to a letter or two, and restores the long text once there is room.
+    {
+      const { page, context, net } = await open(browser, 320, {
         mobile: true, tracks: [fx.track],
+        init: (ctx) => ctx.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]), JSON.stringify({ index: 0, id: 1, pos: 0 })]),
+      });
+      await page.setViewportSize({ width: 320, height: 640 });
+      net.drop();
+      check(!!(await barShown(page)), '320×640 Now playing: the node dropped and the bar shows');
+      await page.locator('.player').first().click({ position: { x: 80, y: 30 } });
+      const readNp = (txt) => page.evaluate(async (txt) => {
+        const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
+        if (!cb || !document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
+        ct.textContent = txt; window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (ct.textContent !== txt) return 'again';
+        const after = getComputedStyle(cb, '::after').content;
+        const r = cb.getBoundingClientRect();
+        const hit = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
+        return { short: cb.classList.contains('short'), after, l: Math.round(r.left), r: Math.round(r.right), close: hit('#npclose'), more: hit('#npmore'), retry: hit('#connretry') };
+      }, txt);
+      for (const txt of ['Reconnecting…', 'Node offline · retrying in 12 s']) {
+        let v = 'again'; for (let i = 0; i < 20 && (!v || v === 'again'); i++) v = await readNp(txt);
+        check(!!v && v !== 'again' && v.short && v.after === '"Offline"' && v.close && v.more && v.retry, `320×640 Now playing ("${txt}"): shows "Offline" whole (${JSON.stringify(v)})`);
+      }
+      await page.screenshot({ path: path.join(SHOTS, 'short-text-320-np.png') });
+      await page.keyboard.press('Escape');
+      const back = await until(async () => page.evaluate(async () => {
+        const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
+        if (!cb || document.body.classList.contains('np-open') || !cb.classList.contains('low')) return null;
+        ct.textContent = 'Reconnecting…'; window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+        return ct.textContent === 'Reconnecting…' && !cb.classList.contains('short');
+      }), 3000);
+      check(!!back, '320×640 back to mini player: "Reconnecting…" fits again without .short');
+      await context.close();
+    }
+    {
+      const { page, context, net } = await open(browser, 360, { mobile: true });
+      await page.setViewportSize({ width: 360, height: 440 });
+      await page.addStyleTag({ content: '#connbar { font-size: 26px !important; } #connbar .connbar-retry { font-size: 24px !important; }' });
+      net.drop();
+      check(!!(await barShown(page)), '360×440 200% text: the node dropped and the bar shows');
+      const readZoom = (txt) => page.evaluate(async (txt) => {
+        const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
+        if (!cb || cb.hidden) return null;
+        ct.textContent = txt; window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (ct.textContent !== txt) return 'again';
+        const b = document.querySelector('#connretry').getBoundingClientRect();
+        const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        return { short: cb.classList.contains('short'), after: getComputedStyle(cb, '::after').content, retry: !!at && !!at.closest('#connretry') };
+      }, txt);
+      for (const txt of ['Reconnecting…', 'Node offline · retrying in 12 s']) {
+        let v = 'again'; for (let i = 0; i < 20 && (!v || v === 'again'); i++) v = await readZoom(txt);
+        check(!!v && v !== 'again' && v.short && v.after === '"Offline"' && v.retry, `360×440 200% text ("${txt}"): shows "Offline" whole and Retry now takes taps (${JSON.stringify(v)})`);
+      }
+      await page.screenshot({ path: path.join(SHOTS, 'short-text-360-zoom.png') });
+      await context.close();
+    }
+    // TIDAL's player open and Now playing over it: while Now playing's Close is above TIDAL's panel (including
+    // 360×360 and 360×375, and idle Now playing at 360×640, and 360×360 sliding in with motion), the bar stays
+    // centered and Close, More/Queue, TIDAL's Close, and Retry now all take taps; when TIDAL's panel covers
+    // Now playing's Close (360×300, 360×330), the bar moves left of TIDAL's Close
+    {
+      const tag = '360×640 idle Now playing with TIDAL';
+      const { page, context, net } = await open(browser, 360, { mobile: true });
+      await page.setViewportSize({ width: 360, height: 640 });
+      await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      await page.locator('.player').first().click({ position: { x: 80, y: 30 } });
+      const v = await until(() => page.evaluate(async () => {
+        const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose'); const q = document.querySelector('#npq');
+        if (!el || !q || !document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
+        const txt = 'Reconnecting…';
+        cb.querySelector('.connbar-text').textContent = txt;
+        window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (cb.querySelector('.connbar-text').textContent !== txt) return null;
+        const hits = (sel) => { const node = document.querySelector(sel); const b = node.getBoundingClientRect(); return [0.1, 0.5, 0.9].map((fx) => { const at = document.elementFromPoint(b.left + b.width * fx, b.top + b.height / 2); return !!at && (at === node || node.contains(at)); }); };
+        const r = cb.getBoundingClientRect();
+        return { mid: Math.abs((r.left + r.right) / 2 - innerWidth / 2) <= 1, embedLeft: cb.classList.contains('embed-left'), closeHits: hits('#npclose'), embedCloseHits: hits('#embedclose'), retryHits: hits('#connretry') };
+      }), 4000);
+      check(!!v && v.mid && !v.embedLeft && v.closeHits.every(Boolean) && v.embedCloseHits.every(Boolean) && v.retryHits.every(Boolean), `${tag}: the bar stays centered and Close, TIDAL Close, and Retry now all take taps (${JSON.stringify(v)})`);
+      await context.close();
+    }
+    for (const [w, h, motion] of [[360, 640, false], [412, 640, false], [360, 360, false], [360, 360, true], [360, 375, false]]) {
+      const tag = `${w}×${h}${motion ? ' with motion' : ''} TIDAL's player under Now playing`;
+      const { page, context, net } = await open(browser, w, {
+        mobile: true, motion, tracks: [fx.track],
         init: (ctx) => ctx.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]), JSON.stringify({ index: 0, id: 1, pos: 0 })]),
       });
       await page.setViewportSize({ width: w, height: h });
@@ -530,6 +615,13 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      if (motion) {
+        const early = await page.evaluate(() => {
+          const cb = document.querySelector('#connbar');
+          return { open: document.body.classList.contains('np-open'), low: cb.classList.contains('low'), embedLeft: cb.classList.contains('embed-left'), npTop: document.getElementById('nowplaying').getBoundingClientRect().top };
+        });
+        check(early.open && !early.low && !early.embedLeft, `${tag}: during slide-in (overlay top ${Math.round(early.npTop)}), the bar stays centered without embed-left (${JSON.stringify(early)})`);
+      }
       const read = () => page.evaluate(async () => {
         const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose'); const mr = document.querySelector('#npmore');
         if (!el || !mr || !document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;

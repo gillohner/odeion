@@ -229,6 +229,10 @@ html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
    and Queue controls share the rest of the header — unless TIDAL's player reaches over Now playing's
    Close (.embed-left from placeConnbar), where it moves left of TIDAL's Close too) */
 html[data-shell="phone"] .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] .connbar.short .connbar-text { display: none; }
+html[data-shell="phone"] .connbar.short::after { content: 'Offline'; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] .connbar.low.short::after { flex: 1; }
+html[data-shell="phone"] .connbar.short .connbar-retry { order: 1; }
 html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 132px); }
 html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low),
 html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
