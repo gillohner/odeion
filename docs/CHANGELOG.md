@@ -7,6 +7,10 @@ Newest first. Dates are when the change landed on `main`.
 ### 2026-12-23
 
 - **In the Android app, moving ahead in a TIDAL song plays from there, not from 0:00.** Some TIDAL songs don't say how long they are. The app's player took that as a length of zero, so moving ahead, or going on with a song mid-way after reopening the app, started it from the beginning. And while such a song was still loading, a move jumped back to where it was. Both now play from the place you picked; in a song still loading, once that part has arrived, and pause, stop and next work while you wait. Moving past the end goes to the next song.
+- **In the Android app, a move in a song that doesn't work is said once, and nothing else changes.** The message stayed behind while the song played on: the next pause showed it as its reason, and after a phone call the music didn't go on by itself. The app now says "Couldn't move to that place in the song", the song plays on from where it was, and it goes on after a call. If the connection drops while the app looks for the place, the song also goes on from where it was; it could jump to another part while the bar showed the old one. Test: `tools/ui-native-player.js`.
+- **In the Android app, the lock screen can move in a TIDAL song that doesn't say how long it is.** It uses the length shown in the app. A radio station still has none.
+- **In the Android app, the time shown stays right after a pause in a song that is still loading.** It fell a little further behind the sound with each pause.
+- **Pause, stop and next work at once while a song is opened again.** When a service's stream stopped after a move in the song, the zone answered no button until the stream was open again.
 
 ### 2026-12-22
 
