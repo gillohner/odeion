@@ -176,6 +176,11 @@
   const noFile = (status) => (status === 413 ? 'This file is too big for the node.' : `The node answered ${status}.`); // (refused before it was read)
   const fileRead = (f) => f.arrayBuffer().catch(() => { throw new Error("This file can’t be read any more. Choose it again."); });
   const PL_FILES = ['libplimport', 'plimport'];
+  // An import's id, by its file: sent again after its answer was lost (by Try again, or the same file
+  // chosen again), the node answers with the collection it made and makes no second one. Answered, the
+  // file is done with: chosen again, it is a new import
+  const importIds = new Map();
+  const importId = (f) => { const k = upKey(f); if (!importIds.has(k)) importIds.set(k, [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')); return importIds.get(k); };
   const plImportLook = () => PL_FILES.forEach((id) => {
     const input = document.getElementById(id); const lab = input && input.closest('label'); if (!lab) return;
     const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
@@ -197,10 +202,10 @@
     try {
       const j = await (async () => {
         const body = await fileRead(f); const maybeIn = 'Collections shows whether it is in.'; // (without the node's own answer it may be)
-        const r = await fetch('/v1/playlists/import/file?file=' + encodeURIComponent(f.name), { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body })
+        const r = await fetch(`/v1/playlists/import/file?file=${encodeURIComponent(f.name)}&import_id=${importId(f)}`, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body })
           .catch((e) => { if (ac.signal.aborted) throw e; throw new Error(`Can’t reach the node. ${maybeIn}`); });
         const b = await r.json().catch(() => ({})); if (!r.ok || !b.id) throw new Error(b.error ? humanError(b.error) : r.ok || r.status >= 500 ? `The node answered ${r.status}. ${maybeIn}` : noFile(r.status));
-        libWrote(); return b;
+        libWrote(); importIds.delete(upKey(f)); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
       api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => {});
@@ -283,14 +288,14 @@
             say(`<p class="muted small" data-roonstate><span class="spin"></span> ${dry ? 'Checking' : 'Importing'}${files.length > 1 ? ` ${i + 1} of ${files.length}` : ''}…</p>`);
             try {
               const body = await fileRead(f); let res;
-              // (an import without the node's own answer may be in all the same: sent again, a playlist makes a second collection)
+              // (an import without the node's own answer may be in all the same)
               const noAnswer = (why) => { if (dry) throw new Error(why); lost++; roonLost.add(upKey(f)); libWrote(); throw new Error(`${why} This file may be imported all the same: look in Collections and Bookmarks before you try again.`); };
-              try { res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body }); }
+              try { res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}${dry ? '' : `&import_id=${importId(f)}`}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body }); }
               catch { noAnswer('Can’t reach the node.'); }
               const r = await res.json().catch(() => null);
               if (!res.ok) { if (r && r.error) throw new Error(humanError(r.error)); if (res.status < 500) throw new Error(noFile(res.status)); noAnswer(`The node answered ${res.status}.`); }
               if (!r || typeof r !== 'object') noAnswer('The node sent an unreadable answer.');
-              if (!dry) { libWrote(); roonLost.delete(upKey(f)); }
+              if (!dry) { libWrote(); roonLost.delete(upKey(f)); importIds.delete(upKey(f)); }
               if (dry) roonMatches.set(f, r.matched || 0);
               const kind = { tracks: 'Tracks', albums: 'Albums', playlist: `Playlist “${r.name || f.name}”` }[r.kind] || r.kind;
               const did = [r.favourites ? `${r.favourites} bookmark${r.favourites === 1 ? '' : 's'}${dry ? ' to add' : ' added'}` : '', r.tags_added ? `${r.tags_added} tag${r.tags_added === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ' put on Pubky'}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');

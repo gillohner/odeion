@@ -30,11 +30,11 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
       for (const pl of PLACES) {
         const tag = `${width} ${pl.at}`;
         const { page, context, state } = await fx.create(browser, width, {});
-        const net = { status: 200, wait: 900, body: ANSWER }; let sent = 0;
+        const net = { status: 200, wait: 900, body: ANSWER }; let sent = 0; const ids = [];
         let roon = 0;
         await page.route('**/v1/import/roon*', async (r) => { roon++; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'tracks', name: null, rows: 3, matched: 2, unmatched: 1, not_identified: 0, favourites: 0, tags_added: 0, playlist: null, tags_found: [], misses: [], dry: true }) }); });
         await page.route('**/v1/playlists/import/file*', async (r) => {
-          sent++; await sleep(net.wait);
+          sent++; ids.push(new URL(r.request().url()).searchParams.get('import_id')); await sleep(net.wait);
           if (net.abort) return r.abort('failed');
           if (net.status === 200) state.collections = [fx.summary];
           await r.fulfill(typeof net.body === 'string' ? { status: net.status, contentType: 'text/html', body: net.body } : { status: net.status, contentType: 'application/json', body: JSON.stringify(net.body) });
@@ -79,16 +79,20 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           // (Playlists gets a proxy's HTML 502: the message says what the node answered)
           const WHY = pl.at === '/playlists' ? 'The node answered 502. Collections shows whether it is in.' : 'That is not a playlist file';
           net.status = pl.at === '/playlists' ? 502 : 400; net.body = pl.at === '/playlists' ? '<html>Bad gateway</html>' : { error: WHY }; net.wait = 300;
+          // (a file on disk: chosen again it has the same name, size and time)
+          const SAME = path.join(SHOTS, `again-${width}.m3u`); fs.writeFileSync(SAME, FILE.buffer);
           await page.focus(pl.input);
-          await page.locator(pl.input).setInputFiles(FILE);
+          await page.locator(pl.input).setInputFiles(SAME);
           const said = await until(() => page.evaluate(({ at, why }) => (at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent || '').includes(why), { at: pl.at, why: WHY }));
           await sleep(100);
           const after = await page.evaluate((q) => { const i = document.querySelector(q); const l = i.closest('label'); return { text: l.textContent.trim(), busy: l.getAttribute('aria-busy'), off: i.getAttribute('aria-disabled'), value: i.value, path: location.pathname, focus: document.activeElement === i }; }, pl.input);
           check(said && after.path === pl.at, `${tag}: a failed import says why and stays on the page (${after.path})`);
           check(after.text === pl.word && after.busy == null && after.off == null && after.value === '' && after.focus, `${tag}: after a failure the button reads "${after.text}" again, takes a file (off ${after.off}, value "${after.value}") and keeps the keyboard (${after.focus})`);
           await page.screenshot({ path: path.join(SHOTS, `failed-${pl.at.replace(/\//g, '_')}-${width}.png`) });
-          const was = sent; await page.locator(pl.input).setInputFiles(FILE);
+          const was = sent; await page.locator(pl.input).setInputFiles(SAME);
           check(await until(() => sent === was + 1, 3000), `${tag}: the same file can be chosen again right after a failure`);
+          // (sent again it has the id it had, so the node makes no second collection if the first got there; once answered, a new one)
+          check(ids.length === was + 1 && ids.every((x) => /^[0-9a-f]{32}$/.test(x || '')) && ids[was] === ids[was - 1] && ids[0] !== ids[was], `${tag}: a file sent again after a failure keeps its import's id, one that is in doesn't (${ids.join(' ')})`);
           await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
           // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
           net.abort = true; net.wait = 100;
