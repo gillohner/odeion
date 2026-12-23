@@ -63,7 +63,7 @@
   let token = null; try { token = localStorage.getItem(KEY); } catch { /* private window */ }
   let pollTimer = null;
   const show = (id) => ['join', 'party', 'ended'].forEach((s) => { $('#' + s).hidden = s !== id; });
-  const ended = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } try { localStorage.removeItem(KEY); } catch { /* */ } token = null; show('ended'); };
+  const ended = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } clearTimeout(msgTimer); try { localStorage.removeItem(KEY); } catch { /* */ } token = null; show('ended'); };
   const WAIT_MS = 15000;
   const api = async (method, path, body, ms) => {
     // (Join, Search and Add wait for the answer with their button off: `ms` gives it back when none comes)
@@ -80,8 +80,11 @@
   const cover = (c) => `<div class="art sm" style="width:48px;flex:0 0 48px">${c ? `<img alt="" loading="lazy" src="${esc(c)}${c.startsWith('/v1/') ? `?token=${encodeURIComponent(token)}` : ''}">` : ''}</div>`;
   const song = (s, extra = '', btn = '') => `<div class="set-item">${cover(s.cover)}<div class="grow"><div class="name">${esc(s.title)}${extra}</div><div class="sub">${esc(s.artist)}</div></div>${btn}</div>`;
   let bad = false;
+  let loadBad = false;
+  let msgTimer = null;
   const msg = (t, isBad) => { bad = !!isBad; const m = $('#msg'); m.textContent = t || ''; m.className = isBad ? 'small warn-text' : 'muted small'; };
   let state = null;
+  const fullFor = (v) => !!(v && (v.adds_left === 0 || v.waiting_left === 0));
   const paint = (v) => {
     state = v;
     document.title = v.party;
@@ -92,10 +95,26 @@
     $('#waiting').innerHTML = v.waiting.length ? v.waiting.map((w) => song(w, ` <span class="pill">${w.mine ? 'you' : esc(w.by)}</span>`)).join('') : '<p class="muted">Nothing yet.</p>';
     const left = v.adds_left === 0 && v.next_add_at ? `You can add another at ${new Date(v.next_add_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : v.waiting_left === 0 ? 'Your songs are waiting; add more once one has played.' : `You can add ${v.adds_left} more this hour.`;
     if (!bad) msg(left);
-    const full = v.adds_left === 0 || v.waiting_left === 0;
+    const full = fullFor(v);
     document.querySelectorAll('[data-add]').forEach((b) => { if (b.textContent !== 'Added' && !b.dataset.busy) b.disabled = full; });
   };
-  const refresh = async () => { try { paint(await api('GET', '/party/guest')); } catch (e) { if (e.ended) ended(); } };
+  let refreshing = false;
+  const refresh = async () => {
+    if (refreshing || !token) return;
+    refreshing = true;
+    const first = !state;
+    try {
+      const v = await api('GET', '/party/guest', undefined, WAIT_MS);
+      if (!token) return;
+      if (loadBad) { loadBad = false; msg(''); }
+      paint(v);
+    } catch (e) {
+      if (e.ended) ended();
+      else if (first && !state && (!bad || loadBad)) { loadBad = true; msg(e.message, true); }
+    } finally {
+      refreshing = false;
+    }
+  };
   const start = async () => { show('party'); await refresh(); if (token && !pollTimer) pollTimer = setInterval(refresh, 5000); };
   // Off while it waits; on again, with the keyboard's place when it had it and nothing else took it
   const offAndBack = (b) => { const had = document.activeElement === b; b.disabled = true; return () => { b.disabled = false; if (had && document.activeElement === document.body) b.focus({ preventScroll: true }); }; };
@@ -121,12 +140,25 @@
     try {
       const found = await api('GET', '/party/guest/search?q=' + encodeURIComponent(q), undefined, WAIT_MS);
       $('#results').innerHTML = found.length ? `<div class="card set-list">${found.map((s) => song(s, '', `<button class="btn ghost sm" data-add="${s.track_id}" aria-label="Add ${esc(s.title)}">Add</button>`)).join('')}</div>` : '<p class="muted">Nothing found in this library.</p>';
-      msg(''); if (state) paint(state); // (an error of the search before goes; Add is off when no adds are left)
+      clearTimeout(msgTimer); loadBad = false; msg(''); if (state) paint(state); // (an error of the search before goes; Add is off when no adds are left)
       document.querySelectorAll('[data-add]').forEach((b) => b.onclick = async () => {
+        const had = document.activeElement === b;
         b.disabled = true; b.dataset.busy = '1'; // (the poll leaves it off while it waits)
-        try { const v = await api('POST', '/party/guest/queue', { track_id: Number(b.dataset.add) }, WAIT_MS); msg(''); b.textContent = 'Added'; paint(v); } catch (err) { if (err.ended) { ended(); return; } msg(err.late ? 'The node didn’t answer. Look under Coming up before you add it again.' : err.message, true); delete b.dataset.busy; b.disabled = false; setTimeout(() => { msg(''); if (state) paint(state); }, 6000); }
+        try {
+          const v = await api('POST', '/party/guest/queue', { track_id: Number(b.dataset.add) }, WAIT_MS);
+          clearTimeout(msgTimer); loadBad = false; msg(''); b.textContent = 'Added'; paint(v);
+        } catch (err) {
+          if (err.ended) { ended(); return; }
+          loadBad = false;
+          msg(err.late ? 'The node didn’t answer. Look under Coming up before you add it again.' : err.message, true);
+          delete b.dataset.busy;
+          b.disabled = fullFor(state);
+          if (!b.disabled && b.isConnected && had && document.activeElement === document.body) b.focus({ preventScroll: true });
+          clearTimeout(msgTimer);
+          msgTimer = setTimeout(() => { msg(''); if (state) paint(state); }, 6000);
+        }
       });
-    } catch (err) { if (err.ended) ended(); else msg(err.message, true); }
+    } catch (err) { if (err.ended) ended(); else { clearTimeout(msgTimer); loadBad = false; msg(err.message, true); } }
     finally { back(); }
   };
   if (token) start(); else show('join');

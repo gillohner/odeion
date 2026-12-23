@@ -24,7 +24,7 @@
   // An action here gives the keyboard's place on to the next control (Try again to Copy, Pause to
   // Resume, Leave to Play) while Enter may still be held: a held key presses nothing there. (at the
   // document, before the tree's own keys)
-  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np, #pfollow, #plshare, #plunshare, [data-svcdlcancel], .selbar';
+  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np, #npleave, #npclose, #pfollow, #plshare, #plunshare, [data-svcdlcancel], .selbar';
   // Everywhere else a held key presses only the control it went down on: a row that goes, or a page
   // drawn again, gives the keyboard's place to another control, and the key's next repeat would
   // press that one too (Play of another song, Cancel of the next download)

@@ -248,7 +248,7 @@ async function runWidth(browser, width) {
       await page.keyboard.type('9');
       check(await page.inputValue('#mmq') === 'Song 209' && await page.evaluate(() => document.querySelector('#nowplaying').hidden), `${tag} My music: the next letter goes into the field (${await page.inputValue('#mmq')})`);
       stateCfg.musicHold.go(); stateCfg.musicHold = null; stateCfg.searchHold.go(); stateCfg.searchHold = null;
-      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 1 && /1 match/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the matches are shown, with their own count (${await page.locator('#mmlist .mrow').count()})`);
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 1 && /\b1 match\b/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the matches are shown, with their own count (${await page.locator('#mmlist .mrow').count()})`);
 
       // A Show more that failed still says so in the page drawn again
       await fx.go(page, '/library');
