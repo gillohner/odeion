@@ -117,6 +117,21 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
   if (shown(nav)) { const b = nav.getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 4, b.top + 1); tabs = !!e && !!e.closest('#bottomnav'); }
   return { room, lift, cap, barLow, ask, want: Math.min(ask, cap), spt, spb, high: low - mt, mainB: main.getBoundingClientRect().bottom, low, tabs, libnav: !!main.querySelector(':scope > .libnav') };
 }, q);
+// The bar's place with the YouTube panel open, and where it should be: 8 px above the panel where that is 8 px
+// clear of the top bar, else 10 px from the top, clear of the panel
+const placeRead = (page) => page.evaluate(() => {
+  const cb = document.querySelector('#connbar'); const b = cb.getBoundingClientRect(); const low = cb.classList.contains('low');
+  const panel = document.querySelector('#ytpanel').getBoundingClientRect().top; const top = document.querySelector('.topbar').getBoundingClientRect().bottom;
+  const fits = panel - 8 - cb.offsetHeight >= top + 8;
+  return { low, t: b.top, b: b.bottom, panel, fits, right: low === fits && (fits ? Math.abs(b.bottom - (panel - 8)) <= 0.6 : Math.abs(b.top - 10) <= 0.6 && b.bottom <= panel) };
+});
+// The app's next update of the bar, drawn (each second while the node is gone it writes the node status's class, then
+// the bar's: a class written again counts as a change, the same text doesn't). False: none came
+const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
+  const mo = new MutationObserver(() => done(true)); const timer = setTimeout(() => done(false), 3000);
+  const done = (came) => { mo.disconnect(); clearTimeout(timer); requestAnimationFrame(() => requestAnimationFrame(() => res(came))); };
+  mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+}));
 
 (async () => {
   const browser = await chromium.launch();
@@ -340,10 +355,20 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.evaluate(() => { document.querySelector('#ytpanel').hidden = false; });
-      await until(async () => { const r = await roomRead(page); return r.lift > 0 && near(r.room, r.want, 1) ? r : null; }, 3000);
+      // (settled, then read once: the bar's place and the foot's room both right, and the same after the app's next
+      // update. The room alone is not enough: at 560×320 it is the same before the bar leaves its place over the panel)
+      const settled = await until(async () => {
+        const a = await placeRead(page); const ra = await roomRead(page);
+        if (!a.right || !(ra.lift > 0) || !near(ra.room, ra.want, 1)) return null;
+        if (!await nextUpdate(page)) return null;
+        const b = await placeRead(page); const rb = await roomRead(page);
+        return b.right && a.low === b.low && near(a.t, b.t) && near(a.b, b.b) && near(ra.room, rb.room) ? b : null;
+      }, 8000);
+      check(!!settled, `${tag}: the YouTube panel opened: the bar's place and the page's foot are right and stay so over the app's next update`);
       const m = await measure(page);
       const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
-      check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
+      const place = await placeRead(page);
+      check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5) && place.right && place.low === m.low, `${tag}: with the YouTube panel open the bar is whole on screen, at the top, or 8 px above the panel where it fits under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)}, panel from ${r0(place.panel)})`);
       check(hits.every(Boolean), `${tag}: …and Retry now takes its taps (${hits.join(', ')})`);
       const room = await roomRead(page);
       check(room.barLow === m.low && room.lift > 0 && near(room.room, room.want, 1) && (room.cap < 1 || room.room > 0) && room.mainB <= room.low + 0.5, `${tag}: …and the page ends at the mini player (${r0(room.mainB)}, the bars at ${r0(room.low)}); its foot's room is ${m.low ? "the bar's height + 8 + the panel's lift (the bar fits low here)" : "the panel's lift + 8"}, at most what leaves 48 px between the page's scroll paddings (${r0(room.room)}, want ${r0(room.want)}: asked ${r0(room.ask)}, lift ${r0(room.lift)}, cap ${r0(room.cap)})`);
