@@ -6,6 +6,8 @@
     ['all', 'everyone', 'Public tags across Pubky'],
   ];
 
+  const safeImg = (u) => (u && (u.startsWith('/v1/') || webUrl(u)) ? imgSrc(u) : null);
+
   const smartSongsOf = (d) => {
     if (Array.isArray(d.items) && d.items.length) {
       return d.items.map((r, k) => {
@@ -41,7 +43,7 @@
           no: k + 1,
           title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }),
           artist: r.artist,
-          image: r.image,
+          image: safeImg(r.image),
           duration_ms: r.duration_ms,
           track_id: r.plays_from && r.plays_from.service === 'library' ? r.track_id : null,
           uri: r.stream_uri || null,
@@ -99,7 +101,7 @@
     const songs = smartSongsOf(d);
     const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
     const covers = (Array.isArray(d.items) && d.items.length
-      ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : (it.image ? imgSrc(it.image) : null)))
+      ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
       : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}

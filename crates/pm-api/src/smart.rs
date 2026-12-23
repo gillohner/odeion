@@ -636,6 +636,15 @@ fn eval_rule(rule: &Rule, e: &PoolEntry, f: &Facts) -> Check {
 }
 
 fn check(r: &Rules) -> Result<(), ApiError> {
+    if r.tags.len() > 20 {
+        return Err(ApiError::bad_request("Up to 20 tags"));
+    }
+    if r.seeds.len() > 20 {
+        return Err(ApiError::bad_request("Up to 20 seeds"));
+    }
+    if r.exclude.artists.len() > 100 || r.exclude.genres.len() > 100 || r.exclude.tracks.len() > 500 {
+        return Err(ApiError::bad_request("Too many exclusions"));
+    }
     crate::smart_network::check(r)?;
     if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
         return Err(ApiError::bad_request(
@@ -669,7 +678,7 @@ fn facts(lib: &pm_library::Library) -> Result<Facts, ApiError> {
     })
 }
 
-fn entry_excluded(x: &Exclude, e: &PoolEntry, facts: &Facts) -> bool {
+fn entry_excluded(x: &Exclude, excl_artists: &HashSet<String>, e: &PoolEntry, facts: &Facts) -> bool {
     if x.is_empty() {
         return false;
     }
@@ -678,14 +687,12 @@ fn entry_excluded(x: &Exclude, e: &PoolEntry, facts: &Facts) -> bool {
             return true;
         }
     }
-    let lower = |v: &str| v.trim().to_lowercase();
-    e.artist.as_deref().is_some_and(|a| {
-        let a = lower(a);
-        x.artists.iter().any(|bad| lower(bad) == a)
-    })
+    e.artist
+        .as_deref()
+        .is_some_and(|a| excl_artists.contains(&a.trim().to_lowercase()))
 }
 
-fn reach_matches_tags(r: &Rules, e: &PoolEntry) -> bool {
+fn reach_matches_tags(r: &Rules, wants: &[String], e: &PoolEntry) -> bool {
     if r.tags.is_empty() {
         return true;
     }
@@ -695,16 +702,10 @@ fn reach_matches_tags(r: &Rules, e: &PoolEntry) -> bool {
     if r.reach != "me" && r.reach != "all" {
         return false;
     }
-    let wants: Vec<String> = r
-        .tags
-        .iter()
-        .map(|t| norm_tag(t))
-        .filter(|t| !t.is_empty())
-        .collect();
     if wants.is_empty() {
         return true;
     }
-    let pool = if r.reach == "all" {
+    if r.reach == "all" {
         let both: HashSet<&String> = e.user_tags.iter().chain(e.network_tags.iter()).collect();
         if r.tags_match == "all" {
             wants.iter().all(|w| both.contains(w))
@@ -715,12 +716,11 @@ fn reach_matches_tags(r: &Rules, e: &PoolEntry) -> bool {
         wants.iter().all(|w| e.user_tags.contains(w))
     } else {
         wants.iter().any(|w| e.user_tags.contains(w))
-    };
-    pool
+    }
 }
 
-fn entry_keeps(r: &Rules, e: &PoolEntry, facts: &Facts) -> Check {
-    if entry_excluded(&r.exclude, e, facts) {
+fn entry_keeps(r: &Rules, excl_artists: &HashSet<String>, e: &PoolEntry, facts: &Facts) -> Check {
+    if entry_excluded(&r.exclude, excl_artists, e, facts) {
         return Check::No;
     }
     if r.rules.is_empty() {
@@ -1044,6 +1044,12 @@ pub(crate) async fn play(
             Some(qi) => items.push(qi),
             None => missing.push(it.uri.clone()),
         }
+    }
+    if items.is_empty() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "None of these songs can play here right now",
+        ));
     }
     let replace = body.replace.unwrap_or(true);
     crate::queue_room(&zone, items.len(), replace)?;
@@ -1417,30 +1423,81 @@ async fn evaluate_pool(
         (tag_rows, pending, bookmark_rows, seed_pool, f)
     };
 
-    let saved = crate::service_library::saved_tracks(s).await;
+    let want_tags: Vec<String> = {
+        let mut seen = HashSet::new();
+        r.tags
+            .iter()
+            .map(|t| norm_tag(t))
+            .filter(|t| !t.is_empty() && seen.insert(t.clone()))
+            .collect()
+    };
+    let excl_artists: HashSet<String> = r
+        .exclude
+        .artists
+        .iter()
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let needs_external = r.seeds.is_empty()
+        && (!want_tags.is_empty()
+            || r.reach != "me"
+            || r.rules.iter().any(|rule| {
+                matches!(
+                    rule.field.as_str(),
+                    "tag" | "bookmark" | "favourite" | "artist" | "year"
+                )
+            }));
+
+    let saved = if needs_external {
+        crate::service_library::saved_tracks(s).await
+    } else {
+        Vec::new()
+    };
+
+    let want_tag_set: HashSet<&str> = want_tags.iter().map(String::as_str).collect();
+    let rule_tag_set: HashSet<String> = r
+        .rules
+        .iter()
+        .filter(|rule| rule.field == "tag")
+        .map(|rule| norm_tag(rule.value.as_str().unwrap_or_default()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let want_tag_row = |tr: &pm_library::db::TagRow| {
+        let l = norm_tag(&tr.label);
+        if !want_tag_set.is_empty() {
+            want_tag_set.contains(l.as_str())
+        } else if !rule_tag_set.is_empty() {
+            rule_tag_set.contains(&l)
+        } else {
+            true
+        }
+    };
 
     let mut describe_candidates: Vec<String> = Vec::new();
-    for tr in &tag_rows {
-        if !url_is_non_song(&tr.uri) && !tr.uri.starts_with("library:") {
-            describe_candidates.push(tr.uri.clone());
-        }
-    }
-    for br in &bookmark_rows {
-        if !url_is_non_song(&br.uri) && !br.uri.starts_with("library:") {
-            describe_candidates.push(br.uri.clone());
-        }
-    }
-    for (src, hit) in &saved {
-        let u = saved_hit_url(src, hit);
-        if !u.is_empty() {
+    let mut seen_cand: HashSet<String> = HashSet::new();
+    let mut push_cand = |u: String| {
+        if describe_candidates.len() < 500 && !u.is_empty() && seen_cand.insert(norm_url(&u)) {
             describe_candidates.push(u);
         }
+    };
+    if needs_external {
+        for n in &network {
+            push_cand(n.uri.clone());
+        }
+        for tr in &tag_rows {
+            if want_tag_row(tr) && !url_is_non_song(&tr.uri) && !tr.uri.starts_with("library:") {
+                push_cand(tr.uri.clone());
+            }
+        }
+        for br in &bookmark_rows {
+            if !url_is_non_song(&br.uri) && !br.uri.starts_with("library:") {
+                push_cand(br.uri.clone());
+            }
+        }
+        for (src, hit) in &saved {
+            push_cand(saved_hit_url(src, hit));
+        }
     }
-    for n in &network {
-        describe_candidates.push(n.uri.clone());
-    }
-    describe_candidates.sort();
-    describe_candidates.dedup();
     let described: HashMap<String, DiscoverItem> = if describe_candidates.is_empty() {
         HashMap::new()
     } else {
@@ -1508,7 +1565,9 @@ async fn evaluate_pool(
             }
         }
     } else {
-        add_non_library_annotations(&mut pool, &tag_rows, &bookmark_rows, &saved, &network, &described);
+        if needs_external {
+            add_non_library_annotations(&mut pool, &tag_rows, &bookmark_rows, &saved, &network, &described);
+        }
         let lib = s.library.lock().expect("library poisoned");
         let mut after = None;
         loop {
@@ -1563,10 +1622,10 @@ async fn evaluate_pool(
     let mut unchecked = 0usize;
     let mut picked: Vec<PoolEntry> = Vec::new();
     for entry in pool.finish() {
-        if !reach_matches_tags(r, &entry) {
+        if !reach_matches_tags(r, &want_tags, &entry) {
             continue;
         }
-        match entry_keeps(r, &entry, &pool_facts) {
+        match entry_keeps(r, &excl_artists, &entry, &pool_facts) {
             Check::Yes => picked.push(entry),
             Check::Unknown => unchecked += 1,
             Check::No => {}
@@ -1627,7 +1686,7 @@ async fn evaluate_pool(
                         playable: None,
                         also_on: Vec::new(),
                     };
-                    entry_keeps(r, &e, &f) == Check::Yes
+                    entry_keeps(r, &excl_artists, &e, &f) == Check::Yes
                 }
                 None => network_keeps(r, it),
             }

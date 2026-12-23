@@ -2282,8 +2282,9 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
         lib.add_tag("t1", &canonical, "night", 1).unwrap();
         lib.add_tag("t2", tidal_url, "night", 2).unwrap();
         lib.add_tag("t3", qobuz_url, "night", 3).unwrap();
-        // Also tag a second stream-only song with "night"
+        // Also tag a second stream-only song with "night" and "streamonly"
         lib.add_tag("t4", stream_only_url, "night", 4).unwrap();
+        lib.add_tag("t5", stream_only_url, "streamonly", 6).unwrap();
         // Bookmark Qobuz URL -> visible to bookmark rule too
         lib.add_bookmark("b1", qobuz_url, 5).unwrap();
         t
@@ -2399,6 +2400,34 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 6. Too many duplicate tags is refused cleanly before feed_tags dedup, and unplayable play -> 422
+    let dup_tags: Vec<&str> = std::iter::repeat_n("night", 25).collect();
+    let (st, _) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"reach": "me", "tags": dup_tags})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, unplay) = send(
+        "POST",
+        "/v1/smart".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"name": "Stream Only", "reach": "me", "tags": ["streamonly"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{unplay}");
+    let usid = unplay["id"].as_str().unwrap();
+    let (st, _) = send(
+        "POST",
+        format!("/v1/smart/{usid}/play"),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"zone": zid})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// About from open sources (F2–F5): the artist's "Also on" from MusicBrainz's links, its
