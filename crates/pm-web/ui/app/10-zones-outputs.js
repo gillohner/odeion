@@ -305,33 +305,83 @@
   };
   // Follow your music: into the group it plays on (you host it or listen along) from your own
   // zone, and back to your own zone once that group is gone. A zone you picked yourself stays.
-  const followAlong = () => {
+  const followAlong = (quiet = false) => {
     const g = state.along || state.hosting; const target = g && g.zone ? g.zone.id : null;
-    if (g && g.your_zone) state.alongHome = g.your_zone;
+    const home = (g && g.your_zone) || state.alongHome || safeGetStorage('pm.alongHome') || null;
+    if (g && g.your_zone) {
+      state.alongHome = g.your_zone;
+      try { localStorage.setItem('pm.alongHome', g.your_zone); } catch { /* storage unavailable */ }
+    }
     let to = null;
-    if (target && state.zones[target] && state.zone !== target && (state.zone === g.your_zone || !state.zones[state.zone])) to = target;
-    else if (!g && !state.zones[state.zone] && state.alongHome && state.zones[state.alongHome]) to = state.alongHome;
-    if (!g) state.alongHome = null;
+    if (target && state.zones[target] && state.zone !== target && (state.zone === (g && g.your_zone) || !state.zones[state.zone])) to = target;
+    else if (!g && !state.zones[state.zone] && home && state.zones[home]) to = home;
+    if (!g && state.alongHome) {
+      state.alongHome = null;
+      try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
+    }
     if (!to) return;
     selectZone(to, false);
-    renderZoneName(); renderBar(); refreshQueue();
+    if (!quiet) { renderZoneName(); renderBar(); refreshQueue(); }
   };
   // (each read numbered: an older answer landing after a newer one, or after Leave was answered, is
   // dropped, so it can't bring Leave back until the next read; one dropped for a newer read is done
   // once that one is, so a caller that waits for it sees the newer answer applied)
   let alongReads = 0; let alongNewest = null;
-  const refreshAlong = () => {
-    if (!state.me || isOffline() || !offers('along') || document.hidden) return Promise.resolve();
-    const n = ++alongReads; alongNewest = { n, p: readAlong(n) }; return alongNewest.p;
+  const refreshAlong = (opts = null) => {
+    if (signedOut() || isOffline() || phoneMode() || !offers('along')) return Promise.resolve();
+    const n = ++alongReads; alongNewest = { n, p: readAlong(n, opts) }; return alongNewest.p;
   };
-  const readAlong = async (n) => {
+  const readAlong = async (n, opts = null) => {
     try {
       const ls = await api('GET', '/presence');
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
-      if (state.presenceVisible == null) state.presenceVisible = (await api('GET', '/me/presence')).visible;
+      if (state.presenceVisible == null && state.me) state.presenceVisible = (await api('GET', '/me/presence').catch(() => ({}))).visible ?? null;
     } catch { return; }
-    renderAlong(); followAlong(); renderListening();
+    renderAlong(); followAlong(!!(opts && opts.quiet)); renderListening();
+  };
+  // One unified reconciliation for every path that updates or removes zones (wake over HTTP, WS snapshot,
+  // zone_removed, initial connect, and ungroup), including while hidden: reads presence before deciding.
+  let zoneSyncSeq = 0;
+  const syncZonesAfterChange = async ({ prevZoneId = state.zone, oldZones = null, reason = 'event' } = {}) => {
+    const seq = ++zoneSyncSeq;
+    const pick0 = state.userZonePickSeq || 0;
+    const curZ = state.zones[state.zone];
+    const wasGroup = !!(state.zone && !isBrowser() && !curZ && isGroupZone(state.zone, oldZones && oldZones[state.zone]));
+    const needPresence = !isOffline() && !phoneMode() && offers('along') && (wasGroup || !!(state.along || state.hosting || state.alongHome || safeGetStorage('pm.alongHome')));
+    if (needPresence) {
+      await refreshAlong({ quiet: true });
+      if (seq !== zoneSyncSeq || (state.userZonePickSeq || 0) !== pick0) return false;
+    } else if (reason === 'snapshot' || reason === 'wake' || reason === 'connect' || reason === 'zone_removed') {
+      refreshAlong();
+    }
+    const beforeEnsure = state.zone;
+    ensureZone();
+    const zoneChanged = state.zone !== prevZoneId || state.zone !== beforeEnsure;
+    renderZoneName();
+    for (const nz of Object.values(state.zones || {})) syncVolumeSliders(nz);
+    if (zoneChanged && state.zoneGroupGone && !state.zone && prevZoneId) {
+      toast(`${state.zoneGroupGone} ended — pick a zone to play`);
+    }
+    const prevActive = oldZones && oldZones[prevZoneId];
+    const cur = state.zones[state.zone];
+    const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
+    const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
+    const queueChanged = zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
+    if (reason === 'wake' || reason === 'snapshot' || zoneChanged || (cur && queueChanged)) {
+      refreshQueue(queueChanged || state.view === 'queue');
+    }
+    renderBar();
+    followZonePop();
+    const npChanged = zoneChanged || (!isBrowser() && (prevActive || cur)
+      ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
+      : false);
+    if (!overlay.hidden && (npChanged || reason === 'wake' || reason === 'snapshot')) {
+      if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
+      else renderNowPlaying();
+    }
+    if (state.view === 'zones' && (zoneChanged || reason === 'zone_removed') && !$('#main [data-zvol][data-dragging]')) render();
+    return true;
   };
   // Home's "Listening now" (TASK-pinakes-social-ux L3): who else on this node is listening, what and
   // where, with Listen along when their zone is open to you. A zone you can't see: just who.

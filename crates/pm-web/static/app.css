@@ -2485,6 +2485,8 @@ html[data-shell="phone"] body.np-open .overlay { bottom: 0; }
    slider for the zone in the bar area at any width; the Sound panel has none) */
 /* A zone without a volume has neither, whatever the width or a files job says */
 html .player.novol .volume, html .player.novol .volbtn { display: none !important; }
+html .player.novol-slider .volume { display: none !important; }
+html[data-shell="desktop"] .player.novol-slider .volbtn { display: inline-flex; }
 #volpop { width: min(300px, calc(100vw - 32px)); }
 .volpop-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-0h) var(--sp-2h) var(--sp-2); color: var(--muted); }
 .volpop-row input[type="range"] { flex: 1; }

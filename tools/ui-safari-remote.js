@@ -1,15 +1,22 @@
 // iPhone / iPad Safari PWA remote checks (Part A1-A5).
 // Runs under Chromium (default for ui-fixtures-run.js) or WebKit (PM_PW_ENGINE=webkit / --engine webkit):
-//   node tools/ui-safari-remote.js <repo> <shots> [--engine chromium|webkit]
+//   node tools/ui-safari-remote.js [<repo> <shots>] [--engine chromium|webkit]
+const rawArgs = process.argv.slice(2);
+let cliEngine = '';
+const posArgs = [];
+for (let i = 0; i < rawArgs.length; i++) {
+  if (rawArgs[i] === '--engine' && i + 1 < rawArgs.length) cliEngine = rawArgs[++i];
+  else posArgs.push(rawArgs[i]);
+}
+process.argv = [process.argv[0], process.argv[1], ...posArgs];
+
 const pw = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
 const path = require('node:path');
 const fx = require('./ui-fixture');
 
-const args = process.argv.slice(2);
-const engineIdx = args.indexOf('--engine');
-const ENGINE = engineIdx >= 0 ? args.splice(engineIdx, 2)[1] : (process.env.PM_PW_ENGINE || 'chromium');
-const SHOTS = path.resolve(args[1] || path.join(process.env.TMPDIR || '.', 'safari-remote-shots'));
+const ENGINE = cliEngine || process.env.PM_PW_ENGINE || 'chromium';
+const SHOTS = path.resolve(posArgs[1] || path.join(process.env.TMPDIR || '.', 'safari-remote-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let passed = 0;
@@ -237,13 +244,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await page.setViewportSize({ width: 390, height: 844 });
       const navP = fx.go(page, '/');
       await page.waitForSelector('.player[data-stale="1"] #toggle[aria-label="Pause"]');
+      await page.waitForFunction(() => typeof document.querySelector('#toggle')?.onclick === 'function');
       await page.click('#toggle');
       await sleep(80);
       if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'boot-p', library_rev: 0, zones: [pausedZone] }));
       if (releaseZones) releaseZones();
-      await until(() => page.evaluate(() => !document.querySelector('.player')?.dataset.stale), 4000);
+      await until(() => page.evaluate(() => !document.querySelector('.player')?.dataset.stale && document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play'), 4000);
       await sleep(250);
-      check(transportHits.length === 0, `A1 [${ENGINE}]: tapping cached Pause immediately as listener when zone already paused never starts music (hits=${JSON.stringify(transportHits)})`);
+      const barCorrectedToPlay = await page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play' && !document.querySelector('.player')?.dataset.stale);
+      check(barCorrectedToPlay && transportHits.length === 0, `A1 [${ENGINE}]: tapping cached Pause immediately as listener when zone already paused never starts music (hits=${JSON.stringify(transportHits)})`);
       await navP.catch(() => {});
       await context.close();
     }
@@ -391,7 +400,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
 
       // Simulate active zone removal -> keeps unavailable zone selected, never falls back to "This browser", and restores when it returns
       wsSock.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'z1' }));
-      await sleep(150);
+      await until(() => page.evaluate(() => /Dining \(unavailable\)/.test(document.querySelector('#zonename')?.textContent || '')), 1500);
       const afterRemoveName = await page.evaluate(() => document.querySelector('#zonename')?.textContent || '');
       check(afterRemoveName !== 'This browser' && /Dining \(unavailable\)/.test(afterRemoveName),
         `A2 [${ENGINE}]: zone_removed keeps missing zone unavailable on phone, never "This browser" (got "${afterRemoveName}")`);
@@ -594,11 +603,21 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
 
       // A4: Phone landscape keeps phone shell when coarse touch, iPhone sizes & iPad layout & input 16px zoom lock & overscroll-behavior
       await page.setViewportSize({ width: 430, height: 932 });
-      const styleAudit = await page.evaluate(() => {
+      const styleAudit = await page.evaluate(async () => {
         const rules = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules]; } catch { return []; } });
-        const hasStandaloneOverscroll = rules.some((r) => /display-mode:\s*standalone/.test(r.conditionText || (r.media && r.media.mediaText) || '') && [...(r.cssRules || [])].some((cr) => /overscroll-behavior(-[xy])?:\s*none/.test(cr.cssText || '')));
+        const standaloneRules = rules.filter((r) => /display-mode:\s*standalone/.test(r.conditionText || (r.media && r.media.mediaText) || ''));
+        const supportsOverscroll = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('overscroll-behavior', 'none');
+        const hasStandaloneOverscrollCssom = standaloneRules.some((r) => [...(r.cssRules || [])].some((cr) => /overscroll-behavior(-[xy])?:\s*none/.test(cr.cssText || '')));
+        const hasStandaloneBlock = standaloneRules.some((r) => [...(r.cssRules || [])].some((cr) => /html,\s*body/.test(cr.selectorText || cr.cssText || '')));
+        const cssText = supportsOverscroll ? '' : await fetch('/app.css').then((res) => res.text()).catch(() => '');
+        const servedStandaloneOverscroll = /@media\s*\(display-mode:\s*standalone\)\s*\{[^}]*overscroll-behavior:\s*none/.test(cssText);
+        const bodyOverflowHidden = getComputedStyle(document.body).overflow === 'hidden';
+        const hasStandaloneOverscroll = supportsOverscroll
+          ? hasStandaloneOverscrollCssom
+          : (hasStandaloneBlock && servedStandaloneOverscroll && bodyOverflowHidden);
         const hasIosInput16Rule = rules.some((r) => /-webkit-touch-callout:\s*none/.test(r.conditionText || '') && /16px|var\(--fs-lg\)/.test(r.cssText || ''));
         return {
+          supportsOverscroll,
           hasStandaloneOverscroll,
           hasIosInput16Rule,
           hasTouchCallout: typeof CSS !== 'undefined' && CSS.supports && CSS.supports('-webkit-touch-callout', 'none'),
@@ -606,7 +625,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           noHorizOverflow: document.documentElement.scrollWidth <= window.innerWidth,
         };
       });
-      check(styleAudit.hasStandaloneOverscroll, `A4 [${ENGINE}]: standalone overscroll-behavior: none rule is present`);
+      check(styleAudit.hasStandaloneOverscroll, `A4 [${ENGINE}]: standalone overscroll-behavior: none rule is present (supports=${styleAudit.supportsOverscroll})`);
       check(styleAudit.hasIosInput16Rule && (!styleAudit.hasTouchCallout || styleAudit.searchFontPx >= 16), `A4 [${ENGINE}]: iOS 16px input zoom rule present and search input font size respects platform (${styleAudit.searchFontPx}px, callout=${styleAudit.hasTouchCallout})`);
       check(styleAudit.noHorizOverflow, `A4 [${ENGINE}]: zero horizontal overflow at 430x932`);
       await page.screenshot({ path: path.join(SHOTS, 'safari-remote-430x932.png') });
@@ -726,7 +745,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const alongGrp = makeZone('group:along', 'Friend Room', 'upnp:along', 'playing', makeSong(5, 'Friend Track'), { percent: 30, muted: false });
       let zonesNow = [z1, z2, grp, alongGrp];
       const volCalls = [];
-      const alongPres = [{ key: 'friend', name: 'Friend', mine: true, you: false, your_zone: 'z1', zone: { id: 'group:along', name: 'Friend Room' }, title: 'Friend Track', playing: true }];
+      let alongPres = [{ key: 'friend', name: 'Friend', mine: true, you: false, your_zone: 'z1', zone: { id: 'group:along', name: 'Friend Room' }, title: 'Friend Track', playing: true }];
       let failHttp = false;
       let fallbackTransportHits = 0;
       let wsSock = null;
@@ -824,22 +843,25 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => fallbackTransportHits >= 1, 1500);
       await sleep(80);
 
-      // L1 + M2 + N9 touch guard on [data-zvol]: pan-y touchAction + trailing synthetic input/change after pointerup blocked
+      // L1 + M2 + N9 touch guard: [data-zvol] keeps pan-y and blocks post-vertical-swipe jump (while still allowing genuine taps), and #npvol blocks far-from-thumb tap jumps
       const z1SliderTa = await page.evaluate(() => getComputedStyle(document.querySelector('[data-zcard="z1"] [data-zvol="z1"]')).touchAction);
       const beforeZvolTap = volCalls.length;
-      const zvolTapCheck = await page.evaluate(() => {
+      const zvolSwipeCheck = await page.evaluate(() => {
         const s = document.querySelector('[data-zcard="z1"] [data-zvol="z1"]');
         const startVal = Number(s.value);
         const r = s.getBoundingClientRect();
-        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 12, isPrimary: true, clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 }));
-        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 12, isPrimary: true, clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 }));
+        const x = r.left + r.width * 0.95;
+        const y = r.top + r.height / 2;
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 12, isPrimary: true, clientX: x, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 12, isPrimary: true, clientX: x, clientY: y - 24 }));
+        s.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch', pointerId: 12, isPrimary: true, clientX: x, clientY: y - 24 }));
         s.value = '95';
         s.dispatchEvent(new Event('input', { bubbles: true }));
         s.dispatchEvent(new Event('change', { bubbles: true }));
         return { startVal, endVal: Number(s.value) };
       });
-      check(z1SliderTa === 'pan-y' && zvolTapCheck.endVal === zvolTapCheck.startVal && volCalls.length === beforeZvolTap,
-        `L1/N9 [${ENGINE}]: [data-zvol] keeps touch-action: pan-y (${z1SliderTa}) while blocking post-pointerup track tap jump (${zvolTapCheck.startVal}->${zvolTapCheck.endVal})`);
+      check(z1SliderTa === 'pan-y' && zvolSwipeCheck.endVal === zvolSwipeCheck.startVal && volCalls.length === beforeZvolTap,
+        `L1/N9 [${ENGINE}]: [data-zvol] keeps touch-action: pan-y (${z1SliderTa}) while blocking post-swipe jump (${zvolSwipeCheck.startVal}->${zvolSwipeCheck.endVal})`);
 
       // M4: Ordinary mouse drag on #npvol (whose zoneOf() is currentZone()) across zone removal does NOT send slider value to new active zone
       const beforeM4 = volCalls.length;
@@ -866,10 +888,12 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
 
       // a10: Unavailable zone on /queue shows unavailable notice instead of empty queue / Shuffle my music
+      alongPres.length = 0;
       zonesNow = [z2];
+      await page.evaluate(() => { try { localStorage.removeItem('pm.alongHome'); localStorage.removeItem('pm.zoneGroup'); } catch {} });
       await fx.go(page, '/queue');
       wsSock.send(JSON.stringify({ type: 'snapshot', seq: 3, boot: 'bfix2', library_rev: 0, zones: zonesNow }));
-      await sleep(120);
+      await sleep(150);
       const unavailQueue = await page.evaluate(() => ({
         text: document.querySelector('#main')?.textContent || '',
         hasShuffleMine: !!document.querySelector('#qmine'),
@@ -963,10 +987,10 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const z2 = makeZone('z2', 'Kitchen', 'upnp:z2', 'playing', makeSong(2, 'Second Song'));
       let releaseZ = null;
       let trHits = 0;
-      const { context, page } = await fx.create(browser, 390, { mobile: true, zone: 'gone-room' });
+      const { context, page } = await fx.create(browser, 390, { mobile: true, zone: '' });
       await context.addInitScript(() => {
         localStorage.removeItem('pm.zonePicked');
-        localStorage.setItem('pm.zone', 'gone-room');
+        localStorage.removeItem('pm.zone');
         localStorage.setItem('pm.bar', JSON.stringify({ zone: 'Gone Room', title: '', sub: '', transport: 'stopped' }));
       });
       await context.route(/\/v1\/zones/, async (r) => {
@@ -988,15 +1012,18 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       });
       await page.setViewportSize({ width: 390, height: 844 });
       const navP = fx.go(page, '/').catch(() => {});
-      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Gone Room'), 2000);
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Gone Room' && typeof document.querySelector('#toggle')?.onclick === 'function'), 2500);
       await page.waitForSelector('#toggle', { state: 'visible' });
       await page.click('#toggle');
       await sleep(50);
       if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'ba5', library_rev: 0, zones: [z2] }));
       if (releaseZ) releaseZ();
-      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen'), 2500);
-      await sleep(200);
-      check(trHits === 0, `a5 [${ENGINE}]: press on empty-title cached bar refuses cleanly when zone changed before /zones arrived (hits=${trHits})`);
+      const settledKitchen = await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen'), 2500);
+      const toastText = await until(() => page.evaluate(() => {
+        const t = document.querySelector('#toast')?.textContent || '';
+        return /changed while reconnecting/i.test(t) ? t : null;
+      }), 1500);
+      check(!!settledKitchen && !!toastText && trHits === 0, `a5 [${ENGINE}]: press on empty-title cached bar refuses cleanly when zone changed before /zones arrived (hits=${trHits}, toast="${toastText}")`);
       await navP;
       await context.close();
     }
@@ -1039,6 +1066,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const pctOutputs = [{ id: 'airplay:zpct', name: 'AirPlay', kind: 'airplay', caps: { hw_volume: { kind: 'percent' } } }];
       const volPosts = [];
       let failPlay = false;
+      let holdTransport = false;
+      let releaseTransport = null;
+      let transportStarted = null;
       let wsSock = null;
       const { context, page } = await fx.create(browser, 390, {
         mobile: true,
@@ -1058,7 +1088,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           return r.fulfill({ status: 204, body: '' });
         }
         if (u.pathname === '/v1/zones/zpct/transport') {
-          await sleep(150);
+          if (transportStarted) { const fn = transportStarted; transportStarted = null; fn(); }
+          if (holdTransport) await new Promise((res) => { releaseTransport = res; });
+          else await sleep(150);
           if (failPlay) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Device gone' }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pctSpeaker) });
         }
@@ -1134,8 +1166,13 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
 
       // a1: Failed Play after intermediate paused event rolls back to paused, never stuck on playing
       failPlay = true;
+      holdTransport = true;
+      const waitReq1 = new Promise((res) => { transportStarted = res; });
       await page.click('#toggle');
+      await waitReq1;
       const optLabel = await page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label'));
+      if (releaseTransport) { releaseTransport(); releaseTransport = null; }
+      holdTransport = false;
       wsSock.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...pctSpeaker, transport: 'paused' } }));
       const rolledBack = await until(() => page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play'), 2000);
       check(optLabel === 'Pause' && !!rolledBack,
@@ -1146,13 +1183,19 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       pctSpeaker.transport = 'paused';
       wsSock.send(JSON.stringify({ type: 'zone', seq: 3, state: { ...pctSpeaker, transport: 'paused' } }));
       await until(() => page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play'), 1000);
+      holdTransport = true;
+      const waitReq2 = new Promise((res) => { transportStarted = res; });
       await page.click('#toggle');
-      // WS emits playing (clears pend), then immediately stopped (evOf > ev0) before the 150ms HTTP 200 (paused) returns
+      await waitReq2;
+      // WS emits playing (clears pend), then immediately stopped (evOf > ev0) before the held HTTP 200 (paused) returns
       pctSpeaker.transport = 'playing';
       wsSock.send(JSON.stringify({ type: 'zone', seq: 4, state: { ...pctSpeaker, transport: 'playing' } }));
       await sleep(20);
       wsSock.send(JSON.stringify({ type: 'zone', seq: 5, state: { ...pctSpeaker, transport: 'stopped' } }));
-      await sleep(220);
+      await sleep(40);
+      if (releaseTransport) { releaseTransport(); releaseTransport = null; }
+      holdTransport = false;
+      await sleep(120);
       const stayedStopped = await page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play');
       check(stayedStopped, `a1 [${ENGINE}]: stale HTTP /transport answer after WS cleared pendingTransport does not overwrite stopped -> playing`);
       await context.close();
@@ -1195,13 +1238,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await page.setViewportSize({ width: 390, height: 844 });
       const navP = fx.go(page, '/').catch(() => {});
       await page.waitForSelector('#toggle', { state: 'visible' });
+      await page.waitForFunction(() => typeof document.querySelector('#toggle')?.onclick === 'function');
       await page.click('#toggle');
       await sleep(50);
       if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'bfix3b', library_rev: 0, zones: [z1, z2] }));
       if (releaseZ) releaseZ();
+      const refusedToast = await until(() => page.evaluate(() => document.querySelector('#toast')?.textContent || ''), 2500);
       await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Living Room'), 2500);
       await sleep(150);
-      check(trHits === 0, `a3 [${ENGINE}]: first visit with no saved zone or bar refuses press during initial /zones wait (hits=${trHits})`);
+      check(/zone changed while reconnecting/i.test(refusedToast || '') && trHits === 0, `a3 [${ENGINE}]: first visit with no saved zone or bar refuses press during initial /zones wait (hits=${trHits}, toast="${refusedToast}")`);
       await navP;
 
       // a7: opening /now-playing?zone=z2 keeps pm.zone as z1 (or untouched)
@@ -1211,16 +1256,42 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const savedAfterDash = await page.evaluate(() => localStorage.getItem('pm.zone'));
       check(savedAfterDash === 'z1', `a7 [${ENGINE}]: opening /now-playing?zone=z2 does not overwrite pm.zone (${savedAfterDash})`);
 
-      // a8: missing group: zone (and slug-named group remembered via pm.zoneGroup) falls back to a real zone instead of "(unavailable)"
-      await page.evaluate(() => { localStorage.setItem('pm.zone', 'dining-kitchen'); localStorage.setItem('pm.zoneGroup', 'dining-kitchen'); });
+      // a8 (reopened after listen-along ended): missing group with pm.alongHome moves ONLY to your own zone (z2 Study), NEVER to z1 Living Room just because it plays first
+      await page.evaluate(() => {
+        localStorage.setItem('pm.zone', 'dining-kitchen');
+        localStorage.setItem('pm.zoneGroup', 'dining-kitchen');
+        localStorage.setItem('pm.alongHome', 'z2');
+      });
       await fx.go(page, '/');
-      await until(() => page.evaluate(() => {
-        const n = document.querySelector('#zonename')?.textContent || '';
-        return n && n !== 'Zone';
-      }), 2500);
-      const groupFallbackName = await page.evaluate(() => document.querySelector('#zonename')?.textContent || '');
-      check(!/unavailable/.test(groupFallbackName) && groupFallbackName === 'Living Room',
-        `a8 [${ENGINE}]: missing group zone falls back to real speaker instead of "(unavailable)" ("${groupFallbackName}")`);
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Study'), 2500);
+      const alongHomeName = await page.evaluate(() => document.querySelector('#zonename')?.textContent || '');
+      let pressTargetOnReopen = null;
+      await context.route(/\/v1\/zones\/[^/]+\/transport/, (r) => {
+        const u = new URL(r.request().url());
+        pressTargetOnReopen = decodeURIComponent(u.pathname.split('/')[3]);
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...z2, transport: 'playing' }) });
+      });
+      await page.click('#toggle');
+      await until(() => pressTargetOnReopen !== null, 1500);
+      check(alongHomeName === 'Study' && pressTargetOnReopen === 'z2',
+        `a8/FIX4 [${ENGINE}]: app opened again after listen-along end lands on own zone ("${alongHomeName}") and next press goes to z2 (${pressTargetOnReopen})`);
+
+      // Plain group gone on reload with no pm.alongHome or replacement group -> moves nowhere ("Pick a zone"), says so, and press asks for a zone
+      await page.evaluate(() => {
+        localStorage.setItem('pm.zone', 'group:z1+z2');
+        localStorage.setItem('pm.zoneGroup', 'group:z1+z2');
+        localStorage.removeItem('pm.alongHome');
+      });
+      let pressSentGone = 0;
+      await context.route(/\/v1\/zones\/[^/]+\/transport/, () => { pressSentGone++; });
+      await fx.go(page, '/');
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Pick a zone'), 2500);
+      const goneLabel = await page.evaluate(() => document.querySelector('#zonename')?.textContent || '');
+      await page.click('#toggle');
+      await sleep(150);
+      const zonePickerOpened = await page.evaluate(() => !document.querySelector('#zonepop')?.hidden);
+      check(goneLabel === 'Pick a zone' && zonePickerOpened && pressSentGone === 0,
+        `FIX4 [${ENGINE}]: plain missing group on reload moves nowhere ("${goneLabel}"), asks for a zone on press (picker=${zonePickerOpened}, hits=${pressSentGone})`);
       await context.close();
     }
 
@@ -1288,7 +1359,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         return r.fallback();
       });
       await context.routeWebSocket(/\/v1\/events/, (ws) => {
-        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping' && !holdWakeZones) ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'bfix3d', library_rev: 0, zones: [z1] }));
       });
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1349,6 +1420,373 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const connectedAfterSlowSnap = await until(() => page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'), 2000);
       check(countWhileOpen === countAtOpen && !!connectedAfterSlowSnap,
         `a5 [${ENGINE}]: httpWsRetry does not kill open WebSocket mid-snapshot (${countAtOpen} -> ${countWhileOpen}, connected=${!!connectedAfterSlowSnap})`);
+      await context.close();
+    }
+
+    // 8) FIX4 checks: group-goes-away across all 4 paths, R3 absolute-only unknown volume, and lows a3/a4/a5
+    {
+      // 8a) Listen-along ended during sleep while host's zone plays and comes first; then group rebuilt during sleep (wake HTTP + WS snapshot)
+      const hostZone = makeZone('host-room', 'Host Room', 'upnp:host', 'playing', makeSong(10, 'Host Track'));
+      const guestOwn = makeZone('guest-room', 'Guest Room', 'upnp:guest', 'paused', makeSong(11, 'Own Track'));
+      const alongGrp = makeZone('group:host+guest', 'Host + Guest', 'group:upnp:host+upnp:guest', 'playing', makeSong(12, 'Together Track'));
+      const rebuiltGrp = makeZone('group:host+guest+3', 'Host + Guest + 3', 'group:upnp:host+upnp:guest+upnp:z3', 'playing', makeSong(13, 'Rebuilt Track'));
+      let curZones = [hostZone, guestOwn, alongGrp];
+      let curPresence = [{ key: 'host', name: 'Host', mine: true, you: false, hosting: false, zone: { id: 'group:host+guest', name: 'Host + Guest' }, your_zone: 'guest-room', playing: true }];
+      let transportTarget = null;
+      let wsSock = null;
+      let seq = 1;
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'group:host+guest',
+        fixtures: {
+          '/zones/group%3Ahost%2Bguest/queue': { body: alongGrp.queue },
+          '/zones/group%3Ahost%2Bguest%2B3/queue': { body: rebuiltGrp.queue },
+          '/zones/guest-room/queue': { body: guestOwn.queue },
+          '/zones/host-room/queue': { body: hostZone.queue },
+        },
+      });
+      await context.route(/\/v1\/(zones|presence|me\/presence)/, async (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname === '/v1/zones') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(curZones) });
+        if (u.pathname === '/v1/presence') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(curPresence) });
+        if (u.pathname === '/v1/me/presence') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ visible: 'everyone' }) });
+        if (/\/transport$/.test(u.pathname)) {
+          transportTarget = decodeURIComponent(u.pathname.split('/')[3]);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(curZones.find((z) => z.id === transportTarget) || guestOwn) });
+        }
+        return r.fallback();
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b8a', library_rev: 0, zones: curZones }));
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Host + Guest'), 2500);
+      await until(() => page.evaluate(() => localStorage.getItem('pm.alongHome') === 'guest-room'), 2000);
+
+      // Rebuilt during sleep -> wake over HTTP moves to rebuiltGrp (NOT hostZone)
+      curZones = [hostZone, guestOwn, rebuiltGrp];
+      curPresence = [{ key: 'host', name: 'Host', mine: true, you: false, hosting: false, zone: { id: 'group:host+guest+3', name: 'Host + Guest + 3' }, your_zone: 'guest-room', playing: true }];
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Host + Guest + 3'), 2500);
+      transportTarget = null;
+      await page.click('#toggle');
+      await until(() => transportTarget !== null, 1500);
+      check(transportTarget === 'group:host+guest+3',
+        `FIX4 [${ENGINE}]: group rebuilt during sleep moves to replacement group and next press targets it (${transportTarget})`);
+
+      // Listen-along ended during sleep while host-room plays first -> moves to guest-room (NOT host-room)
+      curZones = [hostZone, guestOwn];
+      curPresence = [];
+      await sleep(120); // past 100ms wakeSync debounce
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Guest Room'), 2500);
+      transportTarget = null;
+      await page.click('#toggle');
+      await until(() => transportTarget !== null, 1500);
+      check(transportTarget === 'guest-room',
+        `FIX4 [${ENGINE}]: listen-along ended during sleep moves to own zone instead of playing host zone (${transportTarget})`);
+
+      // Hidden page receiving snapshot after listen-along ends also reads presence and moves to own zone
+      curZones = [hostZone, guestOwn, alongGrp];
+      curPresence = [{ key: 'host', name: 'Host', mine: true, you: false, hosting: false, zone: { id: 'group:host+guest', name: 'Host + Guest' }, your_zone: 'guest-room', playing: true }];
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: ++seq, boot: 'b8a', library_rev: 0, zones: curZones }));
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Host + Guest'), 2500);
+      curZones = [hostZone, guestOwn];
+      curPresence = [];
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      });
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: ++seq, boot: 'b8a', library_rev: 0, zones: curZones }));
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Guest Room'), 2500);
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      });
+      transportTarget = null;
+      await page.click('#toggle');
+      await until(() => transportTarget !== null, 1500);
+      check(transportTarget === 'guest-room',
+        `FIX4 [${ENGINE}]: hidden page snapshot when listen-along ends reads presence and moves to own zone (${transportTarget})`);
+      await context.close();
+    }
+
+    {
+      // 8b) Ungroup on another device with Now playing open and all others idle (visible + hidden page): redraws NP/bar/queue, moves nowhere, press asks for a zone
+      const zIdle1 = makeZone('z1', 'Dining', 'upnp:z1', 'stopped', null);
+      const zIdle2 = makeZone('z2', 'Kitchen', 'upnp:z2', 'stopped', null);
+      const grp = makeZone('group:z1+z2', 'Dining + Kitchen', 'group:upnp:z1+upnp:z2', 'playing', makeSong(21, 'Group Track'));
+      let trCalls = 0;
+      let wsSock = null;
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'group:z1+z2',
+        fixtures: {
+          '/zones': { body: [zIdle1, zIdle2, grp] },
+          '/zones/group%3Az1%2Bz2/queue': { body: grp.queue },
+          '/presence': { body: [] },
+        },
+      });
+      await context.route(/\/v1\/zones\/[^/]+\/transport/, () => { trCalls++; });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b8b', library_rev: 0, zones: [zIdle1, zIdle2, grp] }));
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Group Track');
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) #npzone');
+      // Hide page then remove group via WS zone_removed while all others are idle
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      });
+      wsSock.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'group:z1+z2' }));
+      const npRedrew = await until(() => page.evaluate(() => {
+        const z = document.querySelector('#npzone .np-zone-name')?.textContent || '';
+        const h3 = document.querySelector('#nowplaying h3')?.textContent || '';
+        return z === 'Pick a zone' && /ended/i.test(h3);
+      }), 2500);
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      });
+      await page.click('#npclose');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      await page.click('#toggle');
+      await sleep(150);
+      const popOpen = await page.evaluate(() => !document.querySelector('#zonepop')?.hidden);
+      check(!!npRedrew && popOpen && trCalls === 0,
+        `FIX4 [${ENGINE}]: ungroup on another device (hidden + NP open, all others idle) redraws NP to Pick a zone and press asks for a zone (trCalls=${trCalls})`);
+      await context.close();
+    }
+
+    {
+      // 8c) R3: slimproto/cast/airplay with unknown level hide -/+ in Now playing & member rows; fake node refuses "up"/"down"
+      const slim1 = makeZone('slim1', 'Squeeze Dining', 'slim:00:11:22', 'playing', makeSong(31, 'Slim Song'), null);
+      const slim2 = makeZone('slim2', 'Squeeze Study', 'slim:00:11:33', 'paused', makeSong(32, 'Slim 2'), null);
+      const slimGrp = makeZone('group:slim1+slim2', 'Squeeze Group', 'group:slim:00:11:22+slim:00:11:33', 'playing', makeSong(31, 'Slim Song'), null);
+      const slimOutputs = [
+        { id: 'slim:00:11:22', name: 'Squeeze Dining', kind: 'slimproto', caps: { hw_volume: { kind: 'db', min: -60, max: 0, step: 1 } } },
+        { id: 'slim:00:11:33', name: 'Squeeze Study', kind: 'slimproto', caps: { hw_volume: { kind: 'db', min: -60, max: 0, step: 1 } } },
+      ];
+      let zonesState = [slim1, slim2, slimGrp];
+      const volPosts = [];
+      let refusedUpDown = 0;
+      let wsSock = null;
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'slim1',
+        fixtures: {
+          '/outputs': { body: slimOutputs },
+          '/zones/slim1/queue': { body: slim1.queue },
+          '/zones/group%3Aslim1%2Bslim2/queue': { body: slimGrp.queue },
+        },
+      });
+      await context.route(/\/v1\/zones/, async (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname === '/v1/zones') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zonesState) });
+        const vm = /^\/v1\/zones\/([^/]+)\/volume$/.exec(u.pathname);
+        if (vm) {
+          const zid = decodeURIComponent(vm[1]);
+          const b = JSON.parse(r.request().postData() || '{}');
+          volPosts.push({ zid, volume: b.volume });
+          if (b.volume === 'up' || b.volume === 'down') {
+            refusedUpDown++;
+            return r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'slimproto volume needs an absolute level' }) });
+          }
+          const target = zonesState.find((z) => z.id === zid);
+          if (target && b.volume && typeof b.volume === 'object') target.volume = { ...(target.volume || {}), ...b.volume };
+          return r.fulfill({ status: 204, body: '' });
+        }
+        return r.fallback();
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b8c', library_rev: 0, zones: zonesState }));
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Slim Song');
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) #npvol');
+      const hiddenWhileUnknown = await page.evaluate(() => {
+        const steps = [...document.querySelectorAll('#nowplaying [data-volstep]')];
+        return steps.length === 0 || steps.every((b) => b.hidden && b.disabled);
+      });
+      // Set absolute level via slider -> steps become visible and work
+      await page.evaluate(() => {
+        const s = document.querySelector('#npvol');
+        s.value = '-25';
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => volPosts.some((p) => p.zid === 'slim1' && p.volume?.db === -25), 1500);
+      const shownAfterSet = await until(() => page.evaluate(() => {
+        const steps = [...document.querySelectorAll('#nowplaying [data-volstep]')];
+        return steps.length === 2 && steps.every((b) => !b.hidden && !b.disabled);
+      }), 1500);
+      await page.click('#nowplaying [data-volstep="1"]');
+      await until(() => volPosts.some((p) => p.zid === 'slim1' && p.volume?.db === -24), 1500);
+      check(hiddenWhileUnknown && !!shownAfterSet && refusedUpDown === 0,
+        `R3 [${ENGINE}]: slimproto unknown level hides -/+ until slider sets first level (hidden=${hiddenWhileUnknown}, shownAfter=${!!shownAfterSet}, refused=${refusedUpDown})`);
+
+      // Member rows in #volpop on Squeezelite group also hide -/+ while member level is unknown
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      await page.setViewportSize({ width: 900, height: 700 });
+      await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop');
+      await page.click('#zonebtn');
+      await page.waitForSelector('#zonepop [data-zone="group:slim1+slim2"]');
+      await page.click('#zonepop [data-zone="group:slim1+slim2"]');
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Squeeze Group'), 1500);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) [data-zvol="slim2"]');
+      const memberStepHidden = await page.evaluate(() => {
+        const steps = [...document.querySelectorAll('#volpop [data-volstep][data-volzone="slim2"]')];
+        return steps.length === 0 || steps.every((b) => b.hidden && b.disabled);
+      });
+      await page.evaluate(() => {
+        const s = document.querySelector('#volpop [data-zvol="slim2"]');
+        s.value = '-30';
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => volPosts.some((p) => p.zid === 'slim2' && p.volume?.db === -30), 1500);
+      const memberStepShown = await until(() => page.evaluate(() => {
+        const steps = [...document.querySelectorAll('#volpop [data-volstep][data-volzone="slim2"]')];
+        return steps.length === 2 && steps.every((b) => !b.hidden && !b.disabled);
+      }), 1500);
+      check(memberStepHidden && !!memberStepShown,
+        `R3 [${ENGINE}]: group member row hides -/+ while member level is unknown and reveals after slider set`);
+      await context.close();
+    }
+
+    {
+      // 8d) Lows a3 (wake wait ends on pong even while /zones stalls), a4 (timeout limit steps down after 2 successes, not 1), a5 (failed first load retries at once on wake)
+      // a3: wake wait ends on pong
+      const z1 = makeZone('z1', 'Living Room', 'upnp:z1', 'paused', makeSong(41, 'Pong Song'));
+      let stallWakeZones = false;
+      let trSentAt = 0;
+      let releaseWakeZ = null;
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'z1',
+        fixtures: { '/zones/z1/queue': { body: z1.queue } },
+      });
+      await context.route(/\/v1\/zones/, async (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname === '/v1/zones') {
+          if (stallWakeZones) await new Promise((res) => { releaseWakeZ = res; });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([z1]) });
+        }
+        if (/\/transport$/.test(u.pathname)) {
+          trSentAt = Date.now();
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...z1, transport: 'playing' }) });
+        }
+        return r.fallback();
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b8d', library_rev: 0, zones: [z1] }));
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Pong Song'), 2500);
+      stallWakeZones = true;
+      const wakeAt = Date.now();
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await page.click('#toggle');
+      const gotFast = await until(() => trSentAt > 0, 2000);
+      if (releaseWakeZ) releaseWakeZ();
+      check(!!gotFast && trSentAt - wakeAt < 2000, `a3 low [${ENGINE}]: press after wake proceeds immediately on pong without waiting for stalled /zones (${trSentAt - wakeAt}ms)`);
+      await context.close();
+    }
+
+    {
+      // a5 low: coming back to a page whose first load failed retries at once
+      let infoFails = true;
+      let infoCount = 0;
+      const z1 = makeZone('z1', 'Living Room', 'upnp:z1', 'playing', makeSong(42, 'Recovered'));
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'z1',
+        fixtures: { '/zones': { body: [z1] }, '/zones/z1/queue': { body: z1.queue } },
+      });
+      await context.route(/\/v1\/info/, (r) => {
+        infoCount++;
+        if (infoFails) return r.abort('failed');
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', offline: false, library: { tracks: 3, albums: 1, artists: 2, files: 1, missing_files: 0 } }) });
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b8e', library_rev: 0, zones: [z1] }));
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await until(() => page.evaluate(() => /Cannot reach the node/.test(document.querySelector('#main')?.textContent || '')), 2500);
+      infoFails = false;
+      const countBeforeWake = infoCount;
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const recovered = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Recovered'), 2000);
+      check(!!recovered && infoCount > countBeforeWake, `a5 low [${ENGINE}]: wake on failed initial load retries immediately and connects`);
+      await context.close();
+    }
+
+    {
+      // a4 low: growing /zones timeout does not reset after 1 success on slow link
+      const z1 = makeZone('z1', 'Living Room', 'upnp:z1', 'playing', makeSong(43, 'Slow Link'));
+      let zonesCall = 0;
+      const { context, page } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'z1',
+        fixtures: { '/zones/z1/queue': { body: z1.queue } },
+      });
+      await context.addInitScript(() => {
+        const origST = window.setTimeout;
+        window.__recordedZonesTimeouts = [];
+        window.setTimeout = (fn, ms, ...a) => {
+          if (ms === 4000 || ms === 8000 || ms === 12000) window.__recordedZonesTimeouts.push(ms);
+          // Shorten the HTTP timeout aborts slightly so the test finishes fast while recording real ms
+          const adj = ms === 4000 ? 120 : ms === 8000 ? 450 : ms;
+          return origST(fn, adj, ...a);
+        };
+      });
+      await context.routeWebSocket(/\/v1\/events/, () => {}); // fall back to HTTP
+      await context.route(/\/v1\/zones/, async (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname !== '/v1/zones') return r.fallback();
+        zonesCall++;
+        // Call 1 (initial connect): fast. Call 2 (fallback check): slow (250ms > 120ms = 4000ms abort) -> fails once, bumps zonesFailures=1 (8000ms).
+        // Call 3 (poll 1): fast -> 1 success! Must NOT reset zonesFailures back to 0 (4000ms).
+        // Call 4 (poll 2): 250ms -> must still use 8000ms (450ms) and SUCCEED without dropping to "Nothing came"!
+        if (zonesCall === 2 || zonesCall === 4) await sleep(250);
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([z1]) });
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await until(() => zonesCall >= 4, 15000);
+      await sleep(100);
+      const timeouts = await page.evaluate(() => window.__recordedZonesTimeouts || []);
+      const idx8 = timeouts.indexOf(8000);
+      const afterOneOk = idx8 >= 0 ? timeouts[idx8 + 1] : null;
+      check(idx8 >= 0 && afterOneOk === 8000, `a4 low [${ENGINE}]: /zones timeout limit does not reset to 4000ms after 1 success (${JSON.stringify(timeouts)})`);
       await context.close();
     }
   } finally {

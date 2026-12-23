@@ -38,6 +38,7 @@
   const state = {
     token: localStorage.getItem('pm.token') || '',
     zone: localStorage.getItem('pm.zone') || '',
+    alongHome: localStorage.getItem('pm.alongHome') || null,
     zones: {},
     lyrics: new Map(),
     formats: null,

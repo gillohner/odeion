@@ -309,6 +309,12 @@
     if (paused) return paused.id;
     return zs[0].id;
   };
+  const isGroupZone = (zid, oldZ = null) => !!(
+    (oldZ && groupMemberIds(oldZ).length)
+    || isGroupId(zid)
+    || safeGetStorage('pm.zoneGroup') === zid
+    || (state.removedGroups && state.removedGroups.has(zid))
+  );
   const ensureZone = () => {
     if (!state.zonesSeen) return;
     if (phoneRemoteMode()) {
@@ -316,6 +322,7 @@
       const explicitBrowser = state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || saved === BROWSER;
       if (!state.zone || isBrowser()) {
         if (explicitBrowser || browserPlaying()) { if (!state.zone) state.zone = BROWSER; return; }
+        if (state.zoneGroupGone) return;
         if (state.wantedZone && state.zones[state.wantedZone]) {
           state.zone = state.wantedZone;
           state.wantedZoneName = state.zones[state.wantedZone].name;
@@ -351,18 +358,18 @@
         return;
       }
       if (!cur) {
-        let savedGroup = false;
-        try { savedGroup = safeGetStorage('pm.zoneGroup') === state.zone; } catch {}
-        if (isGroupId(state.zone) || savedGroup || (state.removedGroups && state.removedGroups.has(state.zone))) {
+        if (isGroupZone(state.zone)) {
+          // When the group you are on goes and neither a replacement group nor your own zone exists,
+          // move nowhere (never to another person's playing or first speaker), say so, and ask on press.
+          const goneName = state.wantedZoneName || 'That group';
           if (state.wantedZone === state.zone) state.wantedZone = '';
-          try { if (safeGetStorage('pm.zone') === state.zone) localStorage.removeItem('pm.zone'); localStorage.removeItem('pm.zoneGroup'); } catch {}
-          const best = pickNodeZone();
-          state.zone = best || BROWSER;
-          if (best) {
-            state.wantedZone = best;
-            const bz = state.zones[best];
-            if (bz) state.wantedZoneName = bz.name;
-          }
+          try {
+            if (safeGetStorage('pm.zone') === state.zone) localStorage.removeItem('pm.zone');
+            if (safeGetStorage('pm.zoneGroup') === state.zone) localStorage.removeItem('pm.zoneGroup');
+          } catch {}
+          state.zone = '';
+          state.wantedZoneName = '';
+          state.zoneGroupGone = goneName;
           queueShown();
           return;
         }
@@ -380,6 +387,8 @@
   };
   const selectZone = (id, explicit = true, save = true) => {
     state.zone = id;
+    state.zoneGroupGone = '';
+    if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
     try {
       if (save) {
         localStorage.setItem('pm.zone', id);
@@ -412,9 +421,11 @@
     if (!isBrowser() && typeof clearPreload === 'function') clearPreload();
     const z = currentZone();
     if (z && state.zonesSeen) { barKeep({ zone: z.name }); if (z.id === state.zone) state.wantedZoneName = z.name; }
+    else if (!z && state.zonesSeen && state.zoneGroupGone && !state.zone) barKeep({ zone: '' });
     const unavail = !z && state.zonesSeen && state.zone && !isBrowser();
-    const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : unavail ? (state.wantedZoneName ? `${state.wantedZoneName} (unavailable)` : 'Zone (unavailable)') : 'Zone');
-    $('#zonename').textContent = name; $('#zonebtn').setAttribute('aria-label', `Playing on ${name}: choose where to play`); $('#zonebtn').title = `Playing on ${name}`;
+    const gone = !z && state.zonesSeen && !state.zone && !!state.zoneGroupGone;
+    const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.wantedZoneName ? `${state.wantedZoneName} (unavailable)` : 'Zone (unavailable)') : 'Zone');
+    $('#zonename').textContent = name; $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
     syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
   };
   // ---- One volume, one source (TASK-volume-one-source) ----
@@ -476,8 +487,11 @@
     const r = hk === 'db' && hv && typeof hv === 'object' ? hv : { min: -60, max: 0, step: 1 };
     return { kind, min: r.min, max: r.max, step: r.step || 1, value: v && v.db != null ? Math.min(r.max, Math.max(r.min, v.db)) : null, muted: !!(v && v.muted) };
   };
+  // Outputs that refuse relative "up"/"down" until an absolute level has been set (slimproto, cast, airplay, bluos, snapcast, mpd).
+  const ABSOLUTE_VOL_ONLY = /^(?:slim|cast|airplay|bluos|snapcast|mpd):/;
+  const canVolStep = (z, r) => !!z && !!r && !groupMemberIds(z).length && (r.value != null || !ABSOLUTE_VOL_ONLY.test(String(z.output || '')));
   const volAttrsHtml = (r) => (r ? `min="${r.min}" max="${r.max}" step="${r.step}" value="${r.value == null ? r.min : r.value}"` : 'min="-60" max="0" step="1" value="-60"');
-  const volStepHtml = (z, dir) => (groupMemberIds(z).length ? '' : `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`);
+  const volStepHtml = (z, dir, r = zoneVolume(z)) => (groupMemberIds(z).length ? '' : `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"${canVolStep(z, r) ? '' : ' hidden disabled'}><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`);
   // A zone id inside an attribute selector (no CSS.escape: ui-smoke's jsdom has none)
   const cssStr = (v) => String(v).replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   const levelText = (r) => (!r ? '' : r.muted ? 'Muted' : r.value == null ? 'Level unknown' : r.kind === 'percent' ? `${Math.round(r.value)} %` : `${Math.round(r.value)} dB`);
@@ -498,11 +512,18 @@
     // The owner's output list says the scale (and whether there is a volume at all); asked once
     if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     const r = zoneVolume(z);
-    if (z.id === state.zone) $('.player').classList.toggle('novol', !r);
+    const hasPopVol = !!(r || (typeof groupMemberZones === 'function' && groupMemberZones(z).some((mz) => zoneVolume(mz))));
+    if (z.id === state.zone) {
+      const pl = $('.player');
+      pl.classList.toggle('novol', !hasPopVol);
+      pl.classList.toggle('novol-slider', !r && hasPopVol);
+    }
     {
       const muted = r ? !!r.muted : (z.id === BROWSER ? !!audio.muted : !!(z.volume && z.volume.muted));
       for (const b of $$(`[data-volmute="${cssStr(z.id)}"]`)) { const m = String(muted); if (b.getAttribute('aria-pressed') !== m) { b.setAttribute('aria-pressed', m); b.title = muted ? 'Unmute' : 'Mute'; } }
     }
+    const stepOk = canVolStep(z, r);
+    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) { b.hidden = !stepOk; b.disabled = !stepOk; }
     if (r) {
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
       // (asked on every event of the zone: the same level and mute as shown write nothing)
@@ -586,8 +607,7 @@
     }
   };
   const stepZoneVol = (z, dir) => {
-    if (groupMemberIds(z).length) return;
-    const r = zoneVolume(z); if (!r) return;
+    const r = zoneVolume(z); if (!canVolStep(z, r)) return;
     if (r.value == null && z.id !== BROWSER) {
       api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: dir > 0 ? 'up' : 'down' }, { repeat: true }).catch((e) => toast(e.message, 'error'));
       return;
@@ -639,7 +659,8 @@
       for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) t.textContent = now;
     };
     const done = () => { delete el.dataset.dragging; touchDrag = null; };
-    const guardTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || el.hasAttribute('data-zvol');
+    const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol';
+    const guardScrollTouch = () => el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
       const min = Number(el.min); const max = Number(el.max); const step = Number(el.step) || 1;
       const rect = el.getBoundingClientRect();
@@ -654,14 +675,13 @@
       const z = zoneOf(); if (!z) return false;
       const g = farFromThumb(clientX);
       if (!g) return false;
-      touchDrag = { startX: clientX, startY: clientY, pointerId, zoneId: z.id, ...g, axis: null };
+      touchDrag = { kind: 'far', startX: clientX, startY: clientY, pointerId, zoneId: z.id, ...g, axis: null };
       return true;
     };
     el.addEventListener('touchstart', (e) => {
-      if (!guardTouch()) return;
+      if (!guardFarTouch()) return;
       if (e.touches.length !== 1) { if (touchDrag) { el.value = String(touchDrag.startVal); setFill(el); done(); } return; }
-      // Leave touchstart default intact on scrollable card sliders so vertical page swipes still scroll.
-      if (beginGuardDrag(e.touches[0].clientX, e.touches[0].clientY, null) && !el.hasAttribute('data-zvol')) e.preventDefault();
+      if (beginGuardDrag(e.touches[0].clientX, e.touches[0].clientY, null)) e.preventDefault();
     }, { passive: false });
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -670,12 +690,17 @@
       const z = zoneOf();
       dragZoneId = z ? z.id : null;
       el.dataset.dragging = dragZoneId || '1';
-      if (e.pointerType !== 'touch' || !e.isPrimary || !guardTouch()) return;
+      if (e.pointerType !== 'touch' || !e.isPrimary) return;
+      if (guardScrollTouch() && z) {
+        touchDrag = { kind: 'scroll', startX: e.clientX, startY: e.clientY, startVal: Number(el.value), pointerId: e.pointerId, zoneId: z.id, axis: null };
+        return;
+      }
+      if (!guardFarTouch()) return;
       if (touchDrag) {
         if (touchDrag.pointerId == null) { touchDrag.pointerId = e.pointerId; try { el.setPointerCapture(e.pointerId); } catch {} }
         return;
       }
-      if (beginGuardDrag(e.clientX, e.clientY, e.pointerId) && !el.hasAttribute('data-zvol')) {
+      if (beginGuardDrag(e.clientX, e.clientY, e.pointerId)) {
         e.preventDefault();
         try { el.setPointerCapture(e.pointerId); } catch {}
       }
@@ -690,8 +715,11 @@
       const dy = e.clientY - touchDrag.startY;
       if (!touchDrag.axis && (Math.abs(dx) >= 6 || Math.abs(dy) >= 6)) {
         touchDrag.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
+        if (touchDrag.kind === 'scroll' && touchDrag.axis === 'y') {
+          el.value = String(touchDrag.startVal); setFill(el);
+        }
       }
-      if (touchDrag.axis !== 'x') return;
+      if (touchDrag.kind !== 'far' || touchDrag.axis !== 'x') return;
       const raw = touchDrag.startVal + (dx / touchDrag.width) * (touchDrag.max - touchDrag.min);
       const snapped = touchDrag.min + Math.round((raw - touchDrag.min) / touchDrag.step) * touchDrag.step;
       const clamped = Math.max(touchDrag.min, Math.min(touchDrag.max, snapped));
@@ -707,6 +735,19 @@
     };
     // Let go: the slider catches up with the zone (after `change`, which follows the pointer)
     const letGo = (e) => {
+      if (touchDrag && touchDrag.kind === 'scroll') {
+        if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
+        const blocked = touchDrag.axis === 'y' || (e && e.type === 'pointercancel');
+        const restore = String(touchDrag.startVal);
+        done();
+        if (blocked) {
+          touchRestoreVal = restore;
+          touchHandledUntil = Date.now() + 250;
+          el.value = restore; setFill(el);
+        }
+        dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
+        return;
+      }
       if (touchDrag) {
         if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
         const moved = touchDrag.axis === 'x';
@@ -729,8 +770,12 @@
       const z = zoneOf();
       if (!touchDrag && Date.now() < touchHandledUntil && touchRestoreVal != null) { el.value = touchRestoreVal; setFill(el); return; }
       if (touchDrag) {
-        if (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId) { el.value = String(touchDrag.startVal); setFill(el); return; }
-        el.value = String(touchDrag.relVal);
+        if (touchDrag.kind === 'scroll') {
+          if (touchDrag.axis === 'y') { el.value = String(touchDrag.startVal); setFill(el); return; }
+        } else {
+          if (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId) { el.value = String(touchDrag.startVal); setFill(el); return; }
+          el.value = String(touchDrag.relVal);
+        }
       }
       if (dragZoneId && z && z.id !== dragZoneId) return;
       if (z) updateLabels(z, el.value);
@@ -744,7 +789,8 @@
         if (touchRestoreVal != null) { el.value = touchRestoreVal; setFill(el); }
         done(); maybeRedrawNp(); return;
       }
-      if (touchDrag && (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId)) { el.value = String(touchDrag.startVal); setFill(el); done(); maybeRedrawNp(); return; }
+      if (touchDrag && touchDrag.kind === 'scroll' && touchDrag.axis === 'y') { el.value = String(touchDrag.startVal); setFill(el); done(); maybeRedrawNp(); return; }
+      if (touchDrag && touchDrag.kind === 'far' && (touchDrag.axis !== 'x' || !z || z.id !== touchDrag.zoneId)) { el.value = String(touchDrag.startVal); setFill(el); done(); maybeRedrawNp(); return; }
       done();
       if (z && (!expectedZone || z.id === expectedZone)) setZoneVol(z, el.value, el, true);
       else if (z) syncVolumeSliders(z);
@@ -767,10 +813,10 @@
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();
     const members = groupMemberZones(z).map((mz) => ({ mz, mr: zoneVolume(mz) })).filter((x) => x.mr);
-    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button>${volStepHtml(mz, -1)}<input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}">${volStepHtml(mz, 1)}<span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
+    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button>${volStepHtml(mz, -1, mr)}<input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}">${volStepHtml(mz, 1, mr)}<span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
     const iosNote = z && z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
     vp.innerHTML = `<div class="pop-title">Volume · ${esc(z ? z.name : 'Zone')}</div>` + (r && z
-      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
+      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1, r)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1, r)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
       : (members.length ? memberHtml : `<p class="qp-note">${iosNote}</p>`));
     const el = $('#volpopvol', vp); if (el) { applyVol(el, r); bindVolSlider(el, currentZone); }
     members.forEach(({ mz, mr }) => {
@@ -862,6 +908,7 @@
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
     const zid = zoneOf(o);
+    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;

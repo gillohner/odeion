@@ -451,6 +451,7 @@
   // the zone's repeat and radio stay
   const loadZoneQueue = async (items, shuffle, o = {}) => {
     const zid = zoneOf(o);
+    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
     const index = shuffle ? Math.floor(Math.random() * items.length) : 0;
     const wait = startWait('play', zid, items[index].title || '', true, true);
     const mine = o.mode || askMode(shufflePending, zid, shuffle);
@@ -488,7 +489,9 @@
       return true;
     }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, o);
-    const zid = zoneOf(o); const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
+    const zid = zoneOf(o);
+    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
+    const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
       if (replace) startSent(wait);
@@ -611,7 +614,8 @@
     }
     if (isBrowser()) { browserStep(action); return; }
     if (!state.zones[state.zone]) {
-      toast(state.zone ? 'That zone isn’t available right now' : 'No speaker zone selected: pick one in Zones');
+      toast(state.zone ? 'That zone isn’t available right now' : 'Pick a zone to play');
+      openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
       return;
     }
     const zid = state.zone;
