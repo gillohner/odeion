@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On a phone, person pages, shared collections and "In collections" rows are easier to tap and read.** Copy the whole key now takes a 44 px tap on a phone without changing how it looks. On shared collections and in "In collections" rows, the author’s short key stays on one line instead of breaking across lines, a long collection name cuts cleanly before the Yours badge so the badge stays in sight, and the "In collections" heading wraps cleanly with large text. Test: `tools/ui-phone-social-collections.js`.
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
