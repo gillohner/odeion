@@ -1539,6 +1539,10 @@ html[data-shell="phone"] .wikilink::before { content: ''; position: absolute; in
 /* "Open in": the group that leaves Odeion, marked by the arrow after its label */
 .also-icons.open-in { margin-left: var(--sp-2h); }
 .also-icons.open-in .also-label .ic { width: 12px; height: 12px; vertical-align: -1px; margin-left: var(--sp-0h); }
+@media (pointer: coarse) {
+  .also-icons { gap: var(--sp-2); }
+  .also-icons .also-ico::before { inset: -4px; }
+}
 .btn.icon-only { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
 .idfile { min-width: 0; }
 .eq-row .eq-kind { text-transform: capitalize; }
@@ -3619,6 +3623,9 @@ html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > :is(.htags, .
 html[data-shell="phone"] #main > .hero.item-hero .actions { margin-top: var(--sp-3) !important; gap: var(--sp-2); flex-wrap: wrap; }
 /* (Also on and Open in: a row of their own under Play and the icons) */
 html[data-shell="phone"] #main > .hero.item-hero .actions > .also-icons { order: 4; flex: 1 0 100%; margin: 0; }
+html[data-shell="phone"] .also-icons { gap: var(--sp-2); }
+html[data-shell="phone"] .also-icons .also-ico { width: 44px; height: 44px; }
+html[data-shell="phone"] .also-icons .also-ico::before { content: none; }
 html[data-shell="phone"] #main > .hero.item-hero .actions > :is(#iplay, #ishuffle) { min-height: 48px; }
 html[data-shell="phone"] #main > .hero.item-hero .actions > :is(#izone, #ifav, #imore) { width: 48px; height: 48px; min-width: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
 html[data-shell="phone"] #main > .hero.item-hero .actions > :is(#izone, #ifav, #imore) .ic { width: 24px; height: 24px; }
