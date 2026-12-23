@@ -3656,6 +3656,22 @@ html[data-shell="phone"] #main .artist-hero:has(> .grow > .page-head > .actions 
 .hmatch { display: flex; align-items: center; gap: var(--sp-1h); margin: var(--sp-1) 0 0; }
 .hmatch-btn { min-height: 40px; padding: 0 var(--sp-1); font-weight: var(--fw-semibold); color: var(--accent-strong); }
 html[data-shell="phone"] .hmatch-btn { min-height: 48px; }
+/* Phone: item source-line actions (Switch, Play, Open in, N more) reach >= 44×44 px without
+   crowding adjacent chips, the artist/album links above, or "All about this … →" below. */
+html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > .srcline:has(.chiplink, [data-also], .srcmore) { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+html[data-shell="phone"] .srcline { row-gap: var(--sp-3); column-gap: var(--sp-3); }
+html[data-shell="phone"] .srcline .src,
+html[data-shell="phone"] .srcline .srcrest { row-gap: var(--sp-3); }
+html[data-shell="phone"] .srcline .src { flex-wrap: wrap; gap: var(--sp-3); }
+html[data-shell="phone"] .srcline .src > .src-badge.ico { margin-right: calc(var(--sp-1h) - var(--sp-3)); }
+html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore) { display: inline-flex; align-items: center; min-width: 34px; min-height: 34px; position: relative; isolation: isolate; }
+html[data-shell="phone"] .srcline :is(.chiplink, .srcmore) { justify-content: center; }
+html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore)::before { content: ''; position: absolute; inset: -6px; width: auto; height: auto; transform: none; z-index: var(--z-below); }
+/* Item page "In collections": keep the Yours pill visible when long collection titles truncate */
+#icollections [data-icoll] .name:has(> .pill) { display: flex; align-items: center; gap: var(--sp-1h); white-space: normal; overflow: visible; }
+#icollections [data-icoll] .icoll-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#icollections [data-icoll] .name > .pill { flex: none; }
+#icollections .icoll-more { margin: var(--sp-2) 0 0; }
 
 /* Confirm matches (phones too): one level of cards (the album's list), the candidates as rows in it;
    the file's name one line, the whole of it on a tap; the explanation folded under the title */
