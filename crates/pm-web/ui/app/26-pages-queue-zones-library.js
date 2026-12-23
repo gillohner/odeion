@@ -67,6 +67,7 @@
                 const c = state.browserIndex;
                 if (c === i) state.browserIndex = j; else if (i < c && c <= j) state.browserIndex = c - 1; else if (j <= c && c < i) state.browserIndex = c + 1;
               }
+              clearPreload(); maybePreloadNext();
               render(); return;
             }
             const it = entry || q[i]; if (!it) { state.qMoved = null; return; }

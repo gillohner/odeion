@@ -271,9 +271,12 @@
   // Whether the app plays it itself: in the app, a stream of the node's (this page's origin), not
   // one it already couldn't play
   const nativeFor = (it, url) => { if (!nativeOk() || !it || it.nativeNo || ytOf(it.uri)) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
+  let activeBlobUrl = null;
+  const revokeBlobUrl = (u) => { if (u && u.startsWith('blob:')) try { URL.revokeObjectURL(u); } catch {} };
+  const releaseActiveBlob = () => { const u = activeBlobUrl; activeBlobUrl = null; if (u) revokeBlobUrl(u); };
   const useNative = (on) => {
     if (on === !!state.natOn) return;
-    if (on) { if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } } else nat.stop();
+    if (on) { if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } releaseActiveBlob(); } else nat.stop();
     state.natOn = on;
   };
   // The page's player on a queue item: its engine, then its URL. When playing through browser <audio>,
@@ -284,7 +287,20 @@
     webPlaySeq += 1;
     return `${u}${u.includes('?') ? '&' : '?'}pmp=${webPlayId}&pms=${webPlaySeq}`;
   };
-  const browserSrc = (it) => { const u = itemUrl(it); useNative(nativeFor(it, u)); audio.src = webStreamUrl(u); };
+  const browserSrc = (it, blobUrl = null) => {
+    const u = itemUrl(it);
+    useNative(nativeFor(it, u));
+    const prevBlob = activeBlobUrl;
+    if (blobUrl && !state.natOn) {
+      activeBlobUrl = blobUrl;
+      audio.src = blobUrl;
+    } else {
+      if (blobUrl) revokeBlobUrl(blobUrl);
+      activeBlobUrl = null;
+      audio.src = webStreamUrl(u);
+    }
+    if (prevBlob && prevBlob !== activeBlobUrl) revokeBlobUrl(prevBlob);
+  };
   // The song after this one as the page will play it (repeat one: the same), handed to the app ahead
   const nativeAhead = () => {
     if (!state.natOn) return;

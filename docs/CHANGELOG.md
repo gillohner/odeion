@@ -5,6 +5,7 @@ Newest first. Dates are when the change landed on `main`.
 ## Unreleased
 
 - **In Safari, TIDAL and Qobuz songs of a known length start playing as they arrive without waiting for the whole file.** First-byte checks answer at once and keep the download open briefly until playback begins, so skipping on another device doesn't cut it short; segmented streams whose length is unknown still wait as before.
+- **In the browser on Safari, the next song loads once ahead of time and takes over on one audio player when the current song ends.** Preloading waits until the active song finishes downloading, stays under a memory limit (32 MiB on a phone, 64 MiB otherwise), clears whenever the queue, shuffle, repeat, sleep timer or active track changes, and updates lock-screen position through Media Session. Test: `tools/ui-safari-playback.js`.
 
 ### 2026-12-23
 

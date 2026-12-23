@@ -1,18 +1,20 @@
   const hitItem = (h, album) => ({ uri: h.uri || `${h.source || 'tidal'}:track:${h.id.replace(/^track:/, '')}`, title: h.title, artist: h.creator || '', album: album || '', duration_ms: h.duration_ms || null, image: h.image || null });
   // (`press`: a Play press starts it; a song ending, a skip, a retry or a queue change starts none)
-  const browserPlay = (i, startAt = 0, press = false) => {
+  const browserPlay = (i, startAt = 0, press = false, preloadedBlobUrl = null) => {
     const it = state.browserQueue[i];
     state.restoredAt = null;
     // A pick-up still due for a song that broke off mid-song is off: this play is the one on. A
     // new play gets its own pick-up; a retry of the same song where it was keeps the one it used.
     if (state.midRetry) { clearTimeout(state.midRetry.timer); state.midRetry.timer = null; if (!(state.midRetry.it === it && startAt > 0)) state.midRetry = null; }
     // The end of the queue: the last song stays on the bar, stopped, ready to play again
-    if (!it && i >= state.browserQueue.length && state.browserQueue.length) { audio.pause(); try { audio.currentTime = 0; } catch { /* not loaded */ } renderBar(); return; }
-    if (!it) { audio.pause(); if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } state.browserIndex = -1; renderBar(); return; }
+    if (!it && i >= state.browserQueue.length && state.browserQueue.length) { clearPreload(); audio.pause(); if (activeBlobUrl) { releaseActiveBlob(); if (!state.natOn && !state.ytOn) { audioEl.removeAttribute('src'); audioEl.load(); } } try { audio.currentTime = 0; } catch { /* not loaded */ } renderBar(); return; }
+    if (!it) { clearPreload(); audio.pause(); releaseActiveBlob(); if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } state.browserIndex = -1; renderBar(); return; }
     state.browserIndex = i;
     const yid = ytOf(it.uri);
     if (yid) {
+      clearPreload();
       if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
+      releaseActiveBlob();
       useNative(false);
       state.ytOn = true; ytPanel(it);
       yt.open(yid).catch((e) => toast(e.message, 'error'));
@@ -21,7 +23,8 @@
     }
     if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
     if (/^deezer:/.test(it.uri || '') && !state.previewNoted) { state.previewNoted = true; toast('Deezer plays a 30-second preview of each song without a Deezer partner account'); }
-    browserSrc(it);
+    if (!preloadedBlobUrl) clearPreload();
+    browserSrc(it, preloadedBlobUrl);
     // (a retry opens the song where it was)
     if (startAt > 0) audio.currentTime = startAt;
     if (state.browserRetry && state.browserRetry.asking) { state.browserRetry.asking.stopped = true; state.browserRetry.asking.ac.abort(); state.browserRetry.asking = null; }
@@ -87,31 +90,172 @@
   };
   // Hardware media keys and lock-screen controls for browser playback.
   const hasMediaSession = typeof navigator !== 'undefined' && 'mediaSession' in navigator && typeof MediaMetadata === 'function';
+  // ---- Safari single-<audio> gapless preload & Media Session state (Part 2) ----
+  const PRELOAD_MAX_PHONE = 32 * 1024 * 1024;
+  const PRELOAD_MAX_DESKTOP = 64 * 1024 * 1024;
+  const preloadMaxBytes = () => (typeof shellMode === 'function' && shellMode() === 'phone' ? PRELOAD_MAX_PHONE : PRELOAD_MAX_DESKTOP);
+  const preloadItemKey = (it) => (it ? `${it.id ?? ''}|${it.uri || ''}|${itemUrl(it)}` : '');
+  let nextPreload = null;
+  let lastPosUpdateAt = 0;
+  const clearPreload = () => {
+    if (!nextPreload) return;
+    const p = nextPreload;
+    nextPreload = null;
+    if (p.ac) try { p.ac.abort(); } catch {}
+    if (p.blobUrl) revokeBlobUrl(p.blobUrl);
+  };
+  const takePreloadedBlob = (it) => {
+    if (!nextPreload) return null;
+    const p = nextPreload;
+    if (p.key !== preloadItemKey(it) || !p.blobUrl) { clearPreload(); return null; }
+    nextPreload = null;
+    return p.blobUrl;
+  };
+  const sleepBeforeEnd = () => {
+    const at = state.sleepAt[BROWSER];
+    if (!at || at <= Date.now()) return false;
+    const dur = audioEl.duration;
+    if (!Number.isFinite(dur) || dur <= 0) return false;
+    const remMs = Math.max(0, (dur - (audioEl.currentTime || 0)) * 1000);
+    return (at - Date.now()) <= remMs;
+  };
+  const currentTrackBuffered = () => {
+    const src = audioEl.getAttribute('src') || '';
+    if (!src) return false;
+    if (src.startsWith('blob:')) return true;
+    // Only preload after the active <audio> download finishes so slow links don't contend on one track.
+    if (audioEl.networkState === 2) return false;
+    const dur = audioEl.duration;
+    if (Number.isFinite(dur) && dur > 0 && audioEl.buffered && audioEl.buffered.length) {
+      const end = audioEl.buffered.end(audioEl.buffered.length - 1);
+      if (end >= (dur <= 1 ? dur * 0.95 : dur - 0.5)) return true;
+    }
+    return false;
+  };
+  const nextBrowserTrack = () => {
+    const q = state.browserQueue; const r = browserRepeat(); const i = state.browserIndex;
+    if (i < 0 || !q.length) return -1;
+    if (r === 'one') return i;
+    if (i + 1 < q.length) return i + 1;
+    if (r === 'all') return 0;
+    return -1;
+  };
+  const preloadTargetUrl = (it) => {
+    if (!it || ytOf(it.uri) || state.natOn) return null;
+    const u = itemUrl(it);
+    if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
+    try {
+      const abs = new URL(u, location.href);
+      if (abs.origin !== location.origin) return null;
+      return abs.href;
+    } catch { return null; }
+  };
+  const maybePreloadNext = () => {
+    if (!isBrowser() || state.natOn || state.ytOn || state.restoredAt || sleepBeforeEnd()) { clearPreload(); return; }
+    if (audioEl.paused || audioEl.ended || !currentTrackBuffered()) return;
+    const ni = nextBrowserTrack();
+    if (ni < 0 || ni === state.browserIndex) { clearPreload(); return; }
+    const nextIt = state.browserQueue[ni];
+    const url = preloadTargetUrl(nextIt);
+    if (!url) { clearPreload(); return; }
+    const key = preloadItemKey(nextIt);
+    if (nextPreload && nextPreload.key === key) return;
+    clearPreload();
+    const ac = new AbortController();
+    const cap = preloadMaxBytes();
+    const entry = { key, url, ac, blobUrl: null, state: 'loading', bytes: 0 };
+    nextPreload = entry;
+    const headers = { 'x-pm-ahead': '1', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) };
+    fetch(url, { headers, signal: ac.signal }).then(async (resp) => {
+      if (nextPreload !== entry || !resp.ok || !resp.body) { ac.abort(); throw new Error('preload skipped'); }
+      const cl = Number(resp.headers.get('content-length') || 0);
+      if (cl > cap) { ac.abort(); throw new Error('preload exceeds memory cap'); }
+      const rawCt = resp.headers.get('content-type');
+      const ct = rawCt ? rawCt.split(';')[0].trim() : '';
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (nextPreload !== entry) { try { reader.cancel(); } catch {} return; }
+        total += value.byteLength;
+        if (total > cap) { ac.abort(); throw new Error('preload exceeds memory cap'); }
+        chunks.push(value);
+      }
+      if (nextPreload !== entry) return;
+      const blobUrl = URL.createObjectURL(ct ? new Blob(chunks, { type: ct }) : new Blob(chunks));
+      if (nextPreload !== entry) { revokeBlobUrl(blobUrl); return; }
+      entry.blobUrl = blobUrl;
+      entry.bytes = total;
+      entry.state = 'ready';
+    }).catch(() => {
+      if (nextPreload === entry) {
+        if (entry.blobUrl) revokeBlobUrl(entry.blobUrl);
+        entry.blobUrl = null;
+        entry.state = 'failed';
+      }
+    });
+  };
+  const mediaSessionPosition = (force = false) => {
+    if (!hasMediaSession || !isBrowser() || state.ytOn || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    const now = Date.now();
+    if (!force && now - lastPosUpdateAt < 900) return;
+    const dur = audioEl.duration;
+    const pos = audioEl.currentTime;
+    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos) || pos < 0) {
+      lastPosUpdateAt = 0;
+      try { navigator.mediaSession.setPositionState(); } catch { /* unsupported position state */ }
+      return;
+    }
+    lastPosUpdateAt = now;
+    try {
+      navigator.mediaSession.setPositionState({ duration: dur, playbackRate: audioEl.playbackRate || 1, position: Math.min(pos, dur) });
+    } catch { /* unsupported position state */ }
+  };
   const mediaSessionUpdate = (it) => {
     if (!hasMediaSession) return;
     try {
       const albumId = albumIdOf(it);
       navigator.mediaSession.metadata = new MediaMetadata({ title: itemName(it), artist: it.artist || '', album: it.album || '', artwork: it.image ? [{ src: imgSrc(it.image), sizes: '640x640' }] : albumId ? [{ src: `${location.origin}/v1/library/albums/${albumId}/cover${tokenQ()}`, sizes: '512x512' }] : [] });
     } catch { /* metadata is a nicety */ }
+    mediaSessionPosition(true);
   };
   if (hasMediaSession) {
     // (the bar's steps: right after a reload they go on from the saved song, and Previous past
     // 0:03 starts the song again; before, Next and Previous went from song 1)
     const handlers = { play: () => { if (audio.paused) browserStep({ action: 'toggle' }); }, pause: () => browserPause(), nexttrack: () => browserStep({ action: 'next' }), previoustrack: () => browserStep({ action: 'previous' }), seekto: (d) => { if (d && typeof d.seekTime === 'number') browserSeek(d.seekTime); } };
     for (const [k, f] of Object.entries(handlers)) { try { navigator.mediaSession.setActionHandler(k, f); } catch { /* unsupported action */ } }
-    audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* ignore */ } });
-    audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* ignore */ } });
+    audio.addEventListener('play', () => { try { navigator.mediaSession.playbackState = 'playing'; } catch { /* ignore */ } mediaSessionPosition(true); });
+    audio.addEventListener('pause', () => { try { navigator.mediaSession.playbackState = 'paused'; } catch { /* ignore */ } mediaSessionPosition(true); });
+    audio.addEventListener('loadedmetadata', () => mediaSessionPosition(true));
+    audio.addEventListener('seeked', () => mediaSessionPosition(true));
   }
-  // The end of a song in this browser: repeat one plays it again, repeat all wraps to the start
+  audio.addEventListener('progress', maybePreloadNext);
+  audio.addEventListener('canplaythrough', maybePreloadNext);
+  // The end of a song in this browser: repeat one replays synchronously on the same <audio>; next swaps any preloaded blob synchronously
   audio.addEventListener('ended', () => {
     const r = browserRepeat();
-    if (r === 'one') return browserPlay(state.browserIndex);
-    if (r === 'all' && state.browserIndex + 1 >= state.browserQueue.length) return browserPlay(0);
-    browserPlay(state.browserIndex + 1);
+    if (r === 'one') {
+      const cur = state.browserQueue[state.browserIndex];
+      if (cur && !state.natOn && !state.ytOn && currentTrackBuffered()) {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+        mediaSessionUpdate(cur);
+        renderBar();
+        return;
+      }
+      return browserPlay(state.browserIndex);
+    }
+    const nextIdx = r === 'all' && state.browserIndex + 1 >= state.browserQueue.length ? 0 : state.browserIndex + 1;
+    const nextIt = state.browserQueue[nextIdx];
+    const blobUrl = nextIt ? takePreloadedBlob(nextIt) : null;
+    browserPlay(nextIdx, 0, false, blobUrl);
   });
   // A stream that breaks off mid-song (a dropped connection) picks up where it was, once
   audio.addEventListener('error', () => {
     if (state.ytOn) return;
+    clearPreload();
     const i = state.browserIndex; const it = state.browserQueue[i]; const at = audio.currentTime;
     if (i < 0 || !it || !audio.src || !(at > 0)) return;
     // (a song that didn't open at all, as at a resume place: that is the start's own retry)
@@ -129,7 +273,7 @@
   // Move): before, 1.5 s later the song went back to where it broke off and played. A seek or
   // Previous takes it to the place asked for at once (before, it was pulled back there too)
   const cancelPickUp = () => { const m = state.midRetry; if (!m || !m.timer) return null; clearTimeout(m.timer); m.timer = null; return m; };
-  const browserPause = () => { if (cancelPickUp()) state.midRetry = null; audio.pause(); };
+  const browserPause = () => { clearPreload(); if (cancelPickUp()) state.midRetry = null; audio.pause(); };
   // (a song brought back that hasn't opened, or one that couldn't play here: a seek moves the
   // place Play starts it from)
   const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) audio.src = m.src; audio.currentTime = t; if (up) audio.play().catch(() => {}); };
@@ -160,11 +304,12 @@
     if (it && g && g.it === it && g.gaveUp && audio.error && audio.error.code === 4) { const at = g.gaveUp.at; g.gaveUp = null; it.moved = true; browserPlay(i, at, press); return; }
     const at = m && m.it === it ? m.at : audio.error && audio.error.code !== 4 ? audio.currentTime : null;
     if (it && at != null) { it.moved = true; browserPlay(i, at, press); return; }
+    if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { browserPlay(i, 0, press); return; }
     audio.play().catch(() => {});
   };
   // For tests (tools/ui-youtube.js): queue items in the current zone, read the browser engine
   window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }) };
-  audio.addEventListener('timeupdate', () => { nativeAhead(); if (isBrowser()) renderBar(); });
+  audio.addEventListener('timeupdate', () => { nativeAhead(); mediaSessionPosition(false); maybePreloadNext(); if (isBrowser()) renderBar(); });
   // A song that didn't start in the app (the node busy, the link down): once more after 2 s, as
   // for <audio>, then said
   const nativeRetry = (i, why, at = 0) => {
@@ -256,7 +401,7 @@
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
-      else if (at === 'next') state.browserQueue.splice(state.browserIndex + 1, 0, ...items);
+      else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); clearPreload(); maybePreloadNext(); }
       else browserAppend(items);
       if (!replace) toast(items.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(items.length, 'songs')} added`);
       if (state.view === 'queue') render();
@@ -637,10 +782,11 @@
     orig.forEach((it, k) => { it.ord = k; });
     return orig;
   };
-  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); };
+  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
   // A new queue here: in its order, shuffled after the first song when shuffle is on (`shuffle`, from a
   // page's Play or Shuffle, sets the mode first; Shuffle starts on a random song)
   const browserLoad = (items, shuffle) => {
+    clearPreload();
     if (shuffle !== undefined) setBrowserShuffle(shuffle);
     items.forEach((it, k) => { it.ord = k; });
     if (browserShuffle()) shuffleFrom(items, shuffle ? 0 : 1);
@@ -661,7 +807,7 @@
     const qs = $('#qshuffle'); if (qs && qs.dataset.on !== String(sh)) { qs.dataset.on = String(sh); qs.classList.toggle('primary', sh); qs.setAttribute('aria-pressed', String(sh)); qs.innerHTML = `${icon('shuffle')} Shuffle ${sh ? 'on' : 'off'}`; qs.title = sh ? 'Shuffle is on: press to play the queue in its order again' : 'Play what comes next in a random order; the playing song stays'; }
   };
   const cycleRepeat = async () => {
-    if (isBrowser()) { const next = REPEATS[(REPEATS.indexOf(zoneRepeat()) + 1) % REPEATS.length]; try { localStorage.setItem('pm.repeat', next); } catch { /* no storage */ } renderModes(); return; }
+    if (isBrowser()) { const next = REPEATS[(REPEATS.indexOf(zoneRepeat()) + 1) % REPEATS.length]; try { localStorage.setItem('pm.repeat', next); } catch { /* no storage */ } clearPreload(); maybePreloadNext(); renderModes(); return; }
     // (in the zone's turn, like a load, which carries the repeat as it is when it goes)
     const zid = state.zone; const cur = repeatPending.has(zid) ? repeatPending.get(zid).value : zoneRepeat();
     const next = REPEATS[(REPEATS.indexOf(cur) + 1) % REPEATS.length];
@@ -694,7 +840,7 @@
       const q = state.browserQueue; const cur = q[state.browserIndex];
       if (on) { q.forEach((it, k) => { it.ord = k; }); shuffleFrom(q, state.browserIndex + 1); } else { state.browserQueue = browserOrder(); if (cur) state.browserIndex = state.browserQueue.indexOf(cur); }
       // (Up next in Now playing and the Queue page show the new order: their rows play by position)
-      setBrowserShuffle(on); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
+      setBrowserShuffle(on); clearPreload(); maybePreloadNext(); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }
     // (one write at a time per zone, in the order pressed: the last press is the node's last word)
     const zid = state.zone; const on = !(shufflePending.has(zid) ? shufflePending.get(zid).value : zoneShuffle());
