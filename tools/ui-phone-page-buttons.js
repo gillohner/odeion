@@ -270,6 +270,41 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(after.hitPlay && after.hitSave && after.hitHome && after.sw <= after.vw, `${at} /radio: station row controls stay separate tap targets without overflow`);
       } finally { await context.close(); }
     }
+    // A saved station that the directory now lists with a new address: its result row plays and saves
+    // the new address, its saved row the old one. On a later visit the saved stations are first again.
+    {
+      const old = { id: 'st1', name: 'Jazz FM', url: 'https://old.example.com/jazz', tags: [], country: 'GB', bitrate: 128 };
+      const now = { ...old, url: 'https://new.example.com/jazz' };
+      const { page, context } = await fx.create(browser, 360, { mobile: true, fixtures: { '/radio/search': { body: { stations: [now] } } } });
+      const puts = [];
+      await context.route('**/v1/radio/stations', (r) => { if (r.request().method() === 'PUT') { puts.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true } }); } return r.fulfill({ json: { stations: [old] } }); });
+      try {
+        await fx.go(page, '/radio');
+        await page.waitForSelector('[data-st-row]');
+        await page.locator('#rq').fill('jazz');
+        await page.locator('#rsearch').tap();
+        await page.waitForSelector('[data-st-save]');
+        // (Play and the row itself start the row's own address: the result's, then the saved one's)
+        const src = () => page.evaluate(() => pmPlayer.now().src);
+        const played = async (how, want) => { await how(); for (let i = 0; i < 60 && !(await src()).includes(want); i++) await page.waitForTimeout(50); return (await src()) || 'nothing'; };
+        const other = () => page.evaluate(() => { document.querySelector('#browser').src = 'data:,'; });
+        const byPlay = await played(() => page.locator('[data-st-row]:not([data-st-saved]) [data-st-play]').tap(), now.url); await other();
+        const byRow = await played(() => page.locator('[data-st-row]:not([data-st-saved]) .name').tap(), now.url); await other();
+        const bySaved = await played(() => page.locator('[data-st-row][data-st-saved] [data-st-play]').tap(), old.url); await other();
+        check(byPlay === now.url && byRow === now.url && bySaved === old.url, `360 /radio: a result plays the result's address, a saved station its own (${[byPlay, byRow, bySaved].join(', ')})`);
+        await page.locator('[data-st-save]').tap();
+        for (let i = 0; i < 60 && !puts.length; i++) await page.waitForTimeout(50);
+        check(puts.length === 1 && puts[0].url === now.url, `360 /radio: Save on a result keeps the result's address, not the saved one's (${puts.map((x) => x.url)})`);
+        const heads = () => page.evaluate(() => [...document.querySelectorAll('#main .section-head h3')].map((h) => h.textContent.split(' ')[0]).join(','));
+        const searched = await heads();
+        await page.evaluate(() => { history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate')); });
+        await page.waitForFunction(() => !document.querySelector('#rq'));
+        await page.goBack();
+        await page.waitForSelector('[data-st-row]');
+        const later = await heads();
+        check(searched === 'Results,Saved' && later === 'Saved,Results', `360 /radio: results come first after a search, the saved stations on a later visit (${searched} -> ${later})`);
+      } finally { await context.close(); }
+    }
     {
       const { page, context } = await fx.create(browser, 1024, { collections: [fx.summary], fixtures: { '/radio/stations': { body: { stations: [] } } } });
       try {

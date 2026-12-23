@@ -132,6 +132,15 @@ const afterIntake = async (browser) => {
       await page.locator('#top').evaluate((el) => { el.inert = false; });
       await page.keyboard.press('Escape');
       ok(await page.getByRole('menu').count() === 0 && await help.evaluate((el) => el === document.activeElement), `${w} Escape closes Help once no longer inert`);
+      // A menu of the app opened over it (from the keyboard) is on top: Escape is that one's first
+      await page.keyboard.press('Enter');
+      await page.getByRole('menu').waitFor();
+      await page.evaluate(() => { const p = document.createElement('div'); p.className = 'popover'; p.id = 'overhelp'; document.body.append(p); });
+      await page.keyboard.press('Escape');
+      ok(await page.getByRole('menu').count() === 1, `${w} Escape is left to a menu open over Help`);
+      await page.evaluate(() => document.querySelector('#overhelp').remove());
+      await page.keyboard.press('Escape');
+      ok(await page.getByRole('menu').count() === 0, `${w} Escape closes Help once that menu is gone`);
       if (phone) { const b = await help.boundingBox(); ok(b.height >= 36 && b.width >= 36, `${w} ? is at least 36 px to touch (${b.width}×${b.height})`); }
 
       // The dialog: where it goes, details off, nothing sent empty

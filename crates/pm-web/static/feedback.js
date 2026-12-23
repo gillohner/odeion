@@ -88,7 +88,7 @@
     // A press on Help itself (its icon included) is left to Help's own click, which closes the menu
     const outside = (e) => { if (!m.contains(e.target) && !helpBtn.contains(e.target)) closeMenu(); };
     const onEsc = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || m.closest('[inert]') || document.querySelector('dialog[open]')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || m.closest('[inert]') || document.querySelector('dialog[open], .popover:not([hidden])')) return; // (a menu opened over it closes first)
       e.preventDefault(); e.stopPropagation();
       if (closeMenu) closeMenu();
       helpBtn.focus();

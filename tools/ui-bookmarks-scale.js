@@ -304,9 +304,10 @@ const DESCRIBED = OTHER.map((u, i) => ({
         // Trigger a redraw of Bookmarks with an updated list while describe #2 is still in flight -> queues describe #3
         currentFavs = { ...favs, other: many2 };
         const favReadsBefore = state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length;
+        await page.evaluate(() => { document.querySelector('#favsongs').dataset.before = ''; });
         sock.send(JSON.stringify({ type: 'library_changed' }));
         await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length > favReadsBefore, 3000);
-        await new Promise((r) => setTimeout(r, 100));
+        await page.waitForSelector('#favsongs:not([data-before])'); // (drawn again)
         // Resolve describe #2 first, then wait for describe #3 to arrive and resolve it
         holds[0]();
         await until(() => holds.length >= 2, 3000);

@@ -7,6 +7,9 @@
 //     - Upload chunk HTTP 507 short-circuits remaining queued files without issuing extra POSTs,
 //       shows the failure reason visibly inline in `.uplist`, and offers `Retry failed` (>= 44 px
 //       tall on phone) to re-upload;
+//     - a failed file chosen again goes on in its own line; Retry failed leaves the focus on the drop zone;
+//     - Node library: the focus on a taken-out song's Bring back stays on that song when the list above it
+//       changes, and an AcoustID key being typed is not emptied by the scan poll;
 //     - Node library's 3 s scan poll preserves `#folderadd` text/selection/focus, open `#scanerrs`,
 //       and `#fixout` tag-fix results + working `Write into N files` button, while `Add folder`
 //       clears `#folderadd` after succeeding.
@@ -35,6 +38,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         let postCount = 0;
         let putCount = 0;
         let storageGets = 0;
+        let saving = { state: 'saving', pending: 1 };
         const fixtures = {
           '/pubky': { body: { user: 'pkuser123456789012345678901234567890123456789012345678' } },
           '/me/music': { body: { files: [], count: 0, bytes: 0 } },
@@ -45,7 +49,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           return r.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ homeserver: { mode: 'bundled', quota_mb: 10000, used_bytes: 0 }, saving: { state: 'saving', pending: 1 } }),
+            body: JSON.stringify({ homeserver: { mode: 'bundled', quota_mb: 10000, used_bytes: 0 }, saving }),
           });
         });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
@@ -89,12 +93,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
           // Wait across a 3s background savePoll redraw: #libupload must stay open
           const beforeSaves = storageGets;
-          await page.waitForFunction((n) => {
-            const hidden = document.querySelector('#libupload')?.hidden;
-            return !hidden;
-          }, beforeSaves);
-          await page.waitForTimeout(3300);
+          await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); // (drawn again)
           check(storageGets > beforeSaves && !(await page.evaluate(() => document.querySelector('#libupload').hidden)), `${at} Upload card stays open across savePoll redraw (${storageGets} storage reads)`);
+
+          // (saved: no redraws every 3 s under the checks of the focus below)
+          saving = { state: 'saved', pending: 0 };
+          await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 });
 
           // Queue 2 audio files; first hits 507 -> second is short-circuited without a 2nd POST
           await page.setInputFiles('#upfiles', [
@@ -114,20 +120,29 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           await page.screenshot({ path: path.join(SHOTS, `upload-failed-${width}.png`) });
 
+          // A failed file chosen again: no second line for it
+          await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+          for (let i = 0; i < 80 && putCount < 2; i++) await page.waitForTimeout(50);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const lines = await page.evaluate(() => [...document.querySelectorAll('.uplist .upname')].map((x) => x.textContent).sort().join(','));
+          check(putCount === 2 && lines === 'one.flac,two.flac', `${at} a failed file chosen again is tried in its own line (${lines}; PUT=${putCount})`);
+
           // Retry failed uploads cleanly
           uploadPhase = 'ok';
-          await page.click('#upretry');
+          await page.focus('#upretry');
+          await page.keyboard.press('Enter');
           await page.waitForFunction(() => /2 files added|Uploaded 2 of 2/.test(document.querySelector('#upbox')?.textContent || ''), null, { timeout: 6000 });
           const afterRetry = await page.evaluate(() => ({ retryCount: document.querySelectorAll('#upretry').length, text: document.querySelector('#upbox')?.textContent || '' }));
           check(afterRetry.retryCount === 0 && /2 of 2/.test(afterRetry.text), `${at} Retry failed uploads both files and clears Retry failed`);
+          const retryFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+          check(retryFocus === 'updrop', `${at} after Retry failed the focus is on the drop zone, not lost (${retryFocus})`);
 
           // Closing upload card, then choosing Add music -> Upload files also opens and focuses #updrop
           await page.click('#libupclose');
           await page.click('#libadd');
           await page.waitForSelector('dialog[open] [data-ci="0"]', { timeout: 4000 });
           await page.click('dialog[open] [data-ci="0"]');
-          await page.waitForSelector('#libupload:not([hidden])', { timeout: 4000 });
-          const addMusicFocused = await page.evaluate(() => document.activeElement === document.querySelector('#updrop'));
+          const addMusicFocused = await page.waitForFunction(() => !document.querySelector('#libupload')?.hidden && document.activeElement === document.querySelector('#updrop'), null, { timeout: 4000 }).then(() => true, () => false);
           check(addMusicFocused, `${at} Add music -> Upload files moves focus to dropzone`);
           check(state.errors.length === 0, `${at} upload flow has no page errors`);
           await fx.cleanCopy(page);
@@ -167,6 +182,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           return r.fallback();
         });
+        let hidden = ['a', 'b', 'c'].map((n) => ({ path: `/mnt/nas/Music/${n}.flac`, hidden_at: 1700000000 }));
+        await context.route('**/v1/library/hidden', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: hidden }) : r.fallback()));
         await context.route('**/v1/library/tag-fixes', (r) => {
           if (r.request().method() === 'POST') {
             fixWrites++;
@@ -197,8 +214,38 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(kept.fixGo, `${at} Node library scan poll keeps #fixout tag-fix results`);
 
           await page.click('#fixgo');
-          await page.waitForFunction(() => (document.querySelector('#fixout')?.textContent || '').includes('Writing') || document.querySelectorAll('#fixgo').length === 0, null, { timeout: 4000 }).catch(() => {});
+          for (let i = 0; i < 80 && !fixWrites; i++) await page.waitForTimeout(50);
           check(fixWrites === 1, `${at} preserved #fixgo button still submits tag fixes`);
+
+          // The song above goes from the taken-out list: the focus stays on the same song's Bring back
+          const shownPaths = () => page.evaluate(() => [...document.querySelectorAll('[data-unhide]')].map((b) => b.closest('.set-row').querySelector('code').textContent).join(','));
+          await page.evaluate(() => document.querySelectorAll('[data-unhide]')[1].focus());
+          const wasOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent);
+          hidden = hidden.slice(1);
+          await page.waitForFunction(() => document.querySelectorAll('[data-unhide]').length === 2, null, { timeout: 9000 });
+          const isOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent || document.activeElement.tagName);
+          check(wasOn === 'Music/b.flac' && isOn === wasOn, `${at} Bring back keeps the focus on its song (${wasOn} -> ${isOn}; ${await shownPaths()})`);
+
+          // A half-typed AcoustID key is not emptied by the scan poll
+          await page.waitForSelector('#acidkey', { timeout: 6000 });
+          await page.evaluate(() => { document.querySelector('#acidkey').dataset.before = ''; });
+          await page.fill('#acidkey', 'half-a-key');
+          await page.waitForTimeout(4200);
+          const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id }));
+          check(acid.v === 'half-a-key' && acid.on === 'acidkey', `${at} a half-typed AcoustID key stays over the scan poll (${JSON.stringify(acid)})`);
+          // (nor by a redraw whose reads were already on their way when the typing began)
+          await page.fill('#acidkey', '');
+          const reads = () => state.hits.filter((h) => h.v === '/library/webdav').length;
+          state.delay = (v) => (v === '/library/webdav' ? 1500 : 0);
+          const r0 = reads();
+          for (let i = 0; i < 140 && reads() === r0; i++) await page.waitForTimeout(50);
+          await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
+          await page.fill('#acidkey', 'typed-late');
+          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 6000 });
+          const late = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
+          check(late.v === 'typed-late' && late.on === 'acidkey' && late.save, `${at} a key typed while the page is read again stays (${JSON.stringify(late)})`);
+          state.delay = 0;
+          await page.fill('#acidkey', '');
 
           // Adding a folder across a 3s scan poll still clears the live #folderadd after success
           await page.fill('#folderadd', '/mnt/media/Added');

@@ -762,10 +762,16 @@
           break;
         }
         case 'genre': {
-          const again = redrawing('genre'); if (!again) loading();
-          const d = await api('GET', `/library/genres/${state.viewArg}`);
-          if (state.view !== 'genre') return;
-          const place = again ? keepPlace() : null;
+          const mine = listMine = ++pageGen.genre;
+          let d;
+          try { d = await api('GET', `/library/genres/${state.viewArg}`); } catch (e) {
+            // (drawn already and only this read again failed: the page and its ticks stay, with the reason said)
+            if (e.status === 404 || !redrawing('genre') || listStale('genre', mine)) throw e;
+            toast(e.message, 'error'); return;
+          }
+          if (listStale('genre', mine)) return; // (an older answer after a newer one)
+          pageShown.genre = mine;
+          const place = redrawing('genre') ? keepPlace() : null;
           main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay">${icon('play')} Play all</button>${d.tracks.length > 1 ? `<button class="btn" id="gshuffle">${icon('shuffle')} Shuffle</button>` : ''}</div></div>`
             + (d.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(d.albums)}</section>` : '')
             + `<section class="section" id="gsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(d.tracks, { key: 'genre' })}</section>`;

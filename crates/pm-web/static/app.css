@@ -2798,6 +2798,7 @@ html[data-shell="phone"] :is(#plname, #plshared, #rq) { flex: 1 1 160px; width: 
 html[data-shell="phone"] [data-st-row] { gap: var(--sp-2h); padding-inline: var(--sp-2h); }
 html[data-shell="phone"] [data-st-row] :is(.name, .sub) { overflow-wrap: anywhere; }
 html[data-shell="phone"] [data-st-row] .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+html[data-shell="phone"] [data-st-row] .sub { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 @media (pointer: coarse) { :is(#plcreate, #plname) { min-height: 40px; } [data-plplay] { min-height: 40px; min-width: 40px; } }
 /* Offline (the app's local server): only what this device keeps (STEWARD-DOWNLOADS.md) */
 .nav-item.nav-offline { display: none; }
@@ -3389,7 +3390,7 @@ html[data-shell="phone"] .hmatch-btn { min-height: 48px; }
 .idhow > p { margin: 0 0 var(--sp-1); max-width: 72ch; }
 .idnote { margin: 0 0 var(--sp-3); }
 .idpath { margin-top: var(--sp-0h); min-width: 0; }
-.idpath > summary { list-style: none; cursor: pointer; text-overflow: ellipsis; }
+.idpath > summary { list-style: none; cursor: pointer; }
 .idpath > summary::-webkit-details-marker { display: none; }
 .idpath > summary > .idfilename { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .idpath[open] > summary > .idfilename { white-space: normal; overflow-wrap: anywhere; }

@@ -17,7 +17,7 @@
       + (up.files.length > 30 ? `<p class="muted small">and ${countOf(up.files.length - 30, 'more files')}</p>` : '')
       + (!up.running ? `<div class="row-btns">${t.failed ? '<button class="btn sm" id="upretry">Retry failed</button>' : ''}<button class="btn ghost sm" id="upclear">Clear the list</button></div>` : '');
     const c = $('#upclear', box); if (c) c.onclick = () => { up.files = []; drawUploads(); };
-    const r = $('#upretry', box); if (r) r.onclick = () => { up.files.forEach((u) => { if (u.state === 'failed') { u.state = 'waiting'; u.error = null; u.done = 0; } }); runUploads(); };
+    const r = $('#upretry', box); if (r) r.onclick = () => { up.files.forEach((u) => { if (u.state === 'failed') { u.state = 'waiting'; u.error = null; u.done = 0; } }); const had = document.activeElement === r; runUploads(); const z = had && ($('#updrop') || $('#phoneadd')); if (z) z.focus({ preventScroll: true }); }; // (the button goes: the focus is on the drop zone, a phone's Add songs)
   };
   const sendOne = async (u) => {
     const f = u.file; const key = upKey(f);
@@ -58,9 +58,15 @@
   const addUploads = (files) => {
     const list = [...files].filter((f) => f.size > 0 && AUDIO_EXT.test(f.name));
     const skipped = files.length - list.length;
-    for (const f of list) if (!up.files.some((x) => x.file.name === f.name && x.file.size === f.size && x.rel === (f.webkitRelativePath || f.relPath || '') && x.state !== 'failed')) up.files.push({ file: f, rel: f.webkitRelativePath || f.relPath || '', done: 0, state: 'waiting', error: null });
+    for (const f of list) {
+      const rel = f.webkitRelativePath || f.relPath || '';
+      const was = up.files.find((x) => x.file.name === f.name && x.file.size === f.size && x.rel === rel);
+      // (one that failed, chosen again: its own line goes on, not a second one beside it)
+      if (!was) up.files.push({ file: f, rel, done: 0, state: 'waiting', error: null });
+      else if (was.state === 'failed') Object.assign(was, { file: f, done: 0, state: 'waiting', error: null });
+    }
     if (skipped) toast(`${countOf(skipped, 'files')} left out: only music files are added`);
-    if (list.length) runUploads(); else drawUploads();
+    drawUploads(); if (list.length) runUploads();
   };
   // Dropped folders: walk them (webkitGetAsEntry), keeping each file's path inside the folder
   const filesFromDrop = async (dt) => {

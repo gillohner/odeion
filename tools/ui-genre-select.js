@@ -5,7 +5,9 @@
 //       the selection bar; ticking songs updates the count; Play, Add to queue, Add to collection…,
 //       Tag…, All, None, and Stop selecting work cleanly;
 //     - 1 song: Select is hidden (.selone), keeping its space;
-//     - in-place library_changed redraw re-fetches /library/genres/5 and keeps ticked songs;
+//     - in-place library_changed redraw re-fetches /library/genres/5; the ticks and the focus stay on
+//       their songs when a new song sorts above them; an older answer that comes after a newer one is
+//       dropped, and a read that fails leaves the page and its ticks, with the reason said;
 //     - no page errors and no horizontal overflow.
 // Isolated API fixtures; no node needed: node tools/ui-genre-select.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: ['/tmp/pw', process.cwd(), __dirname] }));
@@ -42,19 +44,20 @@ const genreBody = (ts, suffix = '') => ({
       // Multi-song genre: Select, library_changed redraw, queue, collection, tag, All/None, Cancel, Play
       {
         let genreReads = 0;
+        // What the next reads answer: name suffix and songs, held until let go, or a failure
+        let answer = { name: '', songs: tracks };
         let addedToCol = null;
         const tagged = [];
         const fixtures = {
           '/playlists': { body: [fx.summary] },
         };
         const { page, context, state } = await fx.create(browser, width, { tracks, mobile: phone, fixtures });
-        await context.route('**/v1/library/genres/5', (r) => {
+        await context.route('**/v1/library/genres/5', async (r) => {
           genreReads++;
-          return r.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify(genreBody(tracks, genreReads > 1 ? ' Updated' : '')),
-          });
+          const a = answer;
+          if (a.hold) await a.hold;
+          if (a.fail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the library is busy' }) });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genreBody(a.songs, a.name)) });
         });
         await context.route('**/v1/playlists/c1/items', (r) => {
           addedToCol = JSON.parse(r.request().postData() || '{}');
@@ -99,7 +102,9 @@ const genreBody = (ts, suffix = '') => ({
           const scrollBefore = await page.evaluate(() => document.querySelector('#main').scrollTop);
 
           // In-place library_changed redraw re-fetches /library/genres/5 and preserves ticked songs, scroll, and focus
+          // (a new song sorts above them: the ticks and the focus go on with their songs)
           const readsBefore = genreReads;
+          answer = { name: ' Updated', songs: [{ ...tracks[0], id: 99, title: 'Genre Song 0', canonical_uri: null }, ...tracks] };
           emitWs({ type: 'library_changed', library_rev: 1 });
           await page.waitForFunction((want) => {
             const h = document.querySelector('#main h1');
@@ -111,12 +116,57 @@ const genreBody = (ts, suffix = '') => ({
             return {
               bar: !!document.querySelector('.selbar'),
               c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
-              checked: [...document.querySelectorAll('#gsongs .selbox input')].map((x, idx) => (x.checked ? idx : -1)).filter((x) => x >= 0),
+              checked: [...document.querySelectorAll('#gsongs .track')].filter((x) => x.querySelector('.selbox input').checked).map((x) => x.dataset.tid),
               scroll: document.querySelector('#main').scrollTop,
-              focusK: a && a.matches('.selbox input') ? a.dataset.k : null,
+              focusK: a && a.matches('.selbox input') ? a.closest('.track').dataset.tid : null,
             };
           });
-          check(genreReads > readsBefore && kept.bar && kept.c === '2 songs selected' && kept.checked.join(',') === '1,3' && Math.abs(kept.scroll - scrollBefore) <= 2 && kept.focusK === '3', `${at}: library_changed redrew Genre (${readsBefore} -> ${genreReads}) and kept ticked songs, scroll (${scrollBefore} -> ${kept.scroll}), and focus (${kept.focusK})`);
+          check(genreReads > readsBefore && kept.bar && kept.c === '2 songs selected' && kept.checked.join(',') === '2,4' && Math.abs(kept.scroll - scrollBefore) <= 2 && kept.focusK === '4', `${at}: library_changed redrew Genre (${readsBefore} -> ${genreReads}) with a new song on top and kept the ticks (${kept.checked}), scroll (${scrollBefore} -> ${kept.scroll}), and the focus (song ${kept.focusK}) on their songs`);
+
+          // An older read that answers after a newer one doesn't replace it
+          const h1 = () => page.evaluate(() => document.querySelector('#main h1')?.textContent || '');
+          const reads = async (n) => { for (let i = 0; i < 80 && genreReads < n; i++) await page.waitForTimeout(50); return genreReads >= n; };
+          let letGo; const n1 = genreReads;
+          answer = { name: ' Older', songs: tracks, hold: new Promise((ok) => { letGo = ok; }) };
+          await page.waitForTimeout(1100); // (redraws are a second apart at least)
+          emitWs({ type: 'library_changed', library_rev: 2 });
+          const heldRead = await reads(n1 + 1);
+          answer = { name: ' Newer', songs: tracks };
+          emitWs({ type: 'library_changed', library_rev: 3 });
+          await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.includes('Jazz Newer'), null, { timeout: 4000 }).catch(() => {});
+          const newer = await h1(); const oldAnswer = page.waitForResponse('**/v1/library/genres/5', { timeout: 4000 }).catch(() => null);
+          letGo(); await oldAnswer; await page.waitForTimeout(250);
+          const after = await h1();
+          check(heldRead && newer === 'Jazz Newer' && after === 'Jazz Newer', `${at}: an older read's late answer doesn't replace the newer page (${newer} -> ${after})`);
+
+          // The focus on a song's Match: once that song is matched its button is gone, and its name takes
+          // the focus, not another song's Match. A song's link: the same song's, with a new song above
+          const noId = (t) => ({ ...t, canonical: null, canonical_uri: null }); const withId = (t) => ({ ...t, canonical: [{ kind: 'recording', mbid: '00000000-0000-4000-9000-000000000003' }] });
+          const draw = async (name, songs) => { await page.waitForTimeout(1100); answer = { name, songs }; emitWs({ type: 'library_changed', library_rev: 9 }); await page.waitForFunction((n) => document.querySelector('#main h1')?.textContent.endsWith(n), name, { timeout: 5000 }); await page.waitForTimeout(120); };
+          const on = () => page.evaluate(() => { const a = document.activeElement; return `${a.closest('.track')?.dataset.tid || a.tagName}:${a.dataset.act || ''}`; });
+          await draw(' Unmatched', tracks.map(noId));
+          if (!phone) { // (a phone's rows have no Match button)
+            await page.evaluate(() => document.querySelector('.track[data-tid="3"] [data-act="identify"]').focus());
+            const m0 = await on();
+            await draw(' Matched', tracks.map((t) => (t.id === 3 ? withId(t) : noId(t))));
+            const m1 = await on();
+            check(m0 === '3:identify' && m1 === '3:song', `${at}: a song matched meanwhile keeps the focus on its row (${m0} -> ${m1})`);
+          }
+          await page.evaluate(() => document.querySelector('.track[data-tid="3"] [data-act="song"]').focus());
+          await draw(' Moved', [{ ...tracks[0], id: 99, title: 'Genre Song 0', canonical_uri: null }, ...tracks]);
+          const m2 = await on();
+          check(m2 === '3:song', `${at}: a song's link keeps the focus when a new song sorts above it (${m2})`);
+          await draw(' Newer', tracks);
+
+          // Several changes at once are one or two reads, not one each; a read that fails leaves the page
+          await page.waitForTimeout(1100);
+          const n2 = genreReads; answer = { fail: true };
+          for (let i = 0; i < 12; i++) emitWs({ type: 'library_changed', library_rev: 4 + i });
+          await reads(n2 + 2); await page.waitForTimeout(400);
+          const failedRead = await page.evaluate(() => ({ h: document.querySelector('#main h1')?.textContent, rows: document.querySelectorAll('#gsongs .track').length, c: document.querySelector('.selbar .selcount')?.textContent?.trim(), said: document.querySelector('#toast')?.textContent || '' }));
+          check(genreReads - n2 >= 1 && genreReads - n2 <= 3, `${at}: 12 library changes at once are ${genreReads - n2} reads of the genre`);
+          check(failedRead.h === 'Jazz Newer' && failedRead.rows === tracks.length && failedRead.c === '2 songs selected' && /busy/i.test(failedRead.said), `${at}: a read that fails leaves the page and its ticks and says why (${JSON.stringify(failedRead)})`);
+          answer = { name: ' Newer', songs: tracks };
 
           await page.screenshot({ path: path.join(SHOTS, `genre-select-${width}.png`) });
 

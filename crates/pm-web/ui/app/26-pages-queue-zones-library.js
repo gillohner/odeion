@@ -397,7 +397,7 @@
             if (drop) {
               $('#uppick').onclick = (ev) => { ev.stopPropagation(); $('#upfiles').click(); };
               $('#uppickdir').onclick = (ev) => { ev.stopPropagation(); $('#updir').click(); };
-              drop.onkeydown = (ev) => { if (ev.key === 'Enter' && ev.target === drop) $('#upfiles').click(); };
+              drop.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.repeat && ev.target === drop) $('#upfiles').click(); };
               $('#upfiles').onchange = (ev) => { addUploads(ev.target.files); ev.target.value = ''; };
               $('#updir').onchange = (ev) => { addUploads(ev.target.files); ev.target.value = ''; };
               drop.ondragover = (ev) => { ev.preventDefault(); drop.classList.add('over'); };
@@ -432,28 +432,30 @@
               : [`${songs} in the library`, ...(lsc ? [`last scan ${ago(lsc.finished_at)}`, ...(lsc.error_count ? [`<button class="lnk" type="button" id="liberrs" aria-controls="scanerrs">${countOf(Number(lsc.error_count).toLocaleString(), 'files')} could not be read</button>`] : [])] : [])];
             const again = redrawing('library:node');
             const place = again ? keepPlace() : null;
-            const oldFolder = again ? $('#folderadd', main) : null;
-            const folderState = oldFolder ? { val: oldFolder.value, focused: document.activeElement === oldFolder, s: oldFolder.selectionStart, e: oldFolder.selectionEnd, dir: oldFolder.selectionDirection } : null;
+            // (what is typed in Add a folder and as an AcoustID key, with its caret)
+            const typed = (again ? ['folderadd', 'acidkey'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f && f.value).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
             const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
             const oldFix = again ? $('#fixout', main) : null;
             main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
               // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
-              + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h, k) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${k}">Bring back</button>`)).join('')) : ''));
-            if (folderState) { const fa = $('#folderadd', main); if (fa) fa.value = folderState.val; }
+              + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));
             if (scanErrsOpen) { const se = $('#scanerrs', main); if (se) se.open = true; }
             if (oldFix && oldFix.childNodes.length) { const nf = $('#fixout', main); if (nf) nf.replaceWith(oldFix); }
             bindNodeLibrary(idSt);
+            typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f) { f.value = t.val; f.dispatchEvent(new Event('input', { bubbles: true })); } });
             // The line's unreadable files: one press opens their list (in Music folders, often a screen
             // down) and goes to it, instead of saying the same count twice with no way between them
             const le = $('#liberrs'); if (le) le.onclick = () => { const d = $('#scanerrs'); const sm = d && $('summary', d); if (!sm) return; d.open = true; sm.scrollIntoView({ block: 'center', behavior: 'instant' }); sm.focus({ preventScroll: true }); }; // (its title centred: a long list stays below it)
             driveReturn(drv);
             if (toCard) showIdentifyCard();
-            $$('[data-unhide]', main).forEach((b) => b.onclick = async () => { b.disabled = true; try { const back = hidden[Number(b.dataset.unhide)].path; const r = await api('POST', '/library/hidden/restore', { path: back }); broughtBack(back); toast(r.scan_started ? 'Back: reading it again' : 'Back with the next scan'); watchScan({ scanning: !!r.scan_started }); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } });
+            $$('[data-unhide]', main).forEach((b) => b.onclick = async () => { b.disabled = true; try { const back = b.dataset.unhide; const r = await api('POST', '/library/hidden/restore', { path: back }); broughtBack(back); toast(r.scan_started ? 'Back: reading it again' : 'Back with the next scan'); watchScan({ scanning: !!r.scan_started }); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } });
             state.drawnPage = 'library:node';
             if (place) place();
-            if (folderState && folderState.focused) { const fa = $('#folderadd', main); if (fa && document.activeElement === fa) { try { fa.setSelectionRange(folderState.s, folderState.e, folderState.dir || 'none'); } catch {} } }
-            if (info.scanning) { clearTimeout(state.libPoll); state.libPoll = setTimeout(() => { if (state.view === 'library' && state.viewArg === 'node') render(); }, 3000); }
+            typed.forEach((t) => { const f = $(`#${t.id}`, main); if (t.focused && f && document.activeElement === f) { try { f.setSelectionRange(t.s, t.e, t.dir || 'none'); } catch { /* no caret */ } } });
+            // (not while an AcoustID key is typed: it would be emptied under the caret, as idAgain waits)
+            const poll = () => { if (state.view !== 'library' || state.viewArg !== 'node') return; const k = $('#acidkey', main); if (k && k.value) { state.libPoll = setTimeout(poll, 1500); return; } render(); };
+            if (info.scanning) { clearTimeout(state.libPoll); state.libPoll = setTimeout(poll, 3000); }
           } else {
             main.innerHTML = head + libPanel(tab, importHtml());
             bindImport();

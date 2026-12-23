@@ -60,7 +60,8 @@
       const nc = document.getElementById('npclose');
       if (ep && !ep.hidden && ep.getClientRects().length) {
         const epTop = ep.getBoundingClientRect().top;
-        const ncMid = nc && nc.getClientRects().length ? nc.getBoundingClientRect().top + nc.offsetHeight / 2 : 0;
+        // (within Now playing, which starts at the window's top: it slides in, and its button with it)
+        const ncMid = nc && nc.getClientRects().length ? nc.getBoundingClientRect().top - document.getElementById('nowplaying').getBoundingClientRect().top + nc.offsetHeight / 2 : 0;
         embedLeft = epTop <= ncMid;
       }
     }

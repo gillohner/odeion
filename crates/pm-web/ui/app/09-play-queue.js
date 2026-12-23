@@ -48,9 +48,12 @@
       if (e.name !== 'NotSupportedError') { toast(`Playback: ${e.message}`, 'error'); return; }
       // Ask what came back: a busy node or a proxy in front of it can answer with an error page
       // instead of the file (owner, 2026-10-22: a library FLAC during a big copy)
-      const probe = new AbortController(); const probeEnd = setTimeout(() => probe.abort(), 4000);
+      // (a service gets up to 30 s to start sending, and its own words then say why: the answer has a
+      // little more than that, its text 4 s once it has begun)
+      const probe = new AbortController(); let probeEnd = setTimeout(() => probe.abort(), 35000);
       try {
         const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' }, signal: probe.signal });
+        clearTimeout(probeEnd); probeEnd = setTimeout(() => probe.abort(), 4000);
         const ct = r.headers.get('content-type') || '';
         if (!r.ok) {
           let msg = '';

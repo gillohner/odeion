@@ -622,6 +622,25 @@ async function backOnSong3(page, width, index, label, shot) {
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    // 15. A service that says why only after several seconds is still waited for (the node gives it 30 s
+    // to start sending): its own words are shown, not "the node did not answer"
+    await check('1280: a reason that comes after 6 s is still the one shown', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      await context.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(saved), JSON.stringify({ index: 1, id: 2, pos: 30 })]);
+      await page.route(/\/v1\/library\/tracks\/\d+\/file/, async (r) => {
+        if (/bytes=0-1$/.test(r.request().headers().range || '')) await sleep(6000);
+        return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The service did not start sending the song.' }) }).catch(() => {});
+      });
+      try {
+        await fx.go(page, '/queue');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 1 && !!document.querySelector('#browser').error), 'Song 2 restored and failed');
+        await said(page);
+        await page.click('#toggle');
+        const t = await until(async () => (await said(page)).find((x) => /did not start/.test(x)), 'the retry message', 12000);
+        assert.match(t, /The service did not start sending the song/, `the service's own words (${t})`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
   } finally { await browser.close(); }
   if (failed) { console.log(`${failed} failed`); process.exit(1); }
   console.log('all browser-place checks passed');
