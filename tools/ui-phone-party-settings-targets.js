@@ -1,0 +1,461 @@
+// Phone touch targets (>= 44 px) and narrow/zoomed fit on the Party guest page (party.html),
+// Settings Copy-key buttons (.pkey .icon-btn.sm), Homeserver buttons (#hson, #hsoff,
+// [data-hsconnect]), Settings chips, and wrapped Settings buttons at 320 px + 170% text zoom.
+// Real candidate assets, isolated responses: node tools/ui-phone-party-settings-targets.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-party-settings-targets-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let passed = 0;
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const K1 = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
+const K2 = 'ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u';
+const PARTY_HTML = fs.readFileSync(path.join(process.argv[2] || path.join(__dirname, '..'), 'crates/pm-web/static/party.html'), 'utf8');
+const APP_CSS = fs.readFileSync(path.join(process.argv[2] || path.join(__dirname, '..'), 'crates/pm-web/static/app.css'), 'utf8');
+
+async function openApp(browser, width, opts = {}) {
+  const { context, page, state } = await fx.create(browser, width, {
+    mobile: width < 600,
+    touch: opts.touch !== undefined ? opts.touch : width < 600,
+    role: opts.role || 'owner',
+    fixtures: opts.fixtures || {},
+  });
+  if (opts.layoutPhone) await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+  await page.setViewportSize({ width, height: opts.height || 640 });
+  return { context, page, state };
+}
+
+async function applyZoom(page, zoom) {
+  if (zoom) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${zoom}%; text-size-adjust: ${zoom}%; }` });
+}
+
+const measureSelector = (sel) => {
+  const el = document.querySelector(sel);
+  if (!el || !el.getClientRects().length) return null;
+  el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const r = el.getBoundingClientRect();
+  const bf = getComputedStyle(el, '::before');
+  const hasBf = bf.content && bf.content !== 'none' && bf.position === 'absolute';
+  const bl = hasBf ? (parseFloat(bf.left) || 0) : 0;
+  const br = hasBf ? (parseFloat(bf.right) || 0) : 0;
+  const bt = hasBf ? (parseFloat(bf.top) || 0) : 0;
+  const bb = hasBf ? (parseFloat(bf.bottom) || 0) : 0;
+  const effW = r.width - Math.min(0, bl) - Math.min(0, br);
+  const effH = r.height - Math.min(0, bt) - Math.min(0, bb);
+  const hitMid = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  const hitEdge = hasBf ? document.elementFromPoint(r.left + Math.max(bl / 2, -6), r.top + Math.max(bt / 2, -6)) : hitMid;
+  return {
+    w: +r.width.toFixed(1),
+    h: +r.height.toFixed(1),
+    effW: +effW.toFixed(1),
+    effH: +effH.toFixed(1),
+    selfMid: !!hitMid && (hitMid === el || el.contains(hitMid)),
+    selfEdge: !!hitEdge && (hitEdge === el || el.contains(hitEdge)),
+  };
+};
+
+async function testParty(browser, label, width, opts = {}) {
+  const phone = width < 600;
+  const context = await browser.newContext({
+    viewport: { width, height: 640 },
+    hasTouch: phone,
+    isMobile: phone,
+    ...(phone ? { deviceScaleFactor: 2.625 } : {}),
+  });
+  let joinPosts = 0;
+  let failJoin = true;
+  await context.route('**/*', async (r) => {
+    const u = new URL(r.request().url());
+    const p = u.pathname;
+    if (u.origin !== fx.ORIGIN) return r.abort();
+    if (p === '/party/abc123') return r.fulfill({ status: 200, contentType: 'text/html', body: PARTY_HTML });
+    if (p === '/app.css') return r.fulfill({ status: 200, contentType: 'text/css', body: APP_CSS });
+    if (p === '/v1/party/join') {
+      joinPosts++;
+      if (failJoin) {
+        failJoin = false;
+        await new Promise((res) => setTimeout(res, 120));
+        return r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Pick a name first' }) });
+      }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ token: 'guest-tok' }) });
+    }
+    if (p === '/v1/party/guest') {
+      return r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          party: 'Friday Night Party With A Long Title',
+          zone_name: 'Living Room',
+          expires_at: 1800000000,
+          you: 'Alex',
+          adds_left: 4,
+          waiting_left: 2,
+          playing: { title: 'Journey Through Time', artist: 'Sefa, Dr. Peacock', cover: null },
+          waiting: [{ title: 'Road Home', artist: 'Sefa', mine: true, by: 'Alex', cover: null }],
+        }),
+      });
+    }
+    if (p === '/v1/party/guest/search') {
+      return r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          { track_id: 1, title: 'Very Long Song Title That Wraps Cleanly Next To Add On A Phone', artist: 'Long Artist Name', cover: null },
+        ]),
+      });
+    }
+    return r.fulfill({ status: 404, body: '{}' });
+  });
+  const page = await context.newPage();
+  const dialogs = [];
+  page.on('dialog', (d) => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
+  try {
+    await fx.go(page, '/party/abc123');
+    await page.waitForSelector('#join:not([hidden])');
+    await applyZoom(page, opts.zoom);
+
+    // Inline error + double-tap guard on Join
+    const joinBtn = page.locator('#joinform button[type="submit"]');
+    const nameIn = page.locator('#name');
+    const joinBoxes = await page.evaluate(() => {
+      const b = (el) => { const r = el.getBoundingClientRect(); return { w: +r.width.toFixed(1), h: +r.height.toFixed(1) }; };
+      return { input: b(document.querySelector('#name')), btn: b(document.querySelector('#joinform button[type="submit"]')), ov: document.documentElement.scrollWidth - innerWidth };
+    });
+    if (phone && !opts.zoom) {
+      check(joinBoxes.input.h >= 44 && joinBoxes.input.h <= 70, `${label} party join: #name is >= 44 px and compact (${joinBoxes.input.h})`);
+      check(joinBoxes.btn.h >= 44 && joinBoxes.btn.w >= 44, `${label} party join: Join button is >= 44 px (${joinBoxes.btn.w}x${joinBoxes.btn.h})`);
+    }
+    check(joinBoxes.ov <= 0, `${label} party join: no horizontal overflow (${joinBoxes.ov})`);
+
+    // Double click while first join is in flight
+    await joinBtn.click();
+    await joinBtn.evaluate((b) => b.click()).catch(() => {});
+    await page.waitForSelector('#joinmsg:not([hidden])');
+    const joinErr = (await page.textContent('#joinmsg')).trim();
+    check(dialogs.length === 0 && joinErr === 'Pick a name first', `${label} party join: inline error shown without alert() (${joinErr})`);
+    check(joinPosts === 1, `${label} party join: in-flight double-tap sends once (${joinPosts})`);
+
+    await nameIn.fill('Alex');
+    await joinBtn.click();
+    await page.waitForSelector('#party:not([hidden])');
+    await page.waitForSelector('#playing .set-item');
+    await page.fill('#q', 'song');
+    await page.click('#searchform button[type="submit"]');
+    await page.waitForSelector('[data-add]');
+
+    const active = await page.evaluate(() => {
+      const b = (el) => { const r = el.getBoundingClientRect(); return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +r.right.toFixed(1) }; };
+      const title = document.querySelector('#results .set-item .name');
+      return {
+        ov: document.documentElement.scrollWidth - innerWidth,
+        q: b(document.querySelector('#q')),
+        search: b(document.querySelector('#searchform button[type="submit"]')),
+        add: b(document.querySelector('[data-add]')),
+        titleTruncated: title.scrollWidth > title.clientWidth + 1,
+        titleText: title.textContent.trim(),
+      };
+    });
+    if (phone) {
+      if (!opts.zoom) {
+        check(active.q.h >= 44, `${label} party active: #q is >= 44 px (${active.q.h})`);
+        check(active.search.h >= 44 && active.search.w >= 44, `${label} party active: Search is >= 44 px (${active.search.w}x${active.search.h})`);
+        check(active.add.h >= 44 && active.add.w >= 44, `${label} party active: Add is >= 44 px (${active.add.w}x${active.add.h})`);
+      }
+      check(!active.titleTruncated, `${label} party active: long result title wraps without truncation`);
+    } else {
+      check(active.add.h < 44, `${label} party desktop: Add stays compact (${active.add.h})`);
+    }
+    check(active.ov <= 0, `${label} party active: no horizontal overflow (${active.ov})`);
+    if (label === '360') await page.screenshot({ path: path.join(SHOTS, 'party-360.png'), fullPage: true });
+    if (label === '360') {
+      // Stale token on load -> 410 ended: must show #ended and never start the 5 s poll interval
+      const endedCtx = await browser.newContext({ viewport: { width, height: 640 }, hasTouch: phone, isMobile: phone });
+      let guestHits = 0;
+      await endedCtx.addInitScript(() => {
+        localStorage.setItem('pm.party.ended1', 'stale-tok');
+        window.__intervals = 0;
+        const orig = window.setInterval;
+        window.setInterval = (...a) => { window.__intervals++; return orig(...a); };
+      });
+      await endedCtx.route('**/*', async (r) => {
+        const u = new URL(r.request().url());
+        if (u.origin !== fx.ORIGIN) return r.abort();
+        if (u.pathname === '/party/ended1') return r.fulfill({ status: 200, contentType: 'text/html', body: PARTY_HTML });
+        if (u.pathname === '/app.css') return r.fulfill({ status: 200, contentType: 'text/css', body: APP_CSS });
+        if (u.pathname === '/v1/party/guest') { guestHits++; return r.fulfill({ status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'This party has ended' }) }); }
+        return r.fulfill({ status: 404, body: '{}' });
+      });
+      const ep = await endedCtx.newPage();
+      await fx.go(ep, '/party/ended1');
+      await ep.waitForSelector('#ended:not([hidden])');
+      const ivs = await ep.evaluate(() => window.__intervals);
+      check(guestHits === 1 && ivs === 0, `${label} party ended on load: stops without starting poll interval (hits=${guestHits}, intervals=${ivs})`);
+      await endedCtx.close();
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+async function testKeyAndHomeserver(browser, label, width, opts = {}) {
+  const phone = width < 600 || !!opts.layoutPhone;
+  // Listener Settings: .pkey copy button, #hson, and chips
+  {
+    const { context, page, state } = await openApp(browser, width, {
+      ...opts,
+      role: 'listener',
+      fixtures: {
+        '/me': { body: { role: 'listener', key: K1, zones: ['z1'], can: ['zone_use', 'own_sign_in'] } },
+        '/me/homeserver': { body: { connected: false, lost: true } },
+        '/me/services': { body: [{ source: 'tidal', name: 'TIDAL', connected: false, available: true }] },
+        '/me/sources': { body: { policy: 'choice', may_choose: true, use: 'own', plays_with: 'own' } },
+        '/me/sign-ins': { body: [{ id: 'cur', current: true, label: 'Phone' }] },
+      },
+    });
+    try {
+      await fx.go(page, '/settings');
+      await page.waitForSelector('#hson');
+      await applyZoom(page, opts.zoom);
+      const res = await page.evaluate(() => {
+        const m = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el || !el.getClientRects().length) return null;
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const r = el.getBoundingClientRect();
+          const bf = getComputedStyle(el, '::before');
+          const hasBf = bf.content && bf.content !== 'none' && bf.position === 'absolute';
+          const bl = hasBf ? (parseFloat(bf.left) || 0) : 0;
+          const br = hasBf ? (parseFloat(bf.right) || 0) : 0;
+          const bt = hasBf ? (parseFloat(bf.top) || 0) : 0;
+          const bb = hasBf ? (parseFloat(bf.bottom) || 0) : 0;
+          const effW = r.width - Math.min(0, bl) - Math.min(0, br);
+          const effH = r.height - Math.min(0, bt) - Math.min(0, bb);
+          const hitMid = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          const hitEdge = hasBf ? document.elementFromPoint(r.left + Math.max(bl / 2, -6), r.top + Math.max(bt / 2, -6)) : hitMid;
+          return {
+            w: +r.width.toFixed(1),
+            h: +r.height.toFixed(1),
+            effW: +effW.toFixed(1),
+            effH: +effH.toFixed(1),
+            selfMid: !!hitMid && (hitMid === el || el.contains(hitMid)),
+            selfEdge: !!hitEdge && (hitEdge === el || el.contains(hitEdge)),
+          };
+        };
+        const copy = m('[data-copykey]');
+        const hson = m('#hson');
+        const chips = [...document.querySelectorAll('.chip.scope')].map((c) => {
+          const r = c.getBoundingClientRect();
+          return { text: c.textContent.trim(), h: +r.height.toFixed(1) };
+        });
+        return { copy, hson, chips, ov: document.documentElement.scrollWidth - innerWidth };
+      });
+      if (phone) {
+        check(res.copy && res.copy.effW >= 44 && res.copy.effH >= 44 && res.copy.selfMid && res.copy.selfEdge, `${label} listener: Copy key target >= 44x44 (${res.copy && `${res.copy.effW}x${res.copy.effH}`})`);
+        if (!opts.zoom) check(res.hson && res.hson.h >= 44, `${label} listener: #hson >= 44 px (${res.hson && res.hson.h})`);
+        check(res.chips.length > 0 && res.chips.every((c) => c.h >= 44), `${label} listener: Settings chips >= 44 px (${res.chips.map((c) => c.h).join(',')})`);
+      } else {
+        check(res.copy && res.copy.w <= 28.5 && res.copy.h <= 28.5, `${label} desktop listener: Copy key stays 28x28 (${res.copy && `${res.copy.w}x${res.copy.h}`})`);
+        check(res.hson && res.hson.h < 44, `${label} desktop listener: #hson stays compact (${res.hson && res.hson.h})`);
+      }
+      check(res.ov <= 0, `${label} listener: no overflow (${res.ov})`);
+      check(state.errors.length === 0, `${label} listener: no pageerror`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // Listener empty /favourites [data-hsconnect] + connected #hsoff + Owner Settings > Accounts .pkey
+  if (phone && !opts.zoom && !opts.layoutPhone) {
+    const { context, page, state } = await openApp(browser, width, {
+      ...opts,
+      role: 'listener',
+      fixtures: {
+        '/me': { body: { role: 'listener', key: K1, zones: ['z1'], can: ['zone_use', 'own_sign_in'] } },
+        '/me/homeserver': { body: { connected: true, lost: false, pending: 0 } },
+        '/me/services': { body: [] },
+        '/me/sources': { body: { policy: 'node', may_choose: false, use: 'node', plays_with: 'node' } },
+        '/me/sign-ins': { body: [{ id: 'cur', current: true, label: 'Phone' }] },
+      },
+    });
+    try {
+      await fx.go(page, '/settings');
+      await page.waitForSelector('#hsoff');
+      const hsoffH = await page.locator('#hsoff').evaluate((e) => e.getBoundingClientRect().height);
+      check(hsoffH >= 44, `${label} listener: #hsoff >= 44 px (${hsoffH.toFixed(1)})`);
+      check(state.errors.length === 0, `${label} listener connected: no pageerror`);
+    } finally {
+      await context.close();
+    }
+
+    const favCtx = await openApp(browser, width, {
+      ...opts,
+      role: 'listener',
+      fixtures: {
+        '/me': { body: { role: 'listener', key: K1, zones: ['z1'], can: ['zone_use'] } },
+        '/favourites': { body: { uris: [], tracks: [], albums: [], artists: [], other: [], homeserver: { connected: false, lost: false } } },
+      },
+    });
+    try {
+      await fx.go(favCtx.page, '/favourites');
+      await favCtx.page.waitForSelector('[data-hsconnect]');
+      const hsH = await favCtx.page.locator('[data-hsconnect]').evaluate((e) => e.getBoundingClientRect().height);
+      check(hsH >= 44, `${label} /favourites: [data-hsconnect] >= 44 px (${hsH.toFixed(1)})`);
+    } finally {
+      await favCtx.context.close();
+    }
+
+    const ownCtx = await openApp(browser, width, {
+      ...opts,
+      role: 'owner',
+      fixtures: {
+        '/pubky': { body: { user: K1 } },
+      },
+    });
+    try {
+      await fx.go(ownCtx.page, '/settings/accounts');
+      await ownCtx.page.waitForSelector('[data-copykey]');
+      const copy = await ownCtx.page.evaluate(() => {
+        const el = document.querySelector('[data-copykey]');
+        if (!el || !el.getClientRects().length) return null;
+        el.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const r = el.getBoundingClientRect();
+        const bf = getComputedStyle(el, '::before');
+        const hasBf = bf.content && bf.content !== 'none' && bf.position === 'absolute';
+        const bl = hasBf ? (parseFloat(bf.left) || 0) : 0;
+        const br = hasBf ? (parseFloat(bf.right) || 0) : 0;
+        const bt = hasBf ? (parseFloat(bf.top) || 0) : 0;
+        const bb = hasBf ? (parseFloat(bf.bottom) || 0) : 0;
+        const hitEdge = hasBf ? document.elementFromPoint(r.left + Math.max(bl / 2, -6), r.top + Math.max(bt / 2, -6)) : null;
+        return {
+          effW: +(r.width - Math.min(0, bl) - Math.min(0, br)).toFixed(1),
+          effH: +(r.height - Math.min(0, bt) - Math.min(0, bb)).toFixed(1),
+          selfEdge: !!hitEdge && (hitEdge === el || el.contains(hitEdge)),
+        };
+      });
+      check(copy && copy.effW >= 44 && copy.effH >= 44 && copy.selfEdge, `${label} owner accounts: Copy key >= 44x44 (${copy && `${copy.effW}x${copy.effH}`})`);
+    } finally {
+      await ownCtx.context.close();
+    }
+  }
+}
+
+async function testSettingsWrap(browser, label, width, zoom) {
+  const { context, page, state } = await openApp(browser, width, {
+    role: 'owner',
+    fixtures: {
+      '/info': { body: { name: 'Fixture node', version: '0.9.0', offline: false, library: { tracks: 10, albums: 2, artists: 2, files: 10, missing_files: 0 } } },
+      '/node/settings': { body: { contact: '', discovery: false, token_replaceable: true, sources_policy: 'choice' } },
+      '/homeserver/bundled': { body: { configured: true, reachable: true, icann_domain: 'hs.example.org', public_key: K1, users: 2, unused_invites: 1, disk_used_mb: 120 } },
+      '/people': {
+        body: {
+          homeserver: { configured: true, reachable: true, public_key: K1 },
+          people: [{ key: K2, name: 'Alice Listener', access: 'homeserver_music', music_enabled: true, homeserver_enabled: true, used_bytes: 12345678, storage_quota_mb: 500, sign_ins: [] }],
+          invites: [],
+          unfinished: [],
+        },
+      },
+      '/people/zones': { body: { zones: [], none: false } },
+      '/party': { body: [] },
+      '/me/sign-ins': { body: [{ id: 'cur', current: true, label: 'Phone' }] },
+      '/node/app-passwords': { body: [] },
+      '/me/prefs': { body: { quality: { tidal: { applies: 'yours', value: 'HI_RES_LOSSLESS' } } } },
+      '/sources': { body: [{ id: 'tidal', name: 'TIDAL', connected: true, enabled: true, user: 'gil' }] },
+      '/sources/tidal/signin': { body: { ways: [], details: { status: { signed_in: true, user: 'gil' } } } },
+      '/sources/tidal/collection': { body: { tracks: [{ id: 't1', title: 'Song', creator: 'Artist' }], albums: [] } },
+      '/sources/tidal/playlists': { body: [] },
+    },
+  });
+  try {
+    await fx.go(page, '/settings/people');
+    await page.waitForSelector('[data-phs]');
+    await applyZoom(page, zoom);
+    await page.evaluate(() => {
+      document.querySelectorAll('#peoplebox [data-fold]').forEach((d) => { d.open = true; });
+    });
+    await page.waitForSelector('#tokennew');
+    const people = await page.evaluate(() => {
+      const box = document.querySelector('#peoplebox');
+      const phs = document.querySelector('[data-phs]');
+      const tok = document.querySelector('#tokennew');
+      const fit = (el) => {
+        const rows = el.closest('.set-rows');
+        const r = el.getBoundingClientRect();
+        const cr = rows.getBoundingClientRect();
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), fits: r.right <= cr.right + 1 && r.left >= cr.left - 1, cardOverflow: rows.scrollWidth - rows.clientWidth };
+      };
+      return {
+        ov: document.documentElement.scrollWidth - innerWidth,
+        boxOverflow: box.scrollWidth - box.clientWidth,
+        phs: fit(phs),
+        tok: fit(tok),
+      };
+    });
+    check(people.ov <= 0 && people.boxOverflow <= 1, `${label} People zoom: no overflow (ov=${people.ov}, box=${people.boxOverflow})`);
+    check(people.phs.fits && people.phs.h >= 44 && people.phs.cardOverflow <= 1, `${label} People zoom: Switch homeserver account off wraps inside card (${people.phs.w}x${people.phs.h})`);
+    check(people.tok.fits && people.tok.h >= 44 && people.tok.cardOverflow <= 1, `${label} People zoom: Make a new password fits inside card (${people.tok.w}x${people.tok.h})`);
+
+    await page.click('.set-panel:not([hidden]) .set-back');
+    await page.waitForSelector('#settab-playback');
+    await page.click('#settab-playback');
+    await page.waitForSelector('#netscan');
+    const playback = await page.evaluate(() => {
+      const btn = document.querySelector('#netscan');
+      const rows = btn.closest('.set-rows');
+      const r = btn.getBoundingClientRect();
+      const cr = rows.getBoundingClientRect();
+      return {
+        ov: document.documentElement.scrollWidth - innerWidth,
+        fits: r.right <= cr.right + 1 && r.left >= cr.left - 1,
+        cardOverflow: rows.scrollWidth - rows.clientWidth,
+        h: +r.height.toFixed(1),
+      };
+    });
+    check(playback.ov <= 0 && playback.fits && playback.cardOverflow <= 1 && playback.h >= 44, `${label} Playback zoom: Explain what is on the network wraps inside card (${playback.h} px tall)`);
+
+    // .set-rows .btn.sm (Settings > Playback quality) reaches >= 44 px, while Sources section-head Import as bookmarks keeps single-line 38 px height
+    if (width === 360) {
+      await page.click('.set-panel:not([hidden]) .set-back');
+      await page.waitForSelector('#settab-quality');
+      await page.click('#settab-quality');
+      await page.waitForSelector('[data-qreset]');
+      const qrH = await page.locator('[data-qreset]').evaluate((e) => e.getBoundingClientRect().height);
+      check(qrH >= 44, `${label} Quality: [data-qreset] >= 44 px (${qrH.toFixed(1)})`);
+      await fx.go(page, '/sources/tidal');
+      await page.waitForSelector('#tidalfav');
+      const srcBtnH = await page.locator('#tidalfav').evaluate((e) => e.getBoundingClientRect().height);
+      check(srcBtnH <= 42, `${label} Sources #tidalfav: keeps compact section-head button height (${srcBtnH.toFixed(1)})`);
+    }
+    check(state.errors.length === 0, `${label} Settings zoom: no pageerror`);
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
+  try {
+    await testParty(browser, '320', 320);
+    await testParty(browser, '360', 360);
+    await testParty(browser, '412', 412);
+    await testParty(browser, '360-zoom170', 360, { zoom: 170 });
+    await testParty(browser, '800-desktop', 800);
+
+    await testKeyAndHomeserver(browser, '360-phone', 360);
+    await testKeyAndHomeserver(browser, '412-phone', 412);
+    await testKeyAndHomeserver(browser, '360-zoom170', 360, { zoom: 170 });
+    await testKeyAndHomeserver(browser, '800-layout-phone', 800, { layoutPhone: true, touch: false });
+    await testKeyAndHomeserver(browser, '1280-desktop', 1280, { touch: false });
+
+    await testSettingsWrap(browser, '320-zoom170', 320, 170);
+    await testSettingsWrap(browser, '360-zoom170', 360, 170);
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
