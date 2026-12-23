@@ -55,7 +55,7 @@ const run = async (browser, w) => {
     if (v === '/library/uploads' && req.method() === 'POST') return json({ id: 'up1', offset: 0, chunk_size: 4194304, already: false });
     if (v === '/library/uploads/up1' && req.method() === 'PUT') {
       if (r.failUpload === 1) { r.failUpload = 2; return json({ error: 'Temporary failure' }, 500); }
-      if (r.failUpload === 2) { r.failUpload = 0; await sleep(700); }
+      if (r.failUpload === 2) { r.failUpload = 0; await r.held; }
       return json({ offset: Number(req.headers()['content-length'] || 4), state: 'stored' });
     }
     if (/^\/library\/tracks\/1\/file/.test(v)) return route.fulfill({ status: 404, body: '' });
@@ -111,9 +111,13 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     check(r.offline > before, `${at}: the list is read again after`);
     // Held Enter on Retry failed moves focus to #phoneadd without opening the file chooser on repeats
     if (w < 600) {
-      r.failUpload = 1;
+      // (the page is drawn again after each upload: the one there now is marked)
+      const mark = () => p.evaluate(() => { document.querySelector('#phoneadd').dataset.old = '1'; });
+      const drawn = (q) => p.waitForFunction((q) => { const b = document.querySelector('#phoneadd'); return !!b && !b.dataset.old && !!document.querySelector(q); }, q, { timeout: 10000 }).then(() => true, () => false);
+      let release; r.held = new Promise((ok) => { release = ok; });
+      r.failUpload = 1; await mark();
       await p.setInputFiles('#phoneaddin', { name: 'Retry Song.flac', mimeType: 'audio/flac', buffer: Buffer.from('fLaCdata') });
-      await p.waitForSelector('#upretry', { timeout: 5000 });
+      check(await drawn('#upretry'), `${at}: a failed upload offers Retry failed`);
       await p.evaluate(() => {
         window.__pickerClicks = 0;
         if (!window.__pickerHooked) {
@@ -133,8 +137,8 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
       await p.keyboard.up('Enter');
       const afterHold = await p.evaluate(() => ({ clicks: window.__pickerClicks, focused: document.activeElement && document.activeElement.id }));
       check(afterHold.focused === 'phoneadd' && afterHold.clicks === 0, `${at}: holding Enter on Retry failed lands on #phoneadd with 0 file-chooser clicks (${JSON.stringify(afterHold)})`);
-      await p.waitForFunction(() => !document.querySelector('#upbox .jobbar'), null, { timeout: 5000 }).catch(() => {});
-      await sleep(100);
+      await mark(); release();
+      check(await drawn('#upclear') && await p.evaluate(() => !document.querySelector('#upretry')), `${at}: and the file goes up at the second try`);
       await p.focus('#phoneadd');
       await p.keyboard.press('Enter');
       await sleep(100);

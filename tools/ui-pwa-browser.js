@@ -391,7 +391,7 @@ ${checks - failures.length}/${checks} browser checks passed (launch safety only)
     await stopNode();
     await page.goto(BASE + '/albums', { waitUntil: 'load' }); await sleep(4000);
     const conn = (await page.locator('#conn').textContent()).replace(/\s+/g, ' ').trim();
-    const bar = await page.locator('#connbar').isVisible() ? (await page.locator('#connbar').textContent()).replace(/\s+/g, ' ').trim() : '';
+    const bar = await page.locator('#connbar').isVisible() ? (await page.locator('#connbar .connbar-text').textContent()).replace(/\s+/g, ' ').trim() : '';
     save('nodeDown', { conn, connbar: bar });
     ok(await page.locator('.topbar').isVisible(), 'node down: the app opens from the cached page');
     ok(/reach|offline|connect/i.test(conn + ' ' + bar), 'node down: it says it cannot reach the node: ' + (bar || conn));

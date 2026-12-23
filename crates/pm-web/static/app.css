@@ -213,6 +213,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .connbar.wait .dot { animation: conn-pulse 1.2s ease-in-out infinite; }
 .connbar.bad .dot { background: var(--bad); }
 .connbar-text { min-width: 0; }
+.connbar-word { display: none; }
 .connbar-retry { flex: none; font: inherit; font-size: var(--fs-xs); color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: var(--r-pill); padding: var(--sp-1) var(--sp-2h); cursor: pointer; }
 .connbar-retry:hover { border-color: var(--fg-2); }
 /* (one animation for both places, the slide by --connbar-from: a change of place does not start it again) */
@@ -229,10 +230,12 @@ html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
    and Queue controls share the rest of the header — unless TIDAL's player reaches over Now playing's
    Close (.embed-left from placeConnbar), where it moves left of TIDAL's Close too) */
 html[data-shell="phone"] .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-shell="phone"] .connbar.short .connbar-text { display: none; }
-html[data-shell="phone"] .connbar.short::after { content: 'Offline'; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-shell="phone"] .connbar.low.short::after { flex: 1; }
-html[data-shell="phone"] .connbar.short .connbar-retry { order: 1; }
+/* (.short from placeConnbar: "Offline" in its place; a screen reader keeps the text. .tiny: not even
+   that fits beside Retry now) */
+html[data-shell="phone"] .connbar.short .connbar-text { position: absolute; width: 1px; height: 1px; clip: rect(0 0 0 0); }
+html[data-shell="phone"] .connbar.short:not(.tiny) .connbar-word { display: block; min-width: 0; overflow: hidden; white-space: nowrap; }
+html[data-shell="phone"] .connbar.low.short .connbar-word { flex: 1; }
+html[data-shell="phone"] .connbar.low.tiny .connbar-retry { margin-left: auto; }
 html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 132px); }
 html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low),
 html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }

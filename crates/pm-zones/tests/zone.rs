@@ -1315,6 +1315,8 @@ async fn a_stream_opened_again_comes_before_the_next_track() {
     r.gate.allow(3);
     wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
     r.gate.blocked().await;
+    // (the next track's open has the turn by now)
+    wait_for(|| r.hang.given_up.lock().unwrap().is_some()).await;
     r.zone.seek_ms(70);
     r.gate.allow(1000);
     assert_eq!(r.zone.wait_stopped().await.error, None);

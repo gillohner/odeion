@@ -144,6 +144,8 @@ const detailsOutput = async (page) => {
   if (await page.evaluate(() => { const b = !document.querySelector('#nowplaying .np-output') && document.querySelector('#nowplaying .np-tabs [data-npsheet="details"], #nowplaying .np-dock [data-npsheet="more"]'); if (b) b.click(); return !!b; })) await sleep(400);
   return page.evaluate(() => { const d = document.querySelector('#nowplaying .np-output'); return d ? d.textContent : null; });
 };
+// Until the app was told that the song is past its start (some 100 ms; later on a machine under load)
+const moving = (page) => page.waitForFunction(() => { const m = window.__media.filter((x) => x.t === 'session').at(-1); return !!m && m.pos > 0; }, null, { timeout: 5000 }).catch(() => {});
 const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture-owner`;
 
 (async () => {
@@ -156,7 +158,7 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const r = await open(browser, w, { nativePlayer: true, len: 60000, mirror: 'webview' });
       const p = r.page;
       check(await p.evaluate(() => !(typeof MediaSession === 'function') && 'mediaSession' in navigator && typeof MediaMetadata === 'function'), `${at}: without a Media Session API the bridge puts in its own`);
-      await p.evaluate((q) => window.pmPlayer.play(q), queue(3)); await sleep(500);
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(3)); await moving(p);
       const mirror = await p.evaluate(() => window.__media.filter((m) => m.t === 'session').at(-1));
       check(mirror && mirror.meta && mirror.meta.title === 'Song 1' && mirror.native && mirror.state === 'playing' && mirror.pos > 0 && mirror.dur === 60 && mirror.handlers.includes('nexttrack'), `${at}: without a Media Session API the bridge still mirrors the song and native timing (${JSON.stringify(mirror)})`);
       await p.evaluate(() => window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'pause' } }))); await sleep(200);
@@ -166,7 +168,7 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
     {
       const r = await open(browser, w, { nativePlayer: true, len: 60000, mirror: true });
       const p = r.page;
-      await p.evaluate((q) => window.pmPlayer.play(q), queue(3)); await sleep(500);
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(3)); await moving(p);
       let mirror = await p.evaluate(() => window.__media.filter((m) => m.t === 'session').at(-1));
       check(await p.evaluate(() => document.querySelector('#browser').paused) && mirror && !mirror.paused && mirror.native && mirror.state === 'playing' && mirror.pos > 0 && mirror.dur === 60, `${at}: the actual bridge mirrors native timing while DOM audio stays paused (${JSON.stringify(mirror)})`);
       await p.evaluate(() => window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'seekto', seekTime: 12 } }))); await sleep(200);
@@ -324,9 +326,14 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
     await page.screenshot({ path: path.join(SHOTS, `details-native-${w}.png`) });
     await closeNp(page);
     // Repeat one: the same song is handed ahead
-    await page.evaluate(() => { localStorage.setItem('pm.repeat', 'one'); }); await sleep(700);
-    const last = (await calls(page, 'native_ahead')).pop(); const cur = (await now(page)).src;
-    check(last && last[1].url === cur, `${at}: repeat one hands the same song ahead (${JSON.stringify(last && last[1].url)}, playing ${cur})`);
+    // (songs started afresh: under load the queue may have ended by now. What the app was handed since,
+    // read together with what plays, until it is that song)
+    await page.evaluate((q) => window.pmPlayer.play(q), queue(3));
+    await page.waitForFunction(() => { const n = window.pmPlayer.now(); return !n.paused && n.time > 0; }, null, { timeout: 5000 }).catch(() => {});
+    const since = await page.evaluate(() => { localStorage.setItem('pm.repeat', 'one'); return window.__calls.length; });
+    const one = () => page.evaluate((n) => { const last = window.__calls.slice(n).filter((c) => c[0] === 'native_ahead' || c[0] === 'native_load').pop(); return { ahead: last && (last[0] === 'native_load' ? last[1].ahead : last[1].url), cur: window.pmPlayer.now().src }; }, since);
+    let rep = await one(); for (let i = 0; i < 50 && !(rep.ahead && rep.ahead === rep.cur); i++) { await sleep(100); rep = await one(); }
+    check(rep.ahead && rep.ahead === rep.cur, `${at}: repeat one hands the same song ahead (${JSON.stringify(rep.ahead)}, playing ${rep.cur})`);
     await page.evaluate(() => localStorage.setItem('pm.repeat', 'off'));
     // The node takes the phone's output: paused here, saying why
     await page.evaluate((q) => window.pmPlayer.play(q), queue(1)); await sleep(400);

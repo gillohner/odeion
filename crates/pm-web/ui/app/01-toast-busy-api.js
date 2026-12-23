@@ -68,10 +68,14 @@
     cb.classList.toggle('embed-left', embedLeft);
     // (on a narrow screen or with large text, "Reconnecting…" or "Node offline · retrying in N s"
     // clips down to a single letter or nothing; show "Offline" whole while keeping the full text in
-    // .connbar-text so a wider screen or shorter state restores it)
-    const ct = cb.querySelector('.connbar-text');
-    cb.classList.remove('short');
-    if (root.dataset.shell === 'phone' && !cb.hidden && cb.getClientRects().length && ct && ct.scrollWidth > ct.clientWidth + 1) cb.classList.add('short');
+    // .connbar-text so a wider screen or shorter state restores it. Where not even that fits beside
+    // Retry now, the dot alone)
+    const cut = (q) => { const el = cb.querySelector(q); return !!el && el.scrollWidth > el.clientWidth + 1; };
+    cb.classList.remove('short', 'tiny');
+    if (root.dataset.shell === 'phone' && !cb.hidden && cb.getClientRects().length && cut('.connbar-text')) {
+      cb.classList.add('short');
+      if (cut('.connbar-word')) cb.classList.add('tiny');
+    }
     // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone.
     // Either at most what leaves 48 px between the page's scroll paddings: on a short screen the panel
     // covers nearly all of it, and scroll paddings taller than the page put a control scrolled into

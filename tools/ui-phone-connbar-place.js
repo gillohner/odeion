@@ -517,7 +517,20 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await context.close();
     }
     // Short / zoomed screen: when the long text doesn't fit on one line, the bar shows "Offline"
-    // whole instead of clipping to a letter or two, and restores the long text once there is room.
+    // whole instead of clipping to a letter or two, and restores the long text once there is room. A
+    // screen reader keeps the long text. Where not even "Offline" fits: the dot and Retry now.
+    const WORD = `window.__word = (cb) => {
+      const q = (s) => cb.querySelector(s); const el = q('.connbar-word'); const ct = q('.connbar-text'); if (!el) return { word: 'none' };
+      const box = (e) => e.getBoundingClientRect(); const rg = document.createRange(); rg.selectNodeContents(el);
+      const t = rg.getBoundingClientRect(); const b = box(el); const c = box(cb); const x = box(q('#connretry'));
+      return {
+        word: cb.classList.contains('tiny') ? 'tiny' : cb.classList.contains('short') ? 'short' : 'long', drawn: el.getClientRects().length > 0,
+        whole: t.width > 20 && t.left >= b.left - 1 && t.right <= b.right + 1 && t.left > c.left && t.right <= x.left,
+        read: ct.getClientRects().length > 0 && getComputedStyle(ct).visibility === 'visible' && el.getAttribute('aria-hidden') === 'true',
+        cut: ct.offsetWidth > 1, btn: x.left >= c.left && x.right <= c.right,
+      };
+    }`;
+    const saysOffline = (v) => !!v && v.word === 'short' && v.drawn && v.whole && v.read && !v.cut && v.btn;
     {
       const { page, context, net } = await open(browser, 320, {
         mobile: true, tracks: [fx.track],
@@ -527,29 +540,34 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       net.drop();
       check(!!(await barShown(page)), '320×640 Now playing: the node dropped and the bar shows');
       await page.locator('.player').first().click({ position: { x: 80, y: 30 } });
+      await page.evaluate(WORD);
       const readNp = (txt) => page.evaluate(async (txt) => {
         const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
         if (!cb || !document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
         ct.textContent = txt; window.dispatchEvent(new Event('resize'));
         for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
         if (ct.textContent !== txt) return 'again';
-        const after = getComputedStyle(cb, '::after').content;
-        const r = cb.getBoundingClientRect();
         const hit = (q) => { const el = document.querySelector(q); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); };
-        return { short: cb.classList.contains('short'), after, l: Math.round(r.left), r: Math.round(r.right), close: hit('#npclose'), more: hit('#npmore'), retry: hit('#connretry') };
+        return { ...window.__word(cb), close: hit('#npclose'), more: hit('#npmore'), retry: hit('#connretry') };
       }, txt);
       for (const txt of ['Reconnecting…', 'Node offline · retrying in 12 s']) {
         let v = 'again'; for (let i = 0; i < 20 && (!v || v === 'again'); i++) v = await readNp(txt);
-        check(!!v && v !== 'again' && v.short && v.after === '"Offline"' && v.close && v.more && v.retry, `320×640 Now playing ("${txt}"): shows "Offline" whole (${JSON.stringify(v)})`);
+        check(saysOffline(v) && v.close && v.more && v.retry, `320×640 Now playing ("${txt}"): shows "Offline" whole (${JSON.stringify(v)})`);
       }
       await page.screenshot({ path: path.join(SHOTS, 'short-text-320-np.png') });
+      // The same with 200% text, where the bar has no room for the word either
+      const zoom = await page.addStyleTag({ content: '#connbar { font-size: 26px !important; } #connbar .connbar-retry { font-size: 24px !important; }' });
+      let z = 'again'; for (let i = 0; i < 20 && (!z || z === 'again'); i++) z = await readNp('Reconnecting…');
+      check(!!z && z.word === 'tiny' && !z.drawn && z.read && !z.cut && z.close && z.more && z.retry && z.btn, `320×640 Now playing, 200% text: only the dot and Retry now, whole (${JSON.stringify(z)})`);
+      await page.screenshot({ path: path.join(SHOTS, 'short-text-320-np-zoom.png') });
+      await zoom.evaluate((el) => el.remove());
       await page.keyboard.press('Escape');
       const back = await until(async () => page.evaluate(async () => {
         const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
         if (!cb || document.body.classList.contains('np-open') || !cb.classList.contains('low')) return null;
         ct.textContent = 'Reconnecting…'; window.dispatchEvent(new Event('resize'));
         for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
-        return ct.textContent === 'Reconnecting…' && !cb.classList.contains('short');
+        return ct.textContent === 'Reconnecting…' && !cb.classList.contains('short') && ct.scrollWidth <= ct.clientWidth + 1 && ct.offsetWidth > 20;
       }), 3000);
       check(!!back, '320×640 back to mini player: "Reconnecting…" fits again without .short');
       await context.close();
@@ -560,6 +578,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await page.addStyleTag({ content: '#connbar { font-size: 26px !important; } #connbar .connbar-retry { font-size: 24px !important; }' });
       net.drop();
       check(!!(await barShown(page)), '360×440 200% text: the node dropped and the bar shows');
+      await page.evaluate(WORD);
       const readZoom = (txt) => page.evaluate(async (txt) => {
         const cb = document.querySelector('#connbar'); const ct = cb && cb.querySelector('.connbar-text');
         if (!cb || cb.hidden) return null;
@@ -568,13 +587,18 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
         if (ct.textContent !== txt) return 'again';
         const b = document.querySelector('#connretry').getBoundingClientRect();
         const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-        return { short: cb.classList.contains('short'), after: getComputedStyle(cb, '::after').content, retry: !!at && !!at.closest('#connretry') };
+        return { ...window.__word(cb), retry: !!at && !!at.closest('#connretry') };
       }, txt);
       for (const txt of ['Reconnecting…', 'Node offline · retrying in 12 s']) {
         let v = 'again'; for (let i = 0; i < 20 && (!v || v === 'again'); i++) v = await readZoom(txt);
-        check(!!v && v !== 'again' && v.short && v.after === '"Offline"' && v.retry, `360×440 200% text ("${txt}"): shows "Offline" whole and Retry now takes taps (${JSON.stringify(v)})`);
+        check(saysOffline(v) && v.retry, `360×440 200% text ("${txt}"): shows "Offline" whole and Retry now takes taps (${JSON.stringify(v)})`);
       }
       await page.screenshot({ path: path.join(SHOTS, 'short-text-360-zoom.png') });
+      // Text so large that the word has no room here either: Retry now stays at the bar's right end
+      await page.addStyleTag({ content: '#connbar { font-size: 60px !important; }' });
+      let z = 'again'; for (let i = 0; i < 20 && (!z || z === 'again'); i++) z = await readZoom('Reconnecting…');
+      const gap = await page.evaluate(() => { const c = document.querySelector('#connbar'); const x = document.querySelector('#connretry').getBoundingClientRect(); return { low: c.classList.contains('low'), right: Math.round(c.getBoundingClientRect().right - x.right) }; });
+      check(!!z && z.word === 'tiny' && !z.drawn && z.read && z.btn && z.retry && gap.low && gap.right <= 12, `360×440, larger text yet: only the dot and Retry now, at the right (${JSON.stringify({ ...z, ...gap })})`);
       await context.close();
     }
     // TIDAL's player open and Now playing over it: while Now playing's Close is above TIDAL's panel (including
@@ -614,13 +638,15 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
-      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
-      if (motion) {
+      if (!motion) await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      else {
+        // (pressed and read in one step: the sheet has only begun to slide in)
         const early = await page.evaluate(() => {
           const cb = document.querySelector('#connbar');
+          const b = document.querySelector('.player').getBoundingClientRect(); document.elementFromPoint(b.left + 120, b.top + 30).click();
           return { open: document.body.classList.contains('np-open'), low: cb.classList.contains('low'), embedLeft: cb.classList.contains('embed-left'), npTop: document.getElementById('nowplaying').getBoundingClientRect().top };
         });
-        check(early.open && !early.low && !early.embedLeft, `${tag}: during slide-in (overlay top ${Math.round(early.npTop)}), the bar stays centered without embed-left (${JSON.stringify(early)})`);
+        check(early.open && early.npTop > 0 && !early.low && !early.embedLeft, `${tag}: during slide-in (overlay top ${Math.round(early.npTop)}), the bar stays centered without embed-left (${JSON.stringify(early)})`);
       }
       const read = () => page.evaluate(async () => {
         const cb = document.querySelector('#connbar'); const el = document.querySelector('#npclose'); const mr = document.querySelector('#npmore');
