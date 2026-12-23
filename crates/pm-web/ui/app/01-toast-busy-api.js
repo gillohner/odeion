@@ -54,6 +54,17 @@
     }
     if (bottom == null) { cb.classList.remove('low'); cb.style.removeProperty('--connbar-bottom'); }
     else { cb.classList.add('low'); cb.style.setProperty('--connbar-bottom', `${bottom}px`); }
+    let embedLeft = false;
+    if (root.dataset.shell === 'phone' && bottom == null && document.body.classList.contains('np-open')) {
+      const ep = document.getElementById('embedpanel');
+      const nc = document.getElementById('npclose');
+      if (ep && !ep.hidden && ep.getClientRects().length) {
+        const epTop = ep.getBoundingClientRect().top;
+        const ncMid = nc && nc.getClientRects().length ? nc.getBoundingClientRect().top + nc.offsetHeight / 2 : 0;
+        embedLeft = epTop <= ncMid;
+      }
+    }
+    cb.classList.toggle('embed-left', embedLeft);
     // (the page's foot: the bar's room once it shows low, over the panel's; else the panel's alone.
     // Either at most what leaves 48 px between the page's scroll paddings: on a short screen the panel
     // covers nearly all of it, and scroll paddings taller than the page put a control scrolled into
@@ -77,7 +88,7 @@
     // bar opened, its text wrapped to "Node offline · retrying in N s"), and the mini player when it
     // grew: it stayed under them
     const barsTop = Math.round(Math.min(window.innerHeight, ...bars.map(topOf)));
-    const now = `${barsTop}|` + (cb.hidden ? 'hidden' : `${cb.classList.contains('low')}|${cb.style.getPropertyValue('--connbar-bottom')}|${cb.offsetHeight}|${connbarSeen(cb)}`);
+    const now = `${barsTop}|` + (cb.hidden ? 'hidden' : `${cb.classList.contains('low')}|${cb.classList.contains('embed-left')}|${cb.style.getPropertyValue('--connbar-bottom')}|${cb.offsetHeight}|${connbarSeen(cb)}`);
     if (now === connbarWas) return;
     connbarWas = now;
     if (onConnbarPlace) onConnbarPlace();

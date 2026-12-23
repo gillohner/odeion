@@ -222,12 +222,16 @@ html { -webkit-tap-highlight-color: transparent; }
    in. Under the menus and sheets (they open over it), over the page */
 html[data-shell="phone"] .connbar.low { top: auto; bottom: var(--connbar-bottom, 16px); left: 16px; right: 16px; width: auto; max-width: none; transform: none; --connbar-from: 6px; z-index: var(--z-overlay); }
 html[data-shell="phone"] .connbar.low .connbar-text { flex: 1; }
-/* (while selecting, or with TIDAL's player open, its text stays on one line, low or at the top: on a short
-   screen with large text "Node offline · retrying in N s" took four, over All and Stop selecting. At the
-   top it ends left of the player's Close, which is up there on a very short screen; not on Now playing,
-   whose own Close is at the left) */
-html[data-shell="phone"] body:is(:has(.selbar), :has(#embedpanel:not([hidden]))) .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
+/* (on a phone its text stays on one line: on a short screen with large text "Node offline · retrying in
+   N s" wrapped taller than "retrying…", jumping between top and bottom on each retry, and over All and
+   Stop selecting. With TIDAL's player open, at the top it ends left of the player's Close; on Now
+   playing it stays centered between Close and More — and keeps Close clear when idle, where the zone
+   and Queue controls share the rest of the header — unless TIDAL's player reaches over Now playing's
+   Close (.embed-left from placeConnbar), where it moves left of TIDAL's Close too) */
+html[data-shell="phone"] .connbar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 132px); }
+html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low),
+html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .content { grid-area: content; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -2054,6 +2058,11 @@ html[data-shell="phone"] .embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2
   html[data-shell="phone"] #embedpanel > .embedhead { padding-block: var(--sp-1); }
   html[data-shell="phone"] #embedpanel > .embedhead > .muted { display: none; }
   html[data-shell="phone"] #embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2; }
+}
+/* Under ~265 px high, 160 px + the compact head + the 56 px bottom tabs no longer fit together:
+   cap the iframe so --embed-floor keeps the panel above the tabs and its title/Close on screen. */
+@media (max-height: 265px) {
+  html[data-shell="phone"] #embedpanel iframe { max-height: max(0px, calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 112px)); }
 }
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
 /* (with TIDAL's panel open too, YouTube's goes above it, 8 px apart: TIDAL's covered its video, and on
