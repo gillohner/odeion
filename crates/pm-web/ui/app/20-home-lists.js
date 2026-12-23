@@ -173,11 +173,14 @@
       const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
       const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
       const tagTarget = it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null;
+      const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
+      const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : discoverPlay(it, null, b, { how }));
       showMenu(b, [
         { title: itemName(it) },
+        ...(it.in_library || it.playable || also.length || music ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
-        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
+        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
           if (it.in_library && it.in_library.id != null) {
             await readPlaylists();
@@ -201,9 +204,10 @@
             }
           } catch (er) { toast(er.message, 'error'); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
         } }] : []),
-        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []),
-        ...(it.also_on || []).filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })),
-        { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) },
+        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it, null, b) }] : []),
+        ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
+        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
+        ...(webUrl(it.uri) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }] : []),
       ]);
     });
   };

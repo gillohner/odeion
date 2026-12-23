@@ -1281,6 +1281,13 @@ html[data-shell="phone"] .list-row:has(> .plays) { display: grid; grid-template-
 html[data-shell="phone"] .list-row:has(> .plays) > :first-child { grid-area: art; }
 html[data-shell="phone"] .list-row:has(> .plays) > .grow { grid-area: text; }
 html[data-shell="phone"] .list-row:has(> .plays) > .row-actions { grid-area: act; }
+.list-row[data-ditem] > .row-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+html[data-shell="phone"] .list-row[data-ditem] > .row-actions > .icon-btn { position: relative; isolation: isolate; width: 40px; height: 40px; }
+html[data-shell="phone"] .list-row[data-ditem] > .row-actions > .icon-btn::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
+@media (pointer: coarse) {
+  html:not([data-shell="phone"]) .list-row[data-ditem] > .row-actions > .icon-btn { width: 40px; height: 40px; }
+  html:not([data-shell="phone"]) .list-row[data-ditem] > .row-actions > .icon-btn::before { inset: -6px -2px; }
+}
 html[data-shell="phone"] .list-row > .plays { grid-area: chip; justify-self: start; max-width: 100%; white-space: normal; margin-right: 0; position: relative; }
 html[data-shell="phone"] .list-row > .plays a::after { content: ""; position: absolute; left: -4px; right: -4px; top: -10px; bottom: -12px; }
 
