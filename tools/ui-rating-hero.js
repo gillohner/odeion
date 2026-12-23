@@ -122,6 +122,28 @@ const layout = (page) => page.evaluate(() => {
         check(b.lines > 3 && !b.cut && b.more.text === 'Less' && b.more.open === 'true' && b.heroH > a.heroH, `${at}: More shows all the notes (${b.lines} lines) and says Less`);
         await page.click('#notesmore'); const c = await n();
         check(c.lines <= 3 && c.more.text === 'More' && c.heroH === a.heroH, `${at}: Less clamps them again`);
+        if (!desk && key === 'song') {
+          const measureMore = () => page.evaluate(() => {
+            const el = document.querySelector('#notesmore');
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = el.getBoundingClientRect(); const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+            const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+            const out = (sx, sy) => { let d = 0; while (d < 40 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+            const nb = document.querySelector('#notesbtn').getBoundingClientRect();
+            const nHit = document.elementFromPoint(nb.left + nb.width / 2, nb.bottom - 1);
+            return { w: out(-1, 0) + out(1, 0), h: out(0, -1) + out(0, 1), boxH: r.height, below: { x: cx, y: r.bottom + 8 }, notesBtnOwn: !!nHit && !!nHit.closest('#notesbtn') };
+          });
+          const reach = await measureMore();
+          check(reach.w >= 44 && reach.h >= 44 && reach.boxH <= 24 && reach.notesBtnOwn, `${at}: More is a 44 px tap (${reach.w.toFixed(1)}×${reach.h.toFixed(1)}, drawn ${reach.boxH.toFixed(1)} px) without stealing Edit notes`);
+          await page.touchscreen.tap(reach.below.x, reach.below.y); await sleep(150);
+          const tapped = await n();
+          check(tapped.lines > 3 && tapped.more.text === 'Less', `${at}: a tap just under More shows all the notes`);
+          const lessReach = await measureMore();
+          check(lessReach.w >= 44 && lessReach.h >= 44 && lessReach.boxH <= 24, `${at}: Less is a 44 px tap (${lessReach.w.toFixed(1)}×${lessReach.h.toFixed(1)}, drawn ${lessReach.boxH.toFixed(1)} px)`);
+          await page.touchscreen.tap(lessReach.below.x, lessReach.below.y); await sleep(150);
+          const collapsed = await n();
+          check(collapsed.lines <= 3 && collapsed.more.text === 'More', `${at}: a tap just under Less clamps the notes again`);
+        }
         await page.click('#notesbtn'); const d = await n();
         check(d.editor && d.notesHidden && d.more.hidden && d.btnHidden && d.text === LONG && d.wide <= 0, `${at}: the notes editor opens in the top card with the saved text`);
         if (key === 'album') await page.screenshot({ path: path.join(SHOTS, `album-editor-${w}.png`) });
