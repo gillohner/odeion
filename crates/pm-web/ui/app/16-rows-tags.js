@@ -273,7 +273,7 @@
     if (want.length) { try { (await api('GET', `/profiles?ids=${want.join(',')}`)).forEach((c) => profileCache.set(c.id, c)); } catch { /* names wait */ } }
     return [...new Set(ids)].map((x) => profileCache.get(x)).filter(Boolean);
   };
-  const face = (c, size = 'sm') => (c.avatar ? `<img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="hide">` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
+  const face = (c, size = 'sm') => (c.avatar ? `<span class="facewrap ${size}"><span class="face-bg ${size} mono" aria-hidden="true" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span><img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="remove"></span>` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
   const peopleMenu = (anchor, title, cards, more = 0) => showMenu(anchor, [{ title }, ...cards.map((c) => ({ label: c.you ? `${c.name} (you)` : c.name, note: c.following ? 'you follow' : (c.known ? null : 'not on Pubky search yet'), face: c, run: () => setView('person', c.id) })), ...(more > 0 ? [{ title: `and ${more} more on Pubky` }] : [])]);
   // Tag colours as pubky.app draws them, so a label looks the same there and here: its
   // generateRandomColor and hexToRgba (pubky/pubky-app @7cb809a, src/libs/utils/utils.ts) ported as

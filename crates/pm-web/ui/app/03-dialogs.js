@@ -189,7 +189,7 @@
   });
   // Comments (TASK-pinakes-social-ux.md B1): social v1 notes whose parent is the item's link, read
   // from Nexus by parent; reply to one, delete your own. One handler per section, by delegation.
-  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}">${countOf(c.replies, 'replies')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
+  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}" aria-expanded="false">${countOf(c.replies, 'replies')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
   // (that a comment is public says the box itself, "Add a public comment": the line under every thread
   // that said it is now the boxes' description, read out by a screen reader, not drawn)
   const commentForm = (label) => `<form class="comment-form"><textarea class="input" name="content" rows="2" maxlength="2000" placeholder="${esc(label)}" aria-label="${esc(label)}" aria-describedby="cpublic" required></textarea><button class="btn primary sm" disabled>Post</button></form>`;
@@ -210,7 +210,7 @@
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
     const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = false; };
     const openReply = (li, post) => {
-      const sub = $('.comment-sub', li); if (!$(':scope > form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form', sub).dataset.replyTo = post; }
+      const sub = $(':scope > .comment-sub', li); if (!$(':scope > form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form', sub).dataset.replyTo = post; }
       return $(':scope > form', sub);
     };
     // The comments the node couldn't read are not "No comments yet": a failed read says why with
@@ -261,9 +261,22 @@
       const box = typing && ($$('form.comment-form', body).find((f) => draftKey(f) === typing.key) || (li ? openReply(li, typing.post) : null));
       if (box) { const ta = box.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
     };
-    const replies = async (li, post) => {
+    const replies = async (li, post, force = false) => {
+      const sub = $(':scope > .comment-sub', li);
+      let box = $(':scope > .comment-replies', sub);
+      const rpBtn = $(':scope > .toolbar [data-creplies]', li);
+      if (!force && box) {
+        box.hidden = !box.hidden;
+        if (rpBtn) rpBtn.setAttribute('aria-expanded', String(!box.hidden));
+        return;
+      }
       let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
-      $('.comment-sub', li).innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
+      if (!li.isConnected) return;
+      box = $(':scope > .comment-replies', sub);
+      if (!box) { sub.insertAdjacentHTML('beforeend', '<div class="comment-replies"></div>'); box = $(':scope > .comment-replies', sub); }
+      box.hidden = false;
+      box.innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
+      if (rpBtn) rpBtn.setAttribute('aria-expanded', 'true');
     };
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
@@ -274,12 +287,18 @@
     onBusy(sec, 'submit', async (e) => {
       const f = e.target.closest('form.comment-form'); if (!f) return; e.preventDefault();
       const content = f.elements.content.value.trim(); if (!content) return;
+      const hadFocus = f.contains(document.activeElement);
       const b = f.querySelector('button'); b.disabled = true;
       try {
         await api('POST', '/comments', f.dataset.replyTo ? { reply_to: f.dataset.replyTo, content } : { uri, content });
         commentDrafts.delete(draftKey(f));
         toast(f.dataset.replyTo ? 'Reply posted' : 'Comment posted');
-        if (f.dataset.replyTo) await replies(f.closest('li.comment'), f.dataset.replyTo); else await show();
+        if (f.dataset.replyTo) {
+          const li = f.closest('li.comment'); const post = f.dataset.replyTo;
+          f.remove();
+          await replies(li, post, true);
+          if (hadFocus && li.isConnected && lostFocus()) { const to = $(':scope > .toolbar [data-creplies], :scope > .toolbar [data-creply]', li); if (to) to.focus({ preventScroll: true }); }
+        } else await show();
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
@@ -297,14 +316,24 @@
         return;
       }
       const r = e.target.closest('[data-creply]');
-      if (r) { const sub = $('.comment-sub', r.closest('li.comment')); if (!$(':scope > form', sub)) openReply(r.closest('li.comment'), r.dataset.creply).elements.content.focus(); return; }
+      if (r) { openReply(r.closest('li.comment'), r.dataset.creply).elements.content.focus(); return; }
       const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies); return; }
       const d = e.target.closest('[data-cdel]');
       if (d) {
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
         if (!go) return;
         d.disabled = true;
-        try { await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted'); d.closest('li.comment').remove(); } catch (err) { d.disabled = false; toast(err.message, 'error'); }
+        const li = d.closest('li.comment');
+        try {
+          await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`);
+          commentDrafts.delete(`${uri}|${li.dataset.cpost}`);
+          toast('Comment deleted');
+          const hadFocus = !document.activeElement || document.activeElement === document.body || li.contains(document.activeElement);
+          const next = li.nextElementSibling?.matches('li.comment') ? li.nextElementSibling : li.previousElementSibling?.matches('li.comment') ? li.previousElementSibling : li.parentElement?.closest('li.comment');
+          const fallback = next ? $(':scope > .toolbar button, button, textarea', next) : $('form.comment-form textarea', body);
+          li.remove();
+          if (hadFocus && fallback && fallback.isConnected) fallback.focus({ preventScroll: true });
+        } catch (err) { d.disabled = false; toast(err.message, 'error'); }
       }
     });
     show();
