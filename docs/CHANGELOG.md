@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Clicking through TIDAL and Qobuz songs quickly plays the last one chosen right away.** Replaced songs that are still waiting are never asked from the service, and downloads of replaced streams stop at once (saving a song or album as a file keeps going), keeping at most one download per account at a time across phone mode, browser tabs, and node zones.
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.
 - **Node library keeps an AcoustID key you are typing, and what Check said.** During a scan or an Identify run the key, the answer and the focus stay, also on Save key and Check, and "Scanning…" ends with the scan. Test: `tools/ui-library-add-steady.js`.
 - **My music keeps your place while it saves.** The scroll, the focus, what you typed and an opened "Copy between this node and your homeserver" stay; a copy speed limit is saved when you leave its box. Test: `tools/ui-library-add-steady.js`.

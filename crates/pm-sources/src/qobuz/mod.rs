@@ -711,13 +711,9 @@ pub fn open_file_sized_blocking(
     url: &str,
     hold: crate::readahead::Hold,
 ) -> Result<(crate::readahead::ReadAhead, Option<u64>), String> {
-    let resp = client
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("the Qobuz stream did not open: {}", e.without_url()))?;
-    let len = resp.content_length();
-    Ok((crate::readahead::ReadAhead::new(Box::new(resp), Some(hold)), len))
+    let (reader, len) =
+        crate::readahead::open_stream_cancellable(client, url, "the Qobuz stream did not open")?;
+    Ok((crate::readahead::ReadAhead::new(reader, Some(hold)), len))
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -852,16 +848,23 @@ pub fn ask_file_url_blocking(
     id: &str,
     format: u32,
 ) -> Result<(u16, Value), StreamError> {
-    let resp = client
-        .get(format!("{}/track/getFileUrl", api_base()))
-        .header(reqwest::header::USER_AGENT, auto::USER_AGENT)
-        .header("X-App-Id", &app.id)
-        .header("X-User-Auth-Token", token)
-        .query(&file_url_query(app, id, format, now()))
-        .send()
-        .map_err(|e| StreamError::Unavailable(format!("Qobuz: {}", e.without_url())))?;
-    let status = resp.status().as_u16();
-    Ok((status, resp.json().unwrap_or(Value::Null)))
+    if crate::readahead::is_cancelled() {
+        return Err(StreamError::Unavailable("the play was given up".into()));
+    }
+    let query = file_url_query(app, id, format, now());
+    let (status, bytes) = crate::readahead::get_cancellable(
+        client,
+        &format!("{}/track/getFileUrl", api_base()),
+        &[
+            ("user-agent", auto::USER_AGENT),
+            ("x-app-id", &app.id),
+            ("x-user-auth-token", token),
+        ],
+        None,
+        &query,
+    )
+    .map_err(|e| StreamError::Unavailable(format!("Qobuz: {e}")))?;
+    Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
 }
 
 // ---- what the caller keeps -------------------------------------------------------------------
@@ -1177,6 +1180,9 @@ pub fn file_url_blocking(
     format: u32,
 ) -> Result<String, StreamError> {
     let (status, v) = ask_file_url_blocking(client, &app, token, id, format)?;
+    if crate::readahead::is_cancelled() {
+        return Err(StreamError::Unavailable("the play was given up".into()));
+    }
     if !app_refused(status, &v) || configured_app().is_some() {
         return judge_file_url(status, &v);
     }

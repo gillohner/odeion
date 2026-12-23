@@ -4,11 +4,12 @@
 //! what the output takes for that source). What can't be decoded here (a playlist, HLS or DASH,
 //! DRM, another codec) is refused when it is opened, so the page plays it itself.
 
-use crate::range::RangeReader;
+use crate::range::{wake_zone_opens, Cancel, OpenMeta, RangeReader};
 use pm_audio::{PipelineConfig, Plan};
 use pm_model::{AudioBlock, AudioFormat, OutputCaps};
 use pm_zones::{FrameSource, OutputId, Processor, QueueItem, SourceError, SourceFactory, StreamInfo};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -71,7 +72,7 @@ pub fn ext_for(content_type: &str, url: &str) -> Result<Option<&'static str>, St
 pub struct UrlSource {
     inner: pm_audio::play::Source,
     info: StreamInfo,
-    client: reqwest::blocking::Client,
+    client: reqwest::Client,
     url: String,
     /// The server takes ranges and says the length. A song still on its way to the phone or the
     /// node has none yet: a seek then opens it again (see [`Self::seek_ms`]).
@@ -125,11 +126,12 @@ fn frames_at(format: AudioFormat, ms: u64) -> u64 {
 
 /// Ask for `url` and probe it: the decoder, its length in bytes, and whether it seeks.
 fn open_stream(
-    client: &reqwest::blocking::Client,
+    client: &reqwest::Client,
     url: &str,
     wanted: Option<Weak<()>>,
+    meta: OpenMeta,
 ) -> Result<(pm_audio::play::Source, Option<u64>, bool), String> {
-    let reader = RangeReader::open(client, url)?.while_wanted(wanted);
+    let reader = RangeReader::open_with(client, url, meta)?.while_wanted(wanted);
     let ext = ext_for(reader.content_type(), url).map_err(|why| format!("{CANT_PLAY_HERE}{why}"))?;
     let bytes = reader.len();
     let seekable = symphonia::core::io::MediaSource::is_seekable(&reader);
@@ -164,7 +166,7 @@ impl UrlSource {
         std::thread::Builder::new()
             .name("app-seek".into())
             .spawn(move || {
-                let opened = open_stream(&client, &url, Some(weak)).and_then(|(mut inner, _, seekable)| {
+                let opened = open_stream(&client, &url, Some(weak), OpenMeta::default()).and_then(|(mut inner, _, seekable)| {
                     if inner.format() != format {
                         return Err("the stream changed its format".into());
                     }
@@ -336,7 +338,8 @@ impl FrameSource for UrlSource {
 
 /// Opens URLs (or files kept on this device, see [`UrlSources::set_local`]) and plans them.
 pub struct UrlSources {
-    client: reqwest::blocking::Client,
+    client: reqwest::Client,
+    player_id: String,
     cfg: PipelineConfig,
     /// Opened ahead by the page's call (its first bytes checked), taken by the zone's open.
     ready: Mutex<HashMap<String, Box<dyn FrameSource>>>,
@@ -357,14 +360,19 @@ impl Default for UrlSources {
 
 impl UrlSources {
     pub fn new() -> Self {
-        let client = reqwest::blocking::Client::builder()
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        static WAKE: std::sync::Once = std::sync::Once::new();
+        WAKE.call_once(|| pm_zones::on_open_cancel(wake_zone_opens));
+        let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            // Each read of the body (the blocking client times every read, not the whole song)
-            .timeout(Duration::from_secs(30))
+            // Each read of the body (read_timeout times every read, not the whole song)
+            .read_timeout(Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Self {
             client,
+            player_id: format!("app-{}-{id}", std::process::id()),
             // What the node does for a zone without DSP: plays the source as it is where the
             // output takes it, else converts (and the path says so)
             cfg: PipelineConfig::default(),
@@ -411,6 +419,15 @@ impl UrlSources {
 
     /// Open and probe `url` now; `Err` says why it can't play here (the page then plays it).
     pub fn open_url(&self, url: &str) -> Result<Box<dyn FrameSource>, String> {
+        self.open_url_with(url, None, None)
+    }
+
+    pub(crate) fn open_url_with(
+        &self,
+        url: &str,
+        cancel: Option<Cancel>,
+        seq: Option<u64>,
+    ) -> Result<Box<dyn FrameSource>, String> {
         if let Some(path) = self.local_copy(url) {
             match pm_audio::zone::FileSource::open(&path) {
                 Ok(f) => {
@@ -425,7 +442,12 @@ impl UrlSources {
             }
         }
         self.mark(url, false);
-        let (inner, bytes, seekable) = open_stream(&self.client, url, None)?;
+        let meta = OpenMeta {
+            player: Some(self.player_id.clone()),
+            seq,
+            cancel,
+        };
+        let (inner, bytes, seekable) = open_stream(&self.client, url, None, meta)?;
         let mut info = inner.stream_info();
         if inner.is_lossy() {
             info.bitrate_kbps = match (bytes, inner.duration_ms()) {

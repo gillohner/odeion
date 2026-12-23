@@ -296,21 +296,23 @@ async fn one(
         let sess = tidal::session(p).await.map_err(|e| e.message)?;
         let quality = pm_sources::tidal::full::quality_of(&tidal::state(p));
         Box::new(move || {
-            let open = |q: &str| {
-                pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
-                    .map_err(|e| match e {
-                        pm_sources::tidal::full::FullError::Mode(m)
-                        | pm_sources::tidal::full::FullError::Track(m) => m,
-                    })
-            };
-            let mut f = open(quality)?;
-            // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC
-            // file (tagged; what a file kept with the songs needs)
-            if f.segments.is_some() && quality != "LOSSLESS" {
-                drop(f);
-                f = open("LOSSLESS")?;
-            }
-            Ok((f.reader, f.ext))
+            pm_sources::readahead::with_saving(true, || {
+                let open = |q: &str| {
+                    pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
+                        .map_err(|e| match e {
+                            pm_sources::tidal::full::FullError::Mode(m)
+                            | pm_sources::tidal::full::FullError::Track(m) => m,
+                        })
+                };
+                let mut f = open(quality)?;
+                // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC
+                // file (tagged; what a file kept with the songs needs)
+                if f.segments.is_some() && quality != "LOSSLESS" {
+                    drop(f);
+                    f = open("LOSSLESS")?;
+                }
+                Ok((f.reader, f.ext))
+            })
         })
     } else {
         let (app, sess) = qobuz::ready(p).map_err(|e| e.message)?;
