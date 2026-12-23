@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 /// What a listener approves so the node may keep their bookmarks and collections on their own
 /// homeserver: those folders, nothing else.
 pub const PERSONAL_CAPABILITIES: &str =
-    "/priv/social/v1/bookmarks/:rw,/priv/social/v1/posts/:rw,/pub/social/v1/posts/:rw";
+    "/priv/social/v1/bookmarks/:rw,/priv/social/v1/posts/:rw,/pub/social/v1/posts/:rw,/pub/social/v1/tags/:rw";
 
 /// How long one call to a listener's homeserver may take before the node answers from its copy.
 const CALL_LIMIT: Duration = Duration::from_secs(8);
@@ -985,8 +985,11 @@ pub(crate) async fn status(
     Ok(Json(PersonalState {
         connected,
         lost: connected && copy.lost,
-        pending: copy.pending.len() + crate::personal_collections::pending(&s, &key)?,
-        stale: connected && crate::personal_collections::behind(&s, &key)?,
+        pending: copy.pending.len()
+            + crate::personal_collections::pending(&s, &key)?
+            + crate::personal_tags::pending(&s, &key)?,
+        stale: connected
+            && (crate::personal_collections::behind(&s, &key)? || crate::personal_tags::behind(&s, &key)?),
     }))
 }
 
@@ -1012,7 +1015,9 @@ pub(crate) async fn disconnect(
     Ok(Json(PersonalState {
         connected: false,
         lost: false,
-        pending: copy.pending.len() + crate::personal_collections::pending(&s, &key)?,
+        pending: copy.pending.len()
+            + crate::personal_collections::pending(&s, &key)?
+            + crate::personal_tags::pending(&s, &key)?,
         stale: false,
     }))
 }

@@ -137,6 +137,7 @@ pub enum View {
     SourceItem,
     Sources,
     Tag,
+    Tags,
     Tracks,
     Zones,
     /// The Log in screen.

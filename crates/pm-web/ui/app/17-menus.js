@@ -229,6 +229,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => playlistPicker((pl) => addToPlaylist(pl, tracks), (tracks.length === 1 ? tracks[0].title : (tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection', async (name) => { try { const d = await api('POST', '/playlists', { name, track_ids: tracks.map((t) => t.id) }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote(tracks)); } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(single ? trackTagTarget(single) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs')) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
       ...(single ? svcDlItems(svcRefOf(single.uri), single.title) : []),
       ...favItem,
@@ -304,7 +305,20 @@
       const ask = pressAsk();
       try { const r = await api('GET', `/library/albums/${p.dataset.tileplay}/tracks`); playTracks(r.tracks, true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); }
     });
-    $$('.tile[data-album]', main).forEach((el) => el.onclick = () => setView('album', Number(el.dataset.album)));
+    $$('.tile[data-album]', main).forEach((el) => {
+      el.onclick = () => setView('album', Number(el.dataset.album));
+      el.oncontextmenu = (e) => {
+        if (!canTag() || e.target.closest('[data-tileplay]')) return;
+        e.preventDefault();
+        const id = Number(el.dataset.album);
+        const title = el.getAttribute('title') || 'Album';
+        showMenu(el, [
+          { title },
+          { label: 'Go to album', icon: 'disc', run: () => setView('album', id) },
+          { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ album_id: id }, title) },
+        ]);
+      };
+    });
     $$('[data-more]', main).forEach((b) => b.onclick = () => setView(b.dataset.more));
   };
   // Discover rows: a Pinakes card joined to the library. Play what you own, else the service page the node can stream, else "Play on…".

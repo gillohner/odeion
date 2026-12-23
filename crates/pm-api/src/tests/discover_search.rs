@@ -4028,3 +4028,140 @@ async fn an_avatar_that_is_no_picture_is_not_kept() {
     );
     assert_eq!(std::fs::read(&kept).unwrap(), b"", "the older picture is gone");
 }
+
+#[tokio::test]
+async fn owner_tag_suggestions_rename_merge_and_label_delete() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new().route(
+        "/nexus/v0/stream/resources/by_ids",
+        post(|| async {
+            Json(serde_json::json!([{
+                "resource": {"id": "r1", "uri": "https://musicbrainz.org/isrc/USCCC1111111"},
+                "tags": [
+                    {"label": "hypnotic", "taggers": ["a".repeat(52)], "taggers_count": 2, "relationship": true},
+                    {"label": "ignored", "taggers": ["b".repeat(52)], "taggers_count": 5, "relationship": false}
+                ]
+            }]))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let (t1, t2, t_pend) = {
+        let lib = s.library.lock().unwrap();
+        let mut tr1 = untagged_track(dir.path().join("o1.flac"), "One", "A");
+        tr1.canonical = Some((
+            pm_model::MusicUri::Isrc {
+                isrc: pm_model::Isrc::parse("USCCC1111111").unwrap(),
+            },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        tr1.genres = vec!["Techno".into(), "Ambient".into()];
+        let mut tr2 = untagged_track(dir.path().join("o2.flac"), "Two", "A");
+        tr2.canonical = Some((
+            pm_model::MusicUri::Isrc {
+                isrc: pm_model::Isrc::parse("USCCC2222222").unwrap(),
+            },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        let tr_p = untagged_track(dir.path().join("op.flac"), "Unmatched", "A");
+        (
+            lib.upsert_track(&tr1).unwrap().0,
+            lib.upsert_track(&tr2).unwrap().0,
+            lib.upsert_track(&tr_p).unwrap().0,
+        )
+    };
+    let app = router(s.clone());
+
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"track_id": t1, "label": "techno"})),
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"track_id": t2, "label": "late-night"})),
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"track_id": t_pend, "label": "late-night"})),
+    )
+    .await;
+
+    // Suggestions on t1: mine has "late-night"; genres excludes already-applied "techno", keeps "ambient".
+    let (st, sug) = call(&app, "GET", &format!("/v1/tags/suggestions?track_id={t1}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{sug}");
+    assert_eq!(sug["mine"][0]["label"], "late-night");
+    assert_eq!(sug["genres"][0]["label"], "ambient");
+    assert_eq!(sug["genres"].as_array().unwrap().len(), 1);
+
+    // Rename "late-night" -> "afterhours" updates canonical track + pending unmatched track.
+    let (st, rep) = call(
+        &app,
+        "POST",
+        "/v1/tags/rename",
+        Some(serde_json::json!({"from": "late-night", "to": "afterhours"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{rep}");
+    assert_eq!(rep["updated"], 2);
+
+    // Merge "afterhours" + "techno" -> "warehouse" across all 3 items.
+    let (st, rep) = call(
+        &app,
+        "POST",
+        "/v1/tags/merge",
+        Some(serde_json::json!({"sources": ["afterhours", "techno"], "to": "warehouse"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{rep}");
+    assert_eq!(rep["removed"], 3);
+
+    let (_, listed) = call(&app, "GET", "/v1/tags?include_pending=1", None).await;
+    let labels: Vec<&str> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, vec!["warehouse", "warehouse", "warehouse"]);
+
+    // Explicit track_ids bulk scope only tags those tracks, never the whole library.
+    let (st, bulk) = call(
+        &app,
+        "POST",
+        "/v1/tags/bulk",
+        Some(serde_json::json!({"track_ids": [t1], "label": "subset"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bulk}");
+    assert_eq!(bulk["tagged"], 1);
+    let (_, t2_tags) = call(&app, "GET", &format!("/v1/tags?track_id={t2}"), None).await;
+    assert!(!t2_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["label"] == "subset"));
+
+    // Label-wide delete removes canonical + pending tags cleanly.
+    let (st, _) = call(&app, "DELETE", "/v1/tags?label=warehouse", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "DELETE", "/v1/tags?label=subset", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, after) = call(&app, "GET", "/v1/tags?include_pending=1", None).await;
+    assert!(after["tags"].as_array().unwrap().is_empty());
+}

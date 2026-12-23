@@ -79,6 +79,7 @@ pub const VIEWS: &[&str] = &[
     "source-item",
     "sources",
     "tag",
+    "tags",
     "tracks",
     "zones",
 ];

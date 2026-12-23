@@ -44,7 +44,7 @@
   const shell = $('.shell');
   // The shell's arrangement; off the desktop the services warning moves from the sidebar to the top bar
   // The phone's tabs mark the current place; again when the shell changes
-  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'playlists', 'playlist', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'sources', 'source-item', 'radio', 'person', 'identify', 'add-music'];
+  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'tags', 'playlists', 'playlist', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'sources', 'source-item', 'radio', 'person', 'identify', 'add-music'];
   // A page opened from a tab (an album from Home, an artist from Search) keeps that tab marked: Back
   // goes there. The tab rides in the page's history entry, so Back and Forward mark it again. A page
   // opened on its own (a link, a reload without the entry) is marked as before: Library's pages are Library's

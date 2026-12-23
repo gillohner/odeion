@@ -18,7 +18,7 @@
   const SCHEMA = 'pm-usage/1';
   // ---- the closed lists (each value is the node's enum; usage.rs tests that it parses) ----
   const KINDS = Object.freeze(['nav', 'load', 'api', 'action', 'exception']);
-  const VIEWS = Object.freeze(['add_music', 'albums', 'artists', 'dashboard', 'downloads', 'favourites', 'genre', 'genres', 'home', 'home_section', 'identify', 'item', 'library', 'person', 'playlist', 'playlists', 'queue', 'radio', 'releases', 'search', 'settings', 'shared', 'smart', 'smart_edit', 'source_artist', 'source_item', 'sources', 'tag', 'tracks', 'zones']);
+  const VIEWS = Object.freeze(['add_music', 'albums', 'artists', 'dashboard', 'downloads', 'favourites', 'genre', 'genres', 'home', 'home_section', 'identify', 'item', 'library', 'person', 'playlist', 'playlists', 'queue', 'radio', 'releases', 'search', 'settings', 'shared', 'smart', 'smart_edit', 'source_artist', 'source_item', 'sources', 'tag', 'tags', 'tracks', 'zones']);
   const AREAS = Object.freeze(['library', 'search', 'item', 'playlists', 'shared', 'sources', 'zones', 'outputs', 'node', 'home', 'me', 'people', 'radio', 'tags', 'favourites', 'listenbrainz', 'other']);
   const SURFACES = Object.freeze(['page', 'player_bar', 'now_playing', 'zone_pop', 'sound_panel', 'menu', 'dialog', 'job_pop', 'notice']);
   const VIAS = Object.freeze(['click', 'key', 'change']);

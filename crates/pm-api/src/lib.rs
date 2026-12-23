@@ -82,6 +82,7 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;
 pub mod playlists;
@@ -411,6 +412,9 @@ fn v1_routes() -> access::Routes {
         )
         .route("/tags", get(tags::list).put(tags::put).delete(tags::delete))
         .route("/tags/bulk", post(tags::bulk))
+        .route("/tags/suggestions", get(tags::suggestions))
+        .route("/tags/rename", post(tags::rename))
+        .route("/tags/merge", post(tags::merge))
         .route(
             "/reviews",
             get(reviews::list).put(reviews::put).delete(reviews::delete),
@@ -3958,7 +3962,7 @@ mod tests {
         state_with(dir, token, Default::default()).await
     }
 
-    async fn state_with(
+    pub(crate) async fn state_with(
         dir: &std::path::Path,
         token: Option<&str>,
         pubky: pm_pubky::config::PmPubkyConfig,
@@ -4164,7 +4168,7 @@ mod tests {
         w.finalize().unwrap();
     }
 
-    fn untagged_track(path: std::path::PathBuf, title: &str, artist: &str) -> pm_model::Track {
+    pub(crate) fn untagged_track(path: std::path::PathBuf, title: &str, artist: &str) -> pm_model::Track {
         pm_model::Track {
             id: None,
             title: title.into(),

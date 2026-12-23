@@ -497,29 +497,42 @@
   const openHeroAdd = async (box, ht, b, focus = true) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
-    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">Public on your homeserver</span>`);
-    const inp = b.nextElementSibling; const hint = inp.nextElementSibling;
+    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
+    const inp = b.nextElementSibling; const hint = inp.nextElementSibling; const suggEl = hint.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
-    const close = () => { heroDrafts.delete(dk); inp.remove(); hint.remove(); b.hidden = false; };
+    const close = () => { heroDrafts.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
-    inp.onkeydown = async (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.isComposing || inp.disabled || !inp.value.trim()) return;
-      const label = inp.value.trim(); inp.disabled = true; heroDrafts.set(dk, inp.value); heroSending.add(dk);
-      try { await api('PUT', '/tags', { ...g.ref, label }); heroSending.delete(dk); heroDrafts.delete(dk); toast(`Tagged ${label.toLowerCase()}`); render().then(() => heldDrawn(ht), () => heldDrawn(ht)); } catch (er) {
+    const submitLabel = async (label) => {
+      inp.disabled = true; heroDrafts.set(dk, label); heroSending.add(dk);
+      try {
+        await api('PUT', '/tags', { ...g.ref, label });
+        markTagNoticeSeen(); invalidateTagCaches();
+        heroSending.delete(dk); heroDrafts.delete(dk); toast(`Tagged ${label.toLowerCase()}`);
+        render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+      } catch (er) {
         heroSending.delete(dk); toast(er.message, 'error');
         if (inp.isConnected) { inp.disabled = false; inp.focus(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
-        // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
-        // (a redraw this page held won't come now)
         else { if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); heldDrawn(ht); }
       }
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && document.activeElement !== inp) close(); }, 150);
+    inp.onkeydown = async (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
+      if (e.key !== 'Enter' || e.isComposing || inp.disabled || !inp.value.trim()) return;
+      await submitLabel(inp.value.trim());
+    };
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); }, 150);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
     const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; fill(); } catch { /* this page's labels will do */ } }
+    if (suggEl.isConnected && canTag()) {
+      const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
+      if (suggEl.isConnected && sug) {
+        suggEl.innerHTML = tagSuggestionsHtml(sug);
+        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl));
+      }
+    }
   };
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);

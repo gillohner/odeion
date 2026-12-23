@@ -603,21 +603,54 @@
     if (!$('#nppubky', overlay)) return;
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
-    let tags = [];
-    if (target) { try { tags = (await api('GET', `/tags?${new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)]))}`)).tags || []; } catch { tags = []; } }
+    let tags = []; let sug = null; let hs = null;
+    if (target && canTag()) {
+      const qs = tagTargetQs(target);
+      const [tr, sr] = await Promise.all([
+        api('GET', `/tags?${qs}`).catch(() => null),
+        api('GET', `/tags/suggestions?${qs}`).catch(() => null),
+      ]);
+      tags = (tr && tr.tags) || [];
+      hs = (tr && tr.homeserver) || null;
+      sug = sr;
+    }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
     const curTa = $('#nptagadd', box);
     const hadTag = !!curTa && document.activeElement === curTa;
     const tagSel = hadTag ? [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] : null;
+    const hsNote = hs && (!hs.connected || hs.lost) ? '<p class="muted small warn-text">Connect your homeserver in My accounts to keep your own tags.</p>' : '';
     box.innerHTML = pageRow + (target
-      ? `<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"></div>`
+      ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"><button class="btn sm" type="submit" id="nptagbtn">Add</button></form></div>${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${tagSuggestionsHtml(sug)}</div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
         : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
-    const ta = $('#nptagadd', overlay);
-    if (ta) {
-      // A half-typed tag survives re-renders while the song stays the same
+    $$('[data-nptagrm]', box).forEach((b) => {
+      b.onclick = async () => {
+        if (b.disabled || !target) return;
+        const lbl = b.dataset.nptagrm; b.disabled = true;
+        try {
+          await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+          invalidateTagCaches();
+          if (npTagSong === song) fillNpPubky(it);
+        } catch (er) { toast(er.message, 'error'); if (b.isConnected) b.disabled = false; }
+      };
+    });
+    const saveNpTag = async (label) => {
+      const clean = String(label || '').trim().replace(/^#+/, '').toLowerCase();
+      if (!clean || !target) return;
+      const r = await api('PUT', '/tags', { ...target, label: clean });
+      if (r && r.needs_connect) { toast('Connect your homeserver to keep your tags', 'error'); return; }
+      markTagNoticeSeen();
+      invalidateTagCaches();
+      toast(`Tagged #${clean}`);
+      const dr = state.npTagDraft; if (dr && dr.id === it.id && dr.value.trim().toLowerCase() === clean) state.npTagDraft = null;
+      if (npTagSong === song) fillNpPubky(it);
+    };
+    const sugBox = $('#nptagsugg', box);
+    if (sugBox) bindTagSuggestions(sugBox, saveNpTag);
+    const ta = $('#nptagadd', overlay); const tf = $('#nptagform', overlay);
+    if (ta && tf) {
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { id: it.id, value: ta.value }; };
       npRestore();
@@ -626,21 +659,17 @@
         if (tagSel && ta.value) { try { ta.setSelectionRange(...tagSel); } catch { /* no caret */ } }
       }
       let tagSaving = false;
-      ta.onkeydown = async (e) => {
-        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat || tagSaving || !ta.value.trim()) return;
+      tf.onsubmit = async (e) => {
         e.preventDefault();
+        if (tagSaving || !ta.value.trim()) return;
         const label = ta.value.trim();
         tagSaving = true; ta.readOnly = true; ta.setAttribute('aria-busy', 'true');
+        const btn = $('#nptagbtn', tf); if (btn) btn.disabled = true;
         try {
-          await api('PUT', '/tags', { ...target, label });
-          toast(`Tagged #${label.toLowerCase()}`);
-          const dr = state.npTagDraft; if (dr && dr.id === it.id && dr.value.trim() === label) state.npTagDraft = null;
-          // (Now playing drawn again meanwhile, as when the connection comes back: the same song's box
-          // is filled again, another song's stays)
-          if (npTagSong === song) fillNpPubky(it);
+          await saveNpTag(label);
         } catch (er) {
           toast(er.message, 'error');
-          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); }
+          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); if (btn) btn.disabled = false; }
         }
       };
     }

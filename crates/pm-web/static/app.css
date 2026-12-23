@@ -2558,6 +2558,31 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 .smmeta-tags { margin: var(--sp-2) 0 var(--sp-1); align-items: center; }
 .smtaghits .chips { margin-bottom: var(--sp-1); }
 .lyric-nudge { display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: var(--sp-2); vertical-align: middle; }
+/* Phase 2: one-tap tag suggestions, D1 notice, and /tags Your tags page */
+.tag-d1 { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-2h); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); }
+.tag-sugg-groups { display: grid; gap: var(--sp-2); margin-top: var(--sp-2); }
+.tag-sugg-group { display: flex; flex-direction: column; gap: var(--sp-1); }
+.tag-sugg-lbl { font-size: var(--fs-xs); }
+.chip.tag-sugg { border-style: dashed; }
+.chip.tag-sugg .tag-plus { margin-right: 3px; opacity: .75; }
+.chip.tag-sugg-mine { border-style: solid; }
+.np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.np-tagsugg { width: 100%; margin-top: var(--sp-2); }
+.htag-sugg { width: 100%; margin-top: var(--sp-1); }
+.tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.tagdlg-head h2 { margin: 0; font-size: var(--fs-lg); }
+.tagdlg-form { margin-top: var(--sp-3); }
+.yourtag-row { align-items: center; gap: var(--sp-2); }
+.yourtag-sel { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; cursor: pointer; }
+.yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
+.yourtag-open .name { font-weight: var(--fw-medium); }
+.yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
+.danger-text { color: var(--danger, #e05252); }
+@media (max-width: 720px) {
+  .chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn { min-height: 40px; }
+  .yourtag-row { flex-wrap: wrap; }
+  .yourtag-acts { width: 100%; justify-content: flex-end; }
+}
 /* The castable now-playing dashboard (/now-playing): the whole screen */
 body.kiosk .sidebar, body.kiosk .topbar, body.kiosk .player, body.kiosk .bottomnav { display: none !important; }
 body.kiosk .shell { grid-template-columns: 1fr; grid-template-rows: 1fr; grid-template-areas: "content"; }
@@ -2733,12 +2758,11 @@ html:not([data-shell="desktop"]) .pagebar .crumbs { display: none; }
 }
 /* (a playing row's bars keep their 12 px beside a long title) */
 .track .title:has(> .lnk)::before { flex: none; }
-/* A listener (#46) plays the shared library; the owner's tags and settings aren't theirs (their bookmarks and collections are their own) */
+/* A listener (#46) plays the shared library; they have their own tags, bookmarks and collections */
 body.listener .nav-item[data-view="home"],
 body.listener .nav-item[data-view="radio"], body.listener .nav-item[data-view="sources"], body.listener .nav-item[data-view="identify"],
 body.listener .bnav[data-bnav="home"], body.listener #jobchip, body.listener #h-setup, body.listener #zgroup,
-body.listener .idmark,
-body.listener .np-tags, body.listener [data-sel="tag"] { display: none !important; }
+body.listener .idmark { display: none !important; }
 /* Library › Add music */
 .addm { padding: 18px 20px; }
 .addm h3 { display: flex; align-items: center; gap: var(--sp-2); }
