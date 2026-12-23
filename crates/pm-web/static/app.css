@@ -1463,6 +1463,7 @@ html[data-shell="phone"] .section-head > .chips.win { order: 1; flex: 1 0 100%; 
 .input.filter { width: 200px; max-width: 100%; }
 .input.filter:disabled { opacity: 0.45; cursor: not-allowed; }
 .hbody { min-height: 48px; }
+:is(#tagbody, .hbody, #hsfull) > :is(.list, [data-hgrid]) + :is(.list, [data-hgrid]) { margin-top: var(--sp-4); }
 .blurb { max-width: 72ch; line-height: 1.6; color: var(--fg-2); margin: 0 0 var(--sp-3); }
 /* Where the About text and picture come from, and their licences */
 .credit { max-width: 72ch; line-height: 1.5; margin: -4px 0 var(--sp-3); }
@@ -3410,6 +3411,10 @@ html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; te
 html[data-shell="phone"] .section-head > .btn.selstart { line-height: 48px; padding: 0 0 0 var(--sp-2); margin: -12px 0; }
 /* (Select stays on top of the tap area of a Try again just under it, with a larger font size too) */
 html[data-shell="phone"] .section-head > .btn.selstart { position: relative; z-index: var(--z-above); }
+/* Select on a phone is already 50 px tall (line-height 48 px): drop .btn.sm's extra -8 px reach
+   so it never covers Song 1's ⋯ or #pfretry below it, and leave room above .pfnote when Select shows. */
+html[data-shell="phone"] .section-head > .btn.selstart::before { content: none; }
+html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + .pfnote { margin-top: var(--sp-5); }
 
 /* Album page (phones): a compact header (the cover beside the title, artist and source), Play and
    Shuffle, then three icon buttons of one kind; "Not matched · Match" as one small row under them */
