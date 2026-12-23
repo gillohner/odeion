@@ -309,10 +309,11 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await noToast(p); await watchToasts(p);
       await p.evaluate((q) => {
         const invoke = window.__TAURI_INTERNALS__.invoke;
-        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd !== 'native_load') return invoke(cmd, args); setTimeout(() => window.dispatchEvent(new CustomEvent('pmdesktop:native-command', { detail: { id: 1000, action: 'pause' } })), 50); const v = await invoke(cmd, args); window.__app.transport = 'paused'; window.__send(); return v; };
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd !== 'native_load') return invoke(cmd, args); setTimeout(() => window.dispatchEvent(new CustomEvent('pmdesktop:native-command', { detail: { id: 1000, action: 'pause' } })), 50); const v = await invoke(cmd, args); window.__app.transport = 'paused'; window.__send(); window.__cutLoad = true; return v; };
         return window.pmPlayer.play(q);
       }, queue(3).slice(2));
-      await waitFor(() => p.evaluate(() => window.__toastsSeen.length > 0), 3000); await sleep(400);
+      // (until the app has answered: it plays on up to then)
+      await waitFor(() => p.evaluate(() => window.__toastsSeen.length > 0 && window.__cutLoad === true), 5000); await sleep(400);
       const cut = await p.evaluate(() => ({ said: window.__toastsSeen.map((x) => x.text), shown: window.__toastsShown }));
       check(cut.said.length === 1 && cut.shown === 1 && /Couldn’t move to that place/.test(cut.said[0]) && (await now(p)).paused, `${at}: … and with a pause from the lock screen before that answer (${JSON.stringify(cut)})`);
       check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
