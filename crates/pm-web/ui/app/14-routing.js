@@ -395,7 +395,8 @@
     // meanwhile (this navigation's generation and code, taken before anything else can start)
     const gen = navGen; const drawnAll = navRendering;
     await going; await drawnAll;
-    if (state.view === 'favourites') await state.favOther; // (Bookmarks' From other services, drawn after the rest)
+    // (Bookmarks' From other services, drawn after the rest; a redraw meanwhile starts another)
+    while (state.view === 'favourites' && gen === navGen && state.favOther) { const p = state.favOther; await p; if (state.favOther === p) break; }
     if (st.scroll && gen === navGen) mainTo(st.scroll);
   });
   // The back arrow: one step back when there is in-app history, else the parent page.

@@ -270,6 +270,136 @@ const DESCRIBED = OTHER.map((u, i) => ({
       } finally { await context.close(); }
     }
 
+    // Back to Bookmarks redrawn while From other services is still loading: waits for the newer read too
+    {
+      const many = Array.from({ length: 40 }, (_, i) => `https://archive.org/details/tape-${i}`);
+      const many2 = [...many, 'https://archive.org/details/tape-extra'];
+      const favs = { uris: [], albums: [], artists: [], tracks: makeTracks().slice(0, 2), other: many };
+      let currentFavs = favs;
+      const { page, context, state } = await fx.create(browser, 1280);
+      let sock = null;
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      });
+      await page.route('**/v1/favourites**', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(currentFavs) }));
+      let descCount = 0;
+      const holds = [];
+      await page.route('**/v1/discover/describe', async (r) => {
+        const n = ++descCount;
+        const list = n >= 3 ? many2 : many;
+        if (n >= 2) await new Promise((res) => { holds.push(res); });
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list.map((u, i) => ({ uri: u, page: u, title: `Tape ${i}`, artist: 'Dub Unit', site: 'archive.org', also_on: [], kind: 'track' }))) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother .list-row');
+        await until(() => !!sock, 3000);
+        sock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        const at = await page.evaluate(async () => { const m = document.querySelector('#main'); m.style.scrollBehavior = 'auto'; m.scrollTop = 1200; await new Promise((r) => setTimeout(r, 300)); return Math.round(m.scrollTop); });
+        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.waitForFunction(() => location.pathname === '/artists' && !document.querySelector('#favother'));
+        await page.goBack();
+        await until(() => holds.length >= 1, 3000);
+        // Trigger a redraw of Bookmarks with an updated list while describe #2 is still in flight -> queues describe #3
+        currentFavs = { ...favs, other: many2 };
+        const favReadsBefore = state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length;
+        sock.send(JSON.stringify({ type: 'library_changed' }));
+        await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length > favReadsBefore, 3000);
+        await new Promise((r) => setTimeout(r, 100));
+        // Resolve describe #2 first, then wait for describe #3 to arrive and resolve it
+        holds[0]();
+        await until(() => holds.length >= 2, 3000);
+        await new Promise((r) => setTimeout(r, 200));
+        holds[1]();
+        await page.waitForSelector('#favother [data-ditem="40"]');
+        await new Promise((r) => setTimeout(r, 200));
+        const back = await page.evaluate(() => Math.round(document.querySelector('#main').scrollTop));
+        check(at >= 1000 && Math.abs(back - at) <= 2, `Back to Bookmarks redrawn while loading: waits for newer From other services read (${at} → ${back})`);
+        check(!state.errors.length, `Back to Bookmarks redrawn: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Late From other services answering while Add to queue is in flight must not replace the selection bar buttons
+    {
+      const tracks = makeTracks();
+      const favs = { uris: tracks.map((t) => `track:${t.id}`), albums: ALBUMS, artists: ARTISTS, tracks, other: OTHER };
+      const zone = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', queue: [], queue_index: 0, volume: { percent: 40 } };
+      const { page, context, state } = await fx.create(browser, 1280, {
+        tracks,
+        zone: 'z1',
+        fixtures: {
+          '/favourites': { body: favs },
+          '/zones': { body: [zone] },
+          '/zones/z1': { body: zone },
+          '/outputs': { body: [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: {} }] },
+        },
+      });
+      let releaseDesc = null; let releaseQueue = null; let queuePosts = 0;
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] }));
+      });
+      await page.route('**/v1/discover/describe', (r) => new Promise((res) => { releaseDesc = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify(DESCRIBED) })); }));
+      await page.route('**/v1/zones/z1/queue**', (r) => {
+        if (r.request().method() === 'POST') {
+          queuePosts++;
+          return new Promise((res) => { releaseQueue = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...zone, queue: [{ uri: 'track:1', title: 'Ambient Dawn' }] }) })); });
+        }
+        return r.fulfill({ contentType: 'application/json', body: '[]' });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs [data-selstart]');
+        await page.click('#favsongs [data-selstart]');
+        await page.locator('#favsongs .track[data-i="0"] .dur').click();
+        await page.evaluate(() => { window.__qBtn = document.querySelector('.selbar [data-sel="queue"]'); });
+        await page.click('.selbar [data-sel="queue"]');
+        await until(() => queuePosts === 1, 3000);
+        const busyBefore = await page.evaluate(() => ({ busy: window.__qBtn?.getAttribute('aria-busy'), dis: window.__qBtn?.getAttribute('aria-disabled') }));
+        releaseDesc();
+        await page.waitForSelector('#favother .list-row');
+        const afterDesc = await page.evaluate(() => {
+          const b = document.querySelector('.selbar [data-sel="queue"]');
+          return { sameEl: b === window.__qBtn, busy: b?.getAttribute('aria-busy'), dis: b?.getAttribute('aria-disabled') };
+        });
+        await page.locator('.selbar [data-sel="queue"]').click({ force: true });
+        await new Promise((r) => setTimeout(r, 100));
+        check(busyBefore.busy === 'true' && afterDesc.sameEl && afterDesc.busy === 'true' && afterDesc.dis === 'true' && queuePosts === 1, `late From other services keeps selection bar Add to queue busy and unreplaced (${JSON.stringify({ before: busyBefore, after: afterDesc, queuePosts })})`);
+        releaseQueue();
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+        check(!state.errors.length, `late From other services during queue: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Remove's re-read (loadFavourites) failing still draws the page instead of leaving removed songs on screen
+    {
+      let tracks = makeTracks().slice(0, 3);
+      let favs = { uris: tracks.map((t) => `track:${t.id}`), albums: [], artists: [], tracks, other: [] };
+      let failFavGet = false;
+      const { page, context, state } = await fx.create(browser, 1280, { tracks });
+      await page.route('**/v1/favourites**', (r) => {
+        if (r.request().method() === 'DELETE') {
+          const tid = Number(new URL(r.request().url()).searchParams.get('track_id'));
+          tracks = tracks.filter((t) => t.id !== tid);
+          favs = { ...favs, uris: tracks.map((t) => `track:${t.id}`), tracks };
+          failFavGet = true;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: `track:${tid}`, on: false }) });
+        }
+        if (failFavGet) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(favs) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.click('#favsongs [data-selstart]');
+        await page.locator('#favsongs .track[data-i="0"] .dur').click();
+        await page.click('.selbar [data-sel="remove"]');
+        const redrawn = await until(() => page.evaluate(() => document.querySelectorAll('#favsongs .track').length === 0 && !!document.querySelector('#main [data-failed] [data-retry]')), 3000);
+        check(redrawn, 'Remove re-read failing redraws Bookmarks (error state shown instead of leaving removed songs on screen)');
+        check(!state.errors.length, `Remove re-read fail: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
     // Listener role: Remove stays visible and works on Bookmarks (listeners own their bookmarks)
     {
       let tracks = makeTracks().slice(0, 3);

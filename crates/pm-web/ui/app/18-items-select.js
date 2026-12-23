@@ -454,9 +454,10 @@
     // (a song's key: opts.keys, else its library id, page or address, so the same list drawn again
     // with its sources found still has the same keys)
     const keys = songs.map((t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title);
+    let lastVis = new Set(shown());
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
     const start = (btn, ticks) => {
-      endSelect(); sel.clear(); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
+      endSelect(); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
       $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
@@ -465,7 +466,10 @@
     section.addEventListener('sel-filter', () => {
       const b = $('[data-selstart]', head); if (!b) return;
       const vis = new Set(shown());
+      const same = vis.size === lastVis.size && [...vis].every((k) => lastVis.has(k));
+      lastVis = vis;
       if (!section.classList.contains('selecting')) { b.classList.toggle('selone', vis.size < 2); return; }
+      if (same) return;
       for (const k of [...sel]) if (!vis.has(k)) sel.delete(k);
       $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); });
       draw();

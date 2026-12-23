@@ -327,7 +327,7 @@
   // (a page draw's and those after a save), so only the newest one draws the chips. open: from a
   // change until the switch is set (idle settles then: a switch drawn meanwhile is busy until it does);
   // shown: the value it was set to then
-  const genreSaves = { saving: 0, seq: 0, wanted: false, failed: false, accepted: false, tagsRead: 0, open: false, shown: false, idle: null, settle: () => {} };
+  const genreSaves = { saving: 0, seq: 0, wanted: false, failed: false, accepted: false, tagsRead: 0, latestTags: null, tagsError: null, open: false, shown: false, idle: null, settle: () => {} };
   // Only the latest load's answer counts: on a cold start a slow first answer that lands after a
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.

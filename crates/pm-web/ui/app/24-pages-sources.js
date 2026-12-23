@@ -6,6 +6,7 @@
           // revealed in the list instead of keeping an old scroll.)
           const srcDraw = ++sourcesDraw;
           const staleSrc = () => srcDraw !== sourcesDraw || state.view !== 'sources';
+          const staleExit = () => { const newer = lastDrawing; return state.view === 'sources' && newer && newer !== ownDrawing ? newer.done : undefined; };
           drawStale = staleSrc;
           const phone = !!(window.matchMedia && matchMedia('(max-width: 720px)').matches); // the side tabs' CSS is by width until the Settings step
           const keepNav = redrawing('sources') || !!state.srcNavKeep;
@@ -21,8 +22,8 @@
           // Off hides a source everywhere; its tab stays (dimmed) so it can be switched on again.
           // (a failed read keeps the list from before, or none: still unread, so Search and Home ask
           // again rather than taking it for a node with no services)
-          let listed = false; let listFailed = null; try { const got = await api('GET', '/sources'); if (staleSrc()) return; state.sources = got; applySourcesOff(); listed = true; } catch (e) { listFailed = e; }
-          if (staleSrc()) return;
+          let listed = false; let listFailed = null; try { const got = await api('GET', '/sources'); if (staleSrc()) return staleExit(); state.sources = got; applySourcesOff(); listed = true; } catch (e) { listFailed = e; }
+          if (staleSrc()) return staleExit();
           const srcs = state.sources || [];
           // (no list, and none from before: said above the page, with Try again; Your library is still
           // here, but the page is not a node with no services)
@@ -31,7 +32,7 @@
           // Settings › Play from aren't pages there
           const hasLib = !phoneMode();
           // Working services first, in the owner's play order (STEWARD-UX-PLAYER-SOURCES §1)
-          await loadSvcRank(); if (staleSrc()) return;
+          await loadSvcRank(); if (staleSrc()) return staleExit();
           const on = rankSvc(srcs.filter((x) => x.enabled), (x) => x.id); const off = srcs.filter((x) => !x.enabled);
           const known = (k) => (k === 'library' ? hasLib : srcs.some((x) => x.id === k));
           // A service this node doesn't have (an old link or bookmark): the address is plain /sources, as
@@ -54,23 +55,23 @@
           const nav = `<nav class="set-nav src-nav" aria-label="Sources">${[...(hasLib ? [lib] : []), ...on].map(tabRow).join('')}${off.length ? (off.length > 2 ? `<details class="src-offgroup" ${off.some((x) => x.id === active) ? 'open' : ''}><summary>Turned off · ${off.length}</summary>${off.map(tabRow).join('')}</details>` : off.map(tabRow).join('')) : ''}</nav>`;
           const panelHead = (x) => `${phone ? `<button class="back set-back" data-src-back>${icon('back')} <span class="back-l">Sources</span></button>` : ''}<h2 class="set-title">${esc(x.name)}</h2>${x.description ? `<p class="muted small src-desc">${esc(x.description)}</p>` : ''}`;
           // TIDAL: one request carries the sign-in ways and both status views (STEWARD-CREDENTIALS-REUSE.md)
-          let tidal = null; let tidalSi = null; if (active === 'tidal') { try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (staleSrc()) return; }
-          let sub = null; let subPls = []; if (active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (staleSrc()) return; }
+          let tidal = null; let tidalSi = null; if (active === 'tidal') { try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (staleSrc()) return staleExit(); }
+          let sub = null; let subPls = []; if (active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (staleSrc()) return staleExit(); }
           const subAccount = active !== 'subsonic' ? '' : sub && sub.connected
             ? row(`Signed in as ${esc(sub.user || '')}`, `${esc(sub.name || 'Your server')}${sub.version ? ' ' + esc(sub.version) : ''} · ${esc(sub.url || '')} · its music in search, its playlists below`, '<button class="btn ghost sm" id="subforget">Forget this server</button>', 'sg-in')
               + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz id or ISRC on the server)</span></div>${subPls.length ? `<div class="list">${subPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-subpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No playlists on the server.</p>'}</section>`
             : `<form class="card subform" id="subform"><p class="sg-lead" data-sg="lead">Play your own music server here: Navidrome, Airsonic, Gonic, Ampache, LMS or another Odeion node. Needs its address, a user and password.</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://music.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label><div class="toolbar"><button class="btn primary" id="subconnect" type="submit">${icon('zone')} Connect</button></div></form>`;
-          let jf = null; let jfPls = []; if (active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (staleSrc()) return; }
+          let jf = null; let jfPls = []; if (active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (staleSrc()) return staleExit(); }
           const jfAccount = active !== 'jellyfin' ? '' : jf && jf.connected
             ? row(`Signed in as ${esc(jf.user || '')}`, `${esc(jf.server_name || 'Jellyfin')}${jf.version ? ' ' + esc(jf.version) : ''} · its music in search, its playlists below`, '<button class="btn ghost sm" id="jfout">Sign out</button>', 'sg-in')
               + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz recording id in Jellyfin)</span></div>${jfPls.length ? `<div class="list">${jfPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-jfpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No music playlists.</p>'}</section>`
             : `<form class="card subform" id="jfform"><p class="sg-lead" data-sg="lead">Play your Jellyfin or Emby music here and import its playlists. Needs its address, a user and password (used once; only Jellyfin’s token is kept).</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://jellyfin.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password"></label><div class="toolbar"><button class="btn primary" id="jfin" type="submit">${icon('zone')} Sign in</button></div></form>`;
-          let jam = null; if (active === 'jamendo') { try { jam = await api('GET', '/sources/jamendo/status'); } catch { jam = null; } if (staleSrc()) return; }
+          let jam = null; if (active === 'jamendo') { try { jam = await api('GET', '/sources/jamendo/status'); } catch { jam = null; } if (staleSrc()) return staleExit(); }
           // Jamendo: a sign-in only where one can be made here (no notice about apps when not)
           const jamAccount = active !== 'jamendo' || !jam || !jam.configured || (!jam.signed_in && !jam.can_sign_in) ? ''
             : jam.signed_in ? row(`Signed in${jam.name ? ' as ' + esc(jam.name) : ''}`, 'Your Jamendo likes can come to Bookmarks here.', `<button class="btn sm" id="jamimport">${icon('heart')} Add my likes to Bookmarks</button><button class="btn ghost sm" id="jamout">Sign out</button>`, 'sg-in')
             : `<p class="sg-lead" data-sg="lead">Optional: brings your Jamendo likes to Bookmarks here. Search and full tracks need no account.</p><div class="toolbar"><button class="btn" id="jamin">${icon('zone')} Sign in to Jamendo</button></div>`;
-          let spot = null; if (active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (staleSrc()) return; }
+          let spot = null; if (active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (staleSrc()) return staleExit(); }
           const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : '';
 
           const body = !cur ? '' : cur.id === 'library'
@@ -106,8 +107,10 @@
             const activeTab = $('.set-tab.on', srcNav);
             if (!phone && (!keepNav || !(activeTab && tabWas === activeTab.dataset.srctab))) revealSideTab(srcNav, activeTab);
             // (only when nothing else took the focus while the page was read: a search begun meanwhile keeps it)
-            const focOn = (focAt && $(focAt, srcNav)) || (keepSrcFocus ? activeTab : null);
-            if (focOn && lostFocus()) { focOn.focus({ preventScroll: true }); if (keepSrcFocus) revealSideTab(srcNav, focOn); }
+            const focRaw = (focAt && $(focAt, srcNav)) || (keepSrcFocus ? activeTab : null);
+            const closedOff = focRaw && focRaw.closest('.src-offgroup:not([open])');
+            const focOn = closedOff ? $('summary', closedOff) : focRaw;
+            if (focOn && lostFocus()) { focOn.focus({ preventScroll: true }); if (keepSrcFocus || closedOff) revealSideTab(srcNav, focOn); }
             srcNav.onkeydown = (e) => {
               const all = $$('[data-srctab]', srcNav).filter((b) => !b.closest('details:not([open])'));
               const j = sideTabKeyIndex(e, all, document.activeElement);
@@ -337,7 +340,7 @@
           $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo, b.dataset.viewArg || null));
           $$('[data-src-on]', main).forEach((sw) => sw.onchange = async () => {
             const id = sw.dataset.srcOn; const want = sw.checked;
-            try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); if (!phone) { const n = $('.src-nav', main); if (n) { state.srcNavScroll = n.scrollTop; state.srcNavKeep = true; } } render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
+            try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); if (!phone) { const n = $('.src-nav', main); if (n) { state.srcNavScroll = n.scrollTop; state.srcNavKeep = true; } } render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
           });
           const sf = $('#subform'); if (sf) sf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(sf); const b = $('#subconnect'); b.disabled = true; try { const v = await api('PUT', '/sources/subsonic/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') }); state.sources = null; toast(`Connected to ${v.name || 'your server'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
           const jff = $('#jfform'); if (jff) jff.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(jff); const b = $('#jfin'); b.disabled = true; try { const v = await api('PUT', '/sources/jellyfin/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') || '' }); state.sources = null; toast(`Signed in to ${v.server_name || 'Jellyfin'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
