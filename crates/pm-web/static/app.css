@@ -3483,8 +3483,9 @@ html[data-shell="phone"] .idpath > summary { position: relative; isolation: isol
 html[data-shell="phone"] .idpath:not([open]) > summary::before { content: ''; position: absolute; inset: -14px 0; z-index: var(--z-below); }
 html[data-shell="phone"] .idpath[open] > summary::before { content: ''; position: absolute; inset: -27px 0 0; z-index: var(--z-below); }
 html[data-shell="phone"] .idrel { margin: var(--sp-3) 0; }
-html[data-shell="phone"] .idrel a { position: relative; }
-html[data-shell="phone"] .idrel a::after { content: ''; position: absolute; inset: -15px -4px; }
+/* (padding on each line of the link: a long title wraps, and every line of it is the tap; positioned,
+   so the words under it don't take the tap) */
+html[data-shell="phone"] .idrel a { position: relative; padding: 15px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 html[data-shell="phone"] .idpick > label.grow { min-height: 44px; justify-content: center; }
 html[data-shell="phone"] .idpick > .idmb { min-height: 44px; margin: -8px 0; }
 html[data-shell="phone"] .idpick > .btn.sm { min-height: 44px; min-width: 44px; }
@@ -3659,7 +3660,7 @@ html[data-shell="phone"] .list:has(> [data-st-row]) { container: radio / inline-
 html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], [data-st-del], [data-st-save], a.icon-btn) { position: relative; isolation: isolate; }
 html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], a.icon-btn)::before { content: ''; position: absolute; inset: -6px; z-index: var(--z-below); }
 html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-save])::before { content: ''; position: absolute; inset: -8px -4px; z-index: var(--z-below); }
-@container radio (width < calc(210px + 12ch)) {
+@container radio (width < calc(160px + 19ch)) {
   html[data-shell="phone"] .list-row[data-st-row] { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); column-gap: var(--sp-2h); row-gap: var(--sp-2); align-items: center; }
   html[data-shell="phone"] .list-row[data-st-row] > [data-st-play] { grid-column: 1; grid-row: 1; width: 44px; height: 44px; }
   html[data-shell="phone"] .list-row[data-st-row] > .avatar { grid-column: 2; grid-row: 1; }

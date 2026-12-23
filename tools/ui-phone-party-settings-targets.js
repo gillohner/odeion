@@ -18,6 +18,10 @@ const K2 = 'ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u';
 const PARTY_HTML = fs.readFileSync(path.join(process.argv[2] || path.join(__dirname, '..'), 'crates/pm-web/static/party.html'), 'utf8');
 const APP_CSS = fs.readFileSync(path.join(process.argv[2] || path.join(__dirname, '..'), 'crates/pm-web/static/app.css'), 'utf8');
 
+// How far anything is too wide: the page (against the layout's width: a phone's innerWidth grows with an
+// overflow), its scroller and the lists and cards that cut off what sticks out
+const wideScript = () => { window.tooWide = () => { const de = document.documentElement; const m = document.querySelector('main'); return Math.max(de.scrollWidth - de.clientWidth, ...[m, ...document.querySelectorAll('main .list, main .card, main .set-rows')].filter((e) => e && e.getClientRects().length).map((e) => e.scrollWidth - e.clientWidth)); }; };
+
 async function openApp(browser, width, opts = {}) {
   const { context, page, state } = await fx.create(browser, width, {
     mobile: width < 600,
@@ -25,6 +29,7 @@ async function openApp(browser, width, opts = {}) {
     role: opts.role || 'owner',
     fixtures: opts.fixtures || {},
   });
+  await context.addInitScript(wideScript);
   if (opts.layoutPhone) await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
   await page.setViewportSize({ width, height: opts.height || 640 });
   return { context, page, state };
@@ -59,6 +64,9 @@ const measureSelector = (sel) => {
   };
 };
 
+// (the words' own height, to show that the enlarged text is on)
+const textH = (page, sel) => page.evaluate((q) => { const r = document.createRange(); r.selectNodeContents(document.querySelector(q)); return Math.max(...[...r.getClientRects()].map((x) => x.height)); }, sel);
+
 async function testParty(browser, label, width, opts = {}) {
   const phone = width < 600;
   const context = await browser.newContext({
@@ -68,7 +76,7 @@ async function testParty(browser, label, width, opts = {}) {
     ...(phone ? { deviceScaleFactor: 2.625 } : {}),
   });
   let joinPosts = 0;
-  let failJoin = true;
+  let failJoin = true; let joinGo; const joinHold = new Promise((res) => { joinGo = res; });
   await context.route('**/*', async (r) => {
     const u = new URL(r.request().url());
     const p = u.pathname;
@@ -79,7 +87,7 @@ async function testParty(browser, label, width, opts = {}) {
       joinPosts++;
       if (failJoin) {
         failJoin = false;
-        await new Promise((res) => setTimeout(res, 120));
+        await joinHold;
         return r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Pick a name first' }) });
       }
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ token: 'guest-tok' }) });
@@ -111,6 +119,7 @@ async function testParty(browser, label, width, opts = {}) {
     }
     return r.fulfill({ status: 404, body: '{}' });
   });
+  await context.addInitScript(wideScript);
   const page = await context.newPage();
   const dialogs = [];
   page.on('dialog', (d) => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
@@ -119,12 +128,14 @@ async function testParty(browser, label, width, opts = {}) {
     await page.waitForSelector('#join:not([hidden])');
     await applyZoom(page, opts.zoom);
 
+    if (opts.zoom) { const h = await textH(page, '#joinform button[type="submit"]'); check(h >= 24, `${label} party: the text is enlarged (${h.toFixed(1)} px high)`); }
+
     // Inline error + double-tap guard on Join
     const joinBtn = page.locator('#joinform button[type="submit"]');
     const nameIn = page.locator('#name');
     const joinBoxes = await page.evaluate(() => {
       const b = (el) => { const r = el.getBoundingClientRect(); return { w: +r.width.toFixed(1), h: +r.height.toFixed(1) }; };
-      return { input: b(document.querySelector('#name')), btn: b(document.querySelector('#joinform button[type="submit"]')), ov: document.documentElement.scrollWidth - innerWidth };
+      return { input: b(document.querySelector('#name')), btn: b(document.querySelector('#joinform button[type="submit"]')), ov: tooWide() };
     });
     if (phone && !opts.zoom) {
       check(joinBoxes.input.h >= 44 && joinBoxes.input.h <= 70, `${label} party join: #name is >= 44 px and compact (${joinBoxes.input.h})`);
@@ -134,7 +145,9 @@ async function testParty(browser, label, width, opts = {}) {
 
     // Double click while first join is in flight
     await joinBtn.click();
-    await joinBtn.evaluate((b) => b.click()).catch(() => {});
+    await joinBtn.evaluate((b) => { b.click(); b.form.requestSubmit(); });
+    await page.waitForTimeout(50);
+    joinGo();
     await page.waitForSelector('#joinmsg:not([hidden])');
     const joinErr = (await page.textContent('#joinmsg')).trim();
     check(dialogs.length === 0 && joinErr === 'Pick a name first', `${label} party join: inline error shown without alert() (${joinErr})`);
@@ -152,7 +165,7 @@ async function testParty(browser, label, width, opts = {}) {
       const b = (el) => { const r = el.getBoundingClientRect(); return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +r.right.toFixed(1) }; };
       const title = document.querySelector('#results .set-item .name');
       return {
-        ov: document.documentElement.scrollWidth - innerWidth,
+        ov: tooWide(),
         q: b(document.querySelector('#q')),
         search: b(document.querySelector('#searchform button[type="submit"]')),
         add: b(document.querySelector('[data-add]')),
@@ -200,6 +213,85 @@ async function testParty(browser, label, width, opts = {}) {
   } finally {
     await context.close();
   }
+}
+
+// The node doesn't answer, a failed search before a good one, and a song added twice
+async function testPartyRecover(browser) {
+  const context = await browser.newContext({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+  const cfg = { join: 'hang', search: 'fail', adds: 0, joins: 0 };
+  let addGo; const addHold = new Promise((res) => { addGo = res; });
+  const view = { party: 'Friday', zone_name: 'Living Room', expires_at: 1800000000, you: 'Alex', adds_left: 4, waiting_left: 2, playing: null, waiting: [] };
+  await context.route('**/*', async (r) => {
+    const u = new URL(r.request().url()); const p = u.pathname;
+    const js = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (u.origin !== fx.ORIGIN) return r.abort();
+    if (p === '/party/abc123') return r.fulfill({ status: 200, contentType: 'text/html', body: PARTY_HTML });
+    if (p === '/app.css') return r.fulfill({ status: 200, contentType: 'text/css', body: APP_CSS });
+    if (p === '/v1/party/join') { cfg.joins++; return cfg.join === 'hang' ? undefined : cfg.join === 'fail' ? js({ error: 'Pick a name first' }, 400) : js({ token: 'guest-tok' }); }
+    if (p === '/v1/party/guest') { cfg.polls = (cfg.polls || 0) + 1; return js(view); }
+    if (p === '/v1/party/guest/queue') { if (cfg.addHang) return undefined; cfg.adds++; await addHold; return js(view); }
+    if (p === '/v1/party/guest/search') return cfg.search === 'hang' ? undefined : cfg.search === 'fail' ? js({ error: 'The library is busy' }, 500) : js([{ track_id: 1, title: 'Road Home', artist: 'Sefa', cover: null }]);
+    return js({}, 404);
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  try {
+    await fx.go(page, '/party/abc123');
+    await page.waitForSelector('#join:not([hidden])');
+    const join = page.locator('#joinform button[type="submit"]');
+    await join.focus();
+    await page.keyboard.press('Enter');
+    check(await join.isDisabled(), 'party recover: Join is off while it waits');
+    await page.clock.fastForward(16000);
+    await page.waitForSelector('#joinmsg:not([hidden])', { timeout: 3000 }).catch(() => {});
+    check(/didn’t answer\. Try again/.test(await page.textContent('#joinmsg')) && !(await join.isDisabled()), `party recover: a node that never answers gives Join back and says so (${await page.textContent('#joinmsg')})`);
+    check(await page.evaluate(() => document.activeElement?.type === 'submit'), 'party recover: the keyboard is on Join again');
+    // (a held Enter sends once, though Join has the keyboard again after each answer)
+    cfg.join = 'fail'; cfg.joins = 0;
+    await page.keyboard.down('Enter');
+    await page.waitForFunction(() => /name first/.test(document.querySelector('#joinmsg').textContent) && !document.querySelector('#joinform button').disabled && document.activeElement.type === 'submit');
+    await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.waitForTimeout(150); await page.keyboard.up('Enter');
+    check(cfg.joins === 1, `party recover: a held Enter on Join sends one (${cfg.joins})`);
+    cfg.join = 'ok';
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#party:not([hidden])');
+    await page.fill('#q', 'road');
+    await page.press('#q', 'Enter');
+    await page.waitForFunction(() => /busy/.test(document.querySelector('#msg').textContent));
+    cfg.search = 'ok';
+    await page.press('#q', 'Enter');
+    await page.waitForSelector('[data-add]');
+    check(await page.textContent('#msg') === 'You can add 4 more this hour.', `party recover: a good search takes the old error away (${await page.textContent('#msg')})`);
+    await page.click('[data-add]');
+    const polls = cfg.polls; await page.clock.fastForward(5000);
+    for (let i = 0; i < 40 && cfg.polls === polls; i++) await page.waitForTimeout(50);
+    await page.waitForTimeout(100);
+    check(cfg.polls > polls && await page.locator('[data-add]').isDisabled(), 'party recover: Add stays off while it waits, also after a poll');
+    addGo();
+    await page.waitForFunction(() => document.querySelector('[data-add]').textContent === 'Added');
+    await page.locator('[data-add]').click({ force: true, timeout: 1000 }).catch(() => {});
+    await page.waitForTimeout(100);
+    check(cfg.adds === 1 && await page.locator('[data-add]').isDisabled(), `party recover: Added is off, a second tap adds nothing (${cfg.adds})`);
+    view.adds_left = 0; view.next_add_at = 1799990000;
+    await page.clock.fastForward(5000);
+    await page.waitForFunction(() => /You can add another at/.test(document.querySelector('#msg').textContent));
+    await page.press('#q', 'Enter');
+    await page.waitForFunction(() => document.querySelector('[data-add]').textContent === 'Add');
+    check(await page.locator('[data-add]').isDisabled(), 'party recover: with no adds left, Add is off in a new search at once');
+    view.adds_left = 3; view.next_add_at = null; cfg.addHang = true;
+    await page.clock.fastForward(5000);
+    await page.waitForFunction(() => !document.querySelector('[data-add]').disabled);
+    await page.click('[data-add]');
+    await page.clock.fastForward(16000);
+    await page.waitForFunction(() => /Look under Coming up/.test(document.querySelector('#msg').textContent), null, { timeout: 3000 }).catch(() => {});
+    check(/Look under Coming up/.test(await page.textContent('#msg')) && !(await page.locator('[data-add]').isDisabled()), `party recover: an Add with no answer comes back and says where to look (${await page.textContent('#msg')})`);
+    cfg.search = 'hang';
+    await page.press('#q', 'Enter');
+    check(await page.locator('#searchform button').isDisabled(), 'party recover: Search is off while it waits');
+    await page.clock.fastForward(16000);
+    await page.waitForFunction(() => !document.querySelector('#searchform button').disabled, null, { timeout: 3000 }).catch(() => {});
+    check(!(await page.locator('#searchform button').isDisabled()) && /didn’t answer/.test(await page.textContent('#msg')), 'party recover: and comes back when no answer does');
+  } finally { await context.close(); }
 }
 
 async function testKeyAndHomeserver(browser, label, width, opts = {}) {
@@ -252,7 +344,7 @@ async function testKeyAndHomeserver(browser, label, width, opts = {}) {
           const r = c.getBoundingClientRect();
           return { text: c.textContent.trim(), h: +r.height.toFixed(1) };
         });
-        return { copy, hson, chips, ov: document.documentElement.scrollWidth - innerWidth };
+        return { copy, hson, chips, ov: tooWide() };
       });
       if (phone) {
         check(res.copy && res.copy.effW >= 44 && res.copy.effH >= 44 && res.copy.selfMid && res.copy.selfEdge, `${label} listener: Copy key target >= 44x44 (${res.copy && `${res.copy.effW}x${res.copy.effH}`})`);
@@ -374,6 +466,7 @@ async function testSettingsWrap(browser, label, width, zoom) {
     await fx.go(page, '/settings/people');
     await page.waitForSelector('[data-phs]');
     await applyZoom(page, zoom);
+    { const h = await textH(page, '[data-phs]'); check(h >= 22, `${label} Settings: the text is enlarged (${h.toFixed(1)} px high)`); }
     await page.evaluate(() => {
       document.querySelectorAll('#peoplebox [data-fold]').forEach((d) => { d.open = true; });
     });
@@ -389,7 +482,7 @@ async function testSettingsWrap(browser, label, width, zoom) {
         return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), fits: r.right <= cr.right + 1 && r.left >= cr.left - 1, cardOverflow: rows.scrollWidth - rows.clientWidth };
       };
       return {
-        ov: document.documentElement.scrollWidth - innerWidth,
+        ov: tooWide(),
         boxOverflow: box.scrollWidth - box.clientWidth,
         phs: fit(phs),
         tok: fit(tok),
@@ -409,7 +502,7 @@ async function testSettingsWrap(browser, label, width, zoom) {
       const r = btn.getBoundingClientRect();
       const cr = rows.getBoundingClientRect();
       return {
-        ov: document.documentElement.scrollWidth - innerWidth,
+        ov: tooWide(),
         fits: r.right <= cr.right + 1 && r.left >= cr.left - 1,
         cardOverflow: rows.scrollWidth - rows.clientWidth,
         h: +r.height.toFixed(1),
@@ -444,6 +537,7 @@ async function testSettingsWrap(browser, label, width, zoom) {
     await testParty(browser, '412', 412);
     await testParty(browser, '360-zoom170', 360, { zoom: 170 });
     await testParty(browser, '800-desktop', 800);
+    await testPartyRecover(browser);
 
     await testKeyAndHomeserver(browser, '360-phone', 360);
     await testKeyAndHomeserver(browser, '412-phone', 412);

@@ -64,9 +64,15 @@
   let pollTimer = null;
   const show = (id) => ['join', 'party', 'ended'].forEach((s) => { $('#' + s).hidden = s !== id; });
   const ended = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } try { localStorage.removeItem(KEY); } catch { /* */ } token = null; show('ended'); };
-  const api = async (method, path, body) => {
-    const r = await fetch('/v1' + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
-    const j = await r.json().catch(() => ({}));
+  const WAIT_MS = 15000;
+  const api = async (method, path, body, ms) => {
+    // (Join, Search and Add wait for the answer with their button off: `ms` gives it back when none comes)
+    const ac = new AbortController(); const cut = ms ? setTimeout(() => ac.abort(), ms) : 0;
+    let r; let j;
+    try {
+      r = await fetch('/v1' + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
+      j = await r.json().catch((e) => { if (ac.signal.aborted) throw e; return {}; });
+    } catch { const e = new Error(ac.signal.aborted ? 'The node didn’t answer. Try again.' : 'Can’t reach the node. Try again.'); e.late = ac.signal.aborted; throw e; } finally { clearTimeout(cut); }
     if (r.status === 401 || r.status === 410) { const e = new Error(j.error || 'This party has ended'); e.ended = true; throw e; }
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
@@ -87,10 +93,14 @@
     const left = v.adds_left === 0 && v.next_add_at ? `You can add another at ${new Date(v.next_add_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : v.waiting_left === 0 ? 'Your songs are waiting; add more once one has played.' : `You can add ${v.adds_left} more this hour.`;
     if (!bad) msg(left);
     const full = v.adds_left === 0 || v.waiting_left === 0;
-    document.querySelectorAll('[data-add]').forEach((b) => { if (b.textContent !== 'Added') b.disabled = full; });
+    document.querySelectorAll('[data-add]').forEach((b) => { if (b.textContent !== 'Added' && !b.dataset.busy) b.disabled = full; });
   };
   const refresh = async () => { try { paint(await api('GET', '/party/guest')); } catch (e) { if (e.ended) ended(); } };
   const start = async () => { show('party'); await refresh(); if (token && !pollTimer) pollTimer = setInterval(refresh, 5000); };
+  // Off while it waits; on again, with the keyboard's place when it had it and nothing else took it
+  const offAndBack = (b) => { const had = document.activeElement === b; b.disabled = true; return () => { b.disabled = false; if (had && document.activeElement === document.body) b.focus({ preventScroll: true }); }; };
+  // (a held key presses nothing with the place it gets back)
+  document.addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('button')) e.preventDefault(); }, true);
   const joinBtn = $('#joinform button[type="submit"]');
   const joinMsg = $('#joinmsg');
   $('#joinform').onsubmit = async (e) => {
@@ -98,25 +108,26 @@
     if (joinBtn.disabled) return;
     joinMsg.hidden = true;
     joinMsg.textContent = '';
-    joinBtn.disabled = true;
-    try { const r = await api('POST', '/party/join', { code, name: $('#name').value.trim() || undefined }); token = r.token; try { localStorage.setItem(KEY, token); } catch { /* */ } start(); }
+    const back = offAndBack(joinBtn);
+    try { const r = await api('POST', '/party/join', { code, name: $('#name').value.trim() || undefined }, WAIT_MS); token = r.token; try { localStorage.setItem(KEY, token); } catch { /* */ } start(); }
     catch (err) { if (err.ended) ended(); else { joinMsg.textContent = err.message || 'Couldn’t join right now.'; joinMsg.hidden = false; } }
-    finally { joinBtn.disabled = false; }
+    finally { back(); }
   };
   const searchBtn = $('#searchform button[type="submit"]');
   $('#searchform').onsubmit = async (e) => {
     e.preventDefault();
     const q = $('#q').value.trim(); if (!q || searchBtn.disabled) return;
-    searchBtn.disabled = true;
+    const back = offAndBack(searchBtn);
     try {
-      const found = await api('GET', '/party/guest/search?q=' + encodeURIComponent(q));
+      const found = await api('GET', '/party/guest/search?q=' + encodeURIComponent(q), undefined, WAIT_MS);
       $('#results').innerHTML = found.length ? `<div class="card set-list">${found.map((s) => song(s, '', `<button class="btn ghost sm" data-add="${s.track_id}" aria-label="Add ${esc(s.title)}">Add</button>`)).join('')}</div>` : '<p class="muted">Nothing found in this library.</p>';
+      msg(''); if (state) paint(state); // (an error of the search before goes; Add is off when no adds are left)
       document.querySelectorAll('[data-add]').forEach((b) => b.onclick = async () => {
-        b.disabled = true;
-        try { const v = await api('POST', '/party/guest/queue', { track_id: Number(b.dataset.add) }); msg(''); paint(v); b.textContent = 'Added'; } catch (err) { if (err.ended) { ended(); return; } msg(err.message, true); b.disabled = false; setTimeout(() => { msg(''); if (state) paint(state); }, 6000); }
+        b.disabled = true; b.dataset.busy = '1'; // (the poll leaves it off while it waits)
+        try { const v = await api('POST', '/party/guest/queue', { track_id: Number(b.dataset.add) }, WAIT_MS); msg(''); b.textContent = 'Added'; paint(v); } catch (err) { if (err.ended) { ended(); return; } msg(err.late ? 'The node didn’t answer. Look under Coming up before you add it again.' : err.message, true); delete b.dataset.busy; b.disabled = false; setTimeout(() => { msg(''); if (state) paint(state); }, 6000); }
       });
     } catch (err) { if (err.ended) ended(); else msg(err.message, true); }
-    finally { searchBtn.disabled = false; }
+    finally { back(); }
   };
   if (token) start(); else show('join');
 })();

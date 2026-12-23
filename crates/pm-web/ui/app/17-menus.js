@@ -6,8 +6,8 @@
   // sleep timer, says so only while that menu is open; the page or the search box never does)
   const menuSaid = (open) => {
     const a = menuAnchor; if (!a || !a.matches || !a.matches('button, [role="button"]')) return;
-    if (open) { if (!a.hasAttribute('aria-haspopup')) { a._menuPassing = true; a.setAttribute('aria-haspopup', 'menu'); } a.setAttribute('aria-expanded', 'true'); }
-    else if (a._menuPassing) { a._menuPassing = false; a.removeAttribute('aria-haspopup'); a.removeAttribute('aria-expanded'); }
+    if (open) { const was = a.getAttribute('aria-haspopup'); if (was !== 'menu') { a._menuPassing = true; a._menuWas = was; a.setAttribute('aria-haspopup', 'menu'); } a.setAttribute('aria-expanded', 'true'); }
+    else if (a._menuPassing) { a._menuPassing = false; if (a._menuWas) { a.setAttribute('aria-haspopup', a._menuWas); a.setAttribute('aria-expanded', 'false'); } else { a.removeAttribute('aria-haspopup'); a.removeAttribute('aria-expanded'); } }
     else if (a.hasAttribute('aria-haspopup')) a.setAttribute('aria-expanded', 'false');
   };
   // Long-press on a phone, in a list that has Select: selection, with that row ticked (owner,

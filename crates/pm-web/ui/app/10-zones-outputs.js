@@ -5,6 +5,8 @@
   let zOpener = '#zonebtn'; // the button that opened it (the bar's, or Now playing's) gets the focus back
   const zoneAnchor = () => { const op = $(zOpener); return op && op.getClientRects().length ? op : $('#zonebtn'); };
   const zonePopKey = (el) => (!el ? null : el === zonePop ? '#zonepop' : el.dataset.zone != null ? `[data-zone="${CSS.escape(el.dataset.zone)}"]` : el.dataset.move != null ? `[data-move="${CSS.escape(el.dataset.move)}"]` : el.id ? `#${CSS.escape(el.id)}` : null);
+  // (the menu scrolls when it is long: the item with the focus is always in sight)
+  const zonePopGo = (b) => { if (!b) return; b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest' }); };
   const zonePopFirst = () => $('.pop-item.on:not([disabled])', zonePop) || $('.pop-item:not([disabled])', zonePop);
   const barZoneOrNext = () => ['#zonebtn', '#toggle', '#np'].map((s) => $(s)).find((el) => el && !el.disabled && el.getClientRects().length);
   const trackAct = () => {
@@ -289,10 +291,12 @@
   const VISIBLE = [['hidden', 'Only you', 'nobody else sees what you play', 'eye-off'], ['followed', 'People you follow', 'on Pubky', 'people'], ['everyone', 'Everyone on this node', '', 'eye']];
   const renderAlong = () => {
     const a = state.along;
-    const had = !a && keyedLast && $('#along').contains(document.activeElement);
+    const had = !a && !state.leavingAlong && keyedLast && $('#along').contains(document.activeElement);
     $('#along').hidden = !a;
     if (a) $('#alongname').textContent = personName(a);
-    if (had) { const nxt = barZoneOrNext(); if (nxt) nxt.focus({ preventScroll: true }); }
+    // (it went by itself, the other one stopped: the zone button, or Now playing on a phone, never Play,
+    // which the press meant for Leave would start)
+    if (had) { const nxt = ['#zonebtn', '#np'].map((s) => $(s)).find((el) => el && el.getClientRects().length); if (nxt) nxt.focus({ preventScroll: true }); }
     npAlongSync(); // (Now playing's Leave, where the bar's chip is out of reach)
   };
   // Follow your music: into the group it plays on (you host it or listen along) from your own
@@ -347,7 +351,8 @@
     }).join('')}</div></section>`;
     $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => joinAlong(others[Number(b.dataset.alongjoin)], b));
     if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) {
-      const btn = (keepKey && $(`[data-alongjoin][data-alongkey="${CSS.escape(keepKey)}"]`, wrap)) || $('[data-alongjoin]:not([disabled])', wrap);
+      // (the same person's button; gone, the heading: never someone else's, one press stops what you play)
+      const btn = keepKey && $(`[data-alongjoin][data-alongkey="${CSS.escape(keepKey)}"]`, wrap);
       if (btn && !btn.disabled) btn.focus({ preventScroll: true });
       else if (!btn) { const h = $('#h-listening h3'); if (h) focusPage(h); else focusPage(); }
     }
@@ -442,7 +447,7 @@
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
       clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false);
       if (tracker) tracker.stop();
-      if (fromBar && tracker && !tracker.acted && !gone() && (!document.activeElement || document.activeElement === document.body)) {
+      if (fromBar && tracker && !tracker.acted && !gone() && [null, document.body, b].includes(document.activeElement)) {
         if (left || $('#along').hidden) { const nxt = barZoneOrNext(); if (nxt) nxt.focus({ preventScroll: true }); }
         else b.focus({ preventScroll: true });
       }
@@ -478,7 +483,7 @@
   };
   const renderZonePop = (err, focusSel = null) => {
     const ae = document.activeElement;
-    const keepKey = focusSel || (keyedLast && zonePop.contains(ae) ? zonePopKey(ae) : null);
+    const keepKey = focusSel || (zonePop.contains(ae) ? zonePopKey(ae) : null);
     const top = zonePop.scrollTop;
     zonePopErr = err || null;
     zonePop.innerHTML = zonePopDrawn = zonePopHtml(zonePopErr);
@@ -506,19 +511,19 @@
   };
   zonePop.addEventListener('keydown', (e) => {
     if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('.pop-item')) { e.preventDefault(); return; }
-    if (e.code === 'Space' && document.activeElement === zonePop) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.code === 'Space' && moving && document.activeElement === zonePop) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.stopPropagation(); return; }
     const items = $$('.pop-item:not([disabled])', zonePop); const i = items.indexOf(document.activeElement); const n = items.length;
     if (e.key === 'Tab') {
       if (!n || e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       const step = e.shiftKey ? -1 : 1;
-      items[i < 0 ? (e.shiftKey ? n - 1 : 0) : (i + step + n) % n].focus({ preventScroll: true });
+      zonePopGo(items[i < 0 ? (e.shiftKey ? n - 1 : 0) : (i + step + n) % n]);
       return;
     }
     const to = !n ? null : e.key === 'ArrowDown' ? (i + 1) % n : e.key === 'ArrowUp' ? (i <= 0 ? n - 1 : i - 1) : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : null;
     if (to == null || e.altKey || e.ctrlKey || e.metaKey) return;
-    e.preventDefault(); e.stopPropagation(); items[to].focus({ preventScroll: true });
+    e.preventDefault(); e.stopPropagation(); zonePopGo(items[to]);
   });
   const openZonePop = (opener = '#zonebtn') => {
     if (!zonePop.hidden) { closePop(); return; }
@@ -528,7 +533,7 @@
     zonePop.hidden = false; $('#scrim').hidden = false;
     { const op = $(zOpener); if (op && op.hasAttribute('aria-expanded')) op.setAttribute('aria-expanded', 'true'); }
     pushTransient();
-    if (keyedLast) { const first = zonePopFirst(); if (first) first.focus({ preventScroll: true }); }
+    if (keyedLast) zonePopGo(zonePopFirst());
     // The devices' models: the owner's output list, fetched once
     if (isOwner() && !state.outputs) loadOutputs().then(() => { followZonePop(); renderBar(); }).catch(() => {});
   };

@@ -21,6 +21,14 @@
     if (r.json && r.json.error) return humanError(r.json.error, path);
     return r.status ? `The node answered ${r.status}.` : 'Can’t reach the node.';
   };
+  // An action here gives the keyboard's place on to the next control (Try again to Copy, Pause to
+  // Resume, Leave to Play) while Enter may still be held: a held key presses nothing there. (at the
+  // document, before the tree's own keys)
+  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np';
+  document.addEventListener('keydown', (e) => {
+    if (!e.repeat || (e.key !== 'Enter' && e.key !== ' ') || !e.target.closest || !e.target.closest(HELD) || !e.target.closest('button, [role="button"], .ctrow')) return;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
   const skelRows = (n) => `<div class="skeleton sk-row" style="height:${n * 36}px" aria-hidden="true"></div>`;
   // "Still loading…" under a skeleton after 2 s, as long as `still()` says it is the same load
   const slowNote = (el, still) => setTimeout(() => { if (still() && el.isConnected) { const n = el.querySelector('.slow-note'); if (n) n.hidden = false; } }, 2000);
@@ -74,6 +82,7 @@
       n.errorMore = false;
       const kids = Array.isArray(r.json) ? r.json : r.json.children || [];
       if (!more) n.kids = [];
+      n.firstNew = more && kids[0] ? kids[0].path : null;
       for (const k of kids) { if (!t.nodes.has(k.path)) t.nodes.set(k.path, { ...k, parent: p, kids: null, next: null, open: false }); n.kids.push(k.path); }
       n.next = (!Array.isArray(r.json) && r.json.next) || null;
       // A ticked folder's new children are ticked with it (they inherit; nothing to store)
@@ -118,9 +127,10 @@
             if (!a || a === document.body || box.contains(a)) {
               const target = box.querySelector(`[data-cretry="${cssStr(had.path)}"]`)
                 || box.querySelector(`[data-cmore="${cssStr(had.path)}"]`)
+                || (tn && tn.firstNew ? box.querySelector(`[data-cpath="${cssStr(tn.firstNew)}"]`) : null)
                 || (had.path !== ROOT ? box.querySelector(`[data-cpath="${cssStr(had.path)}"]`) : null)
                 || (t.focus != null ? box.querySelector(`[data-cpath="${cssStr(t.focus)}"]`) : null);
-              if (target) target.focus({ preventScroll: true });
+              if (target && target.dataset.cpath != null) moveFocus(target); else if (target) target.focus({ preventScroll: true });
             }
           }
         }
@@ -219,17 +229,18 @@
         if (gen !== loadGen) return;
         partial[kind] = null;
         if (box.isConnected) {
+          const inBox = keyedLast && box.contains(document.activeElement);
           box.innerHTML = `<div class="notice warn small retry">${esc(e.message)} <button class="btn sm" type="button" id="cplretry">Try again</button></div>`;
           $('#cplretry', d).onclick = () => loadList(kind);
           const a = document.activeElement;
-          if (hadRetry && (!a || a === document.body || box.contains(a))) $('#cplretry', d).focus({ preventScroll: true });
+          if ((hadRetry || inBox) && (!a || a === document.body)) $('#cplretry', d).focus({ preventScroll: true });
         }
         return;
       }
       if (gen === loadGen) {
         pickList(kind);
         const a = document.activeElement;
-        if (hadRetry && (!a || a === document.body || box.contains(a))) {
+        if (hadRetry && (!a || a === document.body)) {
           const first = $('[data-cpid]', box) || $('#cpq', d);
           if (first) first.focus({ preventScroll: true });
         }
@@ -344,14 +355,14 @@
       restoreCopyFocus();
     };
     go.onclick = async () => {
-      if (!tot.body) return; go.disabled = true;
+      if (!tot.body) return; const had = keyedLast && document.activeElement === go; go.disabled = true;
       const r = await call('POST', '/pubky/files/upload', tot.body);
-      if (!r.ok) { totals.innerHTML = `<span class="warn-text">${esc(r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload'))}</span>`; go.disabled = false; return; }
+      if (!r.ok) { totals.innerHTML = `<span class="warn-text">${esc(r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload'))}</span>`; go.disabled = false; if (had && document.activeElement === document.body) go.focus({ preventScroll: true }); return; }
       done(true);
       toast(r.json.state === 'queued' ? 'Queued: it starts when the copy before it is done' : 'Copying in the background: the chip in the player bar shows how far it is');
       watchJob(r.json.id);
     };
-    d.addEventListener('focusin', () => { if (t.waitFocus) t.waitFocus = null; });
+    for (const ev of ['focusin', 'pointerdown']) d.addEventListener(ev, () => { t.waitFocus = null; });
     nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
     drawPanel();
     const first = $('[data-cpick].on', d); if (first) first.focus();
@@ -385,11 +396,18 @@
   const mineList = (box, ctx) => {
     if (!box) return;
     // Kept over a re-render of the page (the save status redraws it every 3 s while saving)
-    const kept = state.mineSt && Date.now() - state.mineSt.at < 15000 ? state.mineSt : null;
+    // (a read on its way is waited for only by the page drawn again: one opened again asks anew, so an
+    // answer that never comes doesn't hold it. No limit of its own: the node lists every file for each
+    // page, which may take minutes)
+    const was = state.mineSt; if (was && !redrawing('library:mine')) was.next = null;
+    const kept = was && (was.next || Date.now() - was.at < 15000) ? was : null;
     const st = kept || { q: '', files: [], count: 0, bytes: 0, gen: 0, local: null, at: 0, loaded: false };
     state.mineSt = st;
-    box.innerHTML = `<div class="toolbar mmsearch" hidden><label class="sr-only" for="mmq">Find in your files</label><input class="input" id="mmq" type="search" placeholder="Find in your files" autocomplete="off"></div><div id="mmlist"></div>`;
+    // (the search field stays while a search asked before waits: the next letters go into it)
+    box.innerHTML = `<div class="toolbar mmsearch"${st.typed != null || st.q || st.count > 20 ? '' : ' hidden'}><label class="sr-only" for="mmq">Find in your files</label><input class="input" id="mmq" type="search" placeholder="Find in your files" autocomplete="off"></div><div id="mmlist"></div>`;
     const list = $('#mmlist', box);
+    // (Show more gives the focus on only while nobody moved it meanwhile)
+    list.addEventListener('focusin', () => { st.moreFocus = false; });
     const match = (f) => { const q = st.q.toLowerCase(); return [f.name, f.song && f.song.title, f.song && f.song.artist, f.song && f.song.album].some((x) => x && String(x).toLowerCase().includes(q)); };
     const cover = (f) => (f.song.album_id ? `<img class="thumb" src="${esc(imgSrc(`/v1/library/albums/${f.song.album_id}/cover`))}" alt="" loading="lazy" data-err="hide">` : '<span class="thumb"></span>');
     const songRow = (f, k) => `<div class="list-row mrow" data-mrow="${k}">${cover(f)}<button class="icon-btn" data-mplay="${f.song.id}" aria-label="Play ${esc(f.song.title)}" title="Play">${icon('play')}</button><div class="grow"><div class="name">${esc(f.song.title)}${f.song.edited ? ' <span class="pill" title="Tags edited on this node">edited</span>' : ''}</div><div class="sub">${esc([f.song.artist, f.song.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${f.song.duration_ms ? fmt(f.song.duration_ms) : ''}</span><span class="muted small msize">${fileSize(f.size)}</span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-mmore="${k}" aria-label="More for ${esc(f.song.title)}" title="More">${icon('more')}</button></div>`;
@@ -397,13 +415,16 @@
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
       if (!ok) return;
-      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); st.local = null; load(); } catch (er) { toast(er.message, 'error'); }
+      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; now.load(); } catch (er) { toast(er.message, 'error'); }
     };
     const draw = () => {
       st.at = Date.now(); st.loaded = true;
       box.removeAttribute('aria-busy');
       const used = $('#mmused'); if (used) used.textContent = st.q ? '' : ` · ${countOf(st.count, 'files')} · ${fileSize(st.bytes)}${ctx.room || ''} used`;
-      $('.mmsearch', box).hidden = !(st.q || st.count > 20);
+      $('.mmsearch', box).hidden = !(st.typed != null || st.q || st.count > 20);
+      // (more rows under the ones shown: a row's button that has the focus keeps it)
+      const on = document.activeElement; const onRow = st.moreAt != null && on && list.contains(on) ? on.closest('.mrow') : null;
+      const place = !onRow ? null : on.dataset.mdel != null ? `[data-mdel="${on.dataset.mdel}"]` : `[data-mrow="${onRow.dataset.mrow}"] [${on.hasAttribute('data-mplay') ? 'data-mplay' : 'data-mmore'}]`;
       const files = st.files; const songs = files.filter((f) => f.song); const loose = files.filter((f) => !f.song);
       if (!st.count && !st.q) { list.innerHTML = `<div class="card mmempty"><p>No music on your homeserver yet.</p><div class="row-btns"><button class="btn primary" data-libup>${icon('upload')} Upload files</button><button class="btn" data-mmcopy>${icon('upload')} Copy from this node…</button></div></div>`; }
       else if (!files.length) list.innerHTML = '<p class="muted">Nothing matches.</p>';
@@ -413,43 +434,48 @@
       $$('[data-mplay]', list).forEach((b) => b.onclick = async () => { b.classList.add('starting'); const ask = pressAsk(); try { await playTracks([await api('GET', `/library/tracks/${b.dataset.mplay}`)], true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); } finally { b.classList.remove('starting'); } });
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => delFile(files[Number(b.dataset.mdel)]));
       $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(f.song.id) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => delFile(f) }]); });
-      const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; load(true); };
+      const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true); };
       $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());
+      const at = st.moreAt; st.moreAt = null;
       if (st.moreFocus) {
-        const at = st.moreAt;
         st.moreFocus = false;
-        st.moreAt = null;
         const a = document.activeElement;
-        if (!a || a === document.body || list.contains(a)) {
+        if (!a || a === document.body) {
           const nextBtn = (at != null ? $('[data-mmmore]', list) || $(`[data-mrow="${at}"] [data-mplay], [data-mdel="${at}"]`, list) : null) || $('[data-mplay], [data-mdel]', list);
           if (nextBtn) nextBtn.focus({ preventScroll: true });
         }
-      } else st.moreAt = null;
+      } else if (at != null && place) { const b = $(place, list); if (b) b.focus({ preventScroll: true }); }
     };
-    const load = async (more) => {
-      const gen = ++st.gen;
+    // The next page (or the first) could not be read: said in its place, with Try again
+    const showErr = (msg, more) => {
+      const mb = more && st.files.length ? $('#mmmorebox', list) : null;
+      const errHtml = `<div class="notice warn retry">${esc(msg)} <button class="btn sm" data-mmretry>Try again</button></div>`;
+      if (mb) mb.innerHTML = errHtml; else list.innerHTML = errHtml;
+      const rt = $('[data-mmretry]', list);
+      rt.onclick = () => { st.moreFocus = keyedLast && document.activeElement === rt; st.moreAt = more ? st.files.length : null; rt.disabled = true; rt.classList.add('is-busy', 'is-spinning'); load(more); };
+      if (st.moreFocus) {
+        st.moreFocus = false;
+        const a = document.activeElement;
+        if (!a || a === document.body) rt.focus({ preventScroll: true });
+      }
+    };
+    // (`again`: the page drawn again, as it is every 3 s while saving: it waits for the answer asked before)
+    const load = async (more, again) => {
+      const gen = ++st.gen; st.err = null;
       if (!more) st.moreAt = null;
       // A node before paging sent every file: page and search here, no new request
       if (st.local) { const all = st.q ? st.local.filter(match) : st.local; st.count = all.length; st.bytes = all.reduce((n, f) => n + (f.size || 0), 0); st.files = all.slice(0, more ? st.files.length + MINE_PAGE : MINE_PAGE); draw(); return; }
       if (!more) { box.setAttribute('aria-busy', 'true'); list.innerHTML = skelRows(5) + SLOW; slowNote(list, () => gen === st.gen); }
       const qs = new URLSearchParams({ offset: String(more ? st.files.length : 0), limit: String(MINE_PAGE) }); if (st.q) qs.set('q', st.q);
-      let r; try { r = await api('GET', `/me/music?${qs}`); } catch (e) {
+      const url = `/me/music?${qs}`;
+      if (!(again && st.next && st.next.url === url)) {
+        const nx = st.next = { url, more: !!more, p: api('GET', url).finally(() => { if (st.next === nx) st.next = null; }) };
+      }
+      let r; try { r = await st.next.p; } catch (e) {
         if (gen !== st.gen || !box.isConnected) return;
-        box.removeAttribute('aria-busy');
-        const mb = more && st.files.length ? $('#mmmorebox', list) : null;
-        const errHtml = `<div class="notice warn retry">${esc(e.message)} <button class="btn sm" data-mmretry>Try again</button></div>`;
-        if (mb) mb.innerHTML = errHtml; else list.innerHTML = errHtml;
-        const rt = $('[data-mmretry]', list);
-        if (rt) {
-          rt.onclick = () => { st.moreFocus = keyedLast && document.activeElement === rt; st.moreAt = more ? st.files.length : null; rt.disabled = true; load(more); };
-          if (st.moreFocus) {
-            st.moreFocus = false;
-            const a = document.activeElement;
-            if (!a || a === document.body || list.contains(a)) rt.focus({ preventScroll: true });
-          }
-        }
-        return;
+        box.removeAttribute('aria-busy'); st.at = Date.now(); st.err = more ? e.message : null;
+        showErr(e.message, more); return;
       }
       if (gen !== st.gen || !box.isConnected) return;
       // Every file came (a node before paging, or one page holds them all): search and page here
@@ -457,10 +483,17 @@
       st.files = more ? st.files.concat(r.files) : r.files; st.count = r.count ?? st.files.length; st.bytes = r.bytes ?? st.files.reduce((n, f) => n + (f.size || 0), 0);
       draw();
     };
-    let qt = null;
-    $('#mmq', box).value = st.q;
-    $('#mmq', box).oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); load(); }, 300); };
-    if (kept && st.loaded) draw(); else load();
+    // (typed and asked over a redraw of the page: the newest list asks, and the words typed stay)
+    st.load = load;
+    $('#mmq', box).value = st.typed ?? st.q;
+    $('#mmq', box).oninput = (e) => { st.typed = e.target.value; clearTimeout(st.qt); st.qt = setTimeout(() => { st.q = st.typed.trim(); st.loaded = false; st.load(); }, 300); };
+    if (kept && st.loaded) {
+      const { next, moreFocus, moreAt, err } = st; st.moreFocus = false; st.moreAt = null; draw();
+      // (a Show more on its way goes on waiting in the new list; one that failed still says so)
+      const mm = $('[data-mmmore]', list);
+      if (mm && next && next.more) { st.moreFocus = moreFocus; st.moreAt = moreAt; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true, true); }
+      else if (mm && err) showErr(err, true);
+    } else load(false, true);
   };
   // "Bring files here": how much first (and what is here already), where to, then a job.
   const bringFiles = async () => {
@@ -483,7 +516,7 @@
   // details with Pause, Cancel and the errors. It follows the node's `jobs` events, and asks
   // `/pubky/files/jobs` every 2 s while a job runs and no event came (a node before the events).
   // After a reload or a restart the chip finds the job, or the last one's summary, by itself.
-  const jobs = { cur: null, queued: [], last: null, eventAt: 0, timer: null, showErrors: false, watch: null, hideAt: null, lookFails: 0, bringing: new Set(), busyAct: null, actFocus: null };
+  const jobs = { cur: null, queued: [], last: null, eventAt: 0, timer: null, showErrors: false, watch: null, hideAt: null, lookFails: 0, bringing: new Set(), busy: new Set(), actFocus: null };
   const fjob = { get p() { return jobs.cur || jobs.last; } };
   const jobDone = (p) => !!(p && (p.finished || ['finished', 'cancelled', 'failed'].includes(p.state)));
   // A job that ended before its last file: cancelled, or stopped by the node (`stopped_reason`:
@@ -523,7 +556,7 @@
     const pace = !done && p.state !== 'paused' && p.state !== 'queued' && p.speed_bps ? `${fmtRate(p.speed_bps)}${p.eta_s ? ` · ${fmtLeft(p.eta_s)}` : ''}` : '';
     const why = done && jobStopped(p) ? jobStopWhy(p) : p.stopped_reason || '';
     const canAct = p.kind !== 'bring' && p.kind !== 'import' && p.state;
-    const actDis = (act) => (jobs.busyAct === act ? ' disabled' : '');
+    const actDis = (act) => (jobs.busy.has(`${p.id}:${act}`) ? ' disabled' : '');
     const btns = done
       ? `${(p.failed_retryable ?? p.failed) && canAct ? `<button class="btn" data-jact="retry"${actDis('retry')}>Retry failed</button>` : ''}${canAct ? `<button class="btn ghost" data-jact="dismiss"${actDis('dismiss')}>Dismiss</button>` : ''}<button class="btn ghost" data-jobclose>Close</button>`
       : `${canAct ? (p.state === 'paused' ? `<button class="btn" data-jact="resume"${actDis('resume')}>Resume</button>` : p.state === 'queued' ? '' : `<button class="btn" data-jact="pause"${actDis('pause')}>Pause</button>`) : ''}<button class="btn ghost" data-jact="cancel"${actDis('cancel')}>Cancel</button><button class="btn ghost" data-jobclose>Hide</button>`;
@@ -539,44 +572,52 @@
       + `<div class="row-btns">${btns}</div></div>`;
   };
   const jobKey = (el) => (!el ? null : el.dataset.jact ? `act:${el.dataset.jact}` : el.hasAttribute('data-jerrs') ? 'errs' : el.hasAttribute('data-jobclose') ? 'close' : null);
-  const jobFocusTarget = (root, key) => {
-    if (!key) return null;
-    if (key === 'errs') return $('[data-jerrs]', root);
-    if (key === 'close') return $('[data-jobclose]', root);
-    const act = key.slice(4);
-    if (jobs.busyAct === act) return null;
-    const order = act === 'pause' ? ['pause', 'resume', 'dismiss', 'retry']
-      : act === 'resume' ? ['resume', 'pause', 'dismiss', 'retry']
-      : act === 'cancel' ? ['cancel', 'dismiss', 'retry']
-      : act === 'retry' ? ['retry', 'pause', 'dismiss']
-      : [act];
-    for (const a of order) { const b = $(`[data-jact="${a}"]`, root); if (b && !b.disabled) return b; }
-    return $('[data-jobclose]', root) || $('button:not([disabled])', root);
+  // The keyboard's place in a card drawn again: the same control of the same job, and after your own
+  // Pause its Resume (`pressed`). Never another action the next press would take: when that control is
+  // gone (the copy ended, or the next one has the card), Hide or Close, or on Downloads the heading.
+  const jobFocus = (root, key, id, pressed) => {
+    const p = fjob.p; const same = !!p && p.id === id; const act = key.startsWith('act:') ? key.slice(4) : null; let b = null;
+    if (key === 'errs') b = $('[data-jerrs]', root);
+    else if (act && same) {
+      if (jobs.busy.has(`${id}:${act}`)) return;
+      const order = pressed && act === 'pause' ? ['pause', 'resume'] : pressed && act === 'resume' ? ['resume', 'pause'] : [act];
+      b = order.map((x) => $(`[data-jact="${x}"]:not([disabled])`, root)).find(Boolean);
+    }
+    b = b || $('[data-jobclose]', root);
+    if (b) b.focus({ preventScroll: true }); else if (root.id === 'dljob') focusPage();
   };
+  // (a click meanwhile: the place is theirs, an answer gives no focus)
+  document.addEventListener('pointerdown', () => { jobs.actFocus = null; if (state.mineSt) state.mineSt.moreFocus = false; }, true);
+  const JOB_ACT_MS = 15000;
   const jobAct = async (act, btn) => {
-    const p = fjob.p; if (!p || jobs.busyAct) return;
-    const root = btn && btn.closest('#jobpop, #dljob');
-    jobs.busyAct = act;
-    jobs.actFocus = keyedLast && root && document.activeElement === btn ? { root, key: `act:${act}` } : null;
+    // One press of each at a time; another one goes through meanwhile (Cancel while a Pause waits).
+    // Given up after a while when the node never answers, so it can be pressed again.
+    const p = fjob.p; const key = p && `${p.id}:${act}`; if (!p || jobs.busy.has(key)) return;
+    const root = btn && btn.closest('#jobpop, #dljob'); const gen = lg.gen; const gone = () => signedOut() || lg.gen !== gen;
+    jobs.busy.add(key);
+    const mine = keyedLast && root && document.activeElement === btn ? { root, key: `act:${act}`, id: p.id } : null;
+    jobs.actFocus = mine;
     if (btn) btn.disabled = true;
+    const ac = new AbortController(); ac.signal.why = new Error('The node didn’t answer. Try again in a moment.');
+    const cut = setTimeout(() => ac.abort(ac.signal.why), JOB_ACT_MS); const opts = { signal: ac.signal };
     try {
-      if (act === 'dismiss') { await api('DELETE', '/pubky/files/jobs/last'); jobs.last = null; }
-      else if (act === 'cancel') await api('POST', `/pubky/files/jobs/${p.id}/cancel`);
-      else await api('POST', `/pubky/files/upload/${p.id}/${act}`);
-    } catch (e) { toast(e.message, 'error'); }
-    jobs.busyAct = null;
+      if (act === 'dismiss') { await api('DELETE', '/pubky/files/jobs/last', undefined, opts); jobs.last = null; }
+      else if (act === 'cancel') await api('POST', `/pubky/files/jobs/${p.id}/cancel`, undefined, opts);
+      else await api('POST', `/pubky/files/upload/${p.id}/${act}`, undefined, opts);
+      jobs.busy.delete(key);
+    } catch (e) {
+      // (its button back at once: the look below may wait too)
+      jobs.busy.delete(key); if (!gone()) { toast(e.message, 'error'); drawJobs(); }
+    } finally { clearTimeout(cut); }
+    if (gone()) return;
     await refreshJobs();
     const cur = root ? $(`[data-jact="${act}"]`, root) : btn;
-    if (cur) cur.disabled = false;
-    else if (btn && btn.isConnected) btn.disabled = false;
-    if (jobs.actFocus && jobs.actFocus.root === root) {
+    if (cur && !jobs.busy.has(key)) cur.disabled = false;
+    if (mine && jobs.actFocus === mine) {
+      jobs.actFocus = null;
       const a = document.activeElement;
-      if (!a || a === document.body) {
-        const target = jobFocusTarget(root, jobs.actFocus.key);
-        if (target) target.focus({ preventScroll: true });
-      }
+      if (root.isConnected && !gone() && (!a || a === document.body)) jobFocus(root, mine.key, mine.id, true);
     }
-    jobs.actFocus = null;
   };
   const bindJobCard = (root) => {
     $$('[data-jact]', root).forEach((b) => b.onclick = () => jobAct(b.dataset.jact, b));
@@ -585,18 +626,16 @@
   };
   const renderJobInto = (root, html, dropClose = false) => {
     const a = document.activeElement;
-    const hadKey = a && root.contains(a) ? jobKey(a) : ((!a || a === document.body) && jobs.actFocus && jobs.actFocus.root === root ? jobs.actFocus.key : null);
+    const f = jobs.actFocus; const inRoot = a && root.contains(a) ? jobKey(a) : null;
+    const had = f && f.root === root && inRoot === f.key && root._job === f.id ? f : inRoot ? { key: inRoot, id: root._job } : (!a || a === document.body) && f && f.root === root ? f : null;
     const errEl = $('.joberr', root);
     const errScroll = errEl ? errEl.scrollTop : 0;
-    root.innerHTML = html;
+    root.innerHTML = html; root._job = fjob.p ? fjob.p.id : null;
     if (dropClose) $$('[data-jobclose]', root).forEach((b) => b.remove());
     bindJobCard(root);
     const newErr = $('.joberr', root);
     if (newErr && errScroll) newErr.scrollTop = errScroll;
-    if (hadKey) {
-      const target = jobFocusTarget(root, hadKey);
-      if (target) target.focus({ preventScroll: true });
-    }
+    if (had) jobFocus(root, had.key, had.id, had === f);
   };
   const drawJobPop = () => { const jp = jobPop(); const p = fjob.p; if (!jp || !p) return; renderJobInto(jp, jobCard(p)); };
   const drawJobChip = () => {

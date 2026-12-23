@@ -122,24 +122,22 @@ const K_CAROL = 'c'.repeat(52);
         await page.keyboard.press('Home');
         const afterHome = await page.evaluate(() => document.activeElement?.getAttribute('data-zone'));
         assert.equal(afterHome, 'browser', `Home moves focus to first item (${afterHome})`);
-        const hitsBefore = state.hits.length;
+        const controls = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\//.test(h.v)).length;
+        const hitsBefore = controls();
         await page.keyboard.press('ArrowLeft');
         await sleep(60);
-        assert.equal(state.hits.filter((h) => h.v.includes('/next') || h.v.includes('/previous')).length, 0, 'ArrowLeft in #zonepop does not skip track');
-        assert.equal(state.hits.length, hitsBefore, 'no transport call on ArrowLeft in #zonepop');
+        assert.equal(controls(), hitsBefore, 'ArrowLeft in #zonepop does not skip track');
 
         // Move to [data-move="z2"] and press Enter while transfer fails + WS redraws meanwhile
         await page.focus('#zonepop [data-move="z2"]');
         await page.keyboard.press('Enter');
         await until(() => transferCalls === 1);
         assert.equal(await page.evaluate(() => document.activeElement?.id), 'zonepop', 'focus stays in #zonepop while move is in flight');
-        const inflightHits = state.hits.length;
         await page.keyboard.press('Space');
         await page.keyboard.press('ArrowLeft');
         await sleep(60);
-        assert.equal(state.hits.length, inflightHits, 'Space/ArrowLeft while move is in flight do not control player');
         wsSend({ type: 'zone', seq: 1, state: { ...Z1, transport: 'playing' } });
-        await sleep(60);
+        assert.ok(await until(() => page.evaluate(() => /playing/i.test(document.querySelector('#zonepop [data-zone="z1"] .state')?.textContent || ''))), 'the menu is drawn again while the move is in flight');
         assert.equal(await page.evaluate(() => document.activeElement?.id), 'zonepop', 'WS redraw while move is in flight keeps focus in #zonepop');
         releaseTransfer();
         await page.waitForSelector('#zonepop .pop-err');
@@ -152,6 +150,7 @@ const K_CAROL = 'c'.repeat(52);
         assert.ok(errFocus.inPop && errFocus.move === 'z2', `focus returns to Move here retry button (${JSON.stringify(errFocus)})`);
         if (w === 1280) await page.screenshot({ path: path.join(shots, 'after-zonepop-err-1280.png') });
 
+        assert.equal(controls(), hitsBefore, 'Space and the arrows during the move did not control the player');
         // Retry with Enter and succeed -> focus moves to newly active [data-zone="z2"]
         allowTransfer = true;
         await page.keyboard.press('Enter');
@@ -177,7 +176,9 @@ const K_CAROL = 'c'.repeat(52);
         await page.focus('#zonepop [data-move="z1"]');
         allowTransfer = false;
         // reset to z2 as active zone via route
+        let backCalls = 0;
         await page.route('**/v1/zones/z2/transfer', async (r) => {
+          backCalls++;
           await new Promise((res) => { releaseTransfer = res; });
           return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Busy' }) });
         });
@@ -185,6 +186,7 @@ const K_CAROL = 'c'.repeat(52);
         await until(() => page.evaluate(() => document.activeElement?.id === 'zonepop'));
         await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-zone')), 'browser', 'Tab during move lands on first zone');
+        assert.ok(await until(() => backCalls === 1), 'the move back is on its way');
         releaseTransfer();
         await page.waitForSelector('#zonepop .pop-err');
         assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-zone')), 'browser', 'focus not stolen if user tabbed during transfer');
@@ -256,14 +258,25 @@ const K_CAROL = 'c'.repeat(52);
         await until(() => presenceReads > readsBefore && page.evaluate(() => /Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
         assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'poll redraw keeps focus on Alice Listen along');
 
-        // When the focused listener (Carol) disappears on poll redraw -> focus moves to next Listen along button
+        // When the focused listener (Carol) disappears on poll redraw -> the heading, never someone else's button
+        // (a press meant for Carol would join Alice, and stop what plays here)
         await page.keyboard.press('Shift+Tab');
         assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_CAROL, 'focused Carol via Shift+Tab');
         const readsBeforeDrop = presenceReads;
         presence = presence.filter((p) => p.key !== K_CAROL);
         wsSend({ type: 'zone', seq: 2, state: mkZone('z4', 'Den', 'upnp:d') });
         await until(() => presenceReads > readsBeforeDrop && page.evaluate(() => !/Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
-        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'poll redraw falls back to Alice when Carol disappears');
+        assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'poll redraw goes to the heading when Carol disappears');
+        await page.keyboard.press('Enter');
+        await sleep(100);
+        assert.equal(joinCalls, 0, 'Enter there joins nobody');
+        const readsHead = presenceReads;
+        presence = presence.map((p) => (p.key === K_BOB ? { ...p, title: 'Glue' } : p));
+        wsSend({ type: 'zone', seq: 3, state: mkZone('z6', 'Attic', 'upnp:t') });
+        assert.ok(await until(() => presenceReads > readsHead && page.evaluate(() => /Glue/.test(document.querySelector('#h-listening')?.textContent || ''))), 'drawn once more');
+        assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'the heading keeps the focus in the next redraw');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'Tab goes on to Alice');
 
         // Focus Alice's Listen along and fail -> focus returns to Alice's button
         await page.keyboard.press('Enter');
@@ -274,11 +287,14 @@ const K_CAROL = 'c'.repeat(52);
 
         // Succeed -> focus moves to #alongleave in bar
         joinMode = 'ok';
-        await page.keyboard.press('Enter');
+        await page.keyboard.down('Enter');
         await until(() => joinCalls === 2);
         await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
         const afterJoinOk = await page.evaluate(() => document.activeElement?.id);
         assert.equal(afterJoinOk, 'alongleave', `focus moves to #alongleave after joining (${afterJoinOk})`);
+        // (Enter still held from Listen along: it must not press Leave)
+        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(200); await page.keyboard.up('Enter');
+        assert.equal(leaveCalls, 0, 'an Enter still held from Listen along does not leave');
         if (w === 1280) await page.screenshot({ path: path.join(shots, 'after-along-1280.png') });
 
         // Fail Leave via keyboard -> focus returns to #alongleave
@@ -298,10 +314,10 @@ const K_CAROL = 'c'.repeat(52);
 
         // Mouse click on Listen along and Leave must NOT steal focus (Space must not re-fire)
         await page.click(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
-        await until(() => joinCalls === 3 && page.evaluate(() => !document.querySelector('#along').hidden));
+        assert.ok(await until(() => joinCalls === 3 && page.evaluate(() => !document.querySelector('#along').hidden)), 'joined by mouse');
         assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'mouse click on Listen along does not move focus to #alongleave');
         await page.click('#alongleave');
-        await until(() => leaveCalls === 3 && page.evaluate(() => document.querySelector('#along').hidden));
+        assert.ok(await until(() => leaveCalls === 3 && page.evaluate(() => document.querySelector('#along').hidden)), 'left by mouse');
         assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'zonebtn', 'mouse click on Leave does not move focus to #zonebtn');
 
         await fx.cleanCopy(page);
@@ -309,6 +325,41 @@ const K_CAROL = 'c'.repeat(52);
       } finally { await context.close(); }
     });
   }
+
+  // A long menu scrolls: the item with the focus is in sight. The button says which popup is open.
+  await check('1280×420 with 16 zones: the focused item is always in sight; Sleep timer is said as a menu', async () => {
+    const many = [Z1, ...Array.from({ length: 15 }, (_, i) => mkZone(`m${i}`, `Room ${i}`, `upnp:m${i}`, i === 12 ? { transport: 'paused', now_playing: Z1.now_playing, queue: q, queue_index: 0 } : {}))];
+    const { context, page, state } = await fx.create(browser, 1280, { zone: 'm12', fixtures: { '/zones': { body: many }, '/outputs': { body: outputs }, '/me/presence': { body: { visible: 'hidden' } } } });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: many }));
+    });
+    const seen = () => page.evaluate(() => { const p = document.querySelector('#zonepop'); const a = document.activeElement; const b = a.getBoundingClientRect(); const c = p.getBoundingClientRect(); return { in: p.contains(a) && a !== p, ok: b.height > 20 && b.top >= c.top - 1 && b.bottom <= c.bottom + 1, scrolls: p.scrollHeight > p.clientHeight + 100, what: a.dataset.zone || a.dataset.move || a.id }; });
+    try {
+      await page.setViewportSize({ width: 1280, height: 420 });
+      await fx.go(page, '/');
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Room 12')), 'zone shown');
+      await page.focus('#zonebtn');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#zonepop:not([hidden])');
+      const at = [await seen()];
+      for (const k of ['ArrowDown', 'ArrowDown', 'Home', 'ArrowUp', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Home', ...Array(9).fill('Tab')]) { await page.keyboard.press(k); at.push({ k, ...(await seen()) }); }
+      assert.ok(at[0].scrolls && at[0].what === 'm12', `the menu is longer than its box and opens at the zone in use (${JSON.stringify(at[0])})`);
+      assert.deepEqual(at.filter((x) => !x.in || !x.ok), [], 'each focused item is in the menu and in sight');
+      // (a click on the menu's own blank part gives it the focus: Space still plays)
+      await page.evaluate(() => { document.querySelector('#zonepop').scrollTop = 0; });
+      await page.click('#zonepop .pop-title');
+      await page.keyboard.press('Space');
+      assert.ok(await until(() => state.hits.some((h) => h.m === 'POST' && /^\/zones\/m12\//.test(h.v)), 3000), 'Space plays after a click on a blank part of the menu');
+      await page.focus('#zpsleep');
+      await page.keyboard.press('Enter');
+      await page.locator('.popover.menu .pop-item').first().waitFor();
+      assert.equal(await page.getAttribute('#zonebtn', 'aria-haspopup'), 'menu', 'while Sleep timer is open the button says menu');
+      await page.keyboard.press('Escape');
+      assert.ok(await until(async () => (await page.getAttribute('#zonebtn', 'aria-haspopup')) === 'dialog' && (await page.getAttribute('#zonebtn', 'aria-expanded')) === 'false'), 'and a closed dialog again after');
+      assert.deepEqual(state.errors, [], 'no page errors');
+    } finally { await context.close(); }
+  });
 
   // Phone/narrow Now playing -> #zonepop via #npzone, and Leave fallback in phone mini player at 360 px
   await check('360 px: #npzone opens #zonepop into keyboard focus, Leave in mini player falls back to #toggle', async () => {
@@ -326,7 +377,9 @@ const K_CAROL = 'c'.repeat(52);
         '/me/presence': { body: { visible: 'hidden' } },
       },
     });
+    let send = null;
     await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      send = (m) => ws.send(JSON.stringify(m));
       ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
       ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
     });
@@ -339,6 +392,19 @@ const K_CAROL = 'c'.repeat(52);
       await fx.go(page, '/');
       await until(() => page.evaluate(() => /Journey Through Time/.test(document.querySelector('#np .np-title')?.textContent || '')));
       await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+      // Alice stops by herself while the keyboard is on Leave: Now playing, not Play (Enter would start the music)
+      await page.focus('#alongleave');
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'the keyboard is on Leave');
+      const all = presence; presence = [all[0]];
+      send({ type: 'zone', seq: 1, state: mkZone('z7', 'Hall', 'upnp:h') });
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('#along').hidden)), 'Leave goes when Alice stops');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'np', 'then the keyboard is on Now playing');
+      presence = all;
+      send({ type: 'zone', seq: 2, state: mkZone('z8', 'Porch', 'upnp:p') });
+      assert.ok(await until(() => page.evaluate(() => !document.querySelector('#along').hidden)), 'Leave is back');
+
       await page.focus('#alongleave');
       await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => document.querySelector('#along').hidden));

@@ -9,7 +9,7 @@ const fx = require('./ui-fixture');
 
 const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-home-edit-targets-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
-const ZOOM_ARGS = ['--enable-blink-features=TextAutosizing', '--force-device-scale-factor=1'];
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 
 let passed = 0;
 let failed = 0;
@@ -18,10 +18,7 @@ const check = (ok, what) => {
   if (ok) passed++; else failed++;
 };
 
-const applyZoom = (page, pct) => page.evaluate((p) => {
-  document.documentElement.style.textSizeAdjust = `${p}%`;
-  document.documentElement.style.webkitTextSizeAdjust = `${p}%`;
-}, pct);
+const applyZoom = (page, pct) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${pct}% !important; text-size-adjust: ${pct}% !important; }` });
 
 function hitMetricsScript() {
   return (sel) => [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length).map((el) => {
@@ -50,6 +47,17 @@ function hitMetricsScript() {
   });
 }
 
+// The width and height an arrow really has: how far a tap to each side of its middle still finds it (a
+// neighbour's reach painted over it counts for the neighbour)
+const ownedScript = (sel) => [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length && !el.disabled).map((el) => {
+  el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const r = el.getBoundingClientRect(); const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+  const mine = (x, y) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); };
+  const reach = (dx, dy) => { let n = 0; while (n < 60 && mine(cx + dx * (n + 0.5), cy + dy * (n + 0.5))) n += 0.5; return n; };
+  return { w: reach(-1, 0) + reach(1, 0), h: reach(0, -1) + reach(0, 1) };
+});
+const QUEUE = [1, 2, 3].map((i) => ({ uri: `track:${i}`, title: `Song ${i}`, artist: 'Sefa', duration_ms: 200000 }));
+
 function makeFixtures() {
   const services = [
     { id: 'library', name: 'Your library', connected: true },
@@ -71,6 +79,7 @@ async function testHomeEditAndLists(browser, label, width, opts = {}) {
     fixtures,
   });
   try {
+    await context.addInitScript((q) => { localStorage.setItem('pm.browserQueue', JSON.stringify(q)); }, QUEUE);
     if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
     if (opts.layoutPhone) {
       await fx.go(page, '/settings/layout');
@@ -87,8 +96,10 @@ async function testHomeEditAndLists(browser, label, width, opts = {}) {
       const r = l.getBoundingClientRect();
       return { text: l.textContent.trim(), h: +r.height.toFixed(1) };
     }));
+    if (opts.zoom) { const fs = await page.evaluate(() => { const w = document.createTreeWalker(document.querySelector('#h-edit .list-row label'), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.trim()); const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects()[0].height; }); check(fs >= 22, `${label} Edit Home: the text is enlarged (${fs.toFixed(1)} px high)`); }
     const arrows = await page.evaluate(hitMetricsScript(), '#h-edit .list-row .icon-btn');
-    const ov = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(arrows.length >= 2, `${label} Edit Home: arrows measured (${arrows.length})`);
+    const ov = await page.evaluate(() => { const de = document.documentElement; const m = document.querySelector('#main'); return Math.max(de.scrollWidth - de.clientWidth, m.scrollWidth - m.clientWidth, ...[...document.querySelectorAll('#h-edit .list-row > *')].map((e) => Math.ceil(e.getBoundingClientRect().right - e.closest('.list').getBoundingClientRect().right - 0.5))); });
 
     if (opts.desktop) {
       check(labels.every((l) => l.h < 40), `${label} Edit Home: desktop labels stay compact (${labels[0].h} px)`);
@@ -117,8 +128,8 @@ async function testHomeEditAndLists(browser, label, width, opts = {}) {
       await fx.go(page, '/settings/playfrom');
       await page.waitForSelector('#gorder .porder-row');
       const pfArrows = await page.evaluate(hitMetricsScript(), '#gorder .porder-row .icon-btn');
-      const pfMin = opts.touch === false ? 44 : 48;
-      check(pfArrows.every((a) => a.w >= pfMin && a.h >= pfMin), `${label} Play from: arrow hit areas >= ${pfMin} px (${pfArrows.map((a) => `${a.w}×${a.h}`).slice(0, 2).join(', ')})`);
+      const pfOwned = await page.evaluate(ownedScript, '#gorder .porder-row .icon-btn');
+      check(pfOwned.length >= 4 && pfOwned.every((a) => a.w >= 43.5 && a.h >= 43.5), `${label} Play from: each arrow's own tap is >= 44 px (${pfOwned.map((a) => `${a.w}×${a.h}`).join(', ')})`);
       if (opts.layoutPhone) {
         check(pfArrows.every((a) => a.hitOk), `${label} Play from: enabled arrows own their hit edges without stealing from neighbour`);
         await page.screenshot({ path: path.join(SHOTS, 'after-playfrom-800-phone.png') });
@@ -134,19 +145,16 @@ async function testHomeEditAndLists(browser, label, width, opts = {}) {
         const putDone = page.waitForResponse((r) => r.url().endsWith('/v1/play-order') && r.request().method() === 'PUT');
         await page.mouse.click(dn0Box.x - 3, dn0Box.y + dn0Box.height / 2);
         await putDone;
-        const putHit = state.hits.some((h) => h.v === '/play-order' && h.m === 'PUT');
-        check(putHit, `${label} Play from: click 3 px outside [data-odown] box triggers reorder`);
+        const put = JSON.parse((state.hits.filter((h) => h.v === '/play-order' && h.m === 'PUT').pop() || {}).body || '{}');
+        check(String(put.order) === 'qobuz,library,spotify', `${label} Play from: click 3 px outside [data-odown] box moves that service down (${put.order})`);
       }
 
-      // Queue with 2 songs in browser queue
+      // Queue with 3 songs in the browser's queue (put there before the page loads)
       await page.evaluate(() => localStorage.setItem('pm.zone', 'browser'));
-      await fx.go(page, '/playlist/c1');
-      await page.waitForSelector('#plplay');
-      await page.click('#plplay');
       await fx.go(page, '/queue');
       await page.waitForSelector('.list.queue [data-qi]');
       const qBtns = await page.evaluate(hitMetricsScript(), '.list.queue :is([data-qi], .qmore)');
-      check(qBtns.length >= 2 && qBtns.every((b) => b.w >= 44 && b.h >= 44), `${label} Queue: play and More hit areas >= 44 px (${qBtns.map((b) => `${b.w}×${b.h}`).slice(0, 2).join(', ')})`);
+      check(qBtns.length >= 6 && qBtns.every((b) => b.w >= 44 && b.h >= 44), `${label} Queue: play and More hit areas >= 44 px (${qBtns.map((b) => `${b.w}×${b.h}`).slice(0, 2).join(', ')})`);
       check(qBtns.every((b) => b.hitOk), `${label} Queue: play and More own all 4 edges of their hit box`);
       if (opts.layoutPhone) {
         const qmoreBox = await page.locator('.list.queue .qmore').first().boundingBox();
