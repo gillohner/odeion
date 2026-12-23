@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **In Safari, TIDAL and Qobuz songs of a known length start playing as they arrive without waiting for the whole file.** First-byte checks answer at once and keep the download open briefly until playback begins, so skipping on another device doesn't cut it short; segmented streams whose length is unknown still wait as before.
+
 ### 2026-12-23
 
 - **Play on an album tile or a Top result in Search says “Starting…” at once.** It also does on tag pages, and goes on until the music starts (with Spotify on its own device: until the songs are read); before, nothing showed while the songs were read. An album that takes long to read no longer replaces what you started on another speaker meanwhile. Rows that open another site, like concerts, are read out as links. Tests: `tools/ui-play-starting.js`, `tools/ui-latest-press.js`, `tools/ui-a11y-names.js`.
