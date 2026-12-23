@@ -528,6 +528,7 @@ html[data-shell="phone"] .section-head:has(> #smartnew) { flex-wrap: wrap; colum
 .back { max-width: 100%; }
 .back-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hero { display: grid; grid-template-columns: 220px 1fr; gap: 28px; align-items: end; }
+.hero > div:not(.art) { min-width: 0; }
 .hero .art { width: 220px; box-shadow: var(--shadow); }
 .hero h1 { margin-top: var(--sp-1h); }
 .hero .sub { font-size: var(--fs-lg); color: var(--fg-2); margin-top: var(--sp-1h); }
@@ -1146,6 +1147,14 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 /* Phones: a song page's "Play this version" (Versions) and an album's Play (On the album) are a
    44 px tap, like the song rows' buttons (were 36 px), so the two sections' play icons line up */
 html[data-shell="phone"] :is(#iversions, #ialbums) .list-row .icon-btn { width: 44px; height: 44px; flex: none; }
+/* Item page In collections: keep the "Yours" badge visible beside a truncated name, wrap the
+   section heading cleanly under phone text zoom, and keep the author's short key intact. */
+#icollections .list-row .name:has(> .pill) { display: flex; align-items: center; gap: var(--sp-1h); white-space: normal; }
+#icollections .list-row .icoll-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#icollections .list-row .name > .pill { flex: none; white-space: nowrap; }
+#icollections .list-row .sub .nowrap { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+html[data-shell="phone"] #icollections .section-head { flex-wrap: wrap; justify-content: flex-start; gap: var(--sp-1) var(--sp-3); }
+html[data-shell="phone"] #icollections .section-head > h3 + .muted { margin: 0; }
 .page-head .count[data-filtered]:not([data-filtered=''])::after { content: ' · ' attr(data-filtered); color: var(--accent-strong); }
 /* Genres and Collections filters live right above their lists so matching items stay below the
    filter on phones, and narrow desktop/tablet rows keep #filter on the first row while typing. */
@@ -1677,7 +1686,7 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn { wi
 @media (prefers-reduced-motion: reduce) { .nudge { animation: none; outline: 2px solid var(--accent); } }
 a.btn { text-decoration: none; }
 .sharelink { font-size: var(--fs-xs); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.eyebrow code { text-transform: none; letter-spacing: 0; }
+.eyebrow code { text-transform: none; letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 .subform { max-width: 520px; margin: var(--sp-3) 0; display: flex; flex-direction: column; gap: var(--sp-2h); }
 /* A node job's progress (copying to the homeserver) */
 /* A running files job: a small chip in the player bar (details in #jobpop) */
@@ -1908,11 +1917,11 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; vertical-align: middle; }
 .pkey code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.icon-btn.sm { width: 28px; height: 28px; }
+.icon-btn.sm { width: 28px; height: 28px; flex: none; }
 .icon-btn.sm .ic { width: 15px; height: 15px; }
-/* Phone / touch: the 28 px Copy-key button reaches 44×44 px without growing the row */
-html[data-shell="phone"] .pkey .icon-btn.sm { position: relative; isolation: isolate; }
-html[data-shell="phone"] .pkey .icon-btn.sm::before { content: ''; position: absolute; inset: -8px; z-index: var(--z-below); }
+/* Phone / touch: a 28 px button (Copy key) reaches 44×44 px without growing the row */
+html[data-shell="phone"] .icon-btn.sm { position: relative; isolation: isolate; }
+html[data-shell="phone"] .icon-btn.sm::before { content: ''; position: absolute; inset: -8px; z-index: var(--z-below); }
 @media (pointer: coarse) { .pkey .icon-btn.sm::before { inset: -8px; } }
 @media not all and (max-width: 720px) {
   /* Keep sticky Settings and Sources side tabs inside the visible main area above the player bar
@@ -3196,6 +3205,7 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      sides where chips sit 6-8 px apart; icon buttons 6 px all round */
   .icon-btn, .chip, .btn.sm, .bnav, .pop-item { position: relative; isolation: isolate; }
   .icon-btn::before, .chip::before, .btn.sm::before { content: ''; position: absolute; inset: -6px; z-index: var(--z-below); }
+  .icon-btn.sm::before { inset: -8px; }
   .chip::before, .btn.sm::before { inset: -8px -4px; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
