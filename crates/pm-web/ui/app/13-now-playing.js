@@ -275,6 +275,7 @@
     if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
   };
   const renderNowPlaying = () => {
+    if (!overlay.hidden && $('#npseek[data-dragging], #npvol[data-dragging]', overlay)) return;
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
     const barWas = !barAway(); // (a song starting under 900 px takes the bar away: what it opened goes too)

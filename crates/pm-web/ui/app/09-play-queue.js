@@ -596,6 +596,7 @@
     // (the same on a node's zone: see browserStep)
     if (action.action !== 'toggle') state.startAnchor = null;
     const shownZone = state.zone;
+    const shownZoneName = !state.zonesSeen && !state.zonePicked && barKept().zone ? barKept().zone : null;
     const playerEl = $('.player');
     const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
     const shownToggle = $('#toggle');
@@ -604,7 +605,9 @@
       const ok = await state.whenZonesReady(5000);
       ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
-      if (shownStale && state.zone !== shownZone) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
+      const nowZ = currentZone();
+      const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
+      if ((shownZone || shownZoneName) && changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
     }
     if (isBrowser()) { browserStep(action); return; }
     if (!state.zones[state.zone]) {
@@ -627,12 +630,17 @@
       if (nextAction === 'pause' || (zt.now_playing && prevTransport === 'paused')) {
         zt.transport = nextAction === 'pause' ? 'paused' : 'playing';
         optimisticPlay = true;
+        if (!state.pendingTransport) state.pendingTransport = new Map();
+        state.pendingTransport.set(zid, zt.transport);
         if (state.starting && state.starting.zone === zid) startDone(true);
+        if (state.bumpZonesSeq) state.bumpZonesSeq();
         renderBar();
         if (!$('#nowplaying').hidden) renderNowPlaying();
+        if (state.view === 'zones') render();
       }
     } else if (action.action === 'seek' && zt.now_playing && action.position_ms != null) {
       zt.now_playing.position_ms = action.position_ms;
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
       renderBar();
     }
     if (action.action === 'play') startedNow();
@@ -642,15 +650,20 @@
     transportAsk.set(zid, seq0);
     try {
       const st = await api('POST', `/zones/${zid}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
+      if (state.pendingTransport && transportAsk.get(zid) === seq0) state.pendingTransport.delete(zid);
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
       const prevZ = state.zones[zid];
       if (transportAsk.get(zid) === seq0) applyAnswer(st, ev0);
       if (st && st.id) checkZoneStart(prevZ, st);
       renderBar();
       if (action.action === 'next' || action.action === 'previous') refreshQueue(false);
       if (!$('#nowplaying').hidden) renderNowPlaying();
+      if (state.view === 'zones') render();
     } catch (e) {
-      if (transportAsk.get(zid) === seq0 && evOf(zid) === ev0) {
-        if (optimisticPlay && state.zones[zid]) { zt.transport = prevTransport; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); }
+      const stillPending = state.pendingTransport && state.pendingTransport.get(zid) === zt.transport;
+      if (state.pendingTransport && transportAsk.get(zid) === seq0) state.pendingTransport.delete(zid);
+      if (transportAsk.get(zid) === seq0 && (evOf(zid) === ev0 || stillPending)) {
+        if (optimisticPlay && state.zones[zid]) { zt.transport = prevTransport; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); if (state.view === 'zones') render(); }
         if (action.action === 'seek' && prevPos != null && state.zones[zid] && zt.now_playing) { zt.now_playing.position_ms = prevPos; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); }
       }
       // (Play pressed on an empty queue while a station or a page's Play is still on its way to the
@@ -797,7 +810,7 @@
       if (!zid || (state.zonesSeen && !state.zones[zid])) {
         state.queue = []; state.queueZone = null; state.queueError = null;
         if (rerender) queueShown();
-        if (!$('#nowplaying').hidden && !npHeld()) renderNowPlaying();
+        if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
         return true;
       }
       // (a failed fetch shows no songs, but says nothing of the zone's queue: Play still goes to the node)

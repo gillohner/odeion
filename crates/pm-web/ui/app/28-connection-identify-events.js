@@ -76,7 +76,14 @@
     }
   };
   const whenConnected = () => {
-    if (!link.ever || link.up || link.httpOk || Date.now() < link.wakeUntil) return Promise.resolve();
+    const wakeWait = Date.now() < link.wakeUntil && link.wakeP;
+    if (wakeWait) {
+      return link.wakeP.then(() => {
+        if (!link.ever || link.up || link.httpOk) return undefined;
+        return whenConnected();
+      });
+    }
+    if (!link.ever || link.up || link.httpOk) return Promise.resolve();
     linkHint();
     return new Promise((resolve, reject) => {
       const w = { resolve, timer: setTimeout(() => { link.waiters = link.waiters.filter((x) => x !== w); reject(new Error('Not connected to the node, so nothing was changed. Try again when it is back.')); }, HOLD_MS) };
@@ -135,6 +142,7 @@
   let zonesReadSeq = 0;
   let lastSocketSeq = 0;
   let lastAppliedZonesSeq = 0;
+  state.bumpZonesSeq = () => { lastSocketSeq = ++zonesReadSeq; };
   const apiTimed = (method, path, ms = 4000) => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), ms);
@@ -152,7 +160,10 @@
       const prev = oldZones[z.id];
       const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
       if (keepVol) volRecordSuppressed(z.id, z.volume);
-      nextZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
+      const pendTr = prev && state.pendingTransport && state.pendingTransport.get(z.id);
+      const nextZ = keepVol ? { ...z, volume: prev.volume } : z;
+      if (pendTr && nextZ.transport !== pendTr) nextZ.transport = prev.transport;
+      nextZones[z.id] = nextZ;
       countEvent(z.id);
       checkZoneStart(prev, nextZones[z.id]);
     }
@@ -168,7 +179,9 @@
       refreshQueue(queueChanged || state.view === 'queue');
     }
     renderBar(); followZonePop();
-    const npChanged = !prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId;
+    const npChanged = !isBrowser() && (prevActive || cur)
+      ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
+      : false;
     if (!overlay.hidden && (npChanged || reason === 'wake') && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     const nextIds = Object.keys(nextZones).sort().join(',');
     const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
@@ -185,7 +198,7 @@
     const gotInfo = infoRes.status === 'fulfilled';
     const gotZones = zonesRes.status === 'fulfilled';
     if (!gotInfo && !gotZones) { link.httpOk = false; return false; }
-    link.httpOk = true; link.downSince = 0; clearInterval(link.tick);
+    link.httpOk = true; link.ever = true; link.downSince = 0; clearInterval(link.tick);
     if (gotInfo) { state.info = infoRes.value; watchScan(state.info); }
     setConn('ok', nodeLabel());
     flushWaiters();
@@ -195,7 +208,7 @@
   const startHttpFallback = () => {
     if (phoneMode() || isOffline() || signedOut() || link.up || link.httpFallback) return;
     clearTimeout(link.retry); link.retry = null; clearRetryAt(); clearInterval(link.tick);
-    link.httpFallback = true; link.httpPollCount = 0; link.downSince = 0;
+    link.httpFallback = true; link.ever = true; link.httpPollCount = 0; link.downSince = 0;
     setConn('ok', nodeLabel());
     flushWaiters();
     link.httpPoll = setInterval(async () => {
@@ -246,9 +259,15 @@
     // Phone mode (a network change, a tap on the status): no events socket to open, nothing to retry
     if (phoneMode()) return;
     const gen = ++reconnectGen;
-    let info = null; try { info = await api('GET', '/info'); } catch { if (gen === reconnectGen && !link.up) goneDown(); return; }
+    let info = null; try { info = await apiTimed('GET', '/info'); } catch { if (gen === reconnectGen && !link.up) goneDown(); return; }
     if (link.up) return; // a success from an older attempt still counts
     state.info = info;
+    // When WebSockets have failed and never connected, bring HTTP state & held actions up immediately.
+    if (link.boot == null && link.wsFailures >= 1) {
+      refreshStateHttp('reconnect').then((ok) => {
+        if (ok && !link.up) startHttpFallback();
+      });
+    }
     openEvents();
   };
   const sendPing = () => {
@@ -325,7 +344,7 @@
     if (!wasUp) { clearInterval(link.ping); link.missed = 0; link.awaiting = false; sendPing(); link.ping = setInterval(sendPing, 10000); }
     flushWaiters();
     if (!first) {
-      refreshQueue(false);
+      refreshQueue(state.view === 'queue');
       if (!overlay.hidden) renderNowPlaying();
       if (state.view === 'zones') render();
       if (!wasUp) {
@@ -600,6 +619,7 @@
       const zonesPromise = (early ? early.zones : api('GET', '/zones')).then((zones) => {
         if (!link.up && !state.zonesSeen) {
           state.zones = Object.fromEntries((zones || []).map((z) => [z.id, z])); markZonesSeen();
+          link.httpOk = true; link.ever = true;
           ensureZone(); renderZoneName(); renderBar(); refreshQueue(false); refreshAlong();
           if (!overlay.hidden) renderNowPlaying();
         }
@@ -643,6 +663,7 @@
       openEvents();
     } catch (e) {
       if (signedOut()) return;
+      link.httpOk = false;
       main.innerHTML = `<div class="notice warn">Cannot reach the node: ${esc(e.message)} It retries by itself.</div>`;
       { const said = document.getElementById('navstatus'); if (said && said.textContent === 'Loading…') said.textContent = ''; } // (the first loader's word)
       if (!link.downSince) link.downSince = Date.now();
@@ -682,7 +703,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/v1/events${tokenQ()}`);
     link.ws = ws;
-    const connectMs = Math.min(12000, WS_CONNECT_MS + Math.min(link.wsFailures, 2) * 4000);
+    const connectMs = (link.boot == null && link.wsFailures >= 1) ? WS_CONNECT_MS : Math.min(7000, WS_CONNECT_MS + Math.min(link.wsFailures, 2) * 1500);
     // Limit how long a WebSocket may sit in CONNECTING (or pre-snapshot) before falling back to HTTP.
     link.connectTimer = setTimeout(() => {
       if (link.ws !== ws || link.up) return;
@@ -737,7 +758,13 @@
         const old = state.zones[ev.state.id];
         const keepVol = old && typeof volPending === 'function' && volPending(ev.state.id);
         if (keepVol) volRecordSuppressed(ev.state.id, ev.state.volume);
-        const nextZone = keepVol ? { ...ev.state, volume: old.volume } : ev.state;
+        let nextZone = keepVol ? { ...ev.state, volume: old.volume } : ev.state;
+        const pendTr = old && state.pendingTransport && state.pendingTransport.get(ev.state.id);
+        if (pendTr) {
+          if (ev.state.transport === pendTr) state.pendingTransport.delete(ev.state.id);
+          else if (nextZone === ev.state) nextZone = { ...ev.state, transport: old.transport };
+          else nextZone.transport = old.transport;
+        }
         state.zones[ev.state.id] = nextZone; countEvent(ev.state.id);
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
         syncVolumeSliders(nextZone);
@@ -797,9 +824,12 @@
     if (phoneMode()) { renderBar(); return; }
     link.wakeUntil = now + WAKE_GRACE_MS;
     link.wakeWsRetried = false;
-    refreshStateHttp('wake').then((ok) => {
+    const wp = refreshStateHttp('wake').then((ok) => {
       if (!ok && !link.up && Date.now() >= link.wakeUntil) goneDown();
+      if (link.wakeP === wp) link.wakeP = null;
+      return ok;
     });
+    link.wakeP = wp;
     if (link.ws && link.ws.readyState === 1) {
       link.awaiting = false;
       clearTimeout(link.wakePingTimer);
@@ -812,6 +842,7 @@
       }, WAKE_PING_MS);
     } else if (!link.httpFallback || !link.ws || link.ws.readyState !== 0) {
       clearTimeout(link.retry); link.retry = null; clearRetryAt(); link.attempt = 0;
+      link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
       dropSocket();
       openEvents();
     }
