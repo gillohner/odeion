@@ -350,6 +350,8 @@ pub async fn native_load(
     checked(&url, &webview).map_err(not_here)?;
     let ahead = ahead.filter(|a| checked(a, &webview).is_ok());
     let p = player().map_err(not_here)?.clone();
+    #[cfg(target_os = "android")]
+    crate::android::resume_player_service(webview.app_handle());
     tauri::async_runtime::spawn_blocking(move || p.load(&url, at_ms.unwrap_or(0), ahead.as_deref()))
         .await
         .map_err(|e| failed(e.to_string()))?

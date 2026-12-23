@@ -114,6 +114,8 @@ struct Page {
     url: Option<String>,
     /// The zone's queue id of `url`.
     current: Option<u64>,
+    /// Queue item id handed to `play_index(0)` while switching tracks without stopping.
+    starting: Option<u64>,
     /// The one the zone started last: just after a load still the song before it.
     started: Option<u64>,
     ahead: Option<(String, u64)>,
@@ -170,6 +172,9 @@ impl Page {
         if let Some((id, at)) = playing {
             if Some(id) == self.current {
                 self.heard_at = at;
+                if self.starting == Some(id) {
+                    self.starting = None;
+                }
             }
         }
     }
@@ -211,6 +216,7 @@ impl Page {
             // The song handed ahead didn't open: something the app can't play is the page's to
             // play; anything else is an error (the page's retry runs)
             ZoneEvent::Skipped { item, reason } if Some(item.id) == self.current => {
+                self.starting = None;
                 if crate::source::is_refusal(reason) {
                     self.refused = Some(reason.clone());
                 } else {
@@ -263,6 +269,7 @@ impl Page {
                 true.into()
             }
             ZoneEvent::Stopped { .. } => {
+                self.starting = None;
                 self.resuming = None;
                 true.into()
             }
@@ -276,6 +283,7 @@ impl Page {
             }
             // (a device gone pauses before its error: that error stays a pause with its reason)
             ZoneEvent::Paused { .. } => {
+                self.starting = None;
                 self.resuming = None;
                 true.into()
             }
@@ -287,9 +295,15 @@ impl Page {
     fn status(&self, z: Option<&ZoneState>, output: &dyn Output) -> Status {
         let np = z.and_then(|z| z.now_playing.as_ref());
         let mine = np.filter(|np| Some(np.item.id) == self.current);
+        // Switching directly from an already-playing track keeps Playing reported until the zone
+        // publishes the new track, so Android audio focus and the FGS are not dropped mid-swap.
+        let switching = self.starting.is_some()
+            && self.starting == self.current
+            && (z.is_some_and(|z| z.transport == Transport::Playing) || self.started == self.current);
         let (transport, position_ms) = match (self.taken_at.or(self.broke_at), z, mine) {
             (Some(at), _, _) => (Transport::Paused, at),
             (None, Some(z), Some(np)) => (z.transport, np.position_ms),
+            (None, Some(_), None) if switching => (Transport::Playing, self.heard_at),
             _ => (Transport::Stopped, 0),
         };
         Status {
@@ -458,6 +472,7 @@ impl AppPlayer {
                 tracing::info!("the app's player: the song didn't open: {message}");
                 p.url = None;
                 p.current = None;
+                p.starting = None;
                 p.ahead = None;
                 p.want_ahead = None;
                 p.taken_at = None;
@@ -483,13 +498,13 @@ impl AppPlayer {
         p.breaking = false;
         p.resuming = None;
         p.heard_at = at_ms;
-        zone.clear();
         let ahead = p.want_ahead.clone();
         let mut items = vec![QueueItem::new(url)];
         items.extend(ahead.as_deref().map(QueueItem::new));
-        let ids = zone.enqueue(items, Insert::End);
+        let ids = zone.replace(items);
         p.url = Some(url.to_string());
         p.current = ids.first().copied();
+        p.starting = (!p.hold).then_some(p.current).flatten();
         p.ahead = ahead.zip(ids.get(1).copied());
         zone.play_index(0);
         if at_ms > 1_000 {
@@ -573,6 +588,7 @@ impl AppPlayer {
         let mut p = self.page();
         p.focus_resume = false;
         p.hold = true;
+        p.starting = None;
         if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             z.pause();
         }
@@ -591,6 +607,7 @@ impl AppPlayer {
             && p.broke_at.is_none()
             && p.error.is_none();
         p.hold = true;
+        p.starting = None;
         let mut guard = self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             *guard = Some(self.inner.owner.generation(&self.inner.output.id()));
@@ -669,6 +686,7 @@ impl AppPlayer {
             p.focus_resume = false;
             p.loading = false;
             p.hold = false;
+            p.starting = None;
             p.want_ahead = None;
             p.ahead = None;
             p.broke_at = None;
@@ -694,6 +712,7 @@ impl AppPlayer {
             if p.url.is_none() || p.taken_at.is_some() {
                 return;
             }
+            p.starting = None;
             p.taken_at = Some(at);
             p.focus_resume = false;
             p.error = Some(TAKEN_BY_NODE.into());
@@ -2257,5 +2276,41 @@ mod tests {
             reason: format!("{}unsupported codec", crate::source::CANT_PLAY_HERE)
         }));
         assert!(pg.refused.as_deref().is_some_and(crate::source::is_refusal));
+    }
+
+    #[test]
+    fn switching_songs_while_playing_never_reports_stopped() {
+        let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
+        let (b, _) = wav_bytes(44_100, 16, 44_100 * 5, 2);
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+        let (ub, _) = serve(b, "audio/wav", Mode::default());
+        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        p.load(&ua, 0, None).unwrap();
+        wait(&p, "first song playing", |s| {
+            s.url.as_deref() == Some(ua.as_str())
+                && s.transport == Transport::Playing
+                && s.now_playing.is_some()
+        });
+        let seen = recorder(&p);
+        p.load(&ub, 0, None).unwrap();
+        wait(&p, "second song playing", |s| {
+            s.url.as_deref() == Some(ub.as_str())
+                && s.transport == Transport::Playing
+                && s.now_playing.is_some()
+        });
+        p.stop();
+        let updates = seen.lock().unwrap();
+        let during_switch: Vec<_> = updates
+            .iter()
+            .take_while(|s| !(s.url.as_deref() == Some(ub.as_str()) && s.now_playing.is_some()))
+            .collect();
+        assert!(
+            !during_switch.is_empty(),
+            "expected updates during switch: {updates:?}"
+        );
+        assert!(
+            during_switch.iter().all(|s| s.transport == Transport::Playing),
+            "track switch must not emit Stopped or Paused: {during_switch:?}"
+        );
     }
 }

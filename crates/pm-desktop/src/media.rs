@@ -355,6 +355,13 @@ pub fn session_for_native(p: &PagePlayer, n: NativePlayback, volume: &Value) -> 
         page.duration_ms = n.duration_ms;
     }
     let mut s = session_for_page(&page, "This phone");
+    // While native audio actively plays, never deactivate Android's MediaSession or mark it
+    // stopped even if page metadata was not re-sent yet; an active session keeps FGS linked.
+    if n.playing && !s.active {
+        s.active = true;
+        s.state = "playing";
+        s.speed = 1.0;
+    }
     s.can_seek = s.active && page.duration_ms > 0;
     s.volume = match volume.get("kind").and_then(Value::as_str) {
         Some("percent") => SessionVolume::Local,
@@ -370,6 +377,12 @@ pub fn session_for_native(p: &PagePlayer, n: NativePlayback, volume: &Value) -> 
         _ => SessionVolume::Fixed,
     };
     s
+}
+
+/// Reset both page and native session snapshots when a real document load starts.
+pub fn page_started(page: &mut PagePlayer, native: &mut Option<NativePlayback>) {
+    *page = PagePlayer::default();
+    *native = None;
 }
 
 /// One read-back shape for the native slider and session; no volume means no slider.
@@ -1518,5 +1531,20 @@ mod tests {
         );
         let v = media_volume_script(42);
         assert!(v.contains("mediaVolume=p") && v.ends_with("(42);"), "{v}");
+    }
+
+    #[test]
+    fn native_playing_keeps_media_session_active_until_real_page_load() {
+        let mut page = PagePlayer::default();
+        let mut native = Some(NativePlayback {
+            playing: true,
+            position_ms: 1_200,
+            duration_ms: 30_000,
+        });
+        let s = session_for_native(&page, native.unwrap(), &Value::Null);
+        assert!(s.active && s.state == "playing", "{s:?}");
+        page_started(&mut page, &mut native);
+        assert!(native.is_none());
+        assert!(!session_for_page(&page, "This phone").active);
     }
 }

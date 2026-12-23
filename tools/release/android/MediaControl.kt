@@ -380,12 +380,14 @@ class MediaControl private constructor() {
             provider = null
             providerKind = ""
             notified = ""
+            // Drop MediaStyle from notification ID=1 before releasing the MediaSession so Android
+            // does not see a foreground-service notification holding a destroyed session token.
+            PlayerService.refresh(c)
             runCatching {
                 ms.isActive = false
                 ms.release()
             }
             activity?.get()?.let { if (it.mediaController?.sessionToken == ms.sessionToken) it.mediaController = null }
-            PlayerService.refresh(c)
         }
 
         /// The media notification's look for the session, or null when there is none.

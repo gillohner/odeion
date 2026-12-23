@@ -903,10 +903,19 @@ impl Media {
         }
     }
 
-    /// The node's page loaded: its own player starts afresh, and it hears Android's media volume.
-    pub fn page_loaded(self: &Arc<Self>) {
-        self.state().page = media::PagePlayer::default();
+    /// A real document load started: clear page/native session state until the new page reports.
+    pub fn page_started(self: &Arc<Self>) {
+        {
+            let mut st = self.state();
+            let st = &mut *st;
+            media::page_started(&mut st.page, &mut st.native_player);
+        }
         self.push();
+    }
+
+    /// A page finished loading (including `history.pushState` navigations): refresh Android's
+    /// media volume without clearing SPA session metadata.
+    pub fn page_loaded(self: &Arc<Self>) {
         self.volume_soon();
     }
 

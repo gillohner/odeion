@@ -1059,6 +1059,10 @@ pub fn run() {
                     #[cfg(any(desktop, target_os = "android"))]
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                         native::page_changed();
+                        #[cfg(target_os = "android")]
+                        if let Some(m) = media_live::get() {
+                            m.page_started();
+                        }
                     }
                     if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                         return;

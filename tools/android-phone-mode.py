@@ -537,8 +537,9 @@ def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before
     into_view(labelled(album_title), f"{album_title} in search results")
     tap(labelled(album_title), album_title)
     into_view(row_named(track_title), f"{track_title} on {album_title}")
+    into_view(labelled("Play"), f"Play on {album_title}")
     mark_b = len(logcat())
-    tap(row_named(track_title), track_title)
+    tap(labelled("Play"), f"Play on {album_title}")
     until(f"track {tid} load started in stand-in TIDAL", lambda: tid in PLAYBACKINFO_STARTED, timeout=20, every=0.2)
     with STATE_LOCK:
         finished_before = tid in MEDIA_FINISHED
@@ -547,6 +548,7 @@ def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before
     adb("shell", "input", "keyevent", "3")
     t_home_wall = time.time()
     d0_b = device_now()
+    assert d0_b is not None, f"{label}: could not read device clock at HOME"
     with STATE_LOCK:
         finished_at_home = tid in MEDIA_FINISHED
     if finished_at_home or f"TIDAL full track fetched track={tid}" in logcat()[mark_b:]:
