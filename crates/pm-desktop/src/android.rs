@@ -383,7 +383,14 @@ fn stop_service(env: &mut jni021::JNIEnv, activity: &jni021::objects::JObject) -
 /// active" says nothing of it); playing, the service is started again if it had ended.
 pub fn app_playing(app: &tauri::AppHandle, on: bool) {
     use tauri::Manager;
-    crate::diag::record("service", if on { "app_playing=true" } else { "app_playing=false" });
+    crate::diag::record(
+        "service",
+        if on {
+            "app_playing=true"
+        } else {
+            "app_playing=false"
+        },
+    );
     if on {
         resume_player_service(app);
     }

@@ -73,10 +73,7 @@ fn skip_secret(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, stop_
         return;
     }
     while let Some(&(_, c)) = chars.peek() {
-        if c.is_whitespace()
-            || matches!(c, '"' | '\'' | ')' | ',' | ';')
-            || (stop_amp && c == '&')
-        {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';') || (stop_amp && c == '&') {
             break;
         }
         chars.next();
@@ -104,8 +101,13 @@ pub fn sanitize(raw: &str) -> String {
                 continue;
             }
         }
-        if raw[i..].get(..7).is_some_and(|s| s.eq_ignore_ascii_case("bearer "))
-            && raw[..i].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+        if raw[i..]
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("bearer "))
+            && raw[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
         {
             out.push_str("Bearer [redacted]");
             for _ in 0..6 {
@@ -215,13 +217,28 @@ mod tests {
         record("service", "started (app)");
         record("session", "active=true zone=browser state=playing");
         record("focus", "request want=true ducks=true");
-        record("transport", "the app's own player: playing /v1/sources/tidal/stream/1001?token=hide");
+        record(
+            "transport",
+            "the app's own player: playing /v1/sources/tidal/stream/1001?token=hide",
+        );
         let dumped = export("0.1.0", "android");
-        assert!(dumped.starts_with("Odeion 0.1.0 (android) playback log\n"), "{dumped}");
+        assert!(
+            dumped.starts_with("Odeion 0.1.0 (android) playback log\n"),
+            "{dumped}"
+        );
         assert!(dumped.contains("[service] started (app)"), "{dumped}");
-        assert!(dumped.contains("[session] active=true zone=browser state=playing"), "{dumped}");
-        assert!(dumped.contains("[focus] request want=true ducks=true"), "{dumped}");
-        assert!(dumped.contains("[transport] the app's own player: playing /v1/sources/tidal/stream/1001"), "{dumped}");
+        assert!(
+            dumped.contains("[session] active=true zone=browser state=playing"),
+            "{dumped}"
+        );
+        assert!(
+            dumped.contains("[focus] request want=true ducks=true"),
+            "{dumped}"
+        );
+        assert!(
+            dumped.contains("[transport] the app's own player: playing /v1/sources/tidal/stream/1001"),
+            "{dumped}"
+        );
         assert!(!dumped.contains("hide"), "{dumped}");
     }
 }

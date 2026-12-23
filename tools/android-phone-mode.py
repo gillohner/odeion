@@ -42,9 +42,13 @@ TRACKS = [
     (1002, "Second Fixture Song", 14),
     (1003, "Third Slow Stream", 14),
     (1004, "Fourth Carry On", 25),
-    (1005, "Fifth Steady Song", 22),
-    (1006, "Sixth Loading Song", 22),
+    (1005, "Fifth Steady Song", 45),
 ]
+ALBUM_IDLE = 502
+TRACK_IDLE = (2001, "Slow Idle Song", 25)
+ALBUM_SWITCH = 503
+TRACK_SWITCH = (2002, "Slow Switch Song", 30)
+SLOW_LOAD_DELAY = 12.5
 SELF_TEST = sys.argv[1:] == ["--self-test"]
 if not SELF_TEST:
     apk, out = sys.argv[1], Path(sys.argv[2])
@@ -116,42 +120,70 @@ def flac(seconds=30, rate=44100, block=4096, freq=440, level=2000):
 # ---- the stand-in TIDAL --------------------------------------------------------------------------
 
 ASKED = []
+STATE_LOCK = threading.Lock()
+PLAYBACKINFO_STARTED = {}
+MEDIA_FINISHED = {}
 
 
 def answers(path, query, auth):
-    """TIDAL's v1 answers for one album with multiple songs; `None` for anything else (404)."""
-    ASKED.append((path, auth))
+    """TIDAL's v1 answers for stand-in albums and tracks; `None` for anything else (404)."""
+    with STATE_LOCK:
+        ASKED.append((path, auth))
     if auth != f"Bearer {TOKEN}":
         return 401, {"userMessage": "not signed in"}
     base = f"http://127.0.0.1:{PORT}"
-    album = {"id": ALBUM, "title": "Phone Fixture", "cover": None, "releaseDate": "2026-11-21",
-             "artists": [{"id": 7, "name": "Fixture Artist"}], "type": "ALBUM"}
 
-    def make_song(tid, title, secs, no):
+    def make_album(aid, title):
+        return {"id": aid, "title": title, "cover": None, "releaseDate": "2026-11-21",
+                "artists": [{"id": 7, "name": "Fixture Artist"}], "type": "ALBUM"}
+
+    def make_song(tid, title, secs, no, album):
         return {"id": tid, "title": title, "duration": secs, "trackNumber": no,
                 "isrc": f"QZFIX260{tid % 1000:03d}", "album": album,
                 "artists": [{"id": 7, "name": "Fixture Artist"}], "streamReady": True,
                 "audioQuality": "LOSSLESS"}
 
-    songs = [make_song(tid, title, secs, i + 1) for i, (tid, title, secs) in enumerate(TRACKS)]
-    by_id = {tid: (make_song(tid, title, secs, i + 1), secs) for i, (tid, title, secs) in enumerate(TRACKS)}
+    album_main = make_album(ALBUM, "Phone Fixture")
+    album_idle = make_album(ALBUM_IDLE, "Slow Idle Album")
+    album_switch = make_album(ALBUM_SWITCH, "Slow Switch Album")
+
+    album_songs = {
+        ALBUM: [make_song(tid, title, secs, i + 1, album_main) for i, (tid, title, secs) in enumerate(TRACKS)],
+        ALBUM_IDLE: [make_song(*TRACK_IDLE, 1, album_idle)],
+        ALBUM_SWITCH: [make_song(*TRACK_SWITCH, 1, album_switch)],
+    }
+    albums = {ALBUM: album_main, ALBUM_IDLE: album_idle, ALBUM_SWITCH: album_switch}
+    by_id = {int(s["id"]): s for songs in album_songs.values() for s in songs}
+
     if path == "/v1/sessions":
         return 200, {"userId": 1, "countryCode": "US", "sessionId": "fixture"}
     if path == "/v1/search":
-        return 200, {"artists": {"items": []}, "albums": {"items": [album]}, "tracks": {"items": songs[:1]}}
-    if path == f"/v1/albums/{ALBUM}":
-        return 200, album
-    if path == f"/v1/albums/{ALBUM}/tracks":
-        return 200, {"items": songs, "totalNumberOfItems": len(songs)}
-    for tid, (song, _) in by_id.items():
+        q = (query.get("query") or [""])[0].strip().lower()
+        if "idle" in q:
+            return 200, {"artists": {"items": []}, "albums": {"items": [album_idle]},
+                         "tracks": {"items": album_songs[ALBUM_IDLE]}}
+        if "switch" in q:
+            return 200, {"artists": {"items": []}, "albums": {"items": [album_switch]},
+                         "tracks": {"items": album_songs[ALBUM_SWITCH]}}
+        return 200, {"artists": {"items": []}, "albums": {"items": [album_main]},
+                     "tracks": {"items": album_songs[ALBUM][:1]}}
+    for aid, album in albums.items():
+        if path == f"/v1/albums/{aid}":
+            return 200, album
+        if path == f"/v1/albums/{aid}/tracks":
+            songs = album_songs[aid]
+            return 200, {"items": songs, "totalNumberOfItems": len(songs)}
+    for tid, song in by_id.items():
         if path == f"/v1/tracks/{tid}":
             return 200, song
         if path == f"/v1/tracks/{tid}/playbackinfopostpaywall":
+            with STATE_LOCK:
+                PLAYBACKINFO_STARTED[tid] = time.time()
             if tid == 1003:
                 time.sleep(1.2)
-            elif tid == 1006:
-                log("stand-in TIDAL: delaying playbackinfo for slow-loading track 1006 (4.0 s)")
-                time.sleep(4.0)
+            elif tid in (TRACK_IDLE[0], TRACK_SWITCH[0]):
+                log(f"stand-in TIDAL: delaying playbackinfo for slow-loading track {tid} ({SLOW_LOAD_DELAY:.1f} s)")
+                time.sleep(SLOW_LOAD_DELAY)
             manifest = {"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE",
                         "urls": [f"{base}/media/tone-{tid}.flac"]}
             return 200, {"trackId": tid, "assetPresentation": "FULL", "audioQuality": "LOSSLESS",
@@ -171,8 +203,6 @@ def serve(tracks_audio):
             if m and int(m.group(1)) in tracks_audio:
                 tid = int(m.group(1))
                 data = tracks_audio[tid]
-                if tid == 1006:
-                    time.sleep(1.5)
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/flac")
                 self.send_header("Content-Length", str(len(data)))
@@ -186,6 +216,9 @@ def serve(tracks_audio):
                         time.sleep(0.45)
                 else:
                     self.wfile.write(data)
+                self.wfile.flush()
+                with STATE_LOCK:
+                    MEDIA_FINISHED[tid] = time.time()
                 return
             r = answers(u.path, parse_qs(u.query), self.headers.get("Authorization", ""))
             status, body = r if r else (404, {"userMessage": "not found"})
@@ -298,9 +331,11 @@ def labelled(text):
 
 
 def row_named(title):
-    """An album song row whose accessibility label includes its track number (`6 <title> ...`)."""
+    """An album song row whose accessibility label includes its track number (`1 Play <title> ...`)."""
     def pred(n):
-        return any(title in v and not v.startswith("Now playing:")
+        if "EditText" in n:
+            return False
+        return any(title in v and not v.startswith("Now playing:") and not v.startswith("Starting")
                    for v in map(html.unescape, re.findall(r'\s(?:content-desc|text)="([^"]*)"', n)))
     return pred
 
@@ -327,11 +362,37 @@ def into_view(pred, what, tries=8):
         nodes = until(what, lambda: (lambda ns: ns if any(pred(n) for n in ns) else None)(ui_nodes()), timeout=60)
         x, y = center(next(n for n in nodes if pred(n)))
         top = mini_player_top(nodes)
-        if (x, y) != (0, 0) and (top is None or y < top):
+        if (x, y) != (0, 0) and (top is None or y < top - 12):
             return
         if (x, y) != (0, 0):
             log(f"{what} is at {x},{y}, under the mini player (from y {top}): scrolling on")
-        adb("shell", "input", "swipe", "160", "420", "160", "180", "400")
+        adb("shell", "input", "swipe", "160", "420", "160", "220", "400")
+        time.sleep(1)
+
+
+def type_into(pred, what, text):
+    """Clears `pred` and types `text`, verifying the WebView input holds it before submitting."""
+    for attempt in range(3):
+        tap(pred, what)
+        time.sleep(0.4)
+        adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 24)
+        adb("shell", "input", "text", text)
+        try:
+            until(f"{what} to hold {text!r}", lambda: f'text="{text}"' in (find(pred) or ""), timeout=10, every=0.5)
+            return
+        except RuntimeError:
+            held = re.search(r' text="([^"]*)"', find(pred) or "")
+            log(f"{what} holds {held.group(1) if held else None!r}, not {text!r} (attempt {attempt + 1}): typing again")
+    raise RuntimeError(f"{what} never held {text!r} after three tries")
+
+
+def search_for(term):
+    search = lambda n: 'resource-id="search"' in n or "EditText" in n
+    type_into(search, "the search box", term)
+    adb("shell", "input", "keyevent", "66")
+    time.sleep(1)
+    if keyboard_shown():
+        adb("shell", "input", "keyevent", "4")
         time.sleep(1)
 
 
@@ -437,8 +498,74 @@ def native_pace(after=0):
     return (pts[-1][1] - pts[0][1]) / 1000 / (pts[-1][0] - pts[0][0])
 
 
+def fetched_stamp(tid, text):
+    m = re.search(rf"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+).*TIDAL full track fetched track={tid}\b", text, re.M)
+    return stamp(m.group(1)) if m else None
+
+
+def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before, shot_name):
+    with STATE_LOCK:
+        already_started = tid in PLAYBACKINFO_STARTED or tid in MEDIA_FINISHED
+    if already_started or f"TIDAL full track fetched track={tid}" in logcat():
+        raise RuntimeError(f"case not tested: {label} track {tid} was fetched ahead before tapping")
+    if expect_playing_before:
+        assert service_foreground(), f"{label} precondition: PlayerService should be foreground while playing"
+        assert any(st == "started" for _, st in players()), f"{label} precondition: nothing playing yet: {players()}"
+    else:
+        assert not any(st == "started" for _, st in players()), f"{label} precondition: audio already playing: {players()}"
+        assert not any(m.group(1) == "playing" for m in NATIVE.finditer(logcat())), f"{label} precondition: player already played"
+
+    search_for("Idle" if tid == TRACK_IDLE[0] else "Switch")
+    into_view(labelled(album_title), f"{album_title} in search results")
+    tap(labelled(album_title), album_title)
+    into_view(row_named(track_title), f"{track_title} on {album_title}")
+    mark_b = len(logcat())
+    tap(row_named(track_title), track_title)
+    until(f"track {tid} load started in stand-in TIDAL", lambda: tid in PLAYBACKINFO_STARTED, timeout=20, every=0.2)
+    with STATE_LOCK:
+        finished_before = tid in MEDIA_FINISHED
+    if finished_before or f"TIDAL full track fetched track={tid}" in logcat()[mark_b:]:
+        raise RuntimeError(f"case not tested: {label} track {tid} fetch had already finished before HOME")
+    adb("shell", "input", "keyevent", "3")
+    t_home_wall = time.time()
+    d0_b = device_now()
+    with STATE_LOCK:
+        finished_at_home = tid in MEDIA_FINISHED
+    if finished_at_home or f"TIDAL full track fetched track={tid}" in logcat()[mark_b:]:
+        raise RuntimeError(f"case not tested: {label} track {tid} fetch had already finished when HOME was pressed")
+    screen(False)
+    time.sleep(14)
+    log(f"{label} halfway: fg={service_foreground()}, frozen={frozen()}, players={players()}")
+    time.sleep(15)
+    d1_b = device_now()
+    screen(True)
+    adb("shell", "wm", "dismiss-keyguard", check=False)
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    time.sleep(1)
+
+    b_log = logcat()[mark_b:]
+    with STATE_LOCK:
+        fin_wall = MEDIA_FINISHED.get(tid)
+    if fin_wall is None or fin_wall <= t_home_wall:
+        raise RuntimeError(f"case not tested: {label} track {tid} fetch did not finish after HOME (fin={fin_wall}, home={t_home_wall})")
+    fetched_ts = fetched_stamp(tid, b_log)
+    if fetched_ts is None:
+        raise RuntimeError(f"{label}: track {tid} did not log 'TIDAL full track fetched' after HOME")
+    if d0_b is not None and fetched_ts < d0_b - 1:
+        raise RuntimeError(f"case not tested: {label} track {tid} fetch timestamp {fetched_ts} preceded HOME {d0_b}")
+
+    b_playing = [mm.group(0).strip() for mm in NATIVE.finditer(b_log) if mm.group(1) == "playing" and f"/{tid}" in mm.group(2)]
+    played_b = player_played(d0_b, d1_b)
+    log(f"{label} back: track {tid} started={bool(b_playing)}, fetched_after_home={fin_wall - t_home_wall:.1f}s, played={played_b}")
+    assert b_playing, f"{label}: track {tid} did not start playing after HOME while still loading"
+    assert played_b is not None and played_b >= 8, f"{label}: track {tid} did not keep playing ({played_b}s)"
+    assert service_foreground(), f"{label}: PlayerService stopped in background"
+    shot(shot_name)
+
+
 def run():
-    tracks_audio = {tid: flac(seconds=secs, freq=330 + i * 110) for i, (tid, _, secs) in enumerate(TRACKS)}
+    all_tracks = [*TRACKS, TRACK_IDLE, TRACK_SWITCH]
+    tracks_audio = {tid: flac(seconds=secs, freq=330 + i * 110) for i, (tid, _, secs) in enumerate(all_tracks)}
     (out / "tone.flac").write_bytes(tracks_audio[TRACK])
     srv = serve(tracks_audio)
     sdk = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0)
@@ -453,20 +580,20 @@ def run():
         # Phone mode opens by itself: its search page, never the connect form
         until("phone mode started", lambda: "phone mode: started" in logcat(), timeout=90)
         # The search page's one text field (its id and hint differ between WebViews)
-        search = lambda n: "EditText" in n
+        search = lambda n: 'resource-id="search"' in n or "EditText" in n
         until("the phone page's search box", lambda: find(search), timeout=120)
         assert not find(labelled("Or connect by address")), "the connect page shows instead of phone mode"
         shot("1-phone-mode")
-        tap(search, "the search box")
-        adb("shell", "input", "text", "Fixture")
-        adb("shell", "input", "keyevent", "66")
-        if keyboard_shown():
-            adb("shell", "input", "keyevent", "4")
-            time.sleep(1)
-        # Open album "Phone Fixture" and tap Play to queue tracks 1001..1006 in order
+
+        # Background scenario B0: Tap slow-loading (>10 s) song while nothing plays yet, press HOME before it loads
+        log("BG-B0: tapping Slow Idle Song (>10 s load) while nothing plays yet, leaving app before load finishes")
+        run_slow_load_bg("BG-B0", TRACK_IDLE[0], TRACK_IDLE[1], "Slow Idle Album", False, "2-after-bg-b0")
+
+        # Open album "Phone Fixture" and tap Play to queue tracks 1001..1005 in order
+        search_for("Fixture")
         into_view(labelled("Phone Fixture"), "the album “Phone Fixture” in the results")
         tap(labelled("Phone Fixture"), "the album “Phone Fixture”")
-        shot("2-album")
+        shot("3-album")
         mark = len(logcat())
         into_view(labelled("Play"), "the album's Play")
         tap(labelled("Play"), "the album's Play")
@@ -481,7 +608,7 @@ def run():
         rate = until("the app's own player's pace", lambda: native_pace(mark), timeout=60, every=5)
         log(f"phone mode plays at {rate:.2f}x real time")
         assert 0.8 < rate < 1.2, f"phone mode: {rate:.2f}x"
-        shot("3-playing")
+        shot("4-playing")
 
         # Background scenario A: HOME + screen off across multiple song changes & slow stream (1001 -> 1002 -> 1003 -> 1004)
         log("BG-A: leaving app (HOME + screen off) for 38 s across track changes & slow stream")
@@ -514,35 +641,11 @@ def run():
             f"BG-A did not advance across song changes/slow stream while backgrounded: "
             f"playing={recent_playing}, fetched={recent_fetched}, resets={pos_resets}"
         )
-        shot("4-after-bg-a")
+        shot("5-after-bg-a")
 
-        # Background scenario B: Tap slow-loading track 1006 and press HOME + screen off BEFORE it finishes loading
-        log("BG-B: tapping Sixth Loading Song and leaving app while still loading")
-        if find(labelled("Top result")) or not find(row_named("Sixth Loading Song")):
-            into_view(labelled("Phone Fixture"), "Phone Fixture album")
-            tap(labelled("Phone Fixture"), "Phone Fixture album")
-        into_view(row_named("Sixth Loading Song"), "Sixth Loading Song on album page")
-        mark_b = len(logcat())
-        tap(row_named("Sixth Loading Song"), "Sixth Loading Song")
-        d0_b = device_now()
-        adb("shell", "input", "keyevent", "3")
-        screen(False)
-        time.sleep(10)
-        log(f"BG-B halfway: fg={service_foreground()}, frozen={frozen()}, players={players()}")
-        time.sleep(12)
-        d1_b = device_now()
-        screen(True)
-        adb("shell", "wm", "dismiss-keyguard", check=False)
-        adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-        time.sleep(1)
-        b_log = logcat()[mark_b:]
-        b_playing = [mm.group(0).strip() for mm in NATIVE.finditer(b_log) if mm.group(1) == "playing" and "/1006" in mm.group(2)]
-        b_fetched = "TIDAL full track fetched track=1006" in b_log
-        played_b = player_played(d0_b, d1_b)
-        log(f"BG-B back: track 1006 started={bool(b_playing)}, fetched={b_fetched}, played={played_b}")
-        assert b_playing and b_fetched, f"BG-B: track 1006 did not start playing after HOME while still loading (playing={b_playing}, fetched={b_fetched})"
-        assert played_b is not None and played_b >= 8, f"BG-B: track 1006 did not keep playing ({played_b}s)"
-        shot("5-after-bg-b")
+        # Background scenario B: While playing, tap slow-loading (>10 s) song 2002 NOT in playing queue and press HOME before it loads
+        log("BG-B: tapping Slow Switch Song (>10 s load, outside playing queue) and leaving app while still loading")
+        run_slow_load_bg("BG-B", TRACK_SWITCH[0], TRACK_SWITCH[1], "Slow Switch Album", True, "6-after-bg-b")
 
         # Background scenario C: Recents swipe -> onTaskRemoved stops phone mode PlayerService
         log("BG-C: swiping app from Recents (onTaskRemoved)")
@@ -567,11 +670,13 @@ def run():
         asked = [p for p, _ in ASKED]
         log(f"the stand-in TIDAL was asked: {sorted(set(asked))}")
         assert f"/v1/tracks/{TRACK}/playbackinfopostpaywall" in asked, asked
+        assert f"/v1/tracks/{TRACK_IDLE[0]}/playbackinfopostpaywall" in asked, asked
+        assert f"/v1/tracks/{TRACK_SWITCH[0]}/playbackinfopostpaywall" in asked, asked
         assert "/v1/search" in asked, asked
         assert all(a == f"Bearer {TOKEN}" for _, a in ASKED), "every TIDAL call carried the person's session"
         assert TOKEN not in logcat(), "the log carries no token"
         assert "token=" not in "".join(m.group(0) for m in NATIVE.finditer(logcat())), "player lines carry no key"
-        log("PASS: phone mode played multi-track, slow stream, load-on-leave in background and stopped on recents")
+        log("PASS: phone mode played multi-track, slow stream, idle/playing slow loads on leave in background and stopped on recents")
     except Exception:
         # What the screen showed when it failed, for the artifact
         try:
@@ -606,13 +711,23 @@ def self_test():
     assert first[:2] == b"\xff\xf8"
     assert len(f) == 42 + 10 * (4 + 1 + 1 + 2 * (1 + 2 * 4096) + 2) + (4 + 1 + 2 + 1 + 2 * (1 + 2 * 3140) + 2), len(f)
     # The stand-in: only the seeded session gets answers
-    assert answers("/v1/search", {}, "Bearer nope")[0] == 401
+    assert answers("/v1/search", {"query": ["Fixture"]}, "Bearer nope")[0] == 401
     status, body = answers(f"/v1/tracks/{TRACK}/playbackinfopostpaywall", {}, f"Bearer {TOKEN}")
     m = json.loads(base64.b64decode(body["manifest"]))
     assert status == 200 and m["encryptionType"] == "NONE" and m["urls"][0].endswith(f"/media/tone-{TRACK}.flac")
     status, album_tracks = answers(f"/v1/albums/{ALBUM}/tracks", {}, f"Bearer {TOKEN}")
     assert status == 200 and len(album_tracks["items"]) == len(TRACKS)
+    _, idle_search = answers("/v1/search", {"query": ["Idle"]}, f"Bearer {TOKEN}")
+    assert idle_search["albums"]["items"][0]["id"] == ALBUM_IDLE and idle_search["tracks"]["items"][0]["id"] == TRACK_IDLE[0]
+    _, switch_search = answers("/v1/search", {"query": ["Switch"]}, f"Bearer {TOKEN}")
+    assert switch_search["albums"]["items"][0]["id"] == ALBUM_SWITCH and switch_search["tracks"]["items"][0]["id"] == TRACK_SWITCH[0]
     assert answers("/v1/nothing", {}, f"Bearer {TOKEN}") is None
+    assert fetched_stamp(2001, "12-23 19:00:15.123 I/pubky-music: phone mode: TIDAL full track fetched track=2001 bytes=123") is not None
+    assert fetched_stamp(2001, "12-23 19:00:15.123 I/pubky-music: phone mode: TIDAL full track fetched track=2002 bytes=123") is None
+    row_node = '<node text="1 Play Slow Idle Song Slow Idle Song 0:20 More for Slow Idle Song" class="android.widget.Button" bounds="[15,300][305,360]" />'
+    assert row_named("Slow Idle Song")(row_node)
+    assert not row_named("Slow Idle Song")('<node text="Now playing: Slow Idle Song" class="android.widget.Button" />')
+    assert not row_named("Slow Idle Song")('<node text="Slow Idle Song" class="android.widget.EditText" />')
     # ui_nodes() with adb stubbed: another app's "isn't responding" dialog over the notification
     # prompt is answered with Wait, then the prompt is refused; the app's own dialog fails at once
     def node(text, rid, bounds):
