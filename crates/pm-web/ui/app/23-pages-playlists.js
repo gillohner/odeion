@@ -251,7 +251,8 @@
             if (!(e && e.status === 404) || drawStale()) throw e;
             const held = plHolds.get(plId); plHolds.delete(plId);
             const at = document.activeElement; const onPage = main.contains(at) && at !== main;
-            const had = onPage || (!!held && !!held.focus && (!at || at === document.body || at === main));
+            const heldOk = !!held && !!held.focus && (!held.focus.tf || (held.focus.tf.stop(), held.focus.tf.ok()));
+            const had = onPage || (heldOk && (!at || at === document.body || at === main));
             state.drawnPage = null; if (state.placeHold) state.placeHold();
             main.innerHTML = backBtn('playlists', 'Collections') + '<div class="notice" role="status" data-gone>This collection isn’t here any more.</div>';
             if (had) $('[data-back]', main).focus({ preventScroll: true });
@@ -431,7 +432,7 @@
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
           if (localSongs.length) bindSongRows($('#pllocal'), localSongs, {});
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); return plWrite(plId, (signal) => api('DELETE', `/playlists/${d.summary.id}/local/${b.dataset.lrm}`, undefined, { signal }), document.activeElement === b ? plNextFocus('pllocal', localKeys, Number(b.dataset.lrm), 'button[data-lrm]') || plSongFocus('plsongs', keys, keys.length - 1, PL_MORE) : null); });
@@ -545,7 +546,7 @@
           // (plNextFocus), and there to its ⋯ (a card's), never its row, × or Move: a key already on its
           // way changes no song the person didn't pick. (A row without a ⋯ that takes it is passed over)
           const plFocusIn = (f) => {
-            const can = (x) => !!x && !x.disabled && !x.closest('[inert]') && x.getClientRects().length > 0;
+            const can = (x) => !!x && !x.disabled && !x.closest('[inert], [hidden]') && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden';
             const shown = (id) => $$(`#${id} [data-srow]`, main).filter((row) => row.getClientRects().length);
             // (no song to hand it on to found: never to the page. Its box still shows songs (the whole
             // list replaced at once): the song now at its old place, else the last, its ⋯. None shows
@@ -561,7 +562,14 @@
               const pm = $('#plmore', main); return can(pm) ? { b: pm } : null;
             };
             const box = $(`#${f.box}`, main); if (!box) return across();
-            if (f.song == null) { let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box); return can(b) ? { b } : null; }
+            if (f.song == null) {
+              let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box);
+              if (can(b)) return { b };
+              if (!f.after) return null;
+              const locEl = $('#pllocal', main); const loc = locEl && $(PL_MORE, locEl); if (can(loc)) return { b: loc };
+              const h = $('#plsongs .section-head h3', main); if (can(h)) { h.tabIndex = -1; return { b: h }; }
+              const more = $('#plmore', main); return can(more) ? { b: more } : null;
+            }
             const keys = f.box === 'pllocal' ? localKeys : d.playlist.items.map((it) => it.uri);
             let j = plPlaceOf(keys, f.song, f.copy); let gone = false;
             // (the song itself gone, another device removing it: on to the song after it in the list it
@@ -591,9 +599,10 @@
             }
           }
           const give = heldFocus || (rowWas && rowWas.song != null ? rowWas : null);
+          const giveOk = !give || !give.tf || (give.tf.stop(), give.tf.ok());
           // (passed on to another song, or its song moved far up or down the list by another device, it
           // is scrolled into sight when the row it was on was in sight: preventScroll keeps the place
           // otherwise. Not a control of the list itself, a chip: it was never followed)
-          if (give && nowhere()) { const to = plFocusIn(give); if (to) { to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } }
+          if (give && giveOk && nowhere()) { const to = plFocusIn(give); if (to) { to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } }
           break;
         }

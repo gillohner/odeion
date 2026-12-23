@@ -384,6 +384,13 @@
                   if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
                 }
               },
+              afterRemove: () => {
+                const pick = ['#favsongs [data-selstart]:not(.selone)', '#favsongs [data-act="more"]', '#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '[data-hsconnect]']
+                  .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && getComputedStyle(el).visibility !== 'hidden'))
+                  .find(Boolean);
+                if (pick) { pick.focus({ preventScroll: true }); return; }
+                const h = $('.page-head h2', main); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+              },
             });
           }
           const shownTracks = () => (!fEl || !fEl.value.trim() ? f.tracks : f.tracks.filter((_, k) => !songEls[k]?.[0]?.classList.contains('filtered')));
