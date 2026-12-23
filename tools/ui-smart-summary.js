@@ -44,6 +44,97 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       check(!state.errors.length, `${at} no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
+    // ---- smart-edit: loading/error state, duplicate save/delete guards, and focus preservation ---
+    for (const width of [1280, 768]) {
+      const at = `${width}px smart-edit`;
+      let putCount = 0; let delCount = 0;
+      const editFixtures = {
+        ...FIXTURES,
+        '/smart/missing/tracks': { status: 500, body: { error: 'smart store unavailable' } },
+      };
+      const { context, page, state } = await fx.create(browser, width, { tracks: [fx.track, fx.track2], fixtures: editFixtures });
+      await page.route('**/v1/smart/s2', async (route) => {
+        const m = route.request().method();
+        if (m === 'PUT') {
+          putCount++;
+          await new Promise((r) => setTimeout(r, 250));
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(RULED) });
+        }
+        if (m === 'DELETE') {
+          delCount++;
+          await new Promise((r) => setTimeout(r, 250));
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
+        }
+        return route.fallback();
+      });
+      await page.route('**/v1/library/search*', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }, { id: 22, name: 'Dr. Peacock' }], albums: [], genres: [], tracks: [] }),
+      }));
+      await fx.go(page, '/smart/s2');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smname');
+      // Add/remove seeds keeps focus on #smseedq or remaining seed chip remove button
+      await page.locator('#smseedq').fill('Se');
+      await page.waitForSelector('[data-smseed="0"]');
+      await page.click('[data-smseed="0"]');
+      check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="0"]')), `${at}: adding first seed keeps focus on seed search`);
+      await page.locator('#smseedq').fill('Dr');
+      await page.waitForSelector('[data-smseed="1"]');
+      await page.click('[data-smseed="1"]');
+      check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="1"]')), `${at}: adding second seed keeps focus on seed search`);
+      await page.click('[data-smseedrm="1"]');
+      check(await page.evaluate(() => document.activeElement?.matches('[data-smseedrm="0"]')), `${at}: removing second seed moves focus to remaining seed remove button`);
+      await page.click('[data-smseedrm="0"]');
+      check(await page.evaluate(() => document.activeElement?.id === 'smseedq'), `${at}: removing last seed moves focus back to seed search`);
+      // Add rule preserves focus on new rule's field select
+      await page.click('#smadd');
+      check(await page.evaluate(() => document.activeElement?.matches('[data-smrule="1"] [data-k="field"]')), `${at}: Add a rule moves focus to new rule field`);
+      // Changing field preserves focus on that rule's field select
+      await page.locator('[data-smrule="1"] [data-k="field"]').selectOption('artist');
+      check(await page.evaluate(() => document.activeElement?.matches('[data-smrule="1"] [data-k="field"]')), `${at}: changing rule field keeps focus on that rule field`);
+      // Removing rule keeps focus on remaining rule's remove button, then Add a rule
+      await page.click('[data-smrule="1"] [data-smrm]');
+      check(await page.evaluate(() => document.activeElement?.matches('[data-smrule="0"] [data-smrm]')), `${at}: removing second rule focuses remaining rule remove button`);
+      await page.click('[data-smrule="0"] [data-smrm]');
+      check(await page.evaluate(() => document.activeElement?.id === 'smadd'), `${at}: removing last rule moves focus to Add a rule`);
+      // Save disables while in flight so double-click sends only once
+      await page.locator('#smsave').dblclick();
+      const saveBusy = await page.evaluate(() => ({ save: !!document.querySelector('#smsave')?.disabled, del: !!document.querySelector('#smdel')?.disabled }));
+      check(saveBusy.save && saveBusy.del, `${at}: Save and Delete disable while saving (${JSON.stringify(saveBusy)})`);
+      await page.waitForSelector('#smplay', { timeout: 5000 }).catch(() => {});
+      check(putCount === 1, `${at}: double-clicking Save sends PUT once (${putCount})`);
+      // Delete: held Enter/Space keydown is suppressed (defaultPrevented), and double-click after arming sends DELETE once
+      await page.click('#smedit');
+      await page.waitForSelector('#smdel');
+      await page.locator('#smdel').focus();
+      const repeatCheck = await page.evaluate(() => {
+        const b = document.querySelector('#smdel');
+        const single = new KeyboardEvent('keydown', { key: 'Enter', repeat: false, bubbles: true, cancelable: true });
+        const repEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+        const repSpace = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+        b.dispatchEvent(single); b.dispatchEvent(repEnter); b.dispatchEvent(repSpace);
+        return { single: single.defaultPrevented, repEnter: repEnter.defaultPrevented, repSpace: repSpace.defaultPrevented };
+      });
+      check(!repeatCheck.single && repeatCheck.repEnter && repeatCheck.repSpace, `${at}: Delete suppresses repeat Enter/Space only (${JSON.stringify(repeatCheck)})`);
+      await page.click('#smdel');
+      check(delCount === 0 && await page.locator('#smdel').innerText().then((t) => /Really delete\?/.test(t)), `${at}: first Delete arms Really delete? without deleting`);
+      await page.locator('#smdel').dblclick();
+      await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
+      check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);
+      // Failed load shows failedHtml with Try again instead of empty form with Delete
+      await fx.go(page, '/smart/s2');
+      await page.waitForSelector('#smedit');
+      editFixtures['/smart/s2/tracks'] = { status: 500, body: { error: 'boom' } };
+      await page.click('#smedit');
+      await page.waitForSelector('#main [data-failed] [data-retry], #main #smdel', { timeout: 5000 }).catch(() => {});
+      const errShown = await page.evaluate(() => ({ retry: !!document.querySelector('#main [data-failed] [data-retry]'), del: !!document.querySelector('#main #smdel') }));
+      check(errShown.retry && !errShown.del, `${at}: failed smart-edit load shows Try again without Delete (${JSON.stringify(errShown)})`);
+      check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

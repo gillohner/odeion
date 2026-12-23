@@ -142,12 +142,35 @@ const menuLabels = async (page) => page.$$eval('.popover.menu:not([hidden]) .pop
         check(/stay on it/.test(await page.locator('.idintro').textContent()), `${at}: Pubky tags on the old match are said to stay`);
         if (w < 600) await phoneLayout(page, at);
         else check(await page.locator('#main details.idhow').count() === 0 && await page.locator('#main p.idintro').isVisible(), `${at}: a wide screen keeps the explanation open`);
-        // Another option for song 1, a search and Not matched for song 2
+        // Another option for song 1, an empty search that keeps query/focus, then a match search
         await page.locator(`.idrow[data-track="101"] input[value="${rec(2)}"]`).check();
         const find = page.locator('.idrow[data-track="102"] form[data-find]');
+        let candMode = 'empty';
+        await page.route('**/v1/library/tracks/102/candidates*', (route) => {
+          const u = new URL(route.request().url());
+          if (candMode === 'empty') {
+            state.hits.push({ v: '/library/tracks/102/candidates', q: u.search });
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ track: track(102, 2), suggestions: [], needs_contact: false, found: [] }) });
+          }
+          if (candMode === 'dup') {
+            state.hits.push({ v: '/library/tracks/102/candidates', q: u.search });
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ track: track(102, 2), suggestions: [], needs_contact: false, found: [{ recording: rec(11), release: REL, title: 'Current Song', artist: 'Band', release_title: 'Album', score: 0.99, source: 'search' }, { recording: rec(13), release: REL, title: 'The Right Song', artist: 'Band', release_title: 'Album', score: 0.97, source: 'search' }] }) });
+          }
+          return route.fallback();
+        });
+        await find.locator('input').fill('no match typo');
+        await find.locator('button').click();
+        await until(async () => state.hits.some((h) => h.v === '/library/tracks/102/candidates' && h.q === '?q=no%20match%20typo'));
+        await sleep(100);
+        const keptEmpty = await page.evaluate(() => ({ val: document.querySelector('.idrow[data-track="102"] form[data-find] input')?.value, focused: document.activeElement?.matches('.idrow[data-track="102"] form[data-find] input') }));
+        check(keptEmpty.val === 'no match typo' && keptEmpty.focused, `${at}: empty MusicBrainz search keeps query and focus (${JSON.stringify(keptEmpty)})`);
+        candMode = 'dup';
         await find.locator('input').fill('right song band');
         await find.locator('button').click();
         check(await until(async () => (await page.locator(`.idrow[data-track="102"] input[value="${rec(13)}"]`).count()) === 1), `${at}: the search's recording is offered`);
+        const afterFoundFocus = await page.evaluate((r) => document.activeElement?.matches(`.idrow[data-track="102"] input[value="${r}"]`), rec(13));
+        check(afterFoundFocus, `${at}: search result skips duplicate current match and focuses first new recording option`);
+        candMode = 'default';
         const q = state.hits.filter((h) => h.v === '/library/tracks/102/candidates').pop();
         check(!!q && q.q === '?q=right%20song%20band', `${at}: with the owner's words (${q && q.q})`);
         check(await page.locator(`.idrow[data-track="101"] input[value="${rec(2)}"]`).isChecked(), `${at}: a choice made before the search stays`);

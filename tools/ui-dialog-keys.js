@@ -20,14 +20,17 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tracks = Array.from({ length: 5 }, (_, i) => ({ ...fx.track, id: i + 1, title: `Song ${i + 1}`, canonical_uri: `${fx.SONG}?n=${i + 1}` }));
-const fixtures = {};
+const fixtures = {
+  '/library/tracks/1/edit': { body: { file: { title: fx.track.title, artist: 'Sefa', album: 'Journey' }, edit: {} } },
+  '/library/webdav': { body: { id: 1, name: 'NAS' } },
+};
 for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
 
 (async () => {
   const browser = await chromium.launch();
   for (const width of [390, 1280]) {
     const at = `${width}px`;
-    const r = await fx.create(browser, width, { mobile: width < 600, tracks, fixtures });
+    const r = await fx.create(browser, width, { mobile: width < 600, tracks, collections: [fx.summary], fixtures });
     // (each play() and pause() the page asks its player for)
     await r.context.addInitScript(() => { window.__calls = 0; const play = HTMLMediaElement.prototype.play; const pause = HTMLMediaElement.prototype.pause; HTMLMediaElement.prototype.play = function () { window.__calls++; return play.call(this); }; HTMLMediaElement.prototype.pause = function () { window.__calls++; return pause.call(this); }; });
     const { page, state } = r;
@@ -81,6 +84,60 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
     check((await seen()).calls > e.calls, `${at}: and Space plays or pauses`);
     await page.keyboard.press('n'); await sleep(400);
     check((await seen()).np, `${at}: and N opens Now playing`);
+    // Field dialogs: Rename collection (choiceDialog with field), Edit tags, and WebDAV share
+    await page.keyboard.press('Escape'); await sleep(200);
+    const renamePuts = [];
+    await page.route('**/v1/playlists/c1', (route) => {
+      if (route.request().method() === 'PUT') {
+        renamePuts.push(JSON.parse(route.request().postData() || '{}'));
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.detail) });
+      }
+      return route.fallback();
+    });
+    await fx.go(page, '/playlist/c1');
+    await page.waitForSelector('#plmore');
+    await page.click('#plmore');
+    await page.locator('.popover.menu .pop-item').filter({ hasText: 'Rename' }).click();
+    await page.waitForSelector('dialog.dialog[open] [data-field]');
+    if (width >= 600) {
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] [data-field]')), `${at}: Rename collection opens with focus in the text field`);
+    } else {
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] h2[tabindex="-1"]')), `${at}: Rename collection opens on its heading on phone`);
+      await page.keyboard.type('!');
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] [data-field]')), `${at}: typing on Rename collection heading moves focus to the field`);
+    }
+    await page.locator('dialog[open] [data-field]').fill('Renamed Mix');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+    check(renamePuts.length === 1 && renamePuts[0].name === 'Renamed Mix', `${at}: Enter in Rename collection saves (${JSON.stringify(renamePuts)})`);
+
+    if (width >= 600) {
+      await fx.go(page, '/tracks');
+      await page.waitForSelector('.track');
+      await page.locator('.track').first().hover();
+      await page.locator('.track [data-act="more"]').first().click();
+      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).click();
+      await page.waitForSelector('dialog[open] [data-k="title"]');
+      const hitsBeforeTags = state.hits.length;
+      await page.locator('dialog[open] [data-k="title"]').fill('Updated Title');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+      const tagsPut = state.hits.slice(hitsBeforeTags).find((h) => h.v === '/library/tracks/1/edit' && h.m === 'PUT');
+      check(!!tagsPut && JSON.parse(tagsPut.body).title === 'Updated Title', `${at}: Enter in Edit tags saves`);
+
+      await fx.go(page, '/library');
+      await page.waitForSelector('#libadd');
+      await page.click('#libadd');
+      await page.locator('dialog[open] .choice').filter({ hasText: 'Add a folder or network share' }).click();
+      await page.locator('dialog[open] .choice').filter({ hasText: 'A WebDAV share' }).click();
+      await page.waitForSelector('dialog[open] #wdurl');
+      const hitsBeforeWd = state.hits.length;
+      await page.locator('dialog[open] #wdurl').fill('https://nas.test/dav/');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+      const wdPost = state.hits.slice(hitsBeforeWd).find((h) => h.v === '/library/webdav' && h.m === 'POST');
+      check(!!wdPost && JSON.parse(wdPost.body).url === 'https://nas.test/dav/', `${at}: Enter in Add a WebDAV share submits`);
+    }
     check(state.errors.length === 0, `${at}: no script errors (${state.errors.join(' | ')})`);
     await r.context.close();
   }
