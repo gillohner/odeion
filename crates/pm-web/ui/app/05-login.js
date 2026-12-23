@@ -8,7 +8,7 @@
   // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
-  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
+  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.zonePicked', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
   // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
   // polls the same sign-in instead of starting another (never put in the address). Kept only once
   // Ring was opened from here: a page loaded again before that shows every way to log in.
@@ -153,6 +153,7 @@
       if (p.status === 'pending') return loginPoll(gen);
       if (p.status === 'ok' && p.token) {
         loginStop(); clearPending(lg.flow.id); lg.renewal = null; state.token = p.token; try { localStorage.setItem('pm.token', p.token); } catch { /* this tab keeps it */ }
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
         hideLogin(); connect(); return;
       }
       if (p.status === 'denied') { loginStop(); clearPending(lg.flow.id); closePassport(); drawRefused(p); return; }
@@ -217,7 +218,8 @@
   };
   const showLogin = (why) => {
     if (signedOut()) return;
-    dropSocket(); clearTimeout(link.retry); link.retry = null;
+    if (typeof state.stopLink === 'function') state.stopLink(); else dropSocket();
+    clearTimeout(link.retry); link.retry = null;
     document.body.classList.add('signedout');
     closeTransients();
     endSelect();
@@ -305,6 +307,7 @@
     let r; try { r = await fetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }); } catch { out.textContent = 'Can’t reach the node. Try again.'; return; }
     if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; $('#tok').select(); return; }
     clearPending(); state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     hideLogin(); connect();
   });
 

@@ -75,6 +75,7 @@
     if (up) { if (now === 'desktop') { if (up.parentElement !== $('#sidebar')) $('#sidebar').appendChild(up); } else if (up.parentElement !== $('.topbar')) $('.topbar').insertBefore(up, $('#me')); }
   };
   window.addEventListener('resize', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); });
+  window.addEventListener('pm:kb', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); else placeConnbar(); });
   // A scrolling chip row fades at an end only while more chips are off that way (touch layouts):
   // its right end until it is scrolled to the last chip, its left end once it is scrolled from the
   // first (a row drawn around the chosen chip, Songs or Bookmarks, starts part way along)

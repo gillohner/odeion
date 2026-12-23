@@ -288,7 +288,16 @@
     { const cur = `${state.zone} ${np ? np.item.uri || '' : ''}`; if (cur !== markedUri) { markedUri = cur; markPlaying(); } }
     renderModes(true); if (state.view === 'dashboard') drawDashboard();
     setSourceColour(np);
-    const playing = z && z.transport === 'playing';
+    const st = state.starting && state.starting.zone === state.zone ? state.starting : null;
+    const se = !st && state.startError && state.startError.zone === state.zone && Date.now() - state.startError.at < 10000 ? state.startError : null;
+    // (the spinner sits in the cover's square, centred: inline in the title it was cut to an arc)
+    const waitHtml = st ? `<div class="np-art placeholder np-art-wait"><span class="spin" aria-hidden="true"></span></div><div class="np-text"><div class="np-title np-wait" role="status">${st.what === 'move' ? 'Moving to' : 'Starting on'} ${esc(z ? z.name : 'the zone')}…</div><div class="np-sub">${esc(st.title || '')}</div></div>` : '';
+    const errHtml = se ? `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">Couldn’t start</div><div class="np-sub"><span class="warn-text" role="alert" title="${esc(se.msg)}">${esc(se.msg)}</span></div></div>` : '';
+    const playerEl = $('.player');
+    const kept = barKept();
+    const staleBar = !np && !state.zonesSeen && !state.zonePicked && !!kept.title && !waitHtml && !errHtml;
+    if (playerEl) { if (staleBar) playerEl.dataset.stale = '1'; else delete playerEl.dataset.stale; }
+    const playing = staleBar ? kept.transport === 'playing' : z && z.transport === 'playing';
     { const tg = $('#toggle'); if (put(tg, '_barIcon', playing ? 'pause' : 'play', (v) => { tg.innerHTML = icon(v); })) tg.setAttribute('aria-label', playing ? 'Pause' : 'Play'); }
     const q = $('#quality'); const npEl = $('#np');
     // (the pill's parts, each written when it changes)
@@ -297,20 +306,12 @@
       { const d = $('.qdsp', q); put(d, '_barHidden', !dsp, (v) => { d.hidden = v; }); }
       putHtml($('.qshort', q), short); put(q, '_barLabel', label, (v) => { q.setAttribute('aria-label', v); }); put(q, '_barTitle', title, (v) => { q.title = v; });
     };
-    // Pressing play answers at once (owner, 2026-10-29): "Starting on <device>…" until the zone
-    // plays, or what went wrong, for a few seconds
-    const st = state.starting && state.starting.zone === state.zone ? state.starting : null;
-    const se = !st && state.startError && state.startError.zone === state.zone && Date.now() - state.startError.at < 10000 ? state.startError : null;
-    // (the spinner sits in the cover's square, centred: inline in the title it was cut to an arc)
-    const waitHtml = st ? `<div class="np-art placeholder np-art-wait"><span class="spin" aria-hidden="true"></span></div><div class="np-text"><div class="np-title np-wait" role="status">${st.what === 'move' ? 'Moving to' : 'Starting on'} ${esc(z ? z.name : 'the zone')}…</div><div class="np-sub">${esc(st.title || '')}</div></div>` : '';
-    const errHtml = se ? `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">Couldn’t start</div><div class="np-sub"><span class="warn-text" role="alert" title="${esc(se.msg)}">${esc(se.msg)}</span></div></div>` : '';
-    if (!np && !state.zonesSeen && !state.zonePicked && barKept().title && !waitHtml && !errHtml) {
-      // The node hasn't said yet: the song the bar showed last stays (index.html drew it)
-      const k = barKept();
-      putHtml(npEl, `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">${esc(k.title)}</div><div class="np-sub">${esc(k.sub || '')}</div></div>`);
+    if (staleBar) {
+      // The node hasn't said yet: show the last known state clearly marked not current until /zones answers.
+      putHtml(npEl, `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">${esc(kept.title)}</div><div class="np-sub">${kept.sub ? `${esc(kept.sub)} · ` : ''}<span class="np-stale">Last known · checking…</span></div></div>`);
       return;
     }
-    if (z && state.zonesSeen) barKeep(np ? { title: np.item.title || '', sub: np.item.artist || '' } : { title: '', sub: '' });
+    if (z && state.zonesSeen) barKeep(np ? { title: np.item.title || '', sub: np.item.artist || '', transport: z.transport || 'stopped' } : { title: '', sub: '', transport: 'stopped' });
     if (!np) {
       // A zone that stopped on an error says so here, until the next track starts (the node clears it)
       const err = z && z.transport === 'stopped' && z.error;
@@ -485,6 +486,15 @@
   const startSent = (wait) => {
     const s = state.starting; if (!s || s.sent || (wait && s.at !== wait)) return; s.sent = true;
     const z = state.zones[s.zone]; if (z && z.transport === 'playing' && z.now_playing && z.now_playing.item.id !== s.oldItem) startDone();
+  };
+  const checkZoneStart = (old, nextZ) => {
+    if (!nextZ) return;
+    if (state.starting && nextZ.id === state.starting.zone) {
+      const fresh = state.starting.oldItem == null || (nextZ.now_playing && nextZ.now_playing.item.id !== state.starting.oldItem);
+      if (state.starting.sent !== false && ((nextZ.transport === 'playing' && fresh) || (state.starting.what === 'move' && nextZ.transport !== 'stopped'))) startDone(true);
+      else if (nextZ.transport === 'stopped' && nextZ.error && nextZ.error !== (old && old.error) && !state.starting.reads) startFail(nextZ.error);
+    }
+    if (nextZ.transport === 'playing' && (!old || old.transport !== 'playing') && state.startError && state.startError.zone === nextZ.id && !(nextZ.now_playing && nextZ.now_playing.item.id === state.startError.still)) state.startError = null;
   };
   const startDone = (quiet, keepAnchor = null) => { const s = state.starting; if (!s) return; if (s.anchor && s.anchor !== keepAnchor) s.anchor.classList.remove('starting'); state.starting = null; if (!quiet) renderBar(); if (s.what === 'move' && !zonePop.hidden) renderZonePop(); };
   const startFail = (msg, quiet, wait) => {

@@ -38,8 +38,19 @@
   // ---- connection + events -------------------------------------------------
   // The connection to the node (docs/CONNECTION.md): one WebSocket on /v1/events that reconnects with
   // backoff and jitter, resyncs from the snapshot (seq, boot, library_rev) without a reload, pings for the
-  // round-trip time, and holds changes made while it is down for a few seconds.
-  const link = { ws: null, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null, pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false, seq: null, boot: null, libRev: null, downSince: 0, waiters: [] };
+  // round-trip time, holds changes made while truly offline, and falls back to HTTP polling on flaky proxies.
+  const WAKE_PING_MS = 1500;
+  const WS_CONNECT_MS = 4000;
+  const HTTP_FALLBACK_MS = 2500;
+  const WS_RETRY_IN_FALLBACK_MS = 15000;
+  const WAKE_GRACE_MS = 3000;
+  const link = {
+    ws: null, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null,
+    pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false,
+    seq: null, boot: null, libRev: null, downSince: 0, waiters: [],
+    httpOk: false, httpFallback: false, httpPoll: null, httpWsRetry: null, httpPollCount: 0,
+    connectTimer: null, wakePingTimer: null, wakeUntil: 0, wakeWsRetried: false, wsFailures: 0,
+  };
   const HOLD_MS = 8000;
   const nodeLabel = () => (state.info ? `${state.info.name} · ${countOf(state.info.library.tracks, 'songs')}` : 'Connected');
   // Words that change by themselves every few seconds go into the text that is there. A new text node
@@ -65,7 +76,7 @@
     }
   };
   const whenConnected = () => {
-    if (!link.ever || link.up) return Promise.resolve();
+    if (!link.ever || link.up || link.httpOk || Date.now() < link.wakeUntil) return Promise.resolve();
     linkHint();
     return new Promise((resolve, reject) => {
       const w = { resolve, timer: setTimeout(() => { link.waiters = link.waiters.filter((x) => x !== w); reject(new Error('Not connected to the node, so nothing was changed. Try again when it is back.')); }, HOLD_MS) };
@@ -102,12 +113,131 @@
   const goneDown = () => {
     if (signedOut()) return; // the Log in screen, not a dropped link
     if (phoneMode()) return; // (the phone's own backend has no events socket to drop)
-    link.up = false; clearInterval(link.ping); link.awaiting = false;
+    link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+    clearTimeout(link.connectTimer); link.connectTimer = null;
+    clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
     if (!link.downSince) link.downSince = Date.now();
     scheduleRetry(); showDown();
   };
   // Drop the socket without waiting for its close handshake (a dead peer may never answer).
-  const dropSocket = () => { const ws = link.ws; link.ws = null; if (ws) { ws.onclose = ws.onmessage = ws.onerror = null; try { ws.close(); } catch {} } };
+  const dropSocket = () => {
+    clearTimeout(link.connectTimer); link.connectTimer = null;
+    clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+    const ws = link.ws; link.ws = null;
+    if (ws) { ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null; try { ws.close(); } catch {} }
+  };
+  const stopHttpFallback = () => {
+    clearInterval(link.httpPoll); link.httpPoll = null;
+    clearInterval(link.httpWsRetry); link.httpWsRetry = null;
+    link.httpFallback = false; link.httpPollCount = 0; link.pollInFlight = false;
+  };
+  state.stopLink = () => { dropSocket(); stopHttpFallback(); };
+  let zonesReadSeq = 0;
+  let lastSocketSeq = 0;
+  let lastAppliedZonesSeq = 0;
+  const apiTimed = (method, path, ms = 4000) => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms);
+    return api(method, path, undefined, { signal: ac.signal }).finally(() => clearTimeout(timer));
+  };
+  const applyZonesHttp = (zones, reason, readSeq) => {
+    if (link.up && reason !== 'wake') return;
+    if (readSeq != null && (readSeq < lastSocketSeq || readSeq < lastAppliedZonesSeq)) return;
+    if (readSeq != null) lastAppliedZonesSeq = readSeq;
+    const oldZones = state.zones || {};
+    const prevActive = oldZones[state.zone];
+    const prevIds = Object.keys(oldZones).sort().join(',');
+    const nextZones = {};
+    for (const z of (zones || [])) {
+      const prev = oldZones[z.id];
+      const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
+      if (keepVol) volRecordSuppressed(z.id, z.volume);
+      nextZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
+      countEvent(z.id);
+      checkZoneStart(prev, nextZones[z.id]);
+    }
+    state.zones = nextZones;
+    markZonesSeen();
+    ensureZone(); renderZoneName();
+    for (const nz of Object.values(nextZones)) syncVolumeSliders(nz);
+    const cur = state.zones[state.zone];
+    const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
+    const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
+    const queueChanged = !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
+    if (reason === 'wake' || (cur && queueChanged)) {
+      refreshQueue(queueChanged || state.view === 'queue');
+    }
+    renderBar(); followZonePop();
+    const npChanged = !prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId;
+    if (!overlay.hidden && (npChanged || reason === 'wake') && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+    const nextIds = Object.keys(nextZones).sort().join(',');
+    const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
+      const oz = oldZones[nz.id];
+      return !oz || oz.transport !== nz.transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
+    });
+    if (state.view === 'zones' && zonesUiChanged && !$('#main [data-zvol][data-dragging]')) render();
+  };
+  const refreshStateHttp = async (reason) => {
+    if (signedOut() || isOffline() || phoneMode()) return false;
+    const seq = ++zonesReadSeq;
+    const [infoRes, zonesRes] = await Promise.allSettled([apiTimed('GET', '/info'), apiTimed('GET', '/zones')]);
+    if (signedOut() || (link.up && reason !== 'wake')) return false;
+    const gotInfo = infoRes.status === 'fulfilled';
+    const gotZones = zonesRes.status === 'fulfilled';
+    if (!gotInfo && !gotZones) { link.httpOk = false; return false; }
+    link.httpOk = true; link.downSince = 0; clearInterval(link.tick);
+    if (gotInfo) { state.info = infoRes.value; watchScan(state.info); }
+    setConn('ok', nodeLabel());
+    flushWaiters();
+    if (gotZones) applyZonesHttp(zonesRes.value, reason, seq);
+    return true;
+  };
+  const startHttpFallback = () => {
+    if (phoneMode() || isOffline() || signedOut() || link.up || link.httpFallback) return;
+    clearTimeout(link.retry); link.retry = null; clearRetryAt(); clearInterval(link.tick);
+    link.httpFallback = true; link.httpPollCount = 0; link.downSince = 0;
+    setConn('ok', nodeLabel());
+    flushWaiters();
+    link.httpPoll = setInterval(async () => {
+      if (link.up || signedOut() || phoneMode() || document.visibilityState === 'hidden' || link.pollInFlight) return;
+      link.pollInFlight = true;
+      link.httpPollCount++;
+      const seq = ++zonesReadSeq;
+      try {
+        const zones = await apiTimed('GET', '/zones');
+        if (link.up || signedOut()) return;
+        link.httpOk = true; link.downSince = 0; clearInterval(link.tick);
+        setConn('ok', nodeLabel());
+        applyZonesHttp(zones, 'poll', seq);
+        if (link.httpPollCount % 4 === 0) {
+          apiTimed('GET', '/info').then((info) => { state.info = info; watchScan(info); if (!link.up) setConn('ok', nodeLabel()); }).catch(() => {});
+        }
+        flushWaiters();
+      } catch {
+        try {
+          const info = await apiTimed('GET', '/info');
+          if (!link.up) { state.info = info; link.httpOk = true; link.downSince = 0; clearInterval(link.tick); setConn('ok', nodeLabel()); }
+        } catch {
+          link.httpOk = false;
+          stopHttpFallback();
+          if (!link.up) goneDown();
+        }
+      } finally {
+        link.pollInFlight = false;
+      }
+    }, HTTP_FALLBACK_MS);
+    link.httpWsRetry = setInterval(() => {
+      if (link.up || signedOut() || phoneMode() || document.visibilityState === 'hidden') return;
+      if (!link.ws || link.ws.readyState !== 0) openEvents();
+    }, WS_RETRY_IN_FALLBACK_MS);
+  };
+  const handleWsUnavailable = async () => {
+    if (signedOut() || phoneMode() || isOffline()) { goneDown(); return; }
+    const ok = await refreshStateHttp('fallback');
+    if (link.up) return;
+    if (ok) startHttpFallback();
+    else { stopHttpFallback(); goneDown(); }
+  };
   const clearRetryAt = () => { const c = $('#conn'); if (c) delete c.dataset.retryAt; };
   const retryNow = () => { clearTimeout(link.retry); link.retry = null; clearRetryAt(); link.attempt = 0; reconnect(); };
   let reconnectGen = 0; // only the latest attempt may report its result
@@ -163,13 +293,32 @@
     if (!libLater) libLater = setTimeout(() => { libLater = null; if (libLastNav !== navGen) return; if (document.visibilityState === 'hidden') { libMissed = true; return; } libActed = performance.now(); libraryRedraw(); }, wait);
   };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible' || !libMissed) return; libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw(); });
+  let resolveZonesReady = null;
+  let zonesReadyPromise = new Promise((r) => { resolveZonesReady = r; });
+  state.whenZonesReady = (ms = 5000) => (state.zonesSeen ? Promise.resolve(true) : Promise.race([zonesReadyPromise.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]));
+  const markZonesSeen = () => { state.zonesSeen = true; if (resolveZonesReady) { resolveZonesReady(); resolveZonesReady = null; } };
   const applySnapshot = (ev) => {
+    clearTimeout(link.connectTimer); link.connectTimer = null;
+    clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+    stopHttpFallback();
+    lastSocketSeq = ++zonesReadSeq;
+    link.httpOk = true; link.wsFailures = 0;
     const first = link.boot == null;
     const restarted = !first && ev.boot != null && ev.boot !== link.boot;
     const libChanged = !first && (restarted || (ev.library_rev != null && ev.library_rev !== link.libRev));
     const downFor = link.downSince ? Date.now() - link.downSince : 0;
     link.seq = ev.seq ?? null; link.boot = ev.boot ?? null; link.libRev = ev.library_rev ?? null;
-    Object.keys(state.zones || {}).forEach(countEvent); state.zones = Object.fromEntries(ev.zones.map((z) => [z.id, z])); ev.zones.forEach((z) => countEvent(z.id)); state.zonesSeen = true; ensureZone(); renderZoneName();
+    Object.keys(state.zones || {}).forEach(countEvent);
+    const prevZones = state.zones || {};
+    const snapZones = {};
+    for (const z of ev.zones) {
+      const prev = prevZones[z.id];
+      const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
+      if (keepVol) volRecordSuppressed(z.id, z.volume);
+      snapZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
+    }
+    state.zones = snapZones;
+    ev.zones.forEach((z) => countEvent(z.id)); markZonesSeen(); ensureZone(); renderZoneName();
     const wasUp = link.up;
     link.up = true; link.ever = true; link.attempt = 0; link.downSince = 0; clearInterval(link.tick);
     setConn('ok', nodeLabel()); checkHealth(); mountHelp(); if (isOwner()) findJob(); if (state.browserIndex < 0 && state.browserQueue.length) restoreBrowserQueue(); if (isOwner()) api('GET', '/node/settings').then((ns) => { const was = state.devOutputs; state.devOutputs = !!ns.dev_outputs; if (was !== state.devOutputs && state.view === 'zones') render(); }).catch(() => {});
@@ -443,6 +592,19 @@
       }
       setConn(true, `${state.info.name} · ${countOf(state.info.library.tracks, 'songs')}`);
       watchScan(state.info);
+      if (navigator.storage && navigator.storage.persist && !link.persistedAsked) {
+        link.persistedAsked = true;
+        navigator.storage.persist().catch(() => {});
+      }
+      // Apply zones as soon as /zones answers so the player bar and zone controls go live without waiting for /me.
+      const zonesPromise = (early ? early.zones : api('GET', '/zones')).then((zones) => {
+        if (!link.up && !state.zonesSeen) {
+          state.zones = Object.fromEntries((zones || []).map((z) => [z.id, z])); markZonesSeen();
+          ensureZone(); renderZoneName(); renderBar(); refreshQueue(false); refreshAlong();
+          if (!overlay.hidden) renderNowPlaying();
+        }
+        return zones;
+      }).catch(() => null);
       // Who this is. Only a backend without the route (404: one with no roles, where everyone is the
       // owner) is read as the owner. Any other failure is the node out of reach, as for /info above:
       // it says so and tries again, instead of showing the owner's controls to someone who may not be
@@ -452,6 +614,7 @@
       } else { try { state.me = await api('GET', '/me'); } catch (e) { if (e.status !== 404) throw e; state.me = { role: 'owner' }; } }
       document.body.classList.toggle('listener', isListener());
       drawMe().catch(() => {});
+      if (state.zonesSeen) refreshAlong();
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
       if (isOwner()) {
@@ -464,9 +627,7 @@
         // A listener's own bookmarks, from their homeserver (none until they connect it)
         loadFavourites().catch(() => {});
       }
-      const zones = await (early ? early.zones : api('GET', '/zones'));
-      state.zones = Object.fromEntries(zones.map((z) => [z.id, z])); state.zonesSeen = true;
-      ensureZone(); renderZoneName(); renderBar(); refreshQueue(false); refreshAlong();
+      await zonesPromise;
       {
         const r = routeFromPath();
         if (r && r.v === 'search' && r.arg && r.arg.q) {
@@ -521,10 +682,42 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/v1/events${tokenQ()}`);
     link.ws = ws;
-    ws.onclose = () => { if (link.ws === ws) { link.ws = null; goneDown(); } };
+    const connectMs = Math.min(12000, WS_CONNECT_MS + Math.min(link.wsFailures, 2) * 4000);
+    // Limit how long a WebSocket may sit in CONNECTING (or pre-snapshot) before falling back to HTTP.
+    link.connectTimer = setTimeout(() => {
+      if (link.ws !== ws || link.up) return;
+      dropSocket();
+      link.httpOk = false;
+      link.wsFailures++;
+      handleWsUnavailable();
+    }, connectMs);
+    ws.onclose = () => {
+      if (link.ws === ws) {
+        clearTimeout(link.connectTimer); link.connectTimer = null;
+        clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+        link.ws = null;
+        link.wsFailures++;
+        if (link.httpFallback) return;
+        if (Date.now() < link.wakeUntil && !link.wakeWsRetried) {
+          link.wakeWsRetried = true;
+          link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+          openEvents();
+          return;
+        }
+        if (link.wsFailures >= (link.boot == null ? 2 : 3) && link.loaded) {
+          link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+          handleWsUnavailable();
+          return;
+        }
+        link.httpOk = false;
+        goneDown();
+      }
+    };
     ws.onmessage = (m) => {
       let ev; try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === 'pong') {
+        clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+        link.wsFailures = 0;
         if (ev.id === link.pingId) { link.rtt = Math.max(1, Math.round(performance.now() - link.pingSent)); link.awaiting = false; link.missed = 0; link.pongs = true; setConn('ok', nodeLabel()); }
         return;
       }
@@ -540,19 +733,15 @@
       // (another zone's event the bar has already heard of changes nothing it shows; the dashboard may be on that zone)
       let barSame = false;
       if (ev.type === 'zone') {
-        const old = state.zones[ev.state.id]; state.zones[ev.state.id] = ev.state; countEvent(ev.state.id);
+        lastSocketSeq = ++zonesReadSeq;
+        const old = state.zones[ev.state.id];
+        const keepVol = old && typeof volPending === 'function' && volPending(ev.state.id);
+        if (keepVol) volRecordSuppressed(ev.state.id, ev.state.volume);
+        const nextZone = keepVol ? { ...ev.state, volume: old.volume } : ev.state;
+        state.zones[ev.state.id] = nextZone; countEvent(ev.state.id);
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
-        syncVolumeSliders(ev.state);
-        if (state.starting && ev.state.id === state.starting.zone) {
-          const fresh = state.starting.oldItem == null || (ev.state.now_playing && ev.state.now_playing.item.id !== state.starting.oldItem);
-          if (state.starting.sent !== false && ((ev.state.transport === 'playing' && fresh) || (state.starting.what === 'move' && ev.state.transport !== 'stopped'))) startDone(true);
-          // Only an error that is new fails the start: the engine keeps the last error until a track starts
-          // (not the old queue's, while a Play's songs are still read: readWait)
-          else if (ev.state.transport === 'stopped' && ev.state.error && ev.state.error !== (old && old.error) && !state.starting.reads) startFail(ev.state.error);
-        }
-        // A start that failed says so until the zone starts playing (from stopped or paused) something
-        // other than the song it was already playing: that song going on, or the next one of its queue, is not that start
-        if (ev.state.transport === 'playing' && (!old || old.transport !== 'playing') && state.startError && state.startError.zone === ev.state.id && !(ev.state.now_playing && ev.state.now_playing.item.id === state.startError.still)) state.startError = null;
+        syncVolumeSliders(nextZone);
+        checkZoneStart(old, ev.state);
         if (!old) { renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
         // (also a song that stops or starts with the queue as it was: a plain Stop changes no
@@ -579,6 +768,7 @@
       else if (ev.type === 'zone_removed') {
         // A group of yours went: rebuilt (follow it) or ended (back to your own zone). Ask first,
         // then fall back as for any zone that goes
+        lastSocketSeq = ++zonesReadSeq;
         const yours = ev.zone === state.zone && (state.along || state.hosting || state.alongHome);
         delete state.zones[ev.zone]; countEvent(ev.zone);
         if (yours) refreshAlong().finally(() => { ensureZone(); renderZoneName(); renderBar(); followZonePop(); refreshQueue(); });
@@ -595,7 +785,38 @@
   $('#connretry').addEventListener('click', () => retryNow());
   window.addEventListener('online', () => { if (!link.up) retryNow(); });
   window.addEventListener('offline', () => { if (link.up) sendPing(); else showDown(); });
-  // Phones and laptops suspend sockets in the background: check at once when the page is back.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; if (link.up) { link.awaiting = false; sendPing(); } else if (link.ever || link.retry) retryNow(); });
+  // Phones and laptops suspend sockets in the background: ask the node over HTTP immediately on wake,
+  // verify the socket via a short ping, drop & reopen if stuck, and avoid flashing a red banner on normal wakes.
+  let lastWakeAt = 0;
+  const wakeSync = () => {
+    if (document.visibilityState === 'hidden' || signedOut() || !link.loaded) return;
+    const now = Date.now();
+    if (now - lastWakeAt < 100) return;
+    lastWakeAt = now;
+    if (isOffline()) { api('GET', '/info').then((i) => { state.info = i; setConn(true, `Offline · ${countOf(i.library.tracks, 'songs')} on this device`); }).catch(() => {}); return; }
+    if (phoneMode()) { renderBar(); return; }
+    link.wakeUntil = now + WAKE_GRACE_MS;
+    link.wakeWsRetried = false;
+    refreshStateHttp('wake').then((ok) => {
+      if (!ok && !link.up && Date.now() >= link.wakeUntil) goneDown();
+    });
+    if (link.ws && link.ws.readyState === 1) {
+      link.awaiting = false;
+      clearTimeout(link.wakePingTimer);
+      sendPing();
+      link.wakePingTimer = setTimeout(() => {
+        link.wakePingTimer = null;
+        if (!link.awaiting || !link.ws) return;
+        dropSocket(); link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+        openEvents();
+      }, WAKE_PING_MS);
+    } else if (!link.httpFallback || !link.ws || link.ws.readyState !== 0) {
+      clearTimeout(link.retry); link.retry = null; clearRetryAt(); link.attempt = 0;
+      dropSocket();
+      openEvents();
+    }
+  };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeSync(); });
+  window.addEventListener('pageshow', () => { wakeSync(); });
   connect();
 })();

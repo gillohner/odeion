@@ -1,6 +1,6 @@
         case 'queue': {
           state.queueKey = null; // (set once the page is drawn)
-          const own = await refreshQueue(false, true);
+          const own = state.qOptimistic ? ((state.qOptimistic = false), true) : await refreshQueue(false, true);
           if (state.view !== 'queue') return;
           // The page's own fetch overtaken by a newer one (a zone event just after the page was drawn
           // again for another device): the songs in hand are then another zone's, and were drawn under
@@ -45,9 +45,19 @@
             return true;
           };
           const forDrawn = (f) => (...a) => (zoneMoved() ? undefined : f(...a));
-          main.innerHTML = pageHead('Queue', z ? z.name : '', (isBrowser() ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && !isListener() && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length && !isBrowser() ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length && (zoneList().some((o) => o.id !== state.zone) || (!isListener() && offers('collections')) || !isBrowser()) ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
-            + (q.length ? `<div class="list queue">${q.map((it, i) => `<div class="list-row ${z && z.queue_index === i ? 'cur' : ''}" data-qrow="${i}"${z && z.queue_index === i ? ' aria-current="true"' : ''}><span class="qgrip" data-qgrip="${i}" role="button" tabindex="0" aria-label="${esc(rowWords.drag(itemName(it)))}" title="Drag to reorder">⋮⋮</span><button class="icon-btn" data-qi="${i}" title="Play from here" aria-label="${esc(rowWords.play(itemName(it)))}">${z && z.queue_index === i ? icon('play') : `<span class="num">${i + 1}</span>`}</button><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.artist, it.reason || it.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${it.duration_ms ? fmt(it.duration_ms) : ''}</span><span class="row-actions q-actions"><button class="icon-btn" data-qup="${i}" title="Move up" aria-label="${esc(rowWords.up(itemName(it)))}" ${i === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-qdown="${i}" title="Move down" aria-label="${esc(rowWords.down(itemName(it)))}" ${i === q.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-qrm="${i}" title="Remove" aria-label="${esc(rowWords.unqueue(itemName(it)))}">${icon('close')}</button></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn qmore" data-qmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></div>`).join('')}</div>` : !isBrowser() && state.queueError && state.queueZone !== state.zone ? failedHtml({ message: `Couldn’t read the queue: ${state.queueError.message}` }) /* (not known to be empty) */ : emptyState('queue', 'The queue is empty', 'Play an album, or add a song from its ⋯\u00a0menu.', canShuffleMine() && queueEmpty(state.zone) ? { id: 'qmine', label: 'Shuffle my music' } : null, true));
-          $$('[data-qi]', main).forEach((b) => b.onclick = forDrawn(() => transport({ action: 'play', index: Number(b.dataset.qi) })));
+          main.innerHTML = pageHead('Queue', z ? z.name : (state.zonesSeen && !isBrowser() && state.zone ? 'Zone unavailable' : ''), (isBrowser() ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && !isListener() && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length && !isBrowser() ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length && (zoneList().some((o) => o.id !== state.zone) || (!isListener() && offers('collections')) || !isBrowser()) ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
+            + (q.length ? `<div class="list queue">${q.map((it, i) => `<div class="list-row ${z && z.queue_index === i ? 'cur' : ''}" data-qrow="${i}"${z && z.queue_index === i ? ' aria-current="true"' : ''}><span class="qgrip" data-qgrip="${i}" role="button" tabindex="0" aria-label="${esc(rowWords.drag(itemName(it)))}" title="Drag to reorder">⋮⋮</span><button class="icon-btn" data-qi="${i}" data-qid="${esc(it.id)}" title="Play from here" aria-label="${esc(rowWords.play(itemName(it)))}">${z && z.queue_index === i ? icon('play') : `<span class="num">${i + 1}</span>`}</button><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.artist, it.reason || it.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${it.duration_ms ? fmt(it.duration_ms) : ''}</span><span class="row-actions q-actions"><button class="icon-btn" data-qup="${i}" title="Move up" aria-label="${esc(rowWords.up(itemName(it)))}" ${i === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-qdown="${i}" title="Move down" aria-label="${esc(rowWords.down(itemName(it)))}" ${i === q.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-qrm="${i}" title="Remove" aria-label="${esc(rowWords.unqueue(itemName(it)))}">${icon('close')}</button></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn qmore" data-qmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></div>`).join('')}</div>` : !isBrowser() && state.queueError && state.queueZone !== state.zone ? failedHtml({ message: `Couldn’t read the queue: ${state.queueError.message}` }) /* (not known to be empty) */ : emptyState('queue', 'The queue is empty', 'Play an album, or add a song from its ⋯\u00a0menu.', canShuffleMine() && queueEmpty(state.zone) ? { id: 'qmine', label: 'Shuffle my music' } : null, true));
+          $$('[data-qi]', main).forEach((b) => b.onclick = forDrawn(() => {
+            const cur = isBrowser() ? state.browserQueue : state.queue;
+            const byId = b.dataset.qid && Array.isArray(cur) ? cur.findIndex((x) => String(x.id) === b.dataset.qid) : -1;
+            const idx = byId >= 0 ? byId : Number(b.dataset.qi);
+            if (isBrowser()) { transport({ action: 'play', index: idx }); return; }
+            if (state.qEditsPending > 0) {
+              zoneOp(drawnZone, (t) => api('POST', `/zones/${encodeURIComponent(drawnZone)}/transport`, { action: 'play', index: idx }, { signal: t.signal })).catch((e) => toast(e.message, 'error'));
+            } else {
+              transport({ action: 'play', index: idx });
+            }
+          }));
           // An empty queue offers the library shuffled here too, on the zone the page is for (before,
           // only words: the bar's Play said the queue was empty, and its note had the button). Only
           // when the zone is known to be empty, as for the note: a node zone whose queue could not be
@@ -67,22 +77,50 @@
                 const c = state.browserIndex;
                 if (c === i) state.browserIndex = j; else if (i < c && c <= j) state.browserIndex = c - 1; else if (j <= c && c < i) state.browserIndex = c + 1;
               }
+              state.qOptimistic = true;
               clearPreload(); maybePreloadNext();
               render(); return;
             }
             const it = entry || q[i]; if (!it) { state.qMoved = null; return; }
+            const zid = state.zone; const j = op === 'rm' ? null : op === 'to' ? to : op === 'up' ? i - 1 : i + 1; if (j === i) { state.qMoved = null; return; }
+            const ev0 = evOf(zid);
+            const prevQueueIndex = state.zones[zid] ? state.zones[zid].queue_index : null;
+            // Optimistically update the displayed queue immediately, then reconcile with the node.
+            if (state.queueZone === zid && Array.isArray(state.queue) && state.queue[i] && state.queue[i].id === it.id) {
+              if (op === 'rm') {
+                state.queue.splice(i, 1);
+                if (state.zones[zid] && state.zones[zid].queue_index != null && state.zones[zid].queue_index > i) state.zones[zid].queue_index--;
+              } else if (j != null && j >= 0 && j < state.queue.length) {
+                const [mv] = state.queue.splice(i, 1);
+                state.queue.splice(j, 0, mv);
+                if (state.zones[zid] && state.zones[zid].queue_index != null) {
+                  const c = state.zones[zid].queue_index;
+                  state.zones[zid].queue_index = c === i ? j : (i < c && c <= j) ? c - 1 : (j <= c && c < i) ? c + 1 : c;
+                }
+              }
+              state.qOptimistic = true;
+              render();
+            }
+            state.qEditsPending = (state.qEditsPending || 0) + 1;
             try {
               // (in the zone's turn: a load on its way goes first, so it can't undo the edit afterwards)
-              const zid = state.zone; const j = op === 'rm' ? null : op === 'to' ? to : op === 'up' ? i - 1 : i + 1; if (j === i) { state.qMoved = null; return; }
               await zoneOp(zid, (t) => op === 'rm' ? api('DELETE', `/zones/${encodeURIComponent(zid)}/queue/${it.id}`, undefined, { signal: t.signal })
                 : api('PUT', `/zones/${encodeURIComponent(zid)}/queue/${it.id}`, { to_index: j }, { signal: t.signal }));
               refreshQueue();
-            } catch (e) { state.qMoved = null; toast(e.message, 'error'); }
+            } catch (e) {
+              state.qMoved = null;
+              if (state.zones[zid] && evOf(zid) === ev0) state.zones[zid].queue_index = prevQueueIndex;
+              toast(e.message, 'error');
+              refreshQueue();
+            } finally {
+              state.qEditsPending = Math.max(0, (state.qEditsPending || 1) - 1);
+            }
           };
           $$('[data-qup]', main).forEach((b) => b.onclick = () => qedit(Number(b.dataset.qup), 'up'));
           // Drag to reorder: pointer events, so mouse, touch and pen all work. The row follows the pointer,
           // a line shows where it lands, and the list scrolls near its edges.
           $$('[data-qgrip]', main).forEach((g) => {
+            g.addEventListener('touchstart', (e) => { if (e.touches.length === 1) e.preventDefault(); }, { passive: false });
             g.onkeydown = (e) => { const i = Number(g.dataset.qgrip); if (e.altKey && e.key === 'ArrowUp' && i > 0) { e.preventDefault(); qedit(i, 'to', i - 1); } if (e.altKey && e.key === 'ArrowDown' && i < q.length - 1) { e.preventDefault(); qedit(i, 'to', i + 1); } };
             g.onpointerdown = (e) => {
               if (e.button !== 0) return;
@@ -165,7 +203,24 @@
               return qedit(at, op, null, 'qmore', isBrowser() ? null : cur[at]);
             };
             const acts = $('.q-actions', b.closest('.list-row'));
-            const editsAt = (at, n) => [...(at > 0 ? [{ label: 'Move up', icon: 'upload', run: edit('up') }] : []), ...(at < n - 1 ? [{ label: 'Move down', icon: 'download', run: edit('down') }] : []), { label: 'Remove from queue', icon: 'trash', run: edit('rm') }];
+            const editsAt = (at, n) => {
+              const curIdx = z && z.queue_index != null ? z.queue_index : -1;
+              const nextIdx = Math.min(n - 1, curIdx + 1);
+              return [
+                ...(at > nextIdx && curIdx >= 0 ? [{ label: 'Move to next', icon: 'playnext', run: () => {
+                  if (zoneMoved()) return;
+                  const cur = (isBrowser() ? state.browserQueue : state.queue) || [];
+                  const pos = cur.findIndex((x) => qkey(x) === qkey(it));
+                  if (pos < 0) return toast('Nothing changed: that song isn’t in the queue any more');
+                  const target = Math.min(cur.length - 1, (currentZone() && currentZone().queue_index != null ? currentZone().queue_index : curIdx) + 1);
+                  if (pos <= target) return;
+                  qedit(pos, 'to', target, 'qmore', isBrowser() ? null : cur[pos]);
+                } }] : []),
+                ...(at > 0 ? [{ label: 'Move up', icon: 'upload', run: edit('up') }] : []),
+                ...(at < n - 1 ? [{ label: 'Move down', icon: 'download', run: edit('down') }] : []),
+                { label: 'Remove from queue', icon: 'trash', run: edit('rm') },
+              ];
+            };
             const head = [{ title: itemName(it) }, ...(acts && getComputedStyle(acts).display !== 'none' ? [] : editsAt(i, q.length))];
             const page = npPageId(it.uri);
             const plain = () => { const at = live(); if (at) showMenu(at, [...head, ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : head.length > 1 ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length))]); };
@@ -281,7 +336,7 @@
             // volume note is for screen readers only, so the controls are one line under it
             const pick = z.id === state.zone ? '<span class="pill ok">selected</span>' : `<button class="btn sm" data-zsel="${esc(z.id)}" aria-label="Play to ${esc(z.name)}">Play to</button>`;
             const wayChips = ways ? `<div class="chips zc-ways" role="group" aria-label="Ways to play to ${esc(familyName(z))}">${ways.map((m) => `<button class="chip ${m.id === state.zone ? 'on' : ''}" data-zsel="${esc(m.id)}" aria-pressed="${m.id === state.zone}" title="Play to ${esc(m.name)}">${esc(PROTO_WORDS[protoOf(m)] || protoOf(m))}</button>`).join('')}</div>` : '';
-            const vol = zv ? `<div class="zc-vol"><button class="icon-btn zc-mute" data-volmute="${esc(z.id)}" aria-pressed="${!!zv.muted}" title="${zv.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(z.name)}">${icon('volume')}</button><input type="range" data-zvol="${esc(z.id)}" aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : `<span class="${phone ? 'sr-only' : 'muted small'}">Volume: set on the device</span>`;
+            const vol = zv ? `<div class="zc-vol"><button class="icon-btn zc-mute" data-volmute="${esc(z.id)}" aria-pressed="${!!zv.muted}" title="${zv.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(z.name)}">${icon('volume')}</button><input type="range" data-zvol="${esc(z.id)}" ${volAttrsHtml(zv)} aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : `<span class="${phone ? 'sr-only' : 'muted small'}">Volume: set on the device</span>`;
             const ungroup = (String(z.id).startsWith('group:') || /^([a-z]+-)?group:/.test(String(z.output || ''))) && can('zone_group') ? `<button class="btn sm ghost" data-zone-del="${esc(z.id)}">Ungroup</button>` : ''; // (only who may change zones: for anyone else the node refuses it)
             // (a wider card's volume and its Play to go together: beside the transport when the slider
             // gets 80 px there, else under it as one, the slider then the line's width. Before, the
@@ -311,7 +366,7 @@
             // (its volume as in the bar's volume popover: Mute, the slider, the level)
             const v = $('[data-zvol]', card); if (v) { const zoneOf = () => (zid === BROWSER ? browserState() : state.zones[zid]); applyVol(v, zoneVolume(zoneOf())); bindVolSlider(v, zoneOf); syncVolumeSliders(zoneOf()); const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true'); }
           });
-          $$('[data-zsel]', main).forEach((b) => b.onclick = () => { state.zone = b.dataset.zsel; localStorage.setItem('pm.zone', state.zone); renderZoneName(); renderBar(); refreshQueue(); render(); });
+          $$('[data-zsel]', main).forEach((b) => b.onclick = () => { selectZone(b.dataset.zsel, true); renderZoneName(); renderBar(); refreshQueue(); render(); });
           $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/zones/${encodeURIComponent(b.dataset.zoneDel)}`); toast('Group removed'); if (state.zone === b.dataset.zoneDel) { ensureZone(); renderZoneName(); } render(); } catch (e) { toast(e.message, 'error'); } });
           $('#zgroup').onclick = () => settingsAt('playback', 'group');
           // Zones opened on a phone (a tab, a link, a reload; not Back or Forward): the zone in use

@@ -121,19 +121,32 @@
     const vv = window.visualViewport;
     let kbWas = 0;
     const kbMove = () => {
-      const h = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      const unzoomed = (vv.scale || 1) <= 1.05;
+      const h = unzoomed ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
       document.documentElement.style.setProperty('--kb', `${h}px`);
       // (the keyboard's height is the viewport's lost height; a pan moves offsetTop only)
       const kbH = Math.round(window.innerHeight - vv.height);
+      const kbWasOpen = document.body.classList.contains('kb-open');
+      const kbNow = unzoomed && kbH > 80;
+      document.body.classList.toggle('kb-open', kbNow);
+      if (kbWasOpen !== kbNow) window.dispatchEvent(new Event('pm:kb'));
       const a = document.activeElement;
-      if (kbH !== kbWas && a && a.matches && a.matches('input, textarea') && a.closest('.np-bsheet')) requestAnimationFrame(() => a.scrollIntoView({ block: 'center' }));
+      if (kbH !== kbWas && kbNow && a && a.matches && a.matches('input, textarea, select') && a.closest('.np-bsheet, .main, .dialog')) {
+        requestAnimationFrame(() => a.scrollIntoView({ block: a.closest('.np-bsheet') ? 'center' : 'nearest' }));
+      }
       kbWas = kbH;
       placeConnbar();
       const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
     };
     vv.addEventListener('resize', kbMove); vv.addEventListener('scroll', kbMove);
   }
-  document.addEventListener('focusin', (e) => { const a = e.target; if (a && a.matches && a.matches('input, textarea') && a.closest('.np-bsheet')) setTimeout(() => { if (document.activeElement === a) a.scrollIntoView({ block: 'center' }); }, 300); });
+  document.addEventListener('focusin', (e) => {
+    const a = e.target;
+    if (!a || !a.matches || !a.matches('input, textarea, select')) return;
+    if (a.closest('.np-bsheet') || (document.body.classList.contains('kb-open') && a.closest('.main, .dialog'))) {
+      setTimeout(() => { if (document.activeElement === a) a.scrollIntoView({ block: a.closest('.np-bsheet') ? 'center' : 'nearest' }); }, 300);
+    }
+  });
   // The toast's element: in the page, or in the modal dialog that is open (a modal dialog and its
   // backdrop are drawn over everything else on the page, so a message raised from one was under the
   // backdrop). It comes back to the page when the dialog closes, also when the dialog is taken away

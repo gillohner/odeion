@@ -71,6 +71,20 @@ nothing is kept: while the node is away (or the proxy answers with an error) the
 **Can't reach your node** after a few seconds. Nothing private from the proxy is ever kept. Tested in Chromium with a stand-in
 cookie proxy, not with each proxy product.
 
+## Using the Home Screen app on iPhone and iPad
+
+- **Waking from sleep**: when you reopen the app from the switcher or lock screen, it asks the
+  node for the current zone and track over HTTP right away and checks the live event socket; if
+  event sockets cannot open on a tunnel, it falls back to periodic HTTP polling so controls stay
+  responsive without reloading the page.
+- **Remembered speaker zone**: on a phone, the app keeps your last used speaker zone (and will not
+  switch itself to **This browser** on its own). If a cached track is drawn before the node
+  answers, it is marked **Last known** until live state arrives.
+- **Volume safety & iOS hardware keys**: in Now playing and the volume popover, `−` / `+` step
+  buttons allow small adjustments and first touches on the slider track do not jump volume. When
+  you explicitly play on **This browser** on iPhone or iPad, Safari treats `audio.volume` as
+  read-only so no software slider is shown—use the hardware volume buttons on your device.
+
 ## Uninstall
 
 Remove it as any app on that device (long-press the icon, or the app window's menu ›

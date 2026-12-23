@@ -58,8 +58,9 @@ async function create(browser, width, opts={}) {
  const state = {role:'owner',token:'fixture-owner',offline:false,collections:[],favs:[],hits:[],errors:[],unhandled:[],...opts};
  // opts.mobile: a phone's viewport rules (a page wider than the screen is zoomed out to fit, as Android's WebView does)
  // opts.scale: a desktop screen's device pixels per CSS px (a 2x laptop screen: the mouse lands on half pixels)
- const context = await browser.newContext({viewport:{width,height:900},locale:'en-US',reducedMotion:'reduce',hasTouch:!!opts.touch||!!opts.mobile,...(opts.mobile?{isMobile:true,deviceScaleFactor:2.625}:opts.scale?{deviceScaleFactor:opts.scale}:{})});
- await context.addInitScript(([realAudio,token,zone]) => {localStorage.setItem('pm.token',token);localStorage.setItem('pm.zone',zone);if(realAudio){document.addEventListener('play',e=>{if(e.target instanceof HTMLMediaElement){e.target.muted=true;e.target.volume=0;}},true);}else{HTMLMediaElement.prototype.play=async function(){};HTMLMediaElement.prototype.pause=function(){};}},[!!state.realAudio,state.token,state.zone||'browser']);
+ const isWebkit = browser.browserType && browser.browserType().name() === 'webkit';
+ const context = await browser.newContext({viewport:{width,height:900},locale:'en-US',reducedMotion:'reduce',hasTouch:!!opts.touch||!!opts.mobile,...(opts.mobile?{...(isWebkit?{}:{isMobile:true}),deviceScaleFactor:2.625}:opts.scale?{deviceScaleFactor:opts.scale}:{})});
+ await context.addInitScript(([realAudio,token,zone]) => {localStorage.setItem('pm.token',token);if(zone)localStorage.setItem('pm.zone',zone);if(realAudio){document.addEventListener('play',e=>{if(e.target instanceof HTMLMediaElement){e.target.muted=true;e.target.volume=0;}},true);}else{HTMLMediaElement.prototype.play=async function(){};HTMLMediaElement.prototype.pause=function(){};}},[!!state.realAudio,state.token,state.zone===undefined?'browser':state.zone]);
  await context.route('**/*', async r => {
   const req=r.request(), u=new URL(req.url()), p=u.pathname;
   if(u.origin!==ORIGIN) return r.abort();

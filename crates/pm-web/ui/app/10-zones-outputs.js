@@ -157,7 +157,7 @@
     const z = Object.values(state.zones || {}).find((x) => x.output === o.id); if (!z) return;
     dacZoneFor = key;
     if (state.zone !== BROWSER || !audio.paused) return;
-    state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* storage unavailable */ }
+    selectZone(z.id, true);
     renderZoneName(); renderBar(); queueShown();
     toast(`${o.device.name}: this phone plays through ${z.name}, straight to the DAC`);
   };
@@ -271,7 +271,7 @@
         if (state.zones[from]) state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' };
         if (was && was.transport !== 'stopped' && zs.transport === 'stopped' && zs.error) throw new Error(zs.error);
       }
-      state.zone = target; try { localStorage.setItem('pm.zone', target); } catch { /* storage unavailable */ }
+      selectZone(target, true);
       // The bar says "Moving to …" until the target plays (the node answered, but its player may still be opening the track)
       const tz = state.zones[target];
       if (target !== BROWSER && wasPlaying && tz && tz.transport !== 'playing') startWait('move', target, curTitle, false, false, false);
@@ -313,7 +313,7 @@
     else if (!g && !state.zones[state.zone] && state.alongHome && state.zones[state.alongHome]) to = state.alongHome;
     if (!g) state.alongHome = null;
     if (!to) return;
-    state.zone = to; try { localStorage.setItem('pm.zone', to); } catch { /* storage unavailable */ }
+    selectZone(to, false);
     renderZoneName(); renderBar(); refreshQueue();
   };
   // (each read numbered: an older answer landing after a newer one, or after Leave was answered, is
@@ -391,7 +391,7 @@
       await whenConnected(); cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
       const zs = await api('POST', '/presence/along', { key: l.key, zone }, { signal: ac.signal });
       clearTimeout(cut);
-      state.zones[zs.id] = zs; state.zone = zs.id; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ }
+      state.zones[zs.id] = zs; selectZone(zs.id, false);
       renderZoneName(); renderBar(); refreshQueue();
       toast(`Listening along with ${personName(l)}`);
       // (still "Joining…" until who listens is read again: a press before would act on the old list)
@@ -455,7 +455,7 @@
       // (a presence read on its way since is older than this answer: dropped. Home's "Listening now"
       // no longer marks the one you left)
       alongReads++; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
-      if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
+      if (a.your_zone && state.zones[a.your_zone]) { selectZone(a.your_zone, false); }
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`); left = true;
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
@@ -506,7 +506,7 @@
     const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note, ic]) => ({ label, note, icon: ic, on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
     $$('[data-move]', zonePop).forEach((b) => b.onclick = () => moveTo(b.dataset.move));
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
-      state.zone = b.dataset.zone; localStorage.setItem('pm.zone', state.zone); state.zonePicked = true;
+      selectZone(b.dataset.zone, true); state.zonePicked = true;
       closePop(); renderZoneName(); renderBar(); refreshQueue();
     });
     zonePop.scrollTop = top;

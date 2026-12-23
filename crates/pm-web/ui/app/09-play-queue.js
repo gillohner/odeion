@@ -590,24 +590,69 @@
     else if (action.action === 'play' && action.index != null) browserPlay(action.index);
     renderBar();
   };
+  const transportAsk = new Map();
   const transport = async (action) => {
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)
     if (action.action !== 'toggle') state.startAnchor = null;
+    const shownZone = state.zone;
+    const playerEl = $('.player');
+    const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
+    const shownToggle = $('#toggle');
+    const shownAction = shownStale && action.action === 'toggle' ? (shownToggle && shownToggle.getAttribute('aria-label') === 'Pause' ? 'pause' : 'play') : null;
+    if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && (state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || safeGetStorage('pm.zone') === BROWSER))) {
+      const ok = await state.whenZonesReady(5000);
+      ensureZone();
+      if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
+      if (shownStale && state.zone !== shownZone) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
+    }
     if (isBrowser()) { browserStep(action); return; }
-    if (!state.zones[state.zone]) return;
-    const zt = state.zones[state.zone];
+    if (!state.zones[state.zone]) {
+      toast(state.zone ? 'That zone isn’t available right now' : 'No speaker zone selected: pick one in Zones');
+      return;
+    }
+    const zid = state.zone;
+    const zt = state.zones[zid];
+    if (shownAction === 'pause' && zt.transport !== 'playing') { renderBar(); return; }
+    if (shownAction === 'play' && zt.transport === 'playing') { renderBar(); return; }
     if (steps && zoneEmpty(zt)) { emptyQueue(); return; }
     // The button says what it does: pause while it shows pause. A toggle pressed twice, or
     // pressed while the shown state was behind, played again instead of pausing
-    if (action.action === 'toggle') action = { action: zt.transport === 'playing' ? 'pause' : 'play' };
-    if (action.action === 'play') startedNow();
-    if (action.action === 'play' && zt.queue && zt.queue.length) startWait('play', state.zone, zt.now_playing ? zt.now_playing.item.title || '' : '');
-    try {
-      const st = await api('POST', `/zones/${state.zone}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
-      state.zones[st.id] = st;
+    const prevTransport = zt.transport;
+    const prevPos = zt.now_playing ? zt.now_playing.position_ms : null;
+    let optimisticPlay = false;
+    if (action.action === 'toggle') {
+      const nextAction = shownAction || (zt.transport === 'playing' ? 'pause' : 'play');
+      action = { action: nextAction };
+      if (nextAction === 'pause' || (zt.now_playing && prevTransport === 'paused')) {
+        zt.transport = nextAction === 'pause' ? 'paused' : 'playing';
+        optimisticPlay = true;
+        if (state.starting && state.starting.zone === zid) startDone(true);
+        renderBar();
+        if (!$('#nowplaying').hidden) renderNowPlaying();
+      }
+    } else if (action.action === 'seek' && zt.now_playing && action.position_ms != null) {
+      zt.now_playing.position_ms = action.position_ms;
       renderBar();
+    }
+    if (action.action === 'play') startedNow();
+    if (action.action === 'play' && !optimisticPlay && zt.queue && zt.queue.length) startWait('play', zid, zt.now_playing ? zt.now_playing.item.title || '' : '');
+    const ev0 = evOf(zid);
+    const seq0 = (transportAsk.get(zid) || 0) + 1;
+    transportAsk.set(zid, seq0);
+    try {
+      const st = await api('POST', `/zones/${zid}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
+      const prevZ = state.zones[zid];
+      if (transportAsk.get(zid) === seq0) applyAnswer(st, ev0);
+      if (st && st.id) checkZoneStart(prevZ, st);
+      renderBar();
+      if (action.action === 'next' || action.action === 'previous') refreshQueue(false);
+      if (!$('#nowplaying').hidden) renderNowPlaying();
     } catch (e) {
+      if (transportAsk.get(zid) === seq0 && evOf(zid) === ev0) {
+        if (optimisticPlay && state.zones[zid]) { zt.transport = prevTransport; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); }
+        if (action.action === 'seek' && prevPos != null && state.zones[zid] && zt.now_playing) { zt.now_playing.position_ms = prevPos; renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); }
+      }
       // (Play pressed on an empty queue while a station or a page's Play is still on its way to the
       // zone: the node has no queue yet and says so; that start's own wait goes on and says how it went)
       if (action.action === 'play' && zoneBusy.get(zt.id) && !(zt.queue && zt.queue.length)) return;
@@ -749,6 +794,12 @@
     if (state.queueZone !== state.zone) state.queueZone = null;
     if (!isBrowser()) {
       const zid = state.zone; const ask = ++queueAsk;
+      if (!zid || (state.zonesSeen && !state.zones[zid])) {
+        state.queue = []; state.queueZone = null; state.queueError = null;
+        if (rerender) queueShown();
+        if (!$('#nowplaying').hidden && !npHeld()) renderNowPlaying();
+        return true;
+      }
       // (a failed fetch shows no songs, but says nothing of the zone's queue: Play still goes to the node)
       let q = null; let failed = null; try { q = await api('GET', `/zones/${zid}/queue`); } catch (e) { failed = e; /* said on the Queue page, not shown as an empty queue */ }
       if (ask !== queueAsk || zid !== state.zone) { queueDropped = true; return ask === queueAsk ? null : false; }
@@ -760,7 +811,7 @@
     }
     if (rerender) queueShown();
     // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
-    if (!$('#nowplaying').hidden && !npHeld()) renderNowPlaying();
+    if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     return true;
   };
 
@@ -960,6 +1011,8 @@
   for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) seek.addEventListener(ev, () => { setTimeout(() => { delete seek.dataset.dragging; }, 0); }, { passive: true });
   seek.addEventListener('change', () => {
     delete seek.dataset.dragging;
+    if (!state.zonesSeen && !isBrowser()) return;
     const z = currentZone(); const d = z && z.now_playing ? z.now_playing.duration_ms : 0;
+    if (!d) return;
     transport({ action: 'seek', position_ms: Math.round((seek.value / 1000) * d) });
   });
