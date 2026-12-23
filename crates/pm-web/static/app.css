@@ -824,6 +824,7 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .comment-head { font-size: var(--fs-sm); }
 .comment-text { margin: var(--sp-1) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .comment-sub { margin-top: var(--sp-1h); display: grid; gap: var(--sp-2); }
+.comment-replies { display: grid; gap: var(--sp-2); }
 .comment-form { display: flex; gap: var(--sp-2); align-items: flex-end; }
 .comment-form textarea { flex: 1; min-width: 0; resize: vertical; }
 .kv dd { margin: 0; }
@@ -1130,8 +1131,8 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 .tag-skel { width: 72px; cursor: default; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 .tagitem { display: inline-flex; align-items: center; gap: var(--sp-1h); max-width: 100%; min-width: 0; }
 .tagfaces { gap: 0; padding: 0 var(--sp-0h); }
-.tagfaces .face { width: 28px; height: 28px; }
-.tagfaces .face + .face, .tagfaces .face-more { margin-left: -8px; }
+.tagfaces :is(.face, .facewrap) { width: 28px; height: 28px; }
+.tagfaces :is(.face, .facewrap) + :is(.face, .facewrap), .tagfaces .face-more { margin-left: -8px; }
 .face-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); font-size: var(--fs-xs); font-weight: var(--fw-medium); position: relative; z-index: var(--z-above); }
 /* The item page's tags in its top card: one labelled group per identity (the item, the source link) */
 .htags { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); min-width: 0; }
@@ -2242,8 +2243,12 @@ html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; ins
 /* People on tags: faces of who tagged, stacked */
 .faces { display: inline-flex; align-items: center; gap: var(--sp-1); background: none; border: 0; padding: var(--sp-0h) var(--sp-1); cursor: pointer; color: var(--muted); font: inherit; border-radius: var(--r-pill); }
 .faces:hover { background: var(--surface-2); color: var(--fg); }
-.face { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; border: 2px solid var(--bg); flex: none; }
-.face.mono { display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-2xs); font-weight: var(--fw-bold); color: #fff; }
+.facewrap { position: relative; display: inline-flex; width: 22px; height: 22px; border-radius: 50%; flex: none; }
+.face, .face-bg { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; border: 2px solid var(--bg); flex: none; }
+.facewrap .face, .facewrap .face-bg { width: 100%; height: 100%; }
+.facewrap .face { position: absolute; inset: 0; }
+.facewrap .face.loaded { background: var(--surface-3); }
+.face.mono, .face-bg.mono { display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-2xs); font-weight: var(--fw-bold); color: #fff; }
 .hero.person .blurb { max-width: 60ch; }
 /* The shell in two layouts (docs/ux/responsive.md; owner, 2026-11-04). html[data-shell] comes from
    the window width and Settings › Appearance › Layout: phone under 600 px (tabs, a mini player
@@ -3285,7 +3290,7 @@ html[data-shell="phone"] .tokwhere { margin-bottom: var(--sp-2); }
 html[data-shell="phone"] .tokplaces a.lnk { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
 /* The account button: on every shell (Log out is always one tap away) */
 .me-btn.has-face { padding: 0; overflow: hidden; }
-.me-btn .face { width: 100%; height: 100%; border-radius: 50%; }
+.me-btn :is(.face, .facewrap) { width: 100%; height: 100%; border-radius: 50%; }
 
 /* An artist's releases: Albums, EPs & singles, Other releases, each with View all (app.js REL_SECTIONS) */
 .relsecs { display: block; }
