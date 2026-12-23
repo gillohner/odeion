@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **A person’s page and shared collections keep your place and work with the keyboard.** Following or unfollowing someone keeps the scroll and the focus on the button (also when it fails or asks the node again), a failed read of their shared collections offers Try again that keeps your place, and leaving a person’s or shared collection’s page while an action runs stays on the page you went to. Shared collections show the Play bar as you scroll, and switching a collection between public and private keeps the focus on the button. Test: `tools/ui-person-shared-focus.js`.
+
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.
 - **Node library keeps an AcoustID key you are typing, and what Check said.** During a scan or an Identify run the key, the answer and the focus stay, also on Save key and Check, and "Scanning…" ends with the scan. Test: `tools/ui-library-add-steady.js`.
 - **My music keeps your place while it saves.** The scroll, the focus, what you typed and an opened "Copy between this node and your homeserver" stay; a copy speed limit is saved when you leave its box. Test: `tools/ui-library-add-steady.js`.
