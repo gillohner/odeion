@@ -143,9 +143,11 @@
       const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
       const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
       const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      const tagTarget = it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null;
       showMenu(b, [
         { title: itemName(it) },
         { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
+        ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
           if (it.in_library && it.in_library.id != null) {

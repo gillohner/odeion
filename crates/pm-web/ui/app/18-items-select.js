@@ -184,10 +184,12 @@
     // The page you are on: no "Go to" it
     const onThis = (kind, pid) => state.view === 'item' && state.viewArg && state.viewArg.kind === kind && (state.viewArg.id === pid);
     const addTo = (pl) => (byIds ? addToPlaylist(pl, libSongs, null) : addToPlaylist(pl, [], uris.length ? uris : o.uri ? [o.uri] : []));
+    const tagTarget = o.target || (song && song.track_id != null ? { track_id: song.track_id } : song ? { uri: song.page || uriOf('song', song.id) } : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     showMenu(anchorEl, [{ title: songTitle(o) },
       { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, anchorEl, o.fallback) },
       { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, anchorEl, o.fallback) },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await api('POST', '/playlists', byIds ? { name, track_ids: trackIds } : { name, uris: uris.length ? uris : o.uri ? [o.uri] : [] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”` + (byIds ? stayNote(libSongs) : '')); } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(canTag() && (tagTarget || (o.songs && o.songs.length > 1 && o.kind === 'playlist')) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget || o.songs, o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'heart-fill' : 'heart', run: async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: song.page || uriOf('song', song.id) }, !singleFav)) render(); } catch (e) { toast(e.message, 'error'); } } }] : []),
@@ -444,7 +446,7 @@
       const act = (what, cls, ic, label, short) => `<button class="btn sm${cls}" data-sel="${what}" ${short ? `aria-label="${label}"` : ''} ${sel.size ? '' : 'disabled'}>${icon(ic)}${short ? `<span class="sel-long">${label}</span><span class="sel-short">${short}</span>` : `<span>${label}</span>`}</button>`;
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${act('tag', '', 'tag', 'Tag…')}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const runSel = (what, ev, fn, closeOnDone = true) => {
         const job = { page: selNow.page, where: selNow.where, what, ev, p: null };
         const raw = (async () => {
@@ -486,10 +488,8 @@
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const r = await choiceDialog({ title: `Tag ${countOf(picked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
-            if (!r || !r.text) return;
-            let n = 0; for (const t of picked) { const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.id) ? { uri: t.page || uriOf('song', t.id) } : null; if (!ref) continue; try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch { /* skip that one */ } }
-            toast(`Tagged ${countOf(n, 'songs')} #${r.text.toLowerCase()}`); closeSame(job);
+            const didTag = await openTagDialog(picked, countOf(picked.length, 'songs'));
+            if (didTag) closeSame(job);
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather

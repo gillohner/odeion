@@ -164,6 +164,14 @@ pub(crate) fn section_key(name: &str, q: &HomeQuery) -> String {
     format!("{name}|{:?}|{:?}|{:?}|{}", q.window, q.limit, q.labels, who.tag())
 }
 
+/// `GET /v1/home/tag` (shared with listeners so clicking any tag chip opens `/tag/<label>`).
+pub(crate) async fn tag_section(
+    State(s): State<Arc<NodeState>>,
+    Query(q): Query<HomeQuery>,
+) -> ApiResult<HomeSection> {
+    section(State(s), Path("tag".into()), Query(q)).await
+}
+
 /// `GET /v1/home/{section}`.
 pub(crate) async fn section(
     State(s): State<Arc<NodeState>>,

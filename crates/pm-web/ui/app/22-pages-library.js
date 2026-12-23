@@ -288,6 +288,10 @@
           await fill(false);
           break;
         }
+        case 'tags': {
+          await renderYourTagsPage(api);
+          break;
+        }
         case 'favourites': {
           // (drawn again where it stands, a library change or a heart: no skeleton, the scroll and
           // the focus kept, keepPlace)
@@ -471,7 +475,20 @@
           const alist = $('#artistlist');
           if (alist) {
             const row = (a) => `<div class="list-row clickable" data-artist="${a.id}"><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', countOf(a.tracks, 'songs')].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
-            const bindRows = () => $$('[data-artist]', alist).forEach((el) => el.onclick = () => setView('artist', Number(el.dataset.artist)));
+            const bindRows = () => $$('[data-artist]', alist).forEach((el) => {
+              el.onclick = () => setView('artist', Number(el.dataset.artist));
+              el.oncontextmenu = (e) => {
+                if (!canTag()) return;
+                e.preventDefault();
+                const id = Number(el.dataset.artist);
+                const title = $('.name', el)?.textContent || 'Artist';
+                showMenu(el, [
+                  { title },
+                  { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) },
+                  { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ artist_id: id }, title) },
+                ]);
+              };
+            });
             let stop = () => {};
             const draw = (list) => { stop(); alist.innerHTML = ''; stop = growItems(alist, list, (part) => part.map(row).join(''), bindRows, 150, Math.max(150, kept ? kept.n : 0)); };
             draw(artistsSorted);
@@ -688,14 +705,14 @@
           const myTags = (list, unread) => {
             const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
             const chips = byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
-            const fail = unread && isOwner() && offers('tags') ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
+            const fail = unread && canTag() ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
             return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
           };
           const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
           const newerErr = genreSaves.tagsError && genreSaves.tagsError.n > tagsSeq ? genreSaves.tagsError.error : null;
           if (!newerTags && !tagsUnread && (!genreSaves.latestTags || tagsSeq > genreSaves.latestTags.n)) genreSaves.latestTags = null;
           if (!newerErr && (!genreSaves.tagsError || tagsSeq > genreSaves.tagsError.n)) genreSaves.tagsError = null;
-          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span></div><div id="mytags">${myTags(newerTags || mine, newerErr || (newerTags ? null : tagsUnread))}</div>${pubBox}</section>`;
+          const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span>${canTag() ? '<button type="button" class="btn sm ghost" id="openmytags">Manage tags</button>' : ''}</div><div id="mytags">${myTags(newerTags || mine, newerErr || (newerTags ? null : tagsUnread))}</div>${pubBox}</section>`;
           const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
@@ -712,6 +729,7 @@
           } }
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
           openTags();
+          { const mt = $('#openmytags', main); if (mt) mt.onclick = () => setView('tags'); }
           // The tags read again after a save turning it on: numbered, so only the newest answer draws
           // (one from before quick saves or a redraw that comes in last is dropped), and the focus on
           // a chip (or on Try again) stays on it. A read that fails keeps the chips shown and says so

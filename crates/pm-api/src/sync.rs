@@ -1111,7 +1111,7 @@ impl PubkySync {
     }
 
     /// Write an object for this pass, never once another sign-in replaced this session.
-    async fn write_object<T: serde::Serialize + Sync + ?Sized>(
+    pub(crate) async fn write_object<T: serde::Serialize + Sync + ?Sized>(
         &self,
         path: &str,
         value: &T,
@@ -1123,7 +1123,7 @@ impl PubkySync {
     }
 
     /// Delete, counting "already gone" as done.
-    async fn delete_quietly(&self, path: &str) -> Result<(), HomeserverError> {
+    pub(crate) async fn delete_quietly(&self, path: &str) -> Result<(), HomeserverError> {
         // Never once another sign-in replaced this session (the pass ends at its next check)
         if self.is_retired() {
             return Err(HomeserverError::Transport(pm_pubky::homeserver::REPLACED.into()));
