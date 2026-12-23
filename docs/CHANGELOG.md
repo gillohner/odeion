@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On narrow or large-text phones, Radio station actions move onto a second row so names stay readable.** At 320 px or with large Android text (such as 170% at 360 px), Remove, Save, and Homepage sit beneath the station name and details instead of squeezing them to a few characters; across phone layouts, Play, Save, Remove, Homepage, Confirm matches' album release links and Not this buttons, and Settings › Play from's drag handles keep at least 44 px tap targets. Test: `tools/ui-phone-radio-identify-playfrom.js`.
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.
 - **Node library keeps an AcoustID key you are typing, and what Check said.** During a scan or an Identify run the key, the answer and the focus stay, also on Save key and Check, and "Scanning…" ends with the scan. Test: `tools/ui-library-add-steady.js`.
 - **My music keeps your place while it saves.** The scroll, the focus, what you typed and an opened "Copy between this node and your homeserver" stay; a copy speed limit is saved when you leave its box. Test: `tools/ui-library-add-steady.js`.

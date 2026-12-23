@@ -2187,7 +2187,7 @@ html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-co
    Check, Use this file) is as tall as it. */
 html[data-shell="phone"] :is(.input, .field input):not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"]) { min-height: 44px; }
 html[data-shell="phone"] :has(> .input:not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"])) > .btn.sm { min-height: 44px; }
-html[data-shell="phone"] .porder-grip { padding: var(--sp-3); margin: -8px 0; }
+html[data-shell="phone"] .porder-grip { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; padding: var(--sp-3); margin: -10px -2px; }
 /* Phones: Settings › Play from's name column is ~85 px at 360 beside the grip, number, badge and
    two arrows, so a note wrapped into it ("Spotify · plays / on a Spotify / Connect device"). The
    note is its own line under the name, from the name's start to the row's end, without the "·"
@@ -2205,7 +2205,7 @@ html[data-shell="phone"] .taginput { min-height: 40px; }
   .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]):not(.heart.on) { display: none; }
   .q-actions .icon-btn, .srow > .icon-btn, .menu-btn, .volbtn, #barmute { width: 40px; height: 40px; }
   .nav-item, .jobchip { min-height: 40px; }
-  .porder-grip { padding: var(--sp-3); margin: -8px 0; }
+  .porder-grip { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; padding: var(--sp-3); margin: -10px -2px; }
 }
 /* No hover on a touch screen: the row's actions are always shown there, not only on hover */
 @media (hover: none) { .track .row-actions, .track .row-actions:has(.heart.on) .icon-btn:not(.heart) { opacity: 1; } }
@@ -3444,8 +3444,13 @@ html[data-shell="phone"] .idhow > summary { min-height: 44px; }
 html[data-shell="phone"] .idpath > summary { position: relative; isolation: isolate; }
 html[data-shell="phone"] .idpath:not([open]) > summary::before { content: ''; position: absolute; inset: -14px 0; z-index: var(--z-below); }
 html[data-shell="phone"] .idpath[open] > summary::before { content: ''; position: absolute; inset: -27px 0 0; z-index: var(--z-below); }
+html[data-shell="phone"] .idrel { margin: var(--sp-3) 0; }
+html[data-shell="phone"] .idrel a { position: relative; }
+html[data-shell="phone"] .idrel a::after { content: ''; position: absolute; inset: -15px -4px; }
 html[data-shell="phone"] .idpick > label.grow { min-height: 44px; justify-content: center; }
 html[data-shell="phone"] .idpick > .idmb { min-height: 44px; margin: -8px 0; }
+html[data-shell="phone"] .idpick > .btn.sm { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] .idpick > .btn.sm::before { content: none; }
 /* (and its MusicBrainz search is one line: the field takes the room Search leaves, both 44 px, a little
    apart from No change above it; a fixed 260 px field put Search on a line of its own at 360 px) */
 html[data-shell="phone"] .idrow form[data-find] { flex-wrap: nowrap; margin-top: var(--sp-2); }
@@ -3604,6 +3609,24 @@ html[data-shell="phone"] .pa-fold { margin-top: 0; }
 html[data-shell="phone"] .pa-person { gap: var(--sp-1); }
 /* (the last group is not a fold: it keeps its distance from the folds above it) */
 .pa-box > .set-fold + .set-group:not(.set-fold) { margin-top: var(--sp-5); }
+
+/* Phone: Radio station rows ensure >= 44 px touch layers on Layout > Phone too (not only coarse
+   pointers), and when narrow (320 px) or enlarged by Android text zoom move actions onto row 2 so
+   station names and details aren't crushed to a few characters beside Remove and Homepage. */
+html[data-shell="phone"] .list:has(> [data-st-row]) { container: radio / inline-size; }
+html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], [data-st-del], [data-st-save], a.icon-btn) { position: relative; isolation: isolate; }
+html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], a.icon-btn)::before { content: ''; position: absolute; inset: -6px; z-index: var(--z-below); }
+html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-save])::before { content: ''; position: absolute; inset: -8px -4px; z-index: var(--z-below); }
+@container radio (width < calc(210px + 12ch)) {
+  html[data-shell="phone"] .list-row[data-st-row] { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); column-gap: var(--sp-2h); row-gap: var(--sp-2); align-items: center; }
+  html[data-shell="phone"] .list-row[data-st-row] > [data-st-play] { grid-column: 1; grid-row: 1; width: 44px; height: 44px; }
+  html[data-shell="phone"] .list-row[data-st-row] > .avatar { grid-column: 2; grid-row: 1; }
+  html[data-shell="phone"] .list-row[data-st-row] > .grow { grid-column: 3 / -1; grid-row: 1; }
+  html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-save], .pill) { grid-column: 3; grid-row: 2; justify-self: start; }
+  html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-save]) { min-height: 44px; min-width: 44px; }
+  html[data-shell="phone"] .list-row[data-st-row] > a.icon-btn { grid-column: 4; grid-row: 2; justify-self: start; width: 44px; height: 44px; }
+  html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], [data-st-del], [data-st-save], a.icon-btn)::before { content: none; }
+}
 
 /* ---- skip link ---- */
 /* The first Tab stop, out of sight until it has the focus: past the menu and the top bar to the page */
