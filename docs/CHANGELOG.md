@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, Settings › Zones and the DSP editor are easier to tap and read, and Now playing's connection bar keeps clear of TIDAL's Close.** In Settings › Zones and outputs, the DSP, Remove, Add band and Remove band buttons are now 44 px targets (as is Ungroup on Zones), Parametric EQ bands show Type, Hz, dB and Q labels, and bands stay visually separated. When Now playing and TIDAL's player are both open on a phone, the centered connection bar narrows slightly so its touch reach no longer overlaps TIDAL's Close button. Tests: `tools/ui-phone-dsp-targets.js`, `tools/ui-phone-connbar-place.js`.
+
 ### 2026-12-23
 
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.

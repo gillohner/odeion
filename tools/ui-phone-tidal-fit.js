@@ -24,6 +24,7 @@ const fx = require('./ui-fixture');
 const SHOTS = path.resolve(process.argv[3] || 'phone-tidal-fit-shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 3000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(40); } };
 let fails = 0; let oks = 0;
 const check = (ok, what) => { if (ok) oks++; else { fails++; console.log(`FAIL ${what}`); } };
 const track = { ...fx.track, isrc: 'GBXXX0000001' };
@@ -220,17 +221,35 @@ function checkPlace(m, tag) {
 
   // Very short phone screens (< 320 px high, e.g. split screen or on-screen keyboard): TIDAL hides
   // its hint line, tightens head padding, and drops its bottom floor so the title and Close stay on screen
+  const waitPhone640 = (page) => until(() => page.evaluate(() => innerHeight === 640 && document.documentElement.dataset.shell === 'phone'));
+  const waitBothEmbed = (page) => until(() => page.evaluate(() => {
+    const y = document.querySelector('#ytpanel'); const s = document.documentElement.style;
+    return !y.hidden && y.getBoundingClientRect().height > 0 && parseFloat(s.getPropertyValue('--embed-h')) > 0 && parseFloat(s.getPropertyValue('--yt-head')) > 0;
+  }));
+  const waitClosed = (page, withYt) => until(() => page.evaluate((withYt) => {
+    const td = document.querySelector('#embedpanel');
+    if (!td.hidden || td.getClientRects().length) return false;
+    if (!withYt) return true;
+    const btn = document.querySelector('#ytmin'); const b = btn.getBoundingClientRect();
+    const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return !!at && (at === btn || btn.contains(at));
+  }, withYt), 2000);
   for (const [w, h] of [[360, 300], [360, 280]]) {
     const tag = `very short ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
     await fx.go(page, '/tracks');
-    await page.setViewportSize({ width: w, height: 640 }); await sleep(350);
+    await page.setViewportSize({ width: w, height: 640 }); await waitPhone640(page);
     await openPanel(page);
     await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; });
-    await sleep(250);
+    await waitBothEmbed(page);
     await page.evaluate(() => { window.__roLoop = 0; });
-    await page.setViewportSize({ width: w, height: h }); await sleep(350);
+    await page.setViewportSize({ width: w, height: h });
+    await until(() => page.evaluate((h) => {
+      if (innerHeight !== h) return false;
+      const p = document.querySelector('#embedpanel'); const mu = document.querySelector('#embedpanel .embedhead .muted');
+      return p.getBoundingClientRect().top >= 1.5 && (!mu || !mu.getClientRects().length);
+    }, h), 2000);
     const r = await page.evaluate(() => {
       const box = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height }; };
       const el = document.querySelector('#embedclose');
@@ -252,7 +271,7 @@ function checkPlace(m, tag) {
     check(r.panel.top >= 1.5 && r.head.h <= 50 && !r.mutedShown && Math.abs(r.frame.h - 160) < 1, `${tag}: panel top stays on screen (${r.panel.top.toFixed(1)}), compact head (${r.head.h.toFixed(1)} px), muted hidden, player 160 px`);
     check(r.closeHits.every(Boolean) && r.titleHit, `${tag}: Close (middle/top/bottom ${r.closeHits.map(Number).join('')}) and title (${r.titleHit}) take taps`);
     check(r.roLoop === 0, `${tag}: no ResizeObserver loop error (${r.roLoop})`);
-    await page.locator('#embedclose').click(); await sleep(250);
+    await page.locator('#embedclose').click(); await waitClosed(page, true);
     const after = await page.evaluate(() => {
       const td = document.querySelector('#embedpanel');
       const btn = document.querySelector('#ytmin');
@@ -272,11 +291,18 @@ function checkPlace(m, tag) {
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
     await fx.go(page, '/tracks');
-    await page.setViewportSize({ width: w, height: 640 }); await sleep(350);
+    await page.setViewportSize({ width: w, height: 640 }); await waitPhone640(page);
     await openPanel(page);
-    if (withYt) { await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; }); await sleep(200); }
+    if (withYt) { await page.evaluate(() => { document.querySelector('#yttitle').textContent = 'A video'; document.querySelector('#ytpanel').hidden = false; }); await waitBothEmbed(page); }
     await page.evaluate(() => { window.__roLoop = 0; });
-    await page.setViewportSize({ width: w, height: h }); await sleep(350);
+    await page.setViewportSize({ width: w, height: h });
+    await until(() => page.evaluate((h) => {
+      if (innerHeight !== h) return false;
+      const p = document.querySelector('#embedpanel'); const f = document.querySelector('#embedframe');
+      const mu = document.querySelector('#embedpanel .embedhead .muted'); const nav = document.querySelector('#bottomnav').getBoundingClientRect();
+      const b = p.getBoundingClientRect();
+      return b.top >= 1.5 && (!mu || !mu.getClientRects().length) && f.getBoundingClientRect().height < 160 && b.bottom <= nav.top + 0.5;
+    }, h), 2000);
     const r = await page.evaluate(() => {
       const box = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height }; };
       const el = document.querySelector('#embedclose'); const cb = el.getBoundingClientRect();
@@ -292,7 +318,7 @@ function checkPlace(m, tag) {
     check(r.panel.top >= 1.5 && r.head.h <= 50 && !r.mutedShown && r.frame.h < 160 && r.panel.bottom <= r.nav.top + 0.5, `${tag}: panel top on screen (${r.panel.top.toFixed(1)}), muted hidden, iframe capped (${r.frame.h.toFixed(1)} px), clear above tabs (${r.panel.bottom.toFixed(1)} <= ${r.nav.top.toFixed(1)})`);
     check(r.closeHits.every(Boolean) && r.titleHit && r.navHit, `${tag}: Close, title, and bottom tabs take taps (${r.closeHits.map(Number).join('')}, ${r.titleHit}, ${r.navHit})`);
     check(r.roLoop === 0, `${tag}: no ResizeObserver loop error (${r.roLoop})`);
-    await page.locator('#embedclose').click(); await sleep(200);
+    await page.locator('#embedclose').click(); await waitClosed(page, withYt);
     if (withYt) {
       const ytAfter = await page.evaluate(() => {
         const td = document.querySelector('#embedpanel');

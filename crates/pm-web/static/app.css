@@ -236,7 +236,7 @@ html[data-shell="phone"] .connbar.short .connbar-text { position: absolute; widt
 html[data-shell="phone"] .connbar.short:not(.tiny) .connbar-word { display: block; min-width: 0; overflow: hidden; white-space: nowrap; }
 html[data-shell="phone"] .connbar.low.short .connbar-word { flex: 1; }
 html[data-shell="phone"] .connbar.low.tiny .connbar-retry { margin-left: auto; }
-html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 132px); }
+html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 144px); }
 html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low),
 html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1010,10 +1010,21 @@ html[data-shell="phone"] .list.queue .qgrip::before { inset: 0 -4px 0 -6px; }
 .dsp-grid label.check, label.check { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--fg-2); }
 .dsp-grid .cf-fields { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(120px, 200px)); gap: var(--sp-3); }
 .eq { display: flex; flex-direction: column; gap: var(--sp-1h); }
-.eq-row { display: grid; grid-template-columns: 140px 110px 90px 80px auto 36px; gap: var(--sp-2); align-items: center; }
+.eq-row { display: grid; grid-template-columns: 140px 110px 90px 80px auto 36px; gap: var(--sp-2); align-items: end; }
+html[data-shell="phone"] .eq-row { grid-template-columns: 140px 110px 90px 80px auto 44px; }
+html:not([data-shell="phone"]) .eq-row > label.check.small { min-height: 36px; }
 .eq-row .input { padding: var(--sp-1h) var(--sp-2h); }
 .card.dsp select.input { appearance: auto; }
-@media (max-width: 720px) { .eq-row { grid-template-columns: 1fr 1fr; } .dsp-grid .cf-fields { grid-template-columns: 1fr; } }
+@container (max-width: 620px) {
+  .eq-row, html[data-shell="phone"] .eq-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .eq-row + .eq-row { padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+  .dsp-grid .cf-fields { grid-template-columns: 1fr; }
+}
+/* Phones: Zones row actions (DSP, Remove, Ungroup) and DSP editor EQ controls (Add band, Remove band) reach 44 px */
+html[data-shell="phone"] .eq { gap: var(--sp-3); }
+html[data-shell="phone"] .eq-row .eq-del { width: 44px; height: 44px; }
+html[data-shell="phone"] :is(.card.dsp .btn.sm, [data-zone-del], .set-ctl:has(> [data-dsp]) .btn.sm) { min-width: 44px; min-height: 44px; justify-content: center; }
+html[data-shell="phone"] :is(.card.dsp .btn.sm, [data-zone-del], .set-ctl:has(> [data-dsp]) .btn.sm)::before { content: none; }
 
 /* ---- artist hero ---- */
 .artist-hero { display: flex; gap: var(--sp-5); align-items: flex-start; margin-bottom: var(--sp-2); }
