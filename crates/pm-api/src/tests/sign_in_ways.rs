@@ -2646,6 +2646,7 @@ async fn a_log_in_poll_holds_up_no_other_log_in() {
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
     );
+    let _hold_serial = POLL_HOLD_SERIAL.lock().await;
     *POLL_HOLD.lock().unwrap() = Some(("held".into(), at.clone(), go.clone()));
     let app = router(s.clone());
     let held = {
@@ -2680,4 +2681,81 @@ async fn a_log_in_poll_holds_up_no_other_log_in() {
     );
     *POLL_HOLD.lock().unwrap() = None;
     assert_eq!(s.controller_logins.lock().await.len(), 2, "pending log ins stay");
+}
+
+static POLL_HOLD_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_polls_for_the_same_login_serialize_without_breaking() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("t0k")).await;
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("http://127.0.0.1:{}/", stalled.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((c, _)) = stalled.accept().await {
+            held.push(c);
+        }
+    });
+    let mut b = pubky::PubkyHttpClient::builder();
+    let pkarr = relay.clone();
+    b.pkarr(move |p| {
+        p.no_dht();
+        p.relays(&[pkarr.as_str()]).unwrap()
+    });
+    let hs = pm_pubky::homeserver::NodeHomeserver::from_pubky_on(
+        pubky::Pubky::with_client(b.build().unwrap()),
+        pm_pubky::Network::Mainnet,
+    )
+    .with_auth_relay(url::Url::parse(&format!("{relay}link/")).unwrap());
+    let flow = hs
+        .start_login_with("pubky-music-controller", pm_pubky::homeserver::LOGIN_CAPABILITIES)
+        .unwrap();
+    s.controller_logins.lock().await.insert(
+        "same".into(),
+        (
+            Arc::new(flow),
+            std::time::Instant::now(),
+            "192.168.1.9".into(),
+            accounts::NewSignIn::default(),
+            0,
+        ),
+    );
+    let (at, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let _hold_serial = POLL_HOLD_SERIAL.lock().await;
+    *POLL_HOLD.lock().unwrap() = Some(("same".into(), at.clone(), go.clone()));
+    let app = router(s.clone());
+    let first = {
+        let app = app.clone();
+        tokio::spawn(async move { call(&app, "GET", "/v1/auth/pubky/poll?id=same", None).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), at.notified())
+        .await
+        .expect("first poll entered");
+    // Second poll for the same id waits on the per-id lock instead of calling flow.poll() concurrently.
+    let second = {
+        let app = app.clone();
+        tokio::spawn(async move { call(&app, "GET", "/v1/auth/pubky/poll?id=same", None).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !second.is_finished(),
+        "second poll waits for first poll of same id"
+    );
+    *POLL_HOLD.lock().unwrap() = None;
+    go.notify_one();
+    let (st1, v1) = tokio::time::timeout(std::time::Duration::from_secs(5), first)
+        .await
+        .unwrap()
+        .unwrap();
+    let (st2, v2) = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((st1, v1["status"].as_str()), (StatusCode::OK, Some("pending")));
+    assert_eq!((st2, v2["status"].as_str()), (StatusCode::OK, Some("pending")));
+    *POLL_HOLD.lock().unwrap() = None;
 }

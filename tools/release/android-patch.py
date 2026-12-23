@@ -58,6 +58,9 @@ silently cannot connect.
 15. "Log in with Pubky Passport" (tools/release/android/CustomTab.kt, src/lib.rs open_external):
    Passport opens in a Custom Tab, not in the app's WebView. ProGuard keep rule: its static open()
    is called over JNI.
+16. Return from Pubky Ring (tools/release/android/RingReturn.kt, MainActivity singleTask +
+   odeion://ring VIEW/DEFAULT/BROWSABLE filter): brings the running activity to the front without
+   opening a second activity, and passes only done/cancel/error back to Rust.
 
 Usage: android-patch.py <crates/pm-desktop> [--without-updater]
 """
@@ -140,6 +143,7 @@ bit_perfect = "-keep class **.BitPerfect { public static *; }"
 exclusive = "-keep class **.UsbExclusive { public static *; }"
 media_control = "-keep class **.MediaControl { public static *; }"
 custom_tab = "-keep class **.CustomTab { public static *; }"
+ring_return = "-keep class **.RingReturn { public static *; }"
 if player not in existing:
     existing = existing.rstrip("\n") + "\n\n# The player service's start/stop (called over JNI from src/android.rs)\n" + player + "\n"
 if crash.split("\n")[0] not in existing:
@@ -156,6 +160,8 @@ if media_control not in existing:
     existing = existing.rstrip("\n") + "\n\n# The media controls: their static methods are called over JNI from src/android.rs\n" + media_control + "\n"
 if custom_tab not in existing:
     existing = existing.rstrip("\n") + "\n\n# Pubky Passport's Custom Tab: open() is called over JNI from src/android.rs\n" + custom_tab + "\n"
+if ring_return not in existing:
+    existing = existing.rstrip("\n") + "\n\n# Pubky Ring return link handler: take() is called over JNI from src/android.rs\n" + ring_return + "\n"
 proguard.write_text(existing)
 
 # 4. multicast permission
@@ -253,6 +259,11 @@ if "pubky-music: insets" not in atext:
     # (theme-color in crates/pm-web/static/index.html). uiMode changes do not recreate the activity.
     tail = atext.rstrip().rfind("}")
     atext = atext[:tail] + """
+  override fun onNewIntent(intent: android.content.Intent) {
+    super.onNewIntent(intent)
+    RingReturn.handle(intent)
+  }
+
   override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
     super.onConfigurationChanged(newConfig)
     pubkyMusicBars()
@@ -352,6 +363,13 @@ ct_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", ct_kt, count=1
 if n != 1:
     die("CustomTab.kt has no package line")
 (activities[0].parent / "CustomTab.kt").write_text(ct_kt)
+
+# 16. Pubky Ring return handler, next to MainActivity
+rr_kt = (Path(__file__).parent / "android" / "RingReturn.kt").read_text()
+rr_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", rr_kt, count=1, flags=re.M)
+if n != 1:
+    die("RingReturn.kt has no package line")
+(activities[0].parent / "RingReturn.kt").write_text(rr_kt)
 mtext = manifest.read_text()
 audio_perm = '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
 if audio_perm not in mtext:
@@ -417,7 +435,33 @@ if usb_action not in mtext:
     mtext = mtext[: a.start()] + block + mtext[a.end():]
     manifest.write_text(mtext)
 
+# 16b. Return link from Pubky Ring (`odeion://ring/...`): singleTask reuses the waiting activity.
+mtext = manifest.read_text()
+acts = list(re.finditer(r'<activity\b[^>]*?android:name="\.MainActivity"[^>]*?(?:/>|>.*?</activity>)', mtext, re.S))
+if len(acts) != 1:
+    die(f"expected one MainActivity <activity> in {manifest}, found {len(acts)}")
+a = acts[0]
+block = a.group(0)
+if 'android:launchMode="singleTask"' not in block:
+    die(f'expected android:launchMode="singleTask" on .MainActivity in {manifest}')
+if 'android:scheme="odeion"' not in block:
+    ring_entry = (
+        "            <intent-filter>\n"
+        '                <action android:name="android.intent.action.VIEW" />\n'
+        '                <category android:name="android.intent.category.DEFAULT" />\n'
+        '                <category android:name="android.intent.category.BROWSABLE" />\n'
+        '                <data android:scheme="odeion" android:host="ring" />\n'
+        "            </intent-filter>\n"
+        "        "
+    )
+    if block.endswith("/>"):
+        block = block[:-2].rstrip() + ">\n" + ring_entry + "</activity>"
+    else:
+        block = block[: -len("</activity>")].rstrip() + "\n" + ring_entry + "</activity>"
+    mtext = mtext[: a.start()] + block + mtext[a.end():]
+    manifest.write_text(mtext)
+
 print(
     f"android-patch: multicast permission, cleartext on, rustls-platform-verifier {version}, keep rule, "
-    f"player service ({pkg.group(1)}), network config, insets, crash report added, label Odeion, app updates, USB DACs (bit-perfect, exclusive USB), window colour, media controls, USB attach filter, Passport's Custom Tab"
+    f"player service ({pkg.group(1)}), network config, insets, crash report added, label Odeion, app updates, USB DACs (bit-perfect, exclusive USB), window colour, media controls, USB attach filter, Passport's Custom Tab, Ring return filter"
 )

@@ -41,8 +41,27 @@ use tauri_plugin_opener::OpenerExt;
 
 const MAIN: &str = "main";
 
-/// The capability the app asks Ring for: read the owner's node record.
+/// The capability the app asks Ring for on desktop: read the node location.
 const RING_CAPS: &str = "/priv/pubky.music/:r";
+
+/// Return links added only when opening Pubky Ring on this same device (`open_ring`).
+const RING_RETURN_DONE: &str = "odeion://ring/done";
+const RING_RETURN_ERROR: &str = "odeion://ring/error";
+const RING_RETURN_CANCEL: &str = "odeion://ring/cancel";
+
+enum PendingSignIn {
+    /// Step 1 approved; reading the node location failed (network/homeserver error), so we can retry.
+    NeedsRecord {
+        hs: pm_pubky::homeserver::NodeHomeserver,
+        session: pm_pubky::homeserver::PubkySession,
+    },
+    /// Node found; reaching/signing in to the node failed because the node did not answer.
+    NodeUnreachable {
+        session: pm_pubky::homeserver::PubkySession,
+        node: Settings,
+        node_name: String,
+    },
+}
 
 struct AppState {
     /// Shared with the navigation guard, which runs outside commands.
@@ -59,6 +78,9 @@ struct AppState {
     /// The local server's origin (the offline page's or phone mode's), for the navigation guard
     /// and the media controls.
     local_origin: Arc<Mutex<Option<String>>>,
+    /// Pending Step 1 session kept across a failed lookup or unreachable node for Try again /
+    /// Use on this phone for now.
+    pending_sign_in: Mutex<Option<PendingSignIn>>,
 }
 
 /// Set while the offline page waits for the node to come back (one waiter at a time).
@@ -292,6 +314,7 @@ fn player_service(node_name: &str, direct: bool, native_player: bool) -> (String
 /// Connected: remember the node, show it and register the player.
 fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::Info) -> Result<(), String> {
     take_moved(state);
+    clear_pending_sign_in(state);
     if !info.id.is_empty() {
         s.node_id = info.id.clone();
     }
@@ -478,13 +501,13 @@ async fn open_saved(app: AppHandle, state: State<'_, AppState>) -> Result<String
         Err(e) if needs_new_sign_in(&e) => {
             if again.owner.is_empty() {
                 // Saved before the app knew whose node it is (or connected by address): find the
-                // node through the owner's record again, so its sign-in is checked against them
+                // node again, so its sign-in is checked against them
                 return ring_connect(app, state).await;
             }
             let mut s = again;
             s.token.clear();
             s.via.clear();
-            sign_in_and_connect(&app, &state, s).await
+            sign_in_and_connect(&app, &state, s, None).await
         }
         Err(e) => Err(e),
     }
@@ -652,9 +675,177 @@ fn same_node(want: &str, got: &str) -> bool {
 
 #[derive(Clone, Serialize)]
 struct RingUrl {
+    /// Plain `pubkyauth://` request (no return links; used for the QR code and Passport).
     url: String,
-    /// The URL as a QR code, for Ring on a phone.
+    /// The plain URL as a QR code, for Ring on another phone.
     qr_svg: String,
+    /// The plain request at Pubky Passport (`https://<passport>/authorize#d=...`), no return link.
+    passport_url: String,
+    /// Announced on Step 2 when connecting to a node ("Step 2 of 2: let this phone in to <node>").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    /// Whether Android should open Pubky Ring by itself once on screen (Step 2).
+    auto_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum SignInOutcome {
+    Connected,
+    PhoneNotice {
+        notice: String,
+    },
+    NoNodeDesktop,
+    NodeUnreachable {
+        node_name: String,
+        node_url: String,
+        message: String,
+        phone_available: bool,
+    },
+    RecordFailed {
+        message: String,
+    },
+}
+
+/// Pure outcome classification for [`sign_in`] after Step 1 approval, testable without Tauri/network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutcomeDecision<T> {
+    ConnectNode(T),
+    OpenPhone,
+    NoNodeDesktop,
+    RecordFailed(String),
+}
+
+fn decide_after_record<T>(record: Result<Option<T>, String>, phone_available: bool) -> OutcomeDecision<T> {
+    match record {
+        Ok(Some(node)) => OutcomeDecision::ConnectNode(node),
+        Ok(None) if phone_available => OutcomeDecision::OpenPhone,
+        Ok(None) => OutcomeDecision::NoNodeDesktop,
+        Err(e) => OutcomeDecision::RecordFailed(format!("Couldn’t check your account: {e}")),
+    }
+}
+
+fn is_node_unreachable_error(err: &str) -> bool {
+    err.starts_with("Can't reach ") || err.starts_with("The node answered 5")
+}
+
+fn step2_label(node_name: &str, android: bool) -> String {
+    let device = if android { "this phone" } else { "this computer" };
+    let target = if node_name.trim().is_empty() {
+        "your node".to_string()
+    } else {
+        node_name.trim().to_string()
+    };
+    format!("Step 2 of 2: let {device} in to {target}")
+}
+
+/// Percent-encode a string the way JS `encodeURIComponent` does (UTF-8, RFC 3986 unreserved
+/// characters plus `!'()*~._-` kept unencoded), so the Passport fragment decodes once cleanly.
+fn encode_uri_component(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Build the Pubky Passport URL for a plain `pubkyauth://` request (no return links).
+pub(crate) fn passport_authorize_url(auth_url: &str) -> String {
+    format!(
+        "{}/authorize#d={}",
+        pm_pubky::config::PASSPORT_BASE.trim_end_matches('/'),
+        encode_uri_component(auth_url)
+    )
+}
+
+/// Add `x-success`, `x-error` and `x-cancel` return links (percent-encoded once) to a
+/// `pubkyauth://` URL opened on this device (`open_ring`).
+pub(crate) fn ring_open_url(url: &str) -> Result<String, String> {
+    if !url.starts_with("pubkyauth://") {
+        return Err("not a Pubky Ring link".into());
+    }
+    let mut parsed = url::Url::parse(url).map_err(|_| "not a Pubky Ring link".to_string())?;
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| !matches!(k.as_ref(), "x-success" | "x-error" | "x-cancel"))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    {
+        let mut q = parsed.query_pairs_mut();
+        q.clear();
+        for (k, v) in &pairs {
+            q.append_pair(k, v);
+        }
+        q.append_pair("x-success", RING_RETURN_DONE);
+        q.append_pair("x-error", RING_RETURN_ERROR);
+        q.append_pair("x-cancel", RING_RETURN_CANCEL);
+    }
+    Ok(parsed.to_string())
+}
+
+fn emit_ring_url(app: &AppHandle, url: String, step: Option<String>, auto_open: bool) {
+    let passport_url = passport_authorize_url(&url);
+    let qr_svg = qr_svg(&url);
+    let _ = app.emit(
+        "ring-url",
+        RingUrl {
+            url,
+            qr_svg,
+            passport_url,
+            step,
+            auto_open,
+        },
+    );
+}
+
+fn take_pending_sign_in(state: &AppState) -> Option<PendingSignIn> {
+    state
+        .pending_sign_in
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+fn set_pending_sign_in(state: &AppState, pending: PendingSignIn) {
+    let old = state
+        .pending_sign_in
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(pending);
+    if let Some(old) = old {
+        let session = match old {
+            PendingSignIn::NeedsRecord { session, .. } | PendingSignIn::NodeUnreachable { session, .. } => {
+                session
+            }
+        };
+        tauri::async_runtime::spawn(end_homeserver_session(session));
+    }
+}
+
+fn clear_pending_sign_in(state: &AppState) {
+    if let Some(old) = take_pending_sign_in(state) {
+        let session = match old {
+            PendingSignIn::NeedsRecord { session, .. } | PendingSignIn::NodeUnreachable { session, .. } => {
+                session
+            }
+        };
+        tauri::async_runtime::spawn(end_homeserver_session(session));
+    }
+}
+
+async fn end_homeserver_session(session: pm_pubky::homeserver::PubkySession) {
+    if let Err((e, _)) = session.signout().await {
+        tracing::warn!("could not end sign-in session on homeserver: {e}");
+    }
 }
 
 fn qr_svg(data: &str) -> String {
@@ -668,25 +859,158 @@ fn qr_svg(data: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Sign in with Pubky Ring or Passport: asks for phone permissions on Android and read-only
+/// node discovery elsewhere, checks for a node, and handles all four outcomes.
+#[tauri::command]
+async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOutcome, String> {
+    clear_pending_sign_in(&state);
+    let caps = if phone::AVAILABLE {
+        pm_pubky::homeserver::PHONE_CAPABILITIES
+    } else {
+        RING_CAPS
+    };
+    let (hs, session) = ring_session(&app, &state, caps).await?;
+    finish_after_session(&app, &state, hs, session).await
+}
+
+async fn finish_after_session(
+    app: &AppHandle,
+    state: &AppState,
+    hs: pm_pubky::homeserver::NodeHomeserver,
+    session: pm_pubky::homeserver::PubkySession,
+) -> Result<SignInOutcome, String> {
+    let record = hs.read_node_record(&session).await.map_err(|e| e.to_string());
+    match decide_after_record(record, phone::AVAILABLE) {
+        OutcomeDecision::RecordFailed(message) => {
+            set_pending_sign_in(state, PendingSignIn::NeedsRecord { hs, session });
+            Ok(SignInOutcome::RecordFailed { message })
+        }
+        OutcomeDecision::OpenPhone => match phone::open_with_session(app, state, &session).await {
+            Ok(Some(notice)) => Ok(SignInOutcome::PhoneNotice { notice }),
+            Ok(None) => Ok(SignInOutcome::Connected),
+            Err(e) => {
+                end_homeserver_session(session).await;
+                Err(e)
+            }
+        },
+        OutcomeDecision::NoNodeDesktop => {
+            end_homeserver_session(session).await;
+            Ok(SignInOutcome::NoNodeDesktop)
+        }
+        OutcomeDecision::ConnectNode(record) => {
+            drop(hs);
+            let mut s = Settings::new(&record.api_url, "");
+            s.iroh = record.iroh.clone();
+            s.owner = session.public_key().z32();
+            connect_found_node(app, state, session, s, record.name).await
+        }
+    }
+}
+
+async fn connect_found_node(
+    app: &AppHandle,
+    state: &AppState,
+    session: pm_pubky::homeserver::PubkySession,
+    s: Settings,
+    node_name: String,
+) -> Result<SignInOutcome, String> {
+    match sign_in_and_connect(app, state, s.clone(), Some(&node_name)).await {
+        Ok(_) => {
+            // D1: end the wider Step 1 session once the node is connected (best effort).
+            end_homeserver_session(session).await;
+            Ok(SignInOutcome::Connected)
+        }
+        Err(e) if is_node_unreachable_error(&e) => {
+            let node_url = s.node_url.clone();
+            set_pending_sign_in(
+                state,
+                PendingSignIn::NodeUnreachable {
+                    session,
+                    node: s,
+                    node_name: node_name.clone(),
+                },
+            );
+            Ok(SignInOutcome::NodeUnreachable {
+                node_name,
+                node_url,
+                message: e,
+                phone_available: phone::AVAILABLE,
+            })
+        }
+        Err(e) => {
+            end_homeserver_session(session).await;
+            Err(e)
+        }
+    }
+}
+
+/// Retry after a failed homeserver read or an unreachable node, reusing the Step 1 approval.
+#[tauri::command]
+async fn retry_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOutcome, String> {
+    match take_pending_sign_in(&state) {
+        Some(PendingSignIn::NeedsRecord { hs, session }) => {
+            finish_after_session(&app, &state, hs, session).await
+        }
+        Some(PendingSignIn::NodeUnreachable {
+            session,
+            node,
+            node_name,
+        }) => connect_found_node(&app, &state, session, node, node_name).await,
+        None => sign_in(app, state).await,
+    }
+}
+
+/// Node was found but unreachable: open phone mode for now using the already-approved session.
+#[tauri::command]
+async fn use_phone_for_now(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOutcome, String> {
+    let Some(PendingSignIn::NodeUnreachable { session, .. }) = take_pending_sign_in(&state) else {
+        return Err("No sign-in is waiting; sign in again".into());
+    };
+    match phone::open_with_session(&app, &state, &session).await {
+        Ok(Some(notice)) => Ok(SignInOutcome::PhoneNotice { notice }),
+        Ok(None) => Ok(SignInOutcome::Connected),
+        Err(e) => {
+            end_homeserver_session(session).await;
+            Err(e)
+        }
+    }
+}
+
+/// Discard a pending Step 1 session (user backed out to the start screen).
+#[tauri::command]
+fn clear_sign_in(state: State<'_, AppState>) {
+    clear_pending_sign_in(&state);
+}
+
 /// Sign in with Pubky Ring, asking only to read the node's private folder;
 /// the URL goes to the page as a `ring-url` event; on approval the owner's
-/// node record gives the address and token.
+/// node gives the address and token.
 #[tauri::command]
 async fn ring_connect(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let (hs, session) = ring_session(&app, &state, RING_CAPS).await?;
-    let record = hs
-        .read_node_record(&session)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("This identity has no node yet: sign the node in once on its web page (Settings → Pubky)")?;
-    // The record says where the node is, never how to sign in to it: this device signs in to the
-    // node itself with Pubky Ring and gets a credential of its own (ADR 0008)
+    let record = match hs.read_node_record(&session).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            end_homeserver_session(session).await;
+            return Err(
+                "This account has no node yet: sign the node in once on its web page (Settings → Pubky)"
+                    .into(),
+            );
+        }
+        Err(e) => {
+            end_homeserver_session(session).await;
+            return Err(e.to_string());
+        }
+    };
+    // The node location says where the node is, never how to sign in to it: this device signs in
+    // to the node itself with Pubky Ring and gets a credential of its own (ADR 0008)
     let mut s = Settings::new(&record.api_url, "");
     s.iroh = record.iroh;
-    // The identity whose record named this node: the node must say it is theirs, and only their
-    // approval signs this device in
+    // Only the owner whose node this is signs this device in
     s.owner = session.public_key().z32();
-    sign_in_and_connect(&app, &state, s).await
+    let res = sign_in_and_connect(&app, &state, s, Some(&record.name)).await;
+    end_homeserver_session(session).await;
+    res
 }
 
 /// A Pubky Ring sign-in asking for `caps`: the address goes to the page as `ring-url` (and its
@@ -722,13 +1046,7 @@ async fn ring_session(
     let since_trip = ring_wait::trips();
     let url = flow.url().to_string();
     let relay = ring_wait::relay_host(&url);
-    let _ = app.emit(
-        "ring-url",
-        RingUrl {
-            qr_svg: qr_svg(&url),
-            url,
-        },
-    );
+    emit_ring_url(app, url, None, false);
     // Only on screen and online: Android 15+ cuts a backgrounded app's network (see ring_wait).
     let page = app.clone();
     let session = ring_wait::approval(
@@ -752,7 +1070,12 @@ async fn ring_session(
 /// Reach the node at `s` (its address, else through the iroh tunnel) without a token, sign this
 /// device in with Pubky Ring, and show it. A node that asks for no token (on this computer) is
 /// shown at once.
-async fn sign_in_and_connect(app: &AppHandle, state: &AppState, mut s: Settings) -> Result<String, String> {
+async fn sign_in_and_connect(
+    app: &AppHandle,
+    state: &AppState,
+    mut s: Settings,
+    step2_name: Option<&str>,
+) -> Result<String, String> {
     match node::probe(&s).await {
         Ok(info) => {
             state.tunnel.lock().await.take();
@@ -765,7 +1088,7 @@ async fn sign_in_and_connect(app: &AppHandle, state: &AppState, mut s: Settings)
         Err(node::ProbeError::Unreachable(msg)) => s = tunnel_for_sign_in(state, s, msg).await?,
         Err(e) => return Err(e.into()),
     }
-    s.token = sign_in_at_node(app, &s).await?;
+    s.token = sign_in_at_node(app, &s, step2_name).await?;
     let info = node::probe(&s).await?;
     connected(app, state, s, &info)?;
     Ok(info.name)
@@ -800,15 +1123,15 @@ async fn tunnel_for_sign_in(state: &AppState, mut s: Settings, msg: String) -> R
 /// does): the QR and link go to the page as a `ring-url` event, like the homeserver step's. Waits
 /// until the owner approves, the page's Cancel, or [`ring_wait::DEADLINE`]; polls only while the
 /// app is on screen (Android cuts a backgrounded app's network).
-async fn sign_in_at_node(app: &AppHandle, s: &Settings) -> Result<String, String> {
+async fn sign_in_at_node(app: &AppHandle, s: &Settings, step2_name: Option<&str>) -> Result<String, String> {
     let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
     let started = node::start_sign_in(s, &s.owner).await?;
-    let _ = app.emit(
-        "ring-url",
-        RingUrl {
-            qr_svg: qr_svg(&started.url),
-            url: started.url.clone(),
-        },
+    let step = step2_name.map(|n| step2_label(n, cfg!(target_os = "android")));
+    emit_ring_url(
+        app,
+        started.url.clone(),
+        step,
+        step2_name.is_some() && cfg!(target_os = "android"),
     );
     loop {
         if let Some(why) = stop.reason() {
@@ -882,23 +1205,31 @@ fn ring_cancel() {
     ring_wait::cancel();
 }
 
-/// Hand a `pubkyauth://` link to Pubky Ring on this device.
+/// Hand a `pubkyauth://` link to Pubky Ring on this device, adding return links so Ring brings
+/// Odeion back to the front once approved, cancelled or errored.
 /// Async so that it never blocks the IPC thread (the UI thread on desktop) while the opener waits
 /// for Android's main thread (see [`open_external`]).
 #[tauri::command]
 async fn open_ring(app: AppHandle, url: String) -> Result<(), String> {
-    if !url.starts_with("pubkyauth://") {
-        return Err("not a Pubky Ring link".into());
-    }
+    let url = ring_open_url(&url)?;
+    let log_target = url::Url::parse(&url)
+        .map(|u| link_for_log(&u))
+        .unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || app.opener().open_url(url, None::<&str>))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|_| "Couldn’t open Pubky Ring on this device".to_string())?
+        .map_err(|e| {
+            // Never return or log the full URL (it carries the relay secret).
+            let _ = e;
+            tracing::warn!(to = %log_target, "cannot open Pubky Ring on this device");
+            "Couldn’t open Pubky Ring on this device".to_string()
+        })
 }
 
 /// Forget the node (the connect page's "Connect to another node").
 #[tauri::command]
 fn forget(app: AppHandle, state: State<'_, AppState>) {
+    clear_pending_sign_in(&state);
     state.store(None);
     // No node: the player service ends (and isn't started again when the app comes back)
     #[cfg(target_os = "android")]
@@ -951,6 +1282,10 @@ pub fn run() {
             connect_manual,
             follow_moved,
             discover_nodes,
+            sign_in,
+            retry_sign_in,
+            use_phone_for_now,
+            clear_sign_in,
             ring_connect,
             phone::phone_saved,
             phone::phone_available,
@@ -1022,6 +1357,7 @@ pub fn run() {
                 offline,
                 moved: Mutex::new(None),
                 local_origin: offline_origin.clone(),
+                pending_sign_in: Mutex::new(None),
             });
 
             let handle = app.handle().clone();
@@ -1165,6 +1501,24 @@ pub fn run() {
                         // The page hears it too: the WebView doesn't always tell it it was out of
                         // sight (the in-app player checks its sound came back, app.js)
                         page_event(app, "pmdesktop:resumed");
+                        // If Ring brought us back via `odeion://ring/{done,cancel,error}`:
+                        // cancel/error only end or re-show a sign-in this app started.
+                        let app_handle = app.clone();
+                        android::take_ring_return(app, move |kind| {
+                            if kind == "cancel" {
+                                if ring_wait::is_active() {
+                                    ring_wait::cancel();
+                                } else {
+                                    page_event(&app_handle, "pmdesktop:ring-cancel");
+                                }
+                            } else if kind == "error" {
+                                if ring_wait::is_active() {
+                                    ring_wait::ring_error();
+                                } else {
+                                    page_event(&app_handle, "pmdesktop:ring-error");
+                                }
+                            }
+                        });
                         // On screen again: the player service as it was (refused from the background,
                         // or ended after a while with nothing playing)
                         android::resume_player_service(app);
@@ -1466,5 +1820,91 @@ mod tests {
         assert!(!needs_new_sign_in("The node answered 503"));
         assert!(is_app_page(&connect_page()), "the connect page is the app's own");
         assert!(connect_page().path().ends_with("/index.html"));
+    }
+
+    #[test]
+    fn return_links_are_added_only_when_opened_on_this_device() {
+        let plain = "pubkyauth://signin?caps=%2Fpriv%2Fpubky.music%2F%3Ar&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2Fx&secret=abc";
+        // QR code and Passport keep the plain request (no x-success / x-error / x-cancel).
+        let qr = qr_svg(plain);
+        assert!(qr.contains("<svg"), "QR code generated");
+        assert!(!plain.contains("x-success"));
+        let passport = passport_authorize_url(plain);
+        assert!(passport.starts_with("https://passport.pubky.app/authorize#d="));
+        assert!(is_passport_link(&url::Url::parse(&passport).unwrap()));
+        let decoded_fragment = passport.split_once("#d=").unwrap().1;
+        assert!(!decoded_fragment.contains("x-success"));
+        assert!(!decoded_fragment.contains("x-error"));
+        assert!(!decoded_fragment.contains("x-cancel"));
+
+        // open_ring adds x-success, x-error, x-cancel percent-encoded once.
+        let opened = ring_open_url(plain).unwrap();
+        assert!(opened.starts_with("pubkyauth://signin?"));
+        assert!(opened.contains("x-success=odeion%3A%2F%2Fring%2Fdone"));
+        assert!(opened.contains("x-error=odeion%3A%2F%2Fring%2Ferror"));
+        assert!(opened.contains("x-cancel=odeion%3A%2F%2Fring%2Fcancel"));
+        assert!(
+            !opened.contains("%253A"),
+            "percent-encoded once, never twice: {opened}"
+        );
+        // Calling twice does not duplicate callback params.
+        let opened_twice = ring_open_url(&opened).unwrap();
+        assert_eq!(opened_twice.matches("x-success=").count(), 1);
+        assert!(ring_open_url("https://example.com").is_err());
+    }
+
+    #[test]
+    fn sign_in_outcomes_cover_all_four_cases_and_read_errors() {
+        // 1. Node found and answering (both phone and desktop)
+        assert_eq!(
+            decide_after_record(Ok(Some("node-1")), true),
+            OutcomeDecision::ConnectNode("node-1")
+        );
+        assert_eq!(
+            decide_after_record(Ok(Some("node-1")), false),
+            OutcomeDecision::ConnectNode("node-1")
+        );
+        // 2. No node on phone -> phone mode
+        assert_eq!(
+            decide_after_record::<&str>(Ok(None), true),
+            OutcomeDecision::OpenPhone
+        );
+        // 4. No node on desktop -> desktop no-node guide
+        assert_eq!(
+            decide_after_record::<&str>(Ok(None), false),
+            OutcomeDecision::NoNodeDesktop
+        );
+        // 5. Failed read -> error (NOT no node), plain wording
+        match decide_after_record::<&str>(Err("homeserver timed out".into()), true) {
+            OutcomeDecision::RecordFailed(msg) => {
+                assert!(msg.contains("homeserver timed out"));
+                let lower = msg.to_lowercase();
+                assert!(
+                    !lower.contains("identity")
+                        && !lower.contains("record")
+                        && !lower.contains("capabilities"),
+                    "{msg}"
+                );
+            }
+            other => panic!("expected RecordFailed, got {other:?}"),
+        }
+        // Unreachable classification
+        assert!(is_node_unreachable_error("Can't reach http://192.168.1.10:7788"));
+        assert!(is_node_unreachable_error("The node answered 503"));
+        assert!(!is_node_unreachable_error(
+            "That account has no music access on this node"
+        ));
+        assert!(!is_node_unreachable_error(ring_wait::CANCELLED));
+        // Step 2 label
+        let s2_phone = step2_label("Living room", true);
+        assert_eq!(s2_phone, "Step 2 of 2: let this phone in to Living room");
+        assert_eq!(
+            step2_label("", true),
+            "Step 2 of 2: let this phone in to your node"
+        );
+        assert_eq!(
+            step2_label("Living room", false),
+            "Step 2 of 2: let this computer in to Living room"
+        );
     }
 }

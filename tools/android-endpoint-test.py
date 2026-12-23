@@ -320,10 +320,10 @@ class NotRespondingTests(unittest.TestCase):
 
     def test_the_apps_update_question_is_answered_with_later(self):
         # A release run built before a newer edge published: the question covers the connect page
-        connect = ep._ui((ep.PKG, "", "Or connect by address", ""))
+        connect = ep._ui((ep.PKG, "", "Connect to a node by address", ""))
         with self.screens(self.update_question(), connect) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
             nodes = ep.ui_nodes()
-        self.assertTrue(any("Or connect by address" in n for n in nodes))
+        self.assertTrue(any("Connect to a node by address" in n for n in nodes))
         taps = [c.args for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
         later = next(n for n in re.findall(r"<node [^>]*>", self.update_question()) if "LATER" in n)
         self.assertEqual(taps, [("shell", "input", "tap", *map(str, ep.center(later)))])

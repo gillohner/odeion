@@ -144,7 +144,7 @@ def connect_app():
     lc = lc_proc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "chromium:I", "Tauri/Console:V", "cr_MediaSession:V", "cr_AwContents:V", "*:S"],
                                     stdout=open(out / "logcat.txt", "w"), stderr=subprocess.STDOUT)
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-    tap(lambda n: "connect by address" in n, "“Or connect by address”")
+    tap(lambda n: "Connect to a node by address" in n, "“Connect to a node by address”")
     # The address form opens under the link: let it draw before looking for its fields
     time.sleep(2)
     tap(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field")

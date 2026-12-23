@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **One sign-in with Pubky Ring or Pubky Passport, and Ring brings you back to Odeion.** The connect screen now starts with one **Sign in with Pubky Ring** button, **Log in with Pubky Passport**, and a **Connect to a node by address** toggle. After approval the app checks for a node by itself: on a phone with no node it opens phone mode straight away with no second approval; if the node does not answer it offers **Try again** and **Use on this phone for now**; on desktop with no node it shows how to set one up or connect by address. When a node is found, the second approval says **Step 2 of 2: let this phone in to &lt;node&gt;** and opens Pubky Ring by itself when back on screen, and the temporary wider homeserver session is ended once connected. Opening Ring on this device adds `x-success`, `x-error` and `x-cancel` return links (keeping QR codes and Passport plain), Android brings the running app back via `odeion://ring`, and a browser tab opened by Ring resumes the pending sign-in from origin storage.
+
 ### 2026-12-23
 
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.

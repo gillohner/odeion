@@ -148,8 +148,8 @@ fn accepted(st: &SignInStatus, owner: &str) -> Result<Option<String>, String> {
         }
         "pending" => Ok(None),
         "denied" => Err(match st.reason.as_deref() {
-            Some("no_access") => "That identity has no music access on this node".into(),
-            _ => "That isn't the identity this node belongs to".into(),
+            Some("no_access") => "That account has no music access on this node".into(),
+            _ => "That isn't the account this node belongs to".into(),
         }),
         "expired" => Err("The sign-in expired: try again".into()),
         other => Err(format!("The node answered {other}")),

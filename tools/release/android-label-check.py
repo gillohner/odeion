@@ -99,6 +99,18 @@ try:
     check(devices.exists() and '<usb-device class="1" />' in devices.read_text(),
           "the device filter is audio class (1)")
     check(manifest.count(usb) == 2, "the filter and its meta-data, once")
+    check('android:launchMode="singleTask"' in manifest, "MainActivity keeps launchMode=singleTask")
+    check(
+        '<action android:name="android.intent.action.VIEW" />' in activity
+        and '<category android:name="android.intent.category.DEFAULT" />' in activity
+        and '<category android:name="android.intent.category.BROWSABLE" />' in activity
+        and '<data android:scheme="odeion" android:host="ring" />' in activity,
+        "MainActivity takes odeion://ring (VIEW, DEFAULT, BROWSABLE)",
+    )
+    ring_return = (java / "RingReturn.kt").read_text()
+    check("package to.synonym.pubkymusic" in ring_return, "RingReturn keeps its package")
+    main_act = (java / "MainActivity.kt").read_text()
+    check("RingReturn.handle(intent)" in main_act and "onNewIntent" in main_act, "MainActivity passes new intents to RingReturn")
     again = subprocess.run([sys.executable, "-I", str(HERE / "android-patch.py"), str(root)], capture_output=True, text=True)
     check(again.returncode == 0 and "already patched" in again.stdout, "a second run changes nothing")
     check((app / "src" / "main" / "AndroidManifest.xml").read_text() == manifest, "the manifest unchanged by it")

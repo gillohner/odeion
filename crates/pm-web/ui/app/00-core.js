@@ -68,6 +68,24 @@
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
   // Pubky Ring's deep links (pubkyauth:, pubkyring:) besides web ones
   const ringUrl = (u) => (/^pubky(auth|ring):\/\//i.test(String(u || '')) ? String(u) : webUrl(u));
+  // Return links added only where Pubky Ring is opened on this same device ("Open in Pubky Ring");
+  // the QR code, Copy link and Passport keep the plain request. Inside the Android app, Ring
+  // returns to `odeion://ring/...` (older apps ignore the unknown scheme in Ring and still finish
+  // by polling); in a plain browser, Ring returns to this page's address.
+  const ringOpenUrl = (u) => {
+    const raw = ringUrl(u);
+    if (!/^pubky(auth|ring):\/\//i.test(raw)) return raw;
+    let ret;
+    if (appPlatform() === 'android') ret = ['odeion://ring/done', 'odeion://ring/error', 'odeion://ring/cancel'];
+    else if (!appPlatform() && (location.protocol === 'http:' || location.protocol === 'https:')) {
+      const here = location.origin + location.pathname + location.search;
+      ret = [here, here, here];
+    } else return raw;
+    const [head, q = ''] = raw.split('?');
+    const kept = q ? q.split('&').filter((p) => p && !/^(x-success|x-error|x-cancel)=/i.test(p)) : [];
+    kept.push(`x-success=${encodeURIComponent(ret[0])}`, `x-error=${encodeURIComponent(ret[1])}`, `x-cancel=${encodeURIComponent(ret[2])}`);
+    return `${head}?${kept.join('&')}`;
+  };
   const openWeb = (u) => { const x = webUrl(u); if (x) window.open(x, '_blank', 'noopener'); };
   // Images that fail to load are removed, or hidden where they hold their place. One listener instead of
   // inline onerror handlers, which the page's Content-Security-Policy does not run.
