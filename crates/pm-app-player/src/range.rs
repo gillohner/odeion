@@ -80,11 +80,26 @@ pub(crate) fn wake_zone_opens() {
     }
 }
 
+/// Whose ask it is: said again with every later ask of the same stream (a seek, a part read on after
+/// a break), so the node and the phone know it for the choice it belongs to. A newer choice by hand
+/// has a higher `seq` and ends the others; one asked for again never does.
 #[derive(Clone, Default)]
 pub struct OpenMeta {
     pub player: Option<String>,
     pub seq: Option<u64>,
     pub cancel: Option<Cancel>,
+}
+
+impl OpenMeta {
+    fn on(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(p) = &self.player {
+            req = req.header(PLAYER_HEADER, p);
+        }
+        if let Some(s) = self.seq {
+            req = req.header(SEQ_HEADER, s.to_string());
+        }
+        req
+    }
 }
 
 /// A seek forward by at most this much reads on in the open body instead of asking again.
@@ -112,7 +127,7 @@ pub struct RangeReader {
     backoff: Duration,
     /// Set: it reads only while somebody holds this (a seek's stream, see `source`).
     wanted: Option<Weak<()>>,
-    cancel: Option<Cancel>,
+    meta: OpenMeta,
     zone_cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -218,17 +233,12 @@ impl RangeReader {
         {
             return Err("another song or a stop came first".into());
         }
-        let mut req = client
+        let req = client
             .get(url)
             .header(RANGE, "bytes=0-")
             // (the next song, asked while one plays: the node waits for that one's download)
             .header(AHEAD_HEADER, if ahead { "1" } else { "0" });
-        if let Some(p) = &meta.player {
-            req = req.header(PLAYER_HEADER, p);
-        }
-        if let Some(s) = meta.seq {
-            req = req.header(SEQ_HEADER, s.to_string());
-        }
+        let req = meta.on(req);
         let cancel_ref = meta.cancel.as_ref();
         let zc_ref = zone_cancel.as_deref();
         let (resp, len, ranges, content_type) = http_rt().block_on(async {
@@ -268,7 +278,7 @@ impl RangeReader {
             }),
             backoff: Duration::from_millis(800),
             wanted: None,
-            cancel: meta.cancel,
+            meta,
             zone_cancel,
         })
     }
@@ -281,8 +291,11 @@ impl RangeReader {
 
     fn given_up(&self) -> bool {
         self.wanted.as_ref().is_some_and(|w| w.strong_count() == 0)
-            || self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
-            || self.zone_cancel.as_ref().is_some_and(|z| z.load(Ordering::SeqCst))
+            || self.meta.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+            || self
+                .zone_cancel
+                .as_ref()
+                .is_some_and(|z| z.load(Ordering::SeqCst))
     }
 
     /// What the server says it sent (`audio/flac`), without parameters.
@@ -328,7 +341,8 @@ impl RangeReader {
             .client
             .get(&self.url)
             .header(RANGE, format!("bytes={}-", self.pos));
-        let cancel_ref = self.cancel.as_ref();
+        let req = self.meta.on(req);
+        let cancel_ref = self.meta.cancel.as_ref();
         let zc_ref = self.zone_cancel.as_deref();
         let resp = http_rt().block_on(async {
             let fut = async {
@@ -340,6 +354,11 @@ impl RangeReader {
                     StatusCode::PARTIAL_CONTENT => Ok(Some(resp)),
                     StatusCode::OK if self.pos == 0 => Ok(Some(resp)),
                     StatusCode::RANGE_NOT_SATISFIABLE => Ok(None),
+                    // (another song was chosen meanwhile: asking again changes nothing)
+                    StatusCode::CONFLICT => Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        error_message(resp).await,
+                    )),
                     _ => Err(std::io::Error::other(error_message(resp).await)),
                 }
             };
@@ -368,7 +387,7 @@ impl RangeReader {
     }
 
     fn sleep_or_cancel(&self, d: Duration) -> bool {
-        let cancel_ref = self.cancel.as_ref();
+        let cancel_ref = self.meta.cancel.as_ref();
         let zc_ref = self.zone_cancel.as_deref();
         http_rt().block_on(async {
             tokio::select! {
@@ -380,7 +399,7 @@ impl RangeReader {
     }
 
     fn read_body_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let cancel_ref = self.cancel.as_ref();
+        let cancel_ref = self.meta.cancel.as_ref();
         let zc_ref = self.zone_cancel.as_deref();
         let body = self.body.as_mut().expect("opened above");
         if body.buf_at < body.buf.len() {
@@ -822,6 +841,52 @@ pub(crate) mod tests {
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, want);
+    }
+
+    /// A server that answers each ask with the next of `answers`; the heads it was asked with.
+    fn says(answers: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let a2 = asked.clone();
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") && r.read_line(&mut head).is_ok_and(|n| n > 0) {}
+                a2.lock().unwrap().push(head.to_ascii_lowercase());
+                let _ = s.write_all(&answer);
+            }
+        });
+        (url, asked)
+    }
+
+    /// A part read on after a break is the same choice of the same player (it ends nobody's
+    /// download); once another song was chosen, it isn't asked for again and again.
+    #[test]
+    fn a_later_ask_says_whose_it_is_and_an_overtaken_one_ends() {
+        let first = b"HTTP/1.1 206 Partial Content\r\ncontent-type: audio/flac\r\ncontent-range: bytes 0-99/100\r\nconnection: close\r\n\r\n0123456789".to_vec();
+        let refused = b"HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec();
+        let (url, asked) = says(vec![first, refused.clone(), refused]);
+        let meta = OpenMeta {
+            player: Some("app-1".into()),
+            seq: Some(7),
+            cancel: None,
+        };
+        let mut r = RangeReader::open_with(&client(), &url, meta).unwrap().quick();
+        let mut got = Vec::new();
+        assert!(r.read_to_end(&mut got).is_err());
+        assert_eq!(got, b"0123456789");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2, "refused once, that is all: {asked:?}");
+        for head in &asked {
+            assert!(
+                head.contains("x-pm-player: app-1") && head.contains("x-pm-seq: 7"),
+                "{head}"
+            );
+        }
+        assert!(asked[1].contains("range: bytes=10-"), "{}", asked[1]);
     }
 
     #[test]

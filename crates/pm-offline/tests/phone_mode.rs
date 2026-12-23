@@ -1142,7 +1142,11 @@ fn crc16_flac(data: &[u8]) -> u16 {
     for &b in data {
         c ^= u16::from(b) << 8;
         for _ in 0..8 {
-            c = if (c & 0x8000) != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+            c = if (c & 0x8000) != 0 {
+                (c << 1) ^ 0x8005
+            } else {
+                c << 1
+            };
         }
     }
     c
@@ -1369,6 +1373,25 @@ async fn fast_click_fixture(
     )
 }
 
+/// How much of `id` was sent once its download ended.
+async fn bytes_of(mock: &FastClickMock, id: &str) -> usize {
+    let started = std::time::Instant::now();
+    loop {
+        let sent = {
+            let ended = mock.finished_bytes.lock().unwrap();
+            ended.iter().find(|(x, _)| x == id).map(|(_, n)| *n)
+        };
+        if let Some(n) = sent {
+            return n;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "song {id}'s download ended"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fast_clicks_cancel_past_songs_and_play_the_last_at_once() {
     // ~2.5 MB FLAC (~300 frames) streamed at ~500 KB/s (25 KB every 50 ms = ~5 s full download)
@@ -1437,7 +1460,8 @@ async fn fast_clicks_cancel_past_songs_and_play_the_last_at_once() {
     // reaching TIDAL (replaced by 114 while still waiting): 112 and 113 must NEVER be asked.
     mock.asked_v1.lock().unwrap().clear();
     let gate_name = pm_sources::readahead::account("tidal", "fast-clicks-loading");
-    let hold = pm_sources::readahead::with_saving(true, || pm_sources::readahead::acquire(&gate_name).unwrap());
+    let hold =
+        pm_sources::readahead::with_saving(true, || pm_sources::readahead::acquire(&gate_name).unwrap());
     for (wait, id) in [(0u64, 112u32), (80, 113), (80, 114)] {
         tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         let (p2, url) = (
@@ -1546,7 +1570,7 @@ async fn a_new_choice_ends_the_playing_songs_download_while_a_file_download_keep
     );
     // Let song 22 finish downloading cleanly, then Part B: save album:7 (track 77) as a file and
     // verify a new playback choice (song 23) does not cancel the file download.
-    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+    assert_eq!(bytes_of(&mock, "22").await, full_len);
     p.stop();
     let r = f
         .http
@@ -1558,12 +1582,15 @@ async fn a_new_choice_ends_the_playing_songs_download_while_a_file_download_keep
         .unwrap();
     assert_eq!(r.status(), 202);
     // Wait until track 77 has started downloading, then click song 23 by hand.
-    for _ in 0..40 {
-        if mock.asked_v1.lock().unwrap().iter().any(|id| id == "77") {
-            break;
-        }
+    let wait_77 = std::time::Instant::now();
+    while mock.now_downloading.load(Ordering::SeqCst) == 0 {
+        assert!(
+            wait_77.elapsed() < std::time::Duration::from_secs(20),
+            "the file download began"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    assert!(mock.asked_v1.lock().unwrap().iter().any(|id| id == "77"));
     let (p4, u23) = (
         p.clone(),
         format!("{}/v1/sources/tidal/stream/23?token={}", f.base, f.phone.key()),
@@ -1572,7 +1599,7 @@ async fn a_new_choice_ends_the_playing_songs_download_while_a_file_download_keep
         let _ = p4.load(&u23, 0, None);
     });
     let mut dl_done = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..600 {
         let (_, jobs) = f.json("/v1/sources/downloads").await;
         if let Some(j) = jobs.as_array().and_then(|a| a.first()) {
             dl_done = j.clone();
@@ -1637,7 +1664,9 @@ async fn fast_clicks_reclick_and_cached_song_cancels_download() {
     let (h33, base33, key33) = (f.http.clone(), f.base.clone(), f.phone.key().to_string());
     let task33 = tokio::spawn(async move {
         let mut r = h33
-            .get(format!("{base33}/v1/sources/tidal/stream/33?pmp=p1&pms=6&token={key33}"))
+            .get(format!(
+                "{base33}/v1/sources/tidal/stream/33?pmp=p1&pms=6&token={key33}"
+            ))
             .send()
             .await
             .unwrap();
@@ -1665,15 +1694,11 @@ async fn fast_clicks_reclick_and_cached_song_cancels_download() {
         .unwrap();
     assert_eq!(r31_cached.status(), 200);
     assert_eq!(r31_cached.bytes().await.unwrap().len(), full_len);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), task33).await;
-    let b33 = mock
-        .finished_bytes
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(id, _)| id == "33")
-        .map(|(_, b)| *b)
-        .unwrap_or(0);
+    tokio::time::timeout(std::time::Duration::from_secs(3), task33)
+        .await
+        .expect("song 33's answer ended")
+        .unwrap();
+    let b33 = bytes_of(&mock, "33").await;
     assert!(
         b33 < full_len / 2,
         "cached choice 31 should end 33's download ({b33} of {full_len})"

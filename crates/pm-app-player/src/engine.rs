@@ -129,7 +129,7 @@ struct Page {
     /// Raised by every load and stop: a load that finds it raised since it began was overtaken
     /// (another song, or a stop) and leaves the zone alone.
     generation: u64,
-    /// Cancels the currently loading URL's HTTP request when overtaken or stopped.
+    /// Ends the newest load's stream, opening or playing, once another load or a stop comes.
     load_cancel: Option<crate::range::Cancel>,
     /// A load is opening its URL (the zone still holds the previous song).
     loading: bool,
@@ -236,6 +236,12 @@ impl Page {
                     let its_own = self.started == self.current;
                     self.missed_seeks += u64::from(its_own);
                     return its_own.into();
+                }
+                // (nor a break of it: a new choice ends the stream of the song before, whose error may
+                // be read only once the new one is this page's)
+                let before = self.started.is_some() && self.started != self.current;
+                if message.starts_with("decode:") && before {
+                    return false.into();
                 }
                 self.error = Some(message.clone());
                 // The output didn't open again for a play from the pause (another format now, the
@@ -442,9 +448,7 @@ impl AppPlayer {
         };
         // (a decoder that panics on a strange file is a failure like another)
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.inner
-                .sources
-                .open_url_with(url, Some(cancel), Some(mine))
+            self.inner.sources.open_url_with(url, Some(cancel), Some(mine))
         }))
         .unwrap_or_else(|_| Err("the app's decoder stopped on this stream".to_string()));
         let mut p = self.page();
@@ -452,6 +456,7 @@ impl AppPlayer {
             return Err(LoadError::overtaken());
         }
         p.loading = false;
+        self.inner.sources.chosen(mine);
         let source = match opened {
             Ok(s) => s,
             Err(message) if crate::source::is_refusal(&message) => {
@@ -2210,6 +2215,29 @@ mod tests {
             (0, 0, Some("a")),
             "no end, not on to b"
         );
+    }
+
+    /// A new choice ends the stream of the song before: its error, read only after the new song is
+    /// this page's, is not the new song's.
+    #[test]
+    fn a_late_break_of_the_song_before_leaves_the_new_one_alone() {
+        let broke = ZoneEvent::Error {
+            message: "decode: nobody waits for this any more".into(),
+        };
+        let mut pg = Page {
+            url: Some("b".into()),
+            current: Some(2),
+            started: Some(1),
+            ..Page::default()
+        };
+        let h = pg.on(&broke);
+        assert!(!h.stop && !h.tell, "{h:?}");
+        assert_eq!((pg.error.clone(), pg.broke_at), (None, None));
+        // Its own break, once it plays, is its own
+        pg.started = Some(2);
+        let h = pg.on(&broke);
+        assert!(h.stop && h.tell, "{h:?}");
+        assert!(pg.broke_at.is_some());
     }
 
     /// A stream that breaks for good mid-song (the link gone): no end, the zone doesn't go on to

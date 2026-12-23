@@ -1767,12 +1767,8 @@ async fn qobuz_fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_
     let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let finished = Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
     let (asked_ref, base_ref) = (asked.clone(), base.clone());
-    let (td_ref, act_ref, pk_ref, fin_ref) = (
-        track_data.clone(),
-        active.clone(),
-        peak.clone(),
-        finished.clone(),
-    );
+    let (td_ref, act_ref, pk_ref, fin_ref) =
+        (track_data.clone(), active.clone(), peak.clone(), finished.clone());
     let mock = Router::new()
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))

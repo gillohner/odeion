@@ -131,7 +131,8 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
         openShown: !!(open && open.getClientRects().length),
         cmoreShown: !!(cmore && cmore.getClientRects().length),
         smoreShown: !!(smore && smore.getClientRects().length),
-        over: document.documentElement.scrollWidth - innerWidth,
+        // (the list may clip a row that is too wide, so the row and its parts are measured too)
+        over: Math.round(Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth), ...[card, ...card.children].filter((n) => n.getClientRects().length).map((n) => n.getBoundingClientRect().right - document.documentElement.clientWidth))),
       };
     });
     check(!cardDuringSel.openShown && !cardDuringSel.cmoreShown && !cardDuringSel.smoreShown && cardDuringSel.over <= 0, `${at}: collection Select hides card Open/More and song More without overflow (${JSON.stringify(cardDuringSel)})`);
@@ -166,7 +167,7 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
           hasActs: !!acts,
           actsHidden: !!acts && !acts.getClientRects().length,
           sameRow: !!mr && !!dr && Math.abs((mr.top + mr.bottom) / 2 - (dr.top + dr.bottom) / 2) < 12 && (!fr || !fr.height || Math.abs((mr.top + mr.bottom) / 2 - (fr.top + fr.bottom) / 2) < 12),
-          over: document.documentElement.scrollWidth - innerWidth,
+          over: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)),
         };
       });
       check(favTrack.hasActs && favTrack.actsHidden && favTrack.sameRow && favTrack.over <= 0, `${at}: Bookmarks Select hides .track .row-actions on one row (${JSON.stringify(favTrack)})`);

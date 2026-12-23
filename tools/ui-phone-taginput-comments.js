@@ -4,7 +4,7 @@
 //   * Under Android text zoom (`170%` at `360`, `200%` at `320` and `360`), `.taginput` scales with
 //     `16ch` so `"Add a tag…"` fits cleanly with room for its datalist button, with no horizontal overflow.
 //   * On comments (`mountComments`), `[data-creply]` exposes `aria-expanded`, toggles its reply
-//     form closed on a second press (clearing its draft), closes on `Escape` returning focus to
+//     form closed on a second press (what was typed is there again with the next Reply), closes on `Escape` returning focus to
 //     `[data-creply]`, and preserves an open reply form and typed draft when `N replies` loads.
 // Real candidate assets, isolated responses: node tools/ui-phone-taginput-comments.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -150,21 +150,30 @@ async function openSong(browser, width, { mobile = false, android = false, layou
       check((await rForm.count()) === 1 && (await rBox.inputValue()) === 'Draft reply', `${cfg.label}: loading replies preserves open reply form and draft`);
       check((await comment.locator(':scope > .comment-sub > ul.comments [data-creply]').getAttribute('aria-expanded')) === 'false', `${cfg.label}: loaded child reply button starts aria-expanded="false"`);
 
-      // Second click on Reply closes the form, clears draft, and resets aria-expanded
+      // Second click on Reply closes the form and resets aria-expanded
       await replyBtn.click();
       check((await rForm.count()) === 0, `${cfg.label}: second click on Reply closes reply form`);
       check((await replyBtn.getAttribute('aria-expanded')) === 'false', `${cfg.label}: close resets aria-expanded="false"`);
       check(await page.evaluate(() => document.activeElement?.matches('[data-creply]')), `${cfg.label}: toggle close keeps focus on Reply`);
 
-      // Reopen Reply -> should be empty (draft cleared), then Escape closes & focuses Reply
+      // Reopen Reply: what was typed is there again. Escape closes it too, and focuses Reply
       await replyBtn.click();
       await rForm.waitFor();
-      check((await rBox.inputValue()) === '', `${cfg.label}: discarded draft does not reappear`);
+      check((await rBox.inputValue()) === 'Draft reply' && (await rForm.locator('button').isEnabled()), `${cfg.label}: a reply closed and opened again keeps what was typed (${await rBox.inputValue()})`);
       await rBox.fill('Escaped draft');
       await rBox.press('Escape');
       check((await rForm.count()) === 0, `${cfg.label}: Escape closes reply form`);
       check((await replyBtn.getAttribute('aria-expanded')) === 'false', `${cfg.label}: Escape resets aria-expanded="false"`);
       check(await page.evaluate(() => document.activeElement?.matches('[data-creply]')), `${cfg.label}: Escape returns focus to Reply`);
+      // A comment posted draws the list again: the closed reply stays closed, its words kept
+      const topOf = page.locator('#icomments .comments-body > form.comment-form');
+      await topOf.locator('textarea').fill('Top words');
+      await topOf.locator('button').click();
+      await page.locator('#icomments li.comment', { hasText: 'Top words' }).waitFor();
+      check((await rForm.count()) === 0 && (await topOf.locator('textarea').inputValue()) === '', `${cfg.label}: after a post the box is empty and the closed reply stays closed`);
+      await replyBtn.click();
+      check((await rBox.inputValue()) === 'Escaped draft', `${cfg.label}: the reply's words are still there (${await rBox.inputValue()})`);
+      await rBox.press('Escape');
 
       // Top-level comment form stays open on Escape
       const topBox = page.locator('#icomments .comments-body > form.comment-form textarea');
@@ -249,6 +258,43 @@ async function openSong(browser, width, { mobile = false, android = false, layou
     await comment.locator(':scope > .comment-sub > ul.comments li.comment', { hasText: 'Existing reply' }).waitFor();
     const errToast = await page.locator('.toast.error').count();
     check(errToast === 0, `in-flight reply: no error toast after closing mid-submit (${errToast})`);
+    // "1 reply" pressed while the reply is being sent draws its box again: once posted it isn't there
+    // to be sent a second time, nor with the next Reply
+    const gated = (body) => { let go; const gate = new Promise((r) => { go = r; }); let sent = 0; return { go: () => go(), sent: () => sent, on: async (r) => { if (r.request().method() !== 'POST') return r.fallback(); const b = r.request().postDataJSON(); if (b.content !== body) return r.fallback(); sent++; await gate; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ post: `pubky://${ME}/pub/social/v1/posts/g`, id: 'g', author: ME, name: 'Owner', content: b.content, at: Date.now(), replies: 0, mine: true, parent: b.reply_to || b.uri }) }); } }; };
+    const twice = gated('Sent once'); await context.route('**/v1/comments', twice.on);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await replyBtn.click(); await rForm.locator('textarea').fill('Sent once'); await rForm.locator('button').click();
+    await comment.locator(':scope > .toolbar [data-creplies]').click();
+    await page.waitForFunction(() => { const s = document.querySelector('#icomments li.comment > .comment-sub'); return s.querySelector(':scope > ul.comments') && s.querySelector(':scope > form.comment-form textarea')?.value === 'Sent once'; }, null, { timeout: 5000 }).catch(() => {});
+    check((await rForm.locator('textarea').inputValue().catch(() => null)) === 'Sent once' && twice.sent() === 1, 'in-flight reply: its box is drawn again with the replies while it is sent');
+    twice.go();
+    await page.waitForFunction(() => /Reply posted/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('#icomments li.comment > .comment-sub > form.comment-form'), null, { timeout: 5000 }).catch(() => {});
+    check((await rForm.count()) === 0, 'in-flight reply: once posted its box is gone, not there to post again');
+    await replyBtn.click();
+    check((await rForm.locator('textarea').inputValue()) === '', `in-flight reply: the next Reply starts empty (${await rForm.locator('textarea').inputValue()})`);
+    await rForm.locator('textarea').press('Escape');
+    // Posted, but the read of the replies after it fails: the box is empty all the same
+    const noRead = async (r) => (r.request().method() === 'GET' && /[?&]post=/.test(r.request().url()) ? r.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"no answer"}' }) : r.fallback());
+    await context.route('**/v1/comments**', noRead);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await replyBtn.click(); await rForm.locator('textarea').fill('Posted, not read'); await rForm.locator('button').click();
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('no answer'), null, { timeout: 5000 }).catch(() => {});
+    check((await rForm.locator('textarea').inputValue()) === '' && !(await rForm.locator('button').isEnabled()), `a reply posted whose replies can't be read isn't left to post again (${await rForm.locator('textarea').inputValue()})`);
+    await context.unroute('**/v1/comments**', noRead);
+    await rForm.locator('textarea').press('Escape');
+    // A comment sent, the page left before the answer: back on it the box is empty
+    const away = gated('Sent and left'); await context.route('**/v1/comments', away.on);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    const top = page.locator('#icomments .comments-body > form.comment-form');
+    await top.locator('textarea').fill('Sent and left'); await top.locator('button').click();
+    await page.locator('[data-view="playlists"]').first().click();
+    await page.waitForFunction(() => !document.querySelector('#icomments'), null, { timeout: 5000 });
+    away.go();
+    await page.waitForFunction(() => /Comment posted/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+    await page.goBack();
+    await top.waitFor();
+    check((await top.locator('textarea').inputValue()) === '' && !(await top.locator('button').isEnabled()) && away.sent() === 1, `a comment sent just before the page was left isn't there to post again (${await top.locator('textarea').inputValue()})`);
     check(state.errors.length === 0, '1280 coarse touch: no page errors');
     await context.close();
   } finally {

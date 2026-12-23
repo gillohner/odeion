@@ -129,7 +129,7 @@ async function checkPerson(browser, width, opts, label) {
       await page.evaluate(() => { document.querySelector('.pkey code').textContent = '12345678901234567890'; });
       await sleep(150);
       const sq = await reach(page, '[data-copykey]');
-      const okFit = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+      const okFit = await page.evaluate(() => Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) <= 0);
       check(Math.abs(sq.w - 28) < 1 && sq.hitW >= 43.5 && okFit, `${label} z200: Copy key keeps 28 px width and >= 44 px reach beside a wide key (${sq.w.toFixed(1)} px, hit=${sq.hitW.toFixed(1)} px)`);
     }
     check(!state.errors.length, `${label}: no page errors`);
@@ -151,8 +151,9 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
         w: r.width,
         h: r.height,
         right: r.right,
-        innerW: window.innerWidth,
-        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        // (the page scrolls inside #main, and a phone's innerWidth grows with a page too wide)
+        innerW: document.documentElement.clientWidth,
+        docOverflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
       };
     });
     check(eb.rects === 1 && eb.right <= eb.innerW + 0.5 && !eb.docOverflow, `${label} Shared: author key stays on one line inside viewport (rects=${eb.rects}, right=${eb.right.toFixed(1)}/${eb.innerW})`);
@@ -165,9 +166,9 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
         return {
           rects: c.getClientRects().length,
           clipped: c.scrollWidth > c.clientWidth,
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
+          overflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
           right: r.right,
-          innerW: window.innerWidth,
+          innerW: document.documentElement.clientWidth,
         };
       });
       check(longKey.rects === 1 && longKey.clipped && !longKey.overflow && longKey.right <= longKey.innerW + 0.5, `${label} Shared: long key truncates on 1 line inside hero without overflowing (rects=${longKey.rects}, clipped=${longKey.clipped}, ${longKey.right.toFixed(1)}/${longKey.innerW})`);
@@ -196,7 +197,7 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
       const h3Lh = parseFloat(getComputedStyle(h3).lineHeight) || rh.height;
       return {
         nameText: name0.textContent.trim(),
-        pillInside: rp.right <= r0.right + 0.5 && rp.right <= rc.left + 0.5 && rp.right <= window.innerWidth + 0.5 && rp.width >= 24,
+        pillInside: rp.right <= r0.right + 0.5 && rp.right <= rc.left + 0.5 && rp.right <= document.documentElement.clientWidth + 0.5 && rp.width >= 24,
         pillRect: { l: rp.left, r: rp.right, w: rp.width },
         rowRight: r0.right,
         chevLeft: rc.left,
@@ -204,7 +205,7 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
         noteBelowOrBeside: rn.top >= rh.bottom - 1 ? Math.abs(rn.left - rh.left) < 2 : rn.left >= rh.right,
         key1Rects: key1 ? key1.getClientRects().length : 0,
         key1Inside: key1 ? key1.getBoundingClientRect().right <= row1.getBoundingClientRect().right + 0.5 : false,
-        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        docOverflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
       };
     });
     check(/^My Public Ambient Mix With A Very Long Title\s*Yours$/.test(ic.nameText), `${label} In collections: row name keeps text and Yours label`);

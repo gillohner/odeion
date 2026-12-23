@@ -23,8 +23,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const answer = (q) => {
   const tags = q.get('tags') === 'true'; const dry = q.get('dry_run') === 'true'; const file = q.get('file') || '';
   const plOn = q.get('playlist') !== 'false'; const favOn = q.get('favourites') !== 'false';
+  if (file === 'unknown.xlsx') return { kind: 'tracks', name: null, rows: 3, matched: 2, unmatched: 1, not_identified: 2, favourites: 0, tags_added: 0, playlist: null, tags_found: [], misses: [{ what: 'A song', reason: 'in the library, but without a MusicBrainz id or ISRC yet' }], dry };
   if (/^mix.*\.xlsx$/.test(file)) {
-    return { kind: 'playlist', name: 'Mix', rows: 3, matched: 2, unmatched: 1, not_identified: 0, favourites: 0, tags_added: 0, playlist: !dry && plOn ? { id: 'c2', name: 'Mix', imported: 2, kept: 0, unresolved: [] } : null, tags_found: [], misses: [{ what: 'Unknown song', reason: 'not in this library' }], dry };
+    return { kind: 'playlist', name: 'Mix', rows: 3, matched: 2, unmatched: 1, not_identified: 1, favourites: 0, tags_added: 0, playlist: !dry && plOn ? { id: 'c2', name: 'Mix', imported: 2, kept: 0, unresolved: [] } : null, tags_found: [], misses: [{ what: 'Unknown song', reason: 'not in this library' }], dry };
   }
   return { kind: 'tracks', name: null, rows: 3, matched: tags ? 2 : 1, unmatched: tags ? 1 : 2, not_identified: 0, favourites: favOn ? 1 : 0, tags_added: tags ? 2 : 0, playlist: null, tags_found: [['live', 2]], misses: [{ what: 'Unknown song', reason: 'not in this library' }], dry };
 };
@@ -124,11 +125,11 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         const last = calls.length;
         await page.locator('#roongo').dblclick({ timeout: 2000 }).catch(() => {});
         const during = await page.evaluate(() => ['#roonfiles', '#roonfav', '#roonpl', '#roontags'].every((q) => document.querySelector(q).disabled));
-        await page.waitForFunction(() => /Imported: 1 bookmark added, 2 tags put on Pubky\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 1 bookmark, 2 tags\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 }).catch(() => {});
         const done = await page.evaluate(() => ({ text: document.querySelector('#roonout').textContent, go: document.querySelector('#roongo').disabled, free: ['#roonfiles', '#roonfav', '#roonpl', '#roontags'].every((q) => !document.querySelector(q).disabled) }));
         check(calls.length === last + 1 && calls[last].dry === 'false' && calls[last].tags === 'true', `${width}: Import sends the real run with the chosen options (${JSON.stringify(calls[last])})`);
         check(during, `${width}: the files and options can't change during the import`);
-        check(/Imported: 1 bookmark added, 2 tags put on Pubky\./.test(done.text) && done.go && done.free, `${width}: it says what was imported, Import is done, the options are free again`);
+        check(/Imported: 1 bookmark, 2 tags\./.test(done.text) && done.go && done.free, `${width}: it says what was imported, Import is done, the options are free again`);
 
         // After the import, an option changed doesn't offer the same files' Import again.
         let n = calls.length;
@@ -259,14 +260,16 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         const big = await page.waitForFunction(() => { const e = document.querySelector('#roonout .joberr')?.textContent || ''; return /too big/.test(e) && e; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
         check(big === 'This file is too big for the node.', `${width}: a file over the node's limit is said as such (${big})`);
         // Regression coverage for a 413 refusal of a real import: must not say "may be imported" or add to roonLost.
-        net.mode = 'ok'; await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'bigimp.xlsx' });
+        // (a file on disk, as SAME: only then is it the same file when it is chosen again)
+        const BIGIMP = path.join(SHOTS, `roon-bigimp-${width}.xlsx`); fs.writeFileSync(BIGIMP, 'PK fixture, big, on disk');
+        net.mode = 'ok'; await page.locator('#roonfiles').setInputFiles(BIGIMP);
         await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
         net.mode = 'importBig';
         await page.click('#roongo');
         const bigImp = await page.waitForFunction(() => document.querySelector('#roonout .joberr') && { e: document.querySelector('#roonout .joberr')?.textContent || '', s: document.querySelector('#roonout [data-roonstate]')?.textContent || '' }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
         check(!!bigImp && bigImp.e === 'This file is too big for the node.' && !/may be imported|isn’t clear/.test(bigImp.e + bigImp.s) && /^Nothing was imported\./.test(bigImp.s), `${width}: 413 on real import says too big, never may be imported (${JSON.stringify(bigImp)})`);
-        net.mode = 'ok'; await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'bigimp.xlsx' });
-        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+        net.mode = 'ok'; await page.locator('#roonfiles').setInputFiles(BIGIMP);
+        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roonout .stale'), null, { timeout: 5000 });
         check(!(await page.locator('#roonout [data-roon-maybe]').count()), `${width}: 413 on real import is not remembered as lost`);
         await page.locator('#roonfiles').setInputFiles(SAME);
         await page.check('#roonfav');
@@ -286,13 +289,15 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
 
         net.mode = 'ok'; n = calls.length;
         await page.click('#roonout [data-roon-again]');
-        await page.waitForFunction(() => /Imported: 1 bookmark added\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+        await page.waitForFunction(() => /Imported: 1 bookmark\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
         check(calls.length === n + 1 && calls[n].dry === 'false', `${width}: Try again retries Import directly (${calls.length - n} calls)`);
         // Answered, the file is done with: chosen again, it is a new import.
         { const was = calls[n].id; await page.locator('#roonfiles').setInputFiles(SAME);
           await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
           n = calls.length; await page.click('#roongo');
-          await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+          await page.waitForFunction(() => /Imported: 1 bookmark\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+          const row = await page.evaluate(() => document.querySelector('#roonout .roonfile > p').textContent);
+          check(/matched this library · 1 bookmark(?! added)/.test(row), `${width}: the file's row says what is in, not that it was added (${row})`);
           const first = calls.filter((c) => c.dry === 'false' && c.file === path.basename(SAME))[0].id;
           check(was === first && /^[0-9a-f]{32}$/.test(calls[n].id || '') && calls[n].id !== was, `${width}: an import that was answered gives the file a new id (${was}, ${calls[n].id})`); }
 
@@ -306,7 +311,7 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
         await page.click('#roongo');
         const mixed = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /isn’t clear/.test(s) && /isn’t clear/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
-        check(!!mixed && mixed.s === 'Imported 1 bookmark added, but for 1 file that isn’t clear, and 1 file failed. Try again' && /Imported 1 bookmark added, but for 1 file that isn’t clear, and 1 file failed\./.test(mixed.say), `${width}: mixed import names what was added plus the unclear and failed files (${JSON.stringify(mixed)})`);
+        check(!!mixed && mixed.s === 'Imported 1 bookmark, but for 1 file that isn’t clear, and 1 file failed. Try again' && /Imported 1 bookmark, but for 1 file that isn’t clear, and 1 file failed\./.test(mixed.say), `${width}: mixed import names what was added plus the unclear and failed files (${JSON.stringify(mixed)})`);
         // (b) lost + failed with none imported -> names both, not only the unclear one.
         await page.locator('#roonfiles').setInputFiles([
           { ...FILE, name: 'lost.xlsx' },
@@ -335,13 +340,19 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         await page.click('#roongo');
         const plNoop = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /Nothing was imported/.test(s) && /Nothing was imported/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
         check(!!plNoop && plNoop.s === 'Nothing was imported for the chosen options.' && /nothing in these files to add/.test(plNoop.say), `${width}: playlist export with only Bookmarks ticked says Nothing was imported (${JSON.stringify(plNoop)})`);
+        // Favourites whose songs have no id yet: not in, and why is said, on the page and to a screen reader.
+        await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'unknown.xlsx' });
+        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roonout .stale') && !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        await page.click('#roongo');
+        const none = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /Nothing was imported/.test(s) && /Nothing was imported/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+        check(!!none && none.s === 'Nothing was imported: 2 need identifying first.' && none.say === none.s, `${width}: songs without an id yet are said as such (${JSON.stringify(none)})`);
         // With Collections ticked, it makes a collection and says so.
         await page.check('#roonpl');
         await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'mix.xlsx' });
         await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
         await page.click('#roongo');
-        const plMade = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /1 collection made/.test(s) && /1 collection made/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
-        check(!!plMade && plMade.s === 'Imported: 1 collection made.' && /Imported: 1 collection made/.test(plMade.say), `${width}: playlist export with Collections ticked says 1 collection made (${JSON.stringify(plMade)})`);
+        const plMade = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /Imported: 1 collection/.test(s) && /Imported: 1 collection/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+        check(!!plMade && plMade.s === 'Imported: 1 collection.' && /Imported: 1 collection/.test(plMade.say), `${width}: playlist export with Collections ticked says 1 collection made (${JSON.stringify(plMade)})`);
 
         // A file moved or deleted since it was chosen can't be read: that is said, not "Can’t reach the node".
         { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roon-')); const p = path.join(dir, 'gone.xlsx'); fs.writeFileSync(p, 'PK fixture');

@@ -411,7 +411,7 @@
             if (had) {
               const ctl = new AbortController();
               r = { id: plId, gen: navGen, acted: false, ctl };
-              const mark = () => { r.acted = true; ctl.abort(); };
+              const mark = (e) => { if (e.repeat) return; r.acted = true; ctl.abort(); }; // (the press still held is this one)
               for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
               navCtl.signal.addEventListener('abort', () => { ctl.abort(); if (state.plPfRetry === r) state.plPfRetry = null; }, { once: true, signal: ctl.signal });
             }
@@ -587,7 +587,7 @@
             const r = state.plPfRetry; r.ctl.abort(); state.plPfRetry = null;
             if (!r.acted && nowhere()) {
               const to = $('#pfretry', main) || $('.plsummary [data-pfilter]', main) || $('#plsongs .section-head h3', main);
-              if (to) { if (to.tagName === 'H3') to.tabIndex = -1; to.focus({ preventScroll: true }); }
+              if (to) { if (to.tagName === 'H3') focusPage(to); else to.focus({ preventScroll: true }); }
             }
           }
           const give = heldFocus || (rowWas && rowWas.song != null ? rowWas : null);

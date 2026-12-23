@@ -2993,7 +2993,11 @@ fn synthetic_flac_for_fast_clicks(frames: usize) -> Vec<u8> {
         for &b in data {
             c ^= u16::from(b) << 8;
             for _ in 0..8 {
-                c = if (c & 0x8000) != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+                c = if (c & 0x8000) != 0 {
+                    (c << 1) ^ 0x8005
+                } else {
+                    c << 1
+                };
             }
         }
         c
@@ -3056,6 +3060,8 @@ fn synthetic_flac_for_fast_clicks(frames: usize) -> Vec<u8> {
 #[derive(Default)]
 struct NodeFastMock {
     asked_v1: std::sync::Mutex<Vec<String>>,
+    /// The asks left before their answer.
+    left_v1: std::sync::Mutex<Vec<String>>,
     now_downloading: std::sync::atomic::AtomicUsize,
     peak_downloads: std::sync::atomic::AtomicUsize,
     finished_bytes: std::sync::Mutex<Vec<(String, usize)>>,
@@ -3083,6 +3089,14 @@ async fn start_slow_tidal(
                 .push((self.0.clone(), self.1.load(SeqCst)));
         }
     }
+    struct Asked(Option<String>, Arc<NodeFastMock>);
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            if let Some(id) = self.0.take() {
+                self.1.left_v1.lock().unwrap().push(id);
+            }
+        }
+    }
     let app = Router::new()
         .route(
             "/v1/tracks/{id}/playbackinfopostpaywall",
@@ -3090,9 +3104,11 @@ async fn start_slow_tidal(
                 let (m, base) = (m1.clone(), b1.clone());
                 async move {
                     m.asked_v1.lock().unwrap().push(id.clone());
+                    let mut asked = Asked(Some(id.clone()), m.clone());
                     if v1_delay_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(v1_delay_ms)).await;
                     }
+                    asked.0 = None;
                     let manifest = base64::engine::general_purpose::STANDARD.encode(format!(
                         r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file/{id}"]}}"#
                     ));
@@ -3185,18 +3201,26 @@ async fn fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_per_ac
         let _ = old.await;
     }
     assert_eq!(mock.peak_downloads.load(SeqCst), 1);
-    let first_bytes = mock
-        .finished_bytes
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(id, _)| id == "12231")
-        .map(|(_, b)| *b)
-        .unwrap_or(0);
-    assert!(
-        first_bytes < full_len / 2,
-        "first song stopped short ({first_bytes} of {full_len})"
-    );
+    // Whatever began of the songs clicked past stopped short, and nothing of them still comes
+    assert_eq!(mock.now_downloading.load(SeqCst), 0);
+    for (id, bytes) in mock.finished_bytes.lock().unwrap().iter() {
+        assert!(
+            id == "12234" || *bytes < full_len / 2,
+            "song {id} stopped short ({bytes} of {full_len})"
+        );
+    }
+    // The song that came whole is kept: played again, or read from elsewhere, TIDAL isn't asked
+    let asked = |id: &str| mock.asked_v1.lock().unwrap().iter().filter(|x| *x == id).count();
+    assert_eq!(asked("12234"), 1);
+    let again = client
+        .get(format!(
+            "{node_base}/v1/sources/tidal/stream/12234?pmp=tab1&pms=5"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.bytes().await.unwrap().len(), full_len);
+    assert_eq!(asked("12234"), 1, "kept once it came whole");
 
     // Part B: while the account's turn is held briefly, songs clicked past while waiting must
     // never be asked from TIDAL once overtaken by the last click.
@@ -3272,7 +3296,7 @@ async fn fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_per_ac
         .iter()
         .find(|(id, _)| id == "122321")
         .map(|(_, b)| *b)
-        .unwrap_or(0);
+        .expect("song 21's download ended");
     assert!(
         b21 < full_len,
         "playing song 21 stopped early when replaced by 22 ({b21} of {full_len})"
@@ -3310,7 +3334,14 @@ async fn fast_clicks_on_a_node_zone_cancel_past_opens_and_keep_one_download_per_
         zone.clear();
         zone.enqueue(vec![q], pm_zones::Insert::End);
         zone.play_index(0);
-        if n < 4 {
+        if n == 1 {
+            // (its question is at TIDAL, which takes 350 ms, before the next click)
+            let since = std::time::Instant::now();
+            while !mock.asked_v1.lock().unwrap().iter().any(|id| id == "122331") {
+                assert!(since.elapsed() < Duration::from_secs(10), "song 31 was asked for");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } else if n < 4 {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -3329,25 +3360,29 @@ async fn fast_clicks_on_a_node_zone_cancel_past_opens_and_keep_one_download_per_
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("track 4 started playing on zone; state={:?}; asked={:?}; finished={:?}", zone.state(), mock.asked_v1.lock().unwrap(), mock.finished_bytes.lock().unwrap()));
+    .unwrap_or_else(|_| {
+        panic!(
+            "track 4 started playing on zone; state={:?}; asked={:?}; finished={:?}",
+            zone.state(),
+            mock.asked_v1.lock().unwrap(),
+            mock.finished_bytes.lock().unwrap()
+        )
+    });
 
     assert_eq!(
         mock.peak_downloads.load(SeqCst),
         1,
         "zone never had two downloads at once on one account"
     );
-    let b31 = mock
-        .finished_bytes
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(id, _)| id == "122331")
-        .map(|(_, b)| *b)
-        .unwrap_or(0);
-    assert!(
-        b31 < full_len / 2,
-        "track 31 ended early when superseded ({b31} of {full_len})"
-    );
+    // Song 31 was let go while TIDAL still had its question (350 ms): it left before the answer
+    let left = mock.left_v1.lock().unwrap().clone();
+    assert!(left.contains(&"122331".to_string()), "{left:?}");
+    for (id, bytes) in mock.finished_bytes.lock().unwrap().iter() {
+        assert!(
+            *bytes < full_len / 2,
+            "song {id} stopped short ({bytes} of {full_len})"
+        );
+    }
 
     // While track 34 is still playing & downloading, switch zone to track 35: track 35 must
     // end 34's download and start promptly rather than waiting for 34 to finish downloading.
@@ -3396,7 +3431,8 @@ async fn fast_clicks_on_a_node_zone_cancel_past_opens_and_keep_one_download_per_
     zone.stop();
     mock.asked_v1.lock().unwrap().clear();
     let gate_name = pm_sources::readahead::account("tidal", "zone-fast-clicks-1223");
-    let hold = pm_sources::readahead::with_saving(true, || pm_sources::readahead::acquire(&gate_name).unwrap());
+    let hold =
+        pm_sources::readahead::with_saving(true, || pm_sources::readahead::acquire(&gate_name).unwrap());
     for n in 6..=8u32 {
         let q = pm_zones::QueueItem::new(format!("tidal:track:12233{n}"));
         zone.stop();

@@ -70,6 +70,10 @@ pub fn config() -> Config {
 /// How long an open that is not ahead of time waits for another download of its account.
 pub const URGENT_WAIT: Duration = Duration::from_secs(15);
 
+/// A file being saved waits this many times [`URGENT_WAIT`] for a download that keeps moving
+/// (beside an idle one, a paused zone's, it goes on at once): a very long song never holds it for good.
+const SAVING_WAITS: u32 = 4;
+
 /// [`URGENT_WAIT`] in ms for tests (0: the real one).
 static URGENT_WAIT_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -129,7 +133,14 @@ thread_local! {
     static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static AHEAD_FLAG: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
     static SAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SAVING_STOP: std::cell::RefCell<Option<StopAsk>> = const { std::cell::RefCell::new(None) };
+    /// On a read-ahead's own thread: its stop. What it reads from ends at once with it, and the
+    /// flag it was opened with (its caller's) is never touched.
+    static OWN_STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
+
+/// Says whether a file being saved is no longer wanted (its job was cancelled).
+pub type StopAsk = std::rc::Rc<dyn Fn() -> bool>;
 
 /// Opens on this thread are given up once `flag` is set (a zone's open ahead it no longer
 /// wants): a wait for the gate then ends at once.
@@ -163,6 +174,13 @@ pub fn with_saving<T>(saving: bool, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// [`with_saving`] for a job that can be cancelled: a wait for the gate ends once `stop` says so.
+pub fn with_saving_until<T>(stop: impl Fn() -> bool + 'static, f: impl FnOnce() -> T) -> T {
+    let prev = SAVING_STOP.with(|s| s.borrow_mut().replace(std::rc::Rc::new(stop)));
+    let _reset = Reset(Some(|| SAVING_STOP.with(|s| *s.borrow_mut() = prev)));
+    with_saving(true, f)
+}
+
 fn is_saving() -> bool {
     SAVING.with(|s| s.get())
 }
@@ -171,8 +189,6 @@ pub fn cancel_flag() -> Option<Arc<AtomicBool>> {
     CANCEL.with(|c| c.borrow().clone())
 }
 
-/// Opens on this thread are ahead of time (the next song): they wait for the gate as long as it
-/// takes, never pushing past a download under way.
 /// Opens on this thread are ahead of time while `flag` is set: a zone's next song, which becomes
 /// an ordinary open once its turn comes (the zone clears the flag), so a wait for its account then
 /// ends like any other open's. Overrides [`set_ahead`].
@@ -186,6 +202,8 @@ fn is_ahead() -> bool {
         .unwrap_or_else(|| AHEAD.with(|a| a.get()))
 }
 
+/// Opens on this thread are ahead of time (the next song): they wait for the gate as long as it
+/// takes, never pushing past a download under way.
 pub fn set_ahead(ahead: bool) {
     AHEAD.with(|a| a.set(ahead));
 }
@@ -276,6 +294,9 @@ impl std::fmt::Display for Cancelled {
 pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
     let (m, cv) = gate();
     let saving = is_saving();
+    let stop = SAVING_STOP.with(|s| s.borrow().clone()).filter(|_| saving);
+    // (a file being saved lets a song that plays have the account for longer)
+    let limit = urgent_wait() * if saving { SAVING_WAITS } else { 1 };
     // (an open ahead of time whose turn comes is timed from then)
     let mut urgent_since = None::<Instant>;
     let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -294,7 +315,7 @@ pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
         }
     };
     loop {
-        if cancelled() {
+        if cancelled() || stop.as_ref().is_some_and(|s| s()) {
             leave(&mut g);
             cv.notify_all();
             return Err(Cancelled);
@@ -321,18 +342,19 @@ pub fn acquire(account: &str) -> Result<Hold, Cancelled> {
                 active,
             });
         }
-        let newest_hand = waiting.is_some_and(|w| {
-            !w.iter()
-                .any(|&(t, a, s)| !a && !s && t > ticket)
-        });
+        // (a song started by hand goes before every other wait, a file being saved after those)
+        let its_turn = if saving {
+            newest
+        } else {
+            waiting.is_some_and(|w| !w.iter().any(|&(t, a, s)| !a && !s && t > ticket))
+        };
         let idle = g
             .held
             .get(account)
             .is_some_and(|a| now_ms().saturating_sub(a.load(Ordering::Relaxed)) >= IDLE.as_millis() as u64);
         if !ahead_now
-            && !saving
-            && newest_hand
-            && (idle || urgent_since.get_or_insert_with(Instant::now).elapsed() >= urgent_wait())
+            && its_turn
+            && (idle || urgent_since.get_or_insert_with(Instant::now).elapsed() >= limit)
         {
             leave(&mut g);
             cv.notify_all();
@@ -371,16 +393,34 @@ fn async_http() -> &'static (tokio::runtime::Runtime, reqwest::Client) {
     })
 }
 
-async fn wait_cancel(cancel: &AtomicBool) {
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            return;
+/// What ends an ask or a read: the flag it was opened with, and on a read-ahead's own thread that
+/// one's stop.
+struct Ends {
+    cancel: Arc<AtomicBool>,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Ends {
+    fn of(cancel: &Arc<AtomicBool>) -> Self {
+        Self {
+            cancel: cancel.clone(),
+            stop: OWN_STOP.with(|s| s.borrow().clone()),
         }
-        let n = wake_notify().notified();
-        if cancel.load(Ordering::SeqCst) {
-            return;
+    }
+
+    fn now(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst) || self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
+    }
+
+    async fn wait(&self) {
+        loop {
+            // (made before the look: a wake between the two is not missed)
+            let n = wake_notify().notified();
+            if self.now() {
+                return;
+            }
+            n.await;
         }
-        n.await;
     }
 }
 
@@ -408,7 +448,8 @@ pub fn get_cancellable(
         let bytes = resp.bytes().unwrap_or_default().to_vec();
         return Ok((status, bytes));
     };
-    if cancel.load(Ordering::SeqCst) {
+    let ends = Ends::of(&cancel);
+    if ends.now() {
         return Err("the play was given up".into());
     }
     let (rt, ac) = async_http();
@@ -432,7 +473,7 @@ pub fn get_cancellable(
         tokio::pin!(fut);
         tokio::select! {
             biased;
-            _ = wait_cancel(&cancel) => Err("the play was given up".into()),
+            _ = ends.wait() => Err("the play was given up".into()),
             res = &mut fut => res,
         }
     })
@@ -453,7 +494,8 @@ pub fn open_stream_cancellable(
         let len = resp.content_length();
         return Ok((Box::new(resp), len));
     };
-    if cancel.load(Ordering::SeqCst) {
+    let ends = Ends::of(&cancel);
+    if ends.now() {
         return Err("the play was given up".into());
     }
     let (rt, ac) = async_http();
@@ -471,7 +513,7 @@ pub fn open_stream_cancellable(
         tokio::pin!(fut);
         tokio::select! {
             biased;
-            _ = wait_cancel(&cancel) => Err("the play was given up".to_string()),
+            _ = ends.wait() => Err("the play was given up".to_string()),
             res = &mut fut => res,
         }
     })?;
@@ -498,7 +540,8 @@ impl Read for CancelStreamReader {
         if out.is_empty() {
             return Ok(0);
         }
-        if self.cancel.load(Ordering::SeqCst) {
+        let ends = Ends::of(&self.cancel);
+        if ends.now() {
             self.resp = None;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
@@ -519,14 +562,13 @@ impl Read for CancelStreamReader {
             return Ok(0);
         };
         let (rt, _) = async_http();
-        let cancel = &self.cancel;
         let res = rt.block_on(async {
             loop {
                 let fut = resp.chunk();
                 tokio::pin!(fut);
                 let chunk = tokio::select! {
                     biased;
-                    _ = wait_cancel(cancel) => return Err(std::io::Error::new(
+                    _ = ends.wait() => return Err(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         "the play was given up",
                     )),
@@ -583,10 +625,19 @@ struct Shared {
     st: Mutex<State>,
     cv: Condvar,
     cfg: Config,
+    /// The flag it was opened with, its caller's: read here, never set.
     cancel: Option<Arc<AtomicBool>>,
+    /// Its own stop ([`OWN_STOP`]): the reader went, or a seek took the turn over.
+    own_stop: Arc<AtomicBool>,
 }
 
 impl Shared {
+    /// End what the download's thread reads from now.
+    fn stop_reading(&self) {
+        self.own_stop.store(true, Ordering::SeqCst);
+        wake_notify().notify_waiters();
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -607,14 +658,12 @@ impl Control {
     /// Stop the download where it is (what it has fetched is still read) and hand over the
     /// account's turn, for a new download of the same play.
     pub fn stop_and_take_hold(&self) -> Option<Hold> {
-        if let Some(c) = &self.0.cancel {
-            c.store(true, Ordering::SeqCst);
-            wake_notify().notify_waiters();
-        }
         let mut st = self.0.lock();
         st.stop = true;
         st.handoff = true;
         self.0.cv.notify_all();
+        // (after `stop`: a read that ends for it is a stop, not a stream that broke off)
+        self.0.stop_reading();
         if self.0.cancel.is_some() {
             while !st.src_done {
                 st = self.0.cv.wait(st).unwrap_or_else(|e| e.into_inner());
@@ -668,6 +717,7 @@ impl ReadAhead {
             cv: Condvar::new(),
             cfg,
             cancel: cancel.clone(),
+            own_stop: Arc::default(),
         });
         if cancel.is_some() {
             let mut list = READERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -680,6 +730,7 @@ impl ReadAhead {
         let spawned = std::thread::Builder::new()
             .name("read-ahead".into())
             .spawn(move || {
+                OWN_STOP.with(|s| *s.borrow_mut() = Some(sh.own_stop.clone()));
                 struct Finish {
                     sh: Arc<Shared>,
                     src: Option<Box<dyn Read + Send>>,
@@ -742,7 +793,14 @@ impl ReadAhead {
                             sh.cv.notify_all();
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) => break Err(plain(&e)),
+                        Err(e) => {
+                            let st = sh.lock();
+                            break Err(if st.stop || st.gone {
+                                "stopped".to_string()
+                            } else {
+                                plain(&e)
+                            });
+                        }
                     }
                 };
                 finish.end = Some(end);
@@ -850,14 +908,13 @@ impl Read for ReadAhead {
 
 impl Drop for ReadAhead {
     fn drop(&mut self) {
-        if let Some(c) = &self.shared.cancel {
-            c.store(true, Ordering::SeqCst);
-            wake_notify().notify_waiters();
+        if self.shared.cancel.is_some() {
             let hold = {
                 let mut st = self.shared.lock();
                 st.gone = true;
                 st.buf = VecDeque::new();
                 self.shared.cv.notify_all();
+                self.shared.stop_reading();
                 while !st.src_done {
                     st = self.shared.cv.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
@@ -884,6 +941,12 @@ impl Drop for ReadAhead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`set_urgent_wait_for_tests`] is the whole process's: its tests run one at a time.
+    fn one_wait() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// A source that gives `burst` bytes at once, then nothing for `gap`, `bursts` times: on
     /// average faster than playback reads it, but with pauses longer than a small buffer lasts.
@@ -1099,6 +1162,7 @@ mod tests {
 
     #[test]
     fn an_urgent_open_goes_on_after_its_wait() {
+        let _alone = one_wait(); // (first: a turn held meanwhile would count as idle)
         let acc = account_for("urgent");
         let _held = acquire(&acc).unwrap();
         set_urgent_wait_for_tests(Duration::from_millis(200));
@@ -1176,7 +1240,182 @@ mod tests {
     }
 
     #[test]
+    fn a_file_being_saved_goes_on_beside_a_paused_download_and_ends_with_its_job() {
+        let _alone = one_wait();
+        let acc = account_for("save-idle");
+        let held = acquire(&acc).unwrap();
+        // While the download moves, the save waits, longer than a song started by hand
+        set_urgent_wait_for_tests(Duration::from_secs(30));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (a2, tx2) = (acc.clone(), tx.clone());
+        std::thread::spawn(move || {
+            tx2.send(with_saving(true, || acquire(&a2)).is_ok()).unwrap();
+        });
+        for _ in 0..8 {
+            held.touch();
+            assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        }
+        // Nothing moves any more (a paused zone): it goes on beside it
+        assert_eq!(rx.recv_timeout(IDLE + Duration::from_secs(2)), Ok(true));
+        // Its job cancelled, the wait ends
+        held.touch();
+        let gone = Arc::new(AtomicBool::new(false));
+        let (a3, g2) = (acc.clone(), gone.clone());
+        std::thread::spawn(move || {
+            let stop = move || g2.load(Ordering::SeqCst);
+            tx.send(with_saving_until(stop, || acquire(&a3)).is_ok()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        gone.store(true, Ordering::SeqCst);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)), Ok(false));
+        drop(held);
+    }
+
+    #[test]
+    fn a_file_being_saved_never_waits_for_good_beside_a_long_song() {
+        let _alone = one_wait();
+        let acc = account_for("save-long");
+        let held = acquire(&acc).unwrap();
+        set_urgent_wait_for_tests(Duration::from_millis(100));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a2 = acc.clone();
+        std::thread::spawn(move || {
+            tx.send(with_saving(true, || acquire(&a2)).is_ok()).unwrap();
+        });
+        let started = Instant::now();
+        let went = loop {
+            held.touch();
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(ok) => break ok,
+                Err(_) => assert!(started.elapsed() < Duration::from_secs(5), "still waiting"),
+            }
+        };
+        assert!(went);
+        assert!(started.elapsed() >= Duration::from_millis(100 * u64::from(SAVING_WAITS)));
+    }
+
+    /// A host that answers with `sent` of a longer body and then nothing more.
+    fn hanging_host(sent: usize) -> String {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut got = [0u8; 4096];
+                let _ = c.read(&mut got);
+                let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n");
+                let _ = c.write_all(&vec![5u8; sent]);
+                std::mem::forget(c);
+            }
+        });
+        url
+    }
+
+    /// A stream of [`hanging_host`] read ahead under `flag`, once all that was sent is in.
+    fn hanging_stream(flag: &Arc<AtomicBool>, sent: usize) -> ReadAhead {
+        let client = reqwest::blocking::Client::new();
+        let r = with_context(Some(flag.clone()), false, || {
+            let (body, len) = open_stream_cancellable(&client, &hanging_host(sent), "stream").unwrap();
+            assert_eq!(len, Some(1_000_000));
+            ReadAhead::spawn(body, None, Config::PHONE)
+        });
+        let started = Instant::now();
+        while r.control().fetched().0 < sent as u64 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r
+    }
+
+    #[test]
+    fn a_stream_let_go_ends_at_once_and_leaves_its_callers_flag_alone() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let r = hanging_stream(&flag, 2_000);
+        let started = Instant::now();
+        drop(r);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "the caller goes on: it keeps the whole song"
+        );
+    }
+
+    #[test]
+    fn a_seek_that_takes_the_turn_over_leaves_what_was_fetched_to_play() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut r = hanging_stream(&flag, 2_000);
+        let started = Instant::now();
+        assert!(r.control().stop_and_take_hold().is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        assert_eq!(got.len(), 2_000);
+    }
+
+    #[test]
+    fn a_stream_given_up_by_its_caller_stops_at_once() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut r = hanging_stream(&flag, 10);
+        assert_eq!(r.read(&mut [0u8; 64]).unwrap(), 10);
+        let f2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            f2.store(true, Ordering::SeqCst);
+            wake();
+        });
+        let started = Instant::now();
+        assert!(r.read(&mut [0u8; 64]).is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_ask_given_up_ends_before_its_answer() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/info", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                std::thread::sleep(Duration::from_secs(4));
+                let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+            }
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        let f2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            f2.store(true, Ordering::SeqCst);
+            wake();
+        });
+        let client = reqwest::blocking::Client::new();
+        let started = Instant::now();
+        let r = with_context(Some(flag), false, || {
+            get_cancellable(&client, &url, &[], None, &[])
+        });
+        assert!(r.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn an_open_ahead_whose_turn_comes_waits_no_longer_than_any_open() {
+        let _alone = one_wait();
         let acc = account_for("turn-comes");
         let _held = acquire(&acc).unwrap();
         set_urgent_wait_for_tests(Duration::from_millis(200));

@@ -321,13 +321,15 @@ pub fn is_flac(path: &Path) -> bool {
 /// A Qobuz song's file for a download, in its account's turn (`gate`: `qobuz::gate_account`), as a
 /// play's: the turn is taken before the file's address is asked for (`url`) and held by the
 /// read-ahead until the file is in, so a play and a download of one account never fetch at once (a
-/// play started by hand goes on beside it after `readahead::URGENT_WAIT`).
+/// play started by hand goes on beside it after `readahead::URGENT_WAIT`). The wait ends once
+/// `stop` says the file is no longer wanted.
 pub fn qobuz_file_in_turn(
     client: &reqwest::blocking::Client,
     gate: &str,
+    stop: impl Fn() -> bool + 'static,
     url: impl FnOnce() -> Result<String, String>,
 ) -> Result<crate::readahead::ReadAhead, String> {
-    crate::readahead::with_saving(true, || {
+    crate::readahead::with_saving_until(stop, || {
         let hold = crate::readahead::acquire(gate).map_err(|e| e.to_string())?;
         let url = url()?;
         crate::qobuz::open_file_blocking(client, &url, hold)
@@ -361,10 +363,15 @@ mod tests {
         let gate = crate::readahead::account("qobuz", "download-turn-test");
         let client = reqwest::blocking::Client::new();
         let asked = std::sync::atomic::AtomicBool::new(false);
-        let file = qobuz_file_in_turn(&client, &gate, || {
-            asked.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(at.clone())
-        })
+        let file = qobuz_file_in_turn(
+            &client,
+            &gate,
+            || false,
+            || {
+                asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(at.clone())
+            },
+        )
         .expect("the file opens");
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
         // The next song's early open of the same account waits while the download's file comes

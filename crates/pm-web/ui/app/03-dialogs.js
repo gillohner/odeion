@@ -206,6 +206,9 @@
   // What someone is typing survives the page's re-renders (an item still being read renders
   // again every few seconds): kept per item, and per comment for a reply
   const commentDrafts = new Map();
+  // (a reply box closed with Reply or Escape stays closed when the page draws again; what was typed is
+  // there again with the next Reply)
+  const closedReplies = new Set();
   const commentTyping = () => $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   const mountComments = (sec) => {
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
@@ -213,13 +216,14 @@
     const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = false; };
     const setReplyExpanded = (li, on) => { const b = li && $(':scope > .toolbar [data-creply]', li); if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false'); };
     const openReply = (li, post) => {
-      const sub = $(':scope > .comment-sub', li); if (!$(':scope > form.comment-form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form.comment-form', sub).dataset.replyTo = post; }
+      const sub = $(':scope > .comment-sub', li); if (!$(':scope > form.comment-form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form.comment-form', sub).dataset.replyTo = post; fill($(':scope > form.comment-form', sub), commentDrafts.get(`${uri}|${post}`)); }
+      closedReplies.delete(`${uri}|${post}`);
       setReplyExpanded(li, true);
       return $(':scope > form.comment-form', sub);
     };
     const closeReply = (li, focusBtn = false) => {
       const f = li && $(':scope > .comment-sub > form.comment-form', li); if (!f) return;
-      commentDrafts.delete(draftKey(f));
+      closedReplies.add(draftKey(f));
       f.remove();
       setReplyExpanded(li, false);
       if (focusBtn) { const b = $(':scope > .toolbar [data-creply]', li); if (b) b.focus({ preventScroll: true }); }
@@ -265,7 +269,7 @@
       fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
         const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
-        const li = u === uri && post ? $$('li.comment', body).find((x) => x.dataset.cpost === post) : null;
+        const li = u === uri && post && !closedReplies.has(k) ? $$('li.comment', body).find((x) => x.dataset.cpost === post) : null;
         if (li) fill(openReply(li, post), text);
       }
       // (a reply box still empty has no draft to open it again: it opens for the focus)
@@ -315,12 +319,16 @@
       const content = f.elements.content.value.trim(); if (!content) return;
       const replyTo = f.dataset.replyTo || '';
       const li = replyTo ? f.closest('li.comment') : null;
-      const b = f.querySelector('button'); b.disabled = true;
+      const b = f.querySelector('button'); b.disabled = true; const key = draftKey(f);
       try {
         await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
-        if (f.isConnected) commentDrafts.delete(draftKey(f));
+        // (posted: no draft any more, nor in a box drawn meanwhile, on this page or on it opened again;
+        // what was typed after Post stays)
+        if ((commentDrafts.get(key) || '').trim() === content) { commentDrafts.delete(key); closedReplies.delete(key); }
+        $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key && x.elements.content.value.trim() === content).forEach((x) => { x.elements.content.value = ''; x.querySelector('button').disabled = true; });
         toast(replyTo ? 'Reply posted' : 'Comment posted');
-        if (replyTo) await replies(li, replyTo, !f.isConnected); else await show();
+        const open = li && $(':scope > .comment-sub > form.comment-form', li); const more = open ? open.elements.content.value.trim() : '';
+        if (replyTo) await replies(li, replyTo, !!more && more !== content); else await show();
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {

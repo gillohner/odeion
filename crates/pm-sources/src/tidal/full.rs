@@ -1056,8 +1056,8 @@ pub fn open_as(
     let mut length = None;
     let source: Box<dyn std::io::Read + Send> = match &media {
         Media::File(url, ..) => {
-            let (reader, len) = crate::readahead::open_stream_cancellable(client, url, "stream")
-                .map_err(FullError::Track)?;
+            let (reader, len) =
+                crate::readahead::open_stream_cancellable(client, url, "stream").map_err(FullError::Track)?;
             length = len;
             reader
         }

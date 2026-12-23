@@ -74,6 +74,8 @@ pub struct UrlSource {
     info: StreamInfo,
     client: reqwest::Client,
     url: String,
+    /// Whose ask it was: a seek's is the same (and ends with it).
+    meta: OpenMeta,
     /// The server takes ranges and says the length. A song still on its way to the phone or the
     /// node has none yet: a seek then opens it again (see [`Self::seek_ms`]).
     seekable: bool,
@@ -163,29 +165,31 @@ impl UrlSource {
         let (tx, answer) = mpsc::channel();
         let wanted = Arc::new(());
         let weak = Arc::downgrade(&wanted);
+        let meta = self.meta.clone();
         std::thread::Builder::new()
             .name("app-seek".into())
             .spawn(move || {
-                let opened = open_stream(&client, &url, Some(weak), OpenMeta::default()).and_then(|(mut inner, _, seekable)| {
-                    if inner.format() != format {
-                        return Err("the stream changed its format".into());
-                    }
-                    // (a preview in the song's place: a seek past its end would end the song)
-                    let short = |d: u64| no_length && d.saturating_add(SHORTER_BY_MS) < ms;
-                    if inner.duration_ms().is_some_and(short) {
-                        return Err("the stream is a shorter one now".into());
-                    }
-                    let at = frames_at(format, ms);
-                    if seekable {
-                        inner.seek_ms(ms).map_err(|e| e.to_string())?;
-                    }
-                    Ok(Reopened {
-                        inner,
-                        seekable,
-                        skip: if seekable { 0 } else { at },
-                        at,
-                    })
-                });
+                let opened =
+                    open_stream(&client, &url, Some(weak), meta).and_then(|(mut inner, _, seekable)| {
+                        if inner.format() != format {
+                            return Err("the stream changed its format".into());
+                        }
+                        // (a preview in the song's place: a seek past its end would end the song)
+                        let short = |d: u64| no_length && d.saturating_add(SHORTER_BY_MS) < ms;
+                        if inner.duration_ms().is_some_and(short) {
+                            return Err("the stream is a shorter one now".into());
+                        }
+                        let at = frames_at(format, ms);
+                        if seekable {
+                            inner.seek_ms(ms).map_err(|e| e.to_string())?;
+                        }
+                        Ok(Reopened {
+                            inner,
+                            seekable,
+                            skip: if seekable { 0 } else { at },
+                            at,
+                        })
+                    });
                 // (nobody there: another seek or a stop came first)
                 let _ = tx.send(opened);
             })
@@ -336,10 +340,19 @@ impl FrameSource for UrlSource {
     }
 }
 
+/// A number that is another at each start (std's hash keys are random).
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish()
+}
+
 /// Opens URLs (or files kept on this device, see [`UrlSources::set_local`]) and plans them.
 pub struct UrlSources {
     client: reqwest::Client,
+    /// This player, to the node and the phone; another at each start of the app.
     player_id: String,
+    /// The number of the last song chosen that is the zone's now ([`Self::chosen`]).
+    choice: AtomicU64,
     cfg: PipelineConfig,
     /// Opened ahead by the page's call (its first bytes checked), taken by the zone's open.
     ready: Mutex<HashMap<String, Box<dyn FrameSource>>>,
@@ -372,7 +385,8 @@ impl UrlSources {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Self {
             client,
-            player_id: format!("app-{}-{id}", std::process::id()),
+            player_id: format!("app-{:016x}-{id}", random()),
+            choice: AtomicU64::new(0),
             // What the node does for a zone without DSP: plays the source as it is where the
             // output takes it, else converts (and the path says so)
             cfg: PipelineConfig::default(),
@@ -417,6 +431,13 @@ impl UrlSources {
             .any(|u| u == url)
     }
 
+    /// Song choice `n` opened and is the zone's now: what the zone opens by itself from here on (the
+    /// next song) belongs to it. Until then the zone's own opens belong to the choice before, so
+    /// they never come before the one still opening.
+    pub(crate) fn chosen(&self, n: u64) {
+        self.choice.store(n, Ordering::SeqCst);
+    }
+
     /// Open and probe `url` now; `Err` says why it can't play here (the page then plays it).
     pub fn open_url(&self, url: &str) -> Result<Box<dyn FrameSource>, String> {
         self.open_url_with(url, None, None)
@@ -442,12 +463,13 @@ impl UrlSources {
             }
         }
         self.mark(url, false);
+        let choice = Some(self.choice.load(Ordering::SeqCst)).filter(|n| *n > 0);
         let meta = OpenMeta {
             player: Some(self.player_id.clone()),
-            seq,
+            seq: seq.or(choice),
             cancel,
         };
-        let (inner, bytes, seekable) = open_stream(&self.client, url, None, meta)?;
+        let (inner, bytes, seekable) = open_stream(&self.client, url, None, meta.clone())?;
         let mut info = inner.stream_info();
         if inner.is_lossy() {
             info.bitrate_kbps = match (bytes, inner.duration_ms()) {
@@ -460,6 +482,7 @@ impl UrlSources {
             info,
             client: self.client.clone(),
             url: url.to_string(),
+            meta,
             seekable,
             skip: 0,
             at: 0,

@@ -938,8 +938,7 @@ impl FrameSource for SegmentedStream {
             }
             // Opened before the old decoder is let go: a seek that fails leaves playback as it was
             None => {
-                let reader =
-                    crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
+                let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
                 (
                     decoder_for(Box::new(reader), self.ext, &self.name)
                         .map_err(|e| SourceError::Seek(e.to_string()))?,

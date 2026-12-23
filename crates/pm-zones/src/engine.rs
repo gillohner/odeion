@@ -603,9 +603,9 @@ impl Engine {
         while let Ok(c) = self.cmds.try_recv() {
             self.deferred.push_back(c);
         }
-        self.deferred.iter().any(|(_, c)| {
-            matches!(c, Command::Stop | Command::Play(Some(_)) | Command::Shutdown)
-        })
+        self.deferred
+            .iter()
+            .any(|(_, c)| matches!(c, Command::Stop | Command::Play(Some(_)) | Command::Shutdown))
     }
 
     /// Start the queue item at `index` from the top, skipping unopenable

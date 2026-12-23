@@ -2603,10 +2603,11 @@ pub(crate) fn keep_stream(cache: &mut Vec<CachedStream>, entry: CachedStream) {
     cache.push(entry);
 }
 
-/// `GET /v1/sources/tidal/stream/{id}`: the track as one `audio/mp4` body
-/// with a known length and byte ranges, so browsers (the web UI's own zone)
-/// can play, pause and seek it like a file. Same rules as node playback
-/// (sign-in, previews, DRM refused).
+/// The longest name a player may give itself (more is no name).
+const PLAYER_MAX: usize = 64;
+
+/// Who asks for a stream, and with which of its choices: the app's player in headers, a page's in
+/// the address (`pmp`, `pms`).
 pub(crate) fn stream_player(
     headers: &axum::http::HeaderMap,
     query: Option<&str>,
@@ -2616,14 +2617,17 @@ pub(crate) fn stream_player(
             .get(k)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s.len() <= PLAYER_MAX)
             .map(str::to_string)
     };
     let mut player = header_s("x-pm-player");
     let mut seq = header_s("x-pm-seq").and_then(|s| s.parse::<u64>().ok());
     if let Some(q) = query {
         for part in q.split('&') {
-            if let Some(v) = part.strip_prefix("pmp=").filter(|v| !v.is_empty() && player.is_none()) {
+            if let Some(v) = part
+                .strip_prefix("pmp=")
+                .filter(|v| !v.is_empty() && v.len() <= PLAYER_MAX && player.is_none())
+            {
                 player = Some(v.to_string());
             } else if let Some(v) = part.strip_prefix("pms=").filter(|_| seq.is_none()) {
                 seq = v.parse::<u64>().ok();
@@ -2633,6 +2637,10 @@ pub(crate) fn stream_player(
     (player, seq)
 }
 
+/// `GET /v1/sources/tidal/stream/{id}`: the track as one `audio/mp4` body
+/// with a known length and byte ranges, so browsers (the web UI's own zone)
+/// can play, pause and seek it like a file. Same rules as node playback
+/// (sign-in, previews, DRM refused).
 pub(crate) async fn stream_route(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,

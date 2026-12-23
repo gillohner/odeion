@@ -66,7 +66,8 @@ struct RunningFetch {
 pub struct Streams {
     dir: PathBuf,
     fetches: std::sync::Mutex<std::collections::HashMap<String, RunningFetch>>,
-    player_seq: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    /// By player: the newest choice heard, and when.
+    player_seq: std::sync::Mutex<std::collections::HashMap<String, (u64, std::time::Instant)>>,
     /// [`WHOLE_WITHIN_MS`] (tests shorten it).
     whole_within_ms: std::sync::atomic::AtomicU64,
 }
@@ -118,6 +119,10 @@ impl Streams {
         }
     }
 
+    /// Before an ask is answered: one of a player whose newer choice was heard already is refused.
+    /// A newer choice than any heard so far (`player` with a higher `seq`, no early ask) ends every
+    /// other fetch, so it takes the account's turn. An ask of the same choice again never does: a
+    /// seek, a part read on after a pause, the next song opened by itself.
     fn prepare(
         &self,
         id: &str,
@@ -125,25 +130,30 @@ impl Streams {
         seq: Option<u64>,
         ahead: bool,
     ) -> Result<(), (StatusCode, &'static str)> {
+        let mut newer = false;
         if let (Some(pl), Some(sq)) = (player, seq) {
             let mut seqs = self.player_seq.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = seqs.get(pl).copied().unwrap_or(0);
+            let prev = seqs.get(pl).map_or(0, |(sq, _)| *sq);
             if sq < prev {
                 return Err((StatusCode::CONFLICT, "the play was overtaken"));
             }
-            if seqs.len() >= 1024 && !seqs.contains_key(pl) {
-                seqs.clear();
+            newer = sq > prev;
+            if newer {
+                if seqs.len() >= PLAYERS_KEPT && !seqs.contains_key(pl) {
+                    let oldest = seqs.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone());
+                    if let Some(k) = oldest {
+                        seqs.remove(&k);
+                    }
+                }
+                seqs.insert(pl.to_string(), (sq, std::time::Instant::now()));
             }
-            seqs.insert(pl.to_string(), sq);
         }
-        if !ahead {
+        if newer && !ahead {
             let mut woke = false;
             {
                 let f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
                 for (other, entry) in f.iter() {
-                    if other != id
-                        && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..))
-                    {
+                    if other != id && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..)) {
                         entry.stop.store(true, std::sync::atomic::Ordering::SeqCst);
                         woke = true;
                     }
@@ -157,8 +167,7 @@ impl Streams {
     }
 
     /// The fetch of `id`: the one on its way, or a new one (`start` runs it on a blocking thread
-    /// and reports through the sender). When `!ahead`, any other active stream fetch on this phone
-    /// is ended immediately so the new choice takes the account's turn.
+    /// and reports through the sender). A newer choice ends the others first ([`Self::prepare`]).
     fn fetch_for(
         &self,
         id: &str,
@@ -174,6 +183,14 @@ impl Streams {
             return rx;
         }
         let mut f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+        // (a newer choice since: it has ended the others, or does once this lock is free)
+        if let (Some(pl), Some(sq)) = (player, seq) {
+            let seqs = self.player_seq.lock().unwrap_or_else(|e| e.into_inner());
+            if seqs.get(pl).is_some_and(|(newest, _)| sq < *newest) {
+                let failed = Fetch::Failed(StatusCode::CONFLICT, "the play was overtaken".into());
+                return tokio::sync::watch::channel(failed).1;
+            }
+        }
         if let Some(entry) = f.get(id) {
             if !entry.stop.load(std::sync::atomic::Ordering::SeqCst)
                 && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..))
@@ -338,20 +355,30 @@ fn early_ask(headers: &HeaderMap) -> bool {
     headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1")
 }
 
+/// How many players' newest choices are remembered.
+const PLAYERS_KEPT: usize = 1024;
+
+/// The longest name a player may give itself (more is no name).
+const PLAYER_MAX: usize = 64;
+
+/// Who asks, and with which of its choices: the app's player in headers, the page's in the address.
 fn player_ask(headers: &HeaderMap, query: Option<&str>) -> (Option<String>, Option<u64>) {
     let header_s = |k: &str| {
         headers
             .get(k)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s.len() <= PLAYER_MAX)
             .map(str::to_string)
     };
     let mut player = header_s("x-pm-player");
     let mut seq = header_s("x-pm-seq").and_then(|s| s.parse::<u64>().ok());
     if let Some(q) = query {
         for part in q.split('&') {
-            if let Some(v) = part.strip_prefix("pmp=").filter(|v| !v.is_empty() && player.is_none()) {
+            if let Some(v) = part
+                .strip_prefix("pmp=")
+                .filter(|v| !v.is_empty() && v.len() <= PLAYER_MAX && player.is_none())
+            {
                 player = Some(v.to_string());
             } else if let Some(v) = part.strip_prefix("pms=").filter(|_| seq.is_none()) {
                 seq = v.parse::<u64>().ok();
@@ -662,6 +689,109 @@ mod tests {
             .expect("the fetch ends by itself")
             .unwrap();
         assert!(r.is_err(), "cut short, not whole");
+    }
+
+    /// A fetch that goes on until it is stopped, and whether it was.
+    fn going(
+        s: &Streams,
+        id: &str,
+        player: &str,
+        seq: Option<u64>,
+        ahead: bool,
+    ) -> (tokio::sync::watch::Receiver<Fetch>, impl Fn() -> bool) {
+        let rx = s.fetch_for(id, Some(player), seq, ahead, |_tx, stop| {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let stop = s.fetches.lock().unwrap()[id].stop.clone();
+        (rx, move || stop.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// The next song comes ahead while the person seeks, or pauses and plays on: only a newer
+    /// choice of a song ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_newer_choice_ends_the_other_fetches() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Streams::open(dir.path()).unwrap();
+        s.prepare("a", Some("app"), Some(3), false).unwrap();
+        let (_rx, stopped) = going(&s, "next", "app", Some(3), true);
+        // A seek in the song that plays, a part read on, the page's ask of the same choice again
+        s.prepare("a", Some("app"), Some(3), false).unwrap();
+        s.prepare("a", Some("app"), None, false).unwrap();
+        s.prepare("a", None, None, false).unwrap();
+        assert!(!stopped(), "the next song still comes");
+        // A late read of the choice before is refused and ends nothing
+        assert!(s.prepare("old", Some("app"), Some(2), false).is_err());
+        assert!(!stopped());
+        // Another song chosen: the next song of before is not wanted any more
+        s.prepare("b", Some("app"), Some(4), false).unwrap();
+        assert!(stopped());
+        // The page's own player counts from its own number
+        let (_rx, stopped) = going(&s, "b", "app", Some(4), false);
+        s.prepare("c", Some("page"), Some(1), false).unwrap();
+        assert!(stopped());
+    }
+
+    /// Choice 1 waits to start while choice 2 is heard: it starts nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ask_overtaken_just_before_it_starts_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Streams::open(dir.path()).unwrap());
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s2, started2) = (s.clone(), started.clone());
+        let late = {
+            let _fetches = s.fetches.lock().unwrap();
+            // (an early ask: it takes no lock of the fetches before its start)
+            let late = tokio::task::spawn_blocking(move || {
+                s2.fetch_for("a", Some("app"), Some(1), true, move |_tx, _stop| {
+                    started2.store(true, std::sync::atomic::Ordering::SeqCst);
+                })
+            });
+            let since = std::time::Instant::now();
+            while !s.player_seq.lock().unwrap().contains_key("app") {
+                assert!(
+                    since.elapsed() < std::time::Duration::from_secs(10),
+                    "it was heard"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let newer = (2, std::time::Instant::now());
+            s.player_seq.lock().unwrap().insert("app".into(), newer);
+            late
+        };
+        let rx = late.await.unwrap();
+        assert!(matches!(&*rx.borrow(), Fetch::Failed(StatusCode::CONFLICT, _)));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn only_the_oldest_player_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Streams::open(dir.path()).unwrap();
+        for n in 0..PLAYERS_KEPT {
+            s.prepare("a", Some(&format!("p{n}")), Some(5), false).unwrap();
+        }
+        s.prepare("a", Some("one-more"), Some(1), false).unwrap();
+        assert_eq!(s.player_seq.lock().unwrap().len(), PLAYERS_KEPT);
+        let last = format!("p{}", PLAYERS_KEPT - 1);
+        assert!(s.prepare("a", Some(&last), Some(4), false).is_err());
+        assert!(!s.player_seq.lock().unwrap().contains_key("p0"));
+    }
+
+    #[test]
+    fn a_player_with_too_long_a_name_has_none() {
+        let mut h = HeaderMap::new();
+        h.insert("x-pm-player", "x".repeat(65).parse().unwrap());
+        h.insert("x-pm-seq", "2".parse().unwrap());
+        assert_eq!(player_ask(&h, None), (None, Some(2)));
+        let q = format!("token=t&pmp={}&pms=7", "y".repeat(65));
+        assert_eq!(player_ask(&HeaderMap::new(), Some(&q)), (None, Some(7)));
+        assert_eq!(
+            player_ask(&HeaderMap::new(), Some("pmp=tab&pms=7")),
+            (Some("tab".into()), Some(7))
+        );
     }
 
     /// Only the player's early ask for the next song waits for the account's download however long;

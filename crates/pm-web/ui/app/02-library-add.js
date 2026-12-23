@@ -284,7 +284,7 @@
         const say = (html) => { $$('.roonfile', out).forEach((e) => e.classList.add('stale')); const s = $('[data-roonstate]', out); if (s) s.outerHTML = html; else out.insertAdjacentHTML('afterbegin', html); };
         const maybeLine = '<p class="small warn-text" data-roon-maybe>Its last import may have gone through: look in Collections and Bookmarks before you import it again.</p>';
         const parts = []; const ok = []; let matched = 0; let rows = 0; let failed = false; let lost = 0;
-        let favs = 0; let tags = 0; let pls = 0;
+        let favs = 0; let tags = 0; let pls = 0; let unknown = 0;
         const many = files.length > 1 ? ` ${fmtCount(files.length)} files` : '';
         tell(dry ? `Checking${many}…` : `Importing${many}…`);
         if (!dry) ctl.forEach((e) => { e.disabled = true; });
@@ -304,9 +304,9 @@
               if (!dry) { libWrote(); roonLost.delete(upKey(f)); importIds.delete(upKey(f)); }
               if (dry) roonMatches.set(f, r.matched || 0);
               const fFavs = r.favourites || r.bookmarks || 0; const fTags = r.tags_added || 0; const fPl = r.playlist ? 1 : 0;
-              favs += fFavs; tags += fTags; pls += fPl;
+              favs += fFavs; tags += fTags; pls += fPl; if (r.kind !== 'playlist' || plOn) unknown += r.not_identified || 0; // (a playlist with collections off: that is why, not its songs)
               const kind = { tracks: 'Tracks', albums: 'Albums', playlist: `Playlist “${r.name || f.name}”` }[r.kind] || r.kind;
-              const did = [fFavs ? `${fFavs} bookmark${fFavs === 1 ? '' : 's'}${dry ? ' to add' : ' added'}` : '', fTags ? `${fTags} tag${fTags === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ' put on Pubky'}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
+              const did = [fFavs ? `${fFavs} bookmark${fFavs === 1 ? '' : 's'}${dry ? ' to add' : ''}` : '', fTags ? `${fTags} tag${fTags === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ''}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
               const row = `<div class="roonfile"><div class="name">${esc(f.name)} <span class="muted small">${esc(kind)}</span></div><p class="small">${fmtCount(r.matched)} of ${fmtCount(r.rows)} matched this library${did ? ' · ' + esc(did) : ''}</p>`
                 + (dry && roonLost.has(upKey(f)) ? maybeLine : '')
                 + (r.tags_found.length ? `<p class="muted small">Roon tags: ${r.tags_found.slice(0, 12).map(([l, c]) => `${esc(l)} (${c})`).join(', ')}${r.tags_found.length > 12 ? '…' : ''}</p>` : '')
@@ -329,12 +329,14 @@
         const leftWords = left === 1 ? ' The file whose check failed was left out.' : left ? ` The ${fmtCount(left)} files whose check failed were left out.` : '';
         const againWord = dryFailed.length ? `Check ${remaining.length === 1 ? 'it' : 'them'} again` : retryMatched ? 'Try again' : 'Check again';
         const wrote = favs + tags + pls;
-        const didSum = [favs ? `${countOf(favs, 'bookmarks')} added` : '', tags ? `${countOf(tags, 'tags')} put on Pubky` : '', pls ? `${countOf(pls, 'collections')} made` : ''].filter(Boolean).join(', ');
+        // (how many are in now: the node counts one that was in before too, so not "added")
+        const didSum = [favs ? countOf(favs, 'bookmarks') : '', tags ? countOf(tags, 'tags') : '', pls ? countOf(pls, 'collections') : ''].filter(Boolean).join(', ');
+        const noneYet = `Nothing was imported: ${fmtCount(unknown)} need${unknown === 1 ? 's' : ''} identifying first.`;
         const unclear = lost === 1 && files.length === 1
           ? 'It isn’t clear whether this was imported.'
           : `For ${countOf(lost, 'files')} it isn’t clear whether ${lost === 1 ? 'it was' : 'they were'} imported${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.`;
         const importSaid = lost ? (wrote ? `Imported ${didSum}, but for ${countOf(lost, 'files')} that isn’t clear${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.` : unclear)
-          : !wrote ? (matched && !failed ? 'Nothing was imported for the chosen options.' : 'Nothing was imported.')
+          : !wrote ? (matched && !failed ? (unknown ? noneYet : 'Nothing was imported for the chosen options.') : 'Nothing was imported.')
             : importFailed.length ? `Imported ${didSum}, except ${countOf(importFailed.length, 'files')}.` : `Imported: ${didSum}.`;
         out.innerHTML = (dry ? `<p class="muted small" data-roonstate>${failed ? 'Not every file could be checked; nothing changed yet. <button class="lnk" data-roon-again>Check again</button>' : 'Checked: nothing changed yet.'}</p>`
           : `<p class="small" data-roonstate>${importSaid}${leftWords}${remaining.length ? ` <button class="lnk" data-roon-again>${againWord}</button>` : ''}</p>`) + parts.join('');
@@ -350,7 +352,7 @@
           : dry ? (failed ? `Not every file could be checked${matched ? `; in the others, ${tally}` : ''}. Nothing changed yet.${matched && anyOpt ? ' Import is ready for those.' : ''} Check again is above the results.`
             : `Checked: ${tally}. Nothing changed yet${roonDone ? '' : !anyOpt ? '; tick an option to import' : '; Import is ready'}.`)
             : (lost ? `${wrote ? `Imported ${didSum}, but for ${countOf(lost, 'files')} that isn’t clear${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.` : unclear} The results say more.`
-              : !wrote ? (failed ? 'Nothing was imported. The results say why.' : matched ? 'Nothing was imported: nothing in these files to add for the chosen options.' : 'Nothing was imported: nothing in these files matched this library.')
+              : !wrote ? (failed ? 'Nothing was imported. The results say why.' : matched ? (unknown ? noneYet : 'Nothing was imported: nothing in these files to add for the chosen options.') : 'Nothing was imported: nothing in these files matched this library.')
               : !failed ? `Imported: ${didSum} (${tally}).` : `Imported ${didSum} (${tally}), but not every file could be imported. The results say which.`) + leftWords + (remaining.length ? ` ${againWord} is above the results.` : '')) + maybeSay);
         if (hadFocus && out.isConnected && (!document.activeElement || document.activeElement === document.body)) {
           const target = (hadFocus === 'again' && $('[data-roon-again]', out))

@@ -3472,7 +3472,7 @@ html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(-
 /* (and a card's Play-sized picture, which stands in Play's place; a cover-sized one stays with the covers) */
 html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
-html[data-shell="phone"] .srow > :is([data-smore], [data-cmore])::before { inset: 0; }
+html[data-shell="phone"] :is(.srow, .list-row.srow) > :is([data-smore], [data-cmore])::before { inset: 0; } /* (as strong as the wider reach of a list row's buttons above, which would lie over Remove) */
 html[data-shell="phone"] .srow > [data-lrm] { position: relative; isolation: isolate; }
 @media not all and (pointer: coarse) { html[data-shell="phone"] .srow > [data-lrm]::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); } }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
