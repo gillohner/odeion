@@ -53,7 +53,13 @@
     $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; openWeb(it.page || it.uri); });
     $$('[data-tag-open]', el).forEach((b) => b.onclick = () => setView('tag', b.dataset.tagOpen));
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
-    const cs = $('[data-city-save]', el); if (cs) cs.onclick = async () => { const city = $('[data-city]', el).value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+    const cs = $('[data-city-save]', el);
+    if (cs) {
+      const ci = $('[data-city]', el);
+      needsText(ci, cs);
+      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && ci.value.trim()) cs.click(); };
+      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+    }
   };
   const homeCache = new Map(); // section|window → { at, sec }
   const loadHomeSection = async (name, window, limit) => {

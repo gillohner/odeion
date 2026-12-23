@@ -117,12 +117,36 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         let n = await rows(); await page.fill('#plname', 'Monday'); await page.focus('#plcreate'); await page.keyboard.press('Enter');
         await until(async () => (await rows()) === n + 1, 3000); await sleep(150); l = await look();
         check(l.name === '' && l.focus === 'plname', `${width}: Enter on Create empties the box and puts the keyboard in it ("${l.name}", ${l.focus})`);
-        n = await rows(); await page.fill('#plname', 'Tuesday'); await page.click('#plcreate');
+        n = await rows(); await page.fill('#plname', 'Tuesday');
+        gets.push({ ms: 450 });
+        await page.click('#plcreate');
+        await until(async () => (await look()).name === '', 2000);
+        check((await look()).create === true, `${width}: Create disables as soon as #plname clears, even while the list reloads`);
         await until(async () => (await rows()) === n + 1, 3000); await sleep(150); l = await look();
         check(l.name === '' && l.focus === 'plname' && l.create === true, `${width}: a mouse click on Create empties the box and puts the keyboard in it, Create greyed until the next name ("${l.name}", ${l.focus}, disabled ${l.create})`);
         if (l.focus === 'plname') { await page.keyboard.type('Wednesday'); l = await look(); } // (typed on the page, letters are shortcuts)
         check(l.name === 'Wednesday' && l.create === false, `${width}: the next name is typed straight away after a click ("${l.name}", Create disabled ${l.create})`);
         await page.fill('#plname', '');
+
+        // 4b. Share on Pubky: #plshare stays busy until PUT /visibility finishes (no duplicate Share? dialog)
+        let releaseVis; let visCalls = 0;
+        await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: 'pk-user-1' }) }));
+        await page.route('**/v1/playlists/c1/visibility', async (r) => { visCalls++; await new Promise((res) => { releaseVis = res; }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...fx.summary, visibility: 'public', synced: false } }) }); });
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plshare');
+        await page.click('#plshare');
+        await page.locator('dialog[open] .choice.primary').click();
+        await sleep(100);
+        const visBusy = await page.evaluate(() => { const b = document.querySelector('#plshare'); return b ? { busy: b.getAttribute('aria-busy'), off: b.getAttribute('aria-disabled') } : null; });
+        await page.locator('#plshare').click({ force: true });
+        await sleep(100);
+        const secondDlg = await page.locator('dialog[open]').count();
+        check(visCalls === 1 && visBusy?.busy === 'true' && visBusy?.off === 'true' && secondDlg === 0, `${width}: Share stays busy until PUT /visibility settles (${JSON.stringify(visBusy)}, calls=${visCalls}, dialogs=${secondDlg})`);
+        if (releaseVis) releaseVis();
+        await sleep(150);
+        while (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
+        await page.unroute('**/v1/pubky'); await page.unroute('**/v1/playlists/c1/visibility');
+        await fx.go(page, '/playlists'); await page.waitForSelector('#main [data-pl]');
 
         // 5. Opened again from the sidebar: drawn from the start, at the top, nothing typed carried over.
         await page.fill('#plname', 'Carry'); await page.evaluate(() => document.querySelector('#main').scrollTo({ top: 400, behavior: 'instant' }));

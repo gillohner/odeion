@@ -6,6 +6,13 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Search, Now playing tags, Collections, and Settings keep your focus and avoid duplicate requests.**
+  - On Search, "See all N songs" now reveals every song (even past 50) without leaving a dead button behind, and moves keyboard focus to the first newly revealed song row.
+  - In Now playing, adding a tag with Enter ignores held or repeated Enter while saving and keeps keyboard focus in the "Add a tag…" box once the tag chip appears.
+  - On Collections, Create disables as soon as the name box clears, and Share on Pubky stays busy until the visibility request finishes so a second click cannot reopen the confirmation dialog.
+  - On Settings and Home's Concerts card, city Save disables while the field is empty and saves on Enter; Settings updates the current city in place without reloading the page and clears Home's Concerts cache; Playback also handles outputs without capability details.
+  - Tests: `tools/ui-search-music.js`, `tools/ui-np-links.js`, `tools/ui-playlists-redraw.js`, `tools/ui-settings-switches.js`.
+
 - **A Radio search shows its results above the saved stations.** On a phone the search box and Search share one row, and a station's name takes up to two lines instead of being cut after a dozen letters. When you come back to Radio later, the saved stations are first again. When a saved station has a new address in the directory, playing or saving it from the results now uses the new one. Tests: `tools/ui-phone-page-buttons.js`.
 - **Bookmarks and Genres stay steady while something is still loading.** When "From other services" arrives late in Bookmarks, the bar for selected songs keeps its buttons, so songs are not added to the queue twice. Back returns to the place you had scrolled to, also when the page is drawn again meanwhile. When the bookmarks cannot be read again after you removed some, the page says so and offers Try again instead of still listing them. In Genres, when your tags cannot be read again, the ones on the page stay and a notice offers Try again. Tests: `tools/ui-bookmarks-scale.js`, `tools/ui-genres-publish.js`.
 - **Sources stays in step when you switch a source on or off.** The change no longer comes back from an older answer, the line at the top stays until the page is ready, and with the keyboard the focus goes to "Turned off" when the source moves there. Tests: `tools/ui-settings-nav-scroll.js`.
