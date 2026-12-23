@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Album tiles, Tag rows and Top search results spin and say "Starting…" right away while their songs load.** Before, only song rows and album pages did; slow album tiles on Albums, Bookmarks, Tag pages and item pages (on phones too), and album or artist Top results in Search waited silently until the songs came back. A superseded Spotify Connect play no longer starts Spotify over a newer Play in this browser, and failed or unplayable Discover plays stay cleanly unstarted so callers never treat them as queued. External concert, event and playlist rows on item pages, Home, Tag pages and in Search now carry `role="link"` for screen readers. Tests: `tools/ui-play-starting.js`, `tools/ui-discover-late-toast.js`, `tools/ui-a11y-names.js`.
+
 ### 2026-12-23
 
 - **On a phone, Edit Home, Play from and the queue are easier to tap.** Each row of Home › Edit Home is a little taller, and its whole name ticks the box. With Settings › Display › Layout on Phone and a mouse, the arrows in Edit Home and Play from, and Play from here and More in the queue, take a click 44 px wide and high. Test: `tools/ui-phone-home-edit-targets.js`.

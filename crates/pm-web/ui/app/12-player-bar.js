@@ -406,9 +406,9 @@
   // in that wait.
   let lastStartAt = 0;
   const startWait = (what, zoneId = state.zone, title = '', replace = false, deferred = false, press = true) => {
-    startDone(true);
     const a = press && state.startAnchor && Date.now() - state.startAnchor.at < 1500 ? pressEl(state.startAnchor) : null;
-    if (a) a.classList.add('starting');
+    startDone(true, a);
+    if (a && !a.classList.contains('starting')) a.classList.add('starting');
     const zw = state.zones[zoneId]; const oldItem = replace && zw && zw.now_playing ? zw.now_playing.item.id : null;
     // `sent`: a replace waits for the node's answer first, so the old queue moving on by itself
     // (its song ended) isn't taken for the new one starting
@@ -444,6 +444,30 @@
     }
     return { signal, read: () => read(), keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (state.starting === s) startDone(); } };
   };
+  // Wrap a pre-play fetch (album tracks, item page) so Play spins and the bar shows "Starting…"
+  // right away, while letting a press on a node zone follow a switch to This browser mid-fetch.
+  const readAndPlay = async (title, load, play) => {
+    const ask = pressAsk();
+    const browser = ask.zid === BROWSER;
+    const turn = browser ? { zid: BROWSER, open: true, signal: null } : null;
+    const rw = readWait(ask.zid, title || '');
+    const ac = rw.signal ? null : new AbortController();
+    let cut = null;
+    if (ac) { ac.signal.why = new Error('The songs did not load in 20 seconds'); cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }
+    const stale = () => (browser ? !lastAsked(BROWSER, ask) : isBrowser() ? (queueAsks.get(BROWSER) || 0) > ask.n : !lastAsked(ask.zid, ask));
+    try {
+      const data = await load(rw.signal || ac.signal);
+      if (stale()) return false;
+      rw.keep();
+      return await play(data, ask, turn);
+    } catch (er) {
+      if ((!er || er.name !== 'AbortError') && !stale()) toast(er.message, 'error');
+      return false;
+    } finally {
+      clearTimeout(cut);
+      rw.drop();
+    }
+  };
   const armStart = (at, zoneId) => setTimeout(() => { if (state.starting && state.starting.at === at) { const zn = state.zones[zoneId]; startFail(`${zn ? zn.name : 'The zone'} did not start playing in 20 seconds`); } }, 20000);
   // The node took the replace: from now on the zone playing another song ends the wait (it may
   // already be playing it)
@@ -455,7 +479,7 @@
     const s = state.starting; if (!s || s.sent || (wait && s.at !== wait)) return; s.sent = true;
     const z = state.zones[s.zone]; if (z && z.transport === 'playing' && z.now_playing && z.now_playing.item.id !== s.oldItem) startDone();
   };
-  const startDone = (quiet) => { const s = state.starting; if (!s) return; if (s.anchor) s.anchor.classList.remove('starting'); state.starting = null; if (!quiet) renderBar(); if (s.what === 'move' && !zonePop.hidden) renderZonePop(); };
+  const startDone = (quiet, keepAnchor = null) => { const s = state.starting; if (!s) return; if (s.anchor && s.anchor !== keepAnchor) s.anchor.classList.remove('starting'); state.starting = null; if (!quiet) renderBar(); if (s.what === 'move' && !zonePop.hidden) renderZonePop(); };
   const startFail = (msg, quiet, wait) => {
     const s = state.starting;
     if (wait && (!s || s.at !== wait)) { if (!quiet) toast(msg || 'something went wrong', 'error'); return; }

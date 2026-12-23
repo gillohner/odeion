@@ -214,12 +214,10 @@
   const playItemPage = async (it, anchor) => {
     if (it.kind === 'artist') return openDiscovered(it);
     const kind = it.kind === 'track' ? 'song' : it.kind;
-    const ask = pressAsk(); // (the press's number, before the page is read: a late answer never replaces a newer queue)
-    try {
-      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`);
-      if (!pg.songs || !pg.songs.length) return toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error');
-      return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask });
-    } catch (e) { return toast(e.message, 'error'); }
+    return readAndPlay(it.title || '', (signal) => api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => {
+      if (!pg.songs || !pg.songs.length) { toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
+      return playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) });
+    });
   };
   // ---- Shuffle my music (Home): your own songs and the songs you saved on your services ----
   // (an icon on a phone, its name beside it on a wide screen, so the title's row keeps one line)

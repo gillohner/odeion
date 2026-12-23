@@ -405,15 +405,19 @@
       const ag = el.querySelector('[data-lf="again"]'); if (ag) ag.onclick = async () => { try { const r = await api('GET', '/lastfm/login'); location.href = r.url; } catch (er) { toast(er.message, 'error'); } };
     },
   });
-  const spotifyPlay = async (uris, anchor) => {
+  const spotifyPlay = async (uris, anchor, o = {}) => {
+    const stale = () => !!(o && o.browser && !lastAsked(BROWSER, o.ask));
+    if (stale()) return false;
     try {
       const devs = await api('GET', '/sources/spotify/devices');
-      const go = async (device_id) => { try { await api('POST', '/sources/spotify/play', { uris, device_id }); toast('Playing on Spotify'); } catch (e) { toast(e.message, 'error'); } };
-      if (!devs.length) return toast('No Spotify device online: open Spotify on a device first', 'error');
+      if (stale()) return false;
+      const go = async (device_id) => { if (stale()) return false; try { await api('POST', '/sources/spotify/play', { uris, device_id }); toast('Playing on Spotify'); return true; } catch (e) { if (!stale()) toast(e.message, 'error'); return false; } };
+      if (!devs.length) { toast('No Spotify device online: open Spotify on a device first', 'error'); return false; }
       const active = devs.find((d) => d.is_active);
-      if (devs.length === 1 || (active && !anchor)) return go((active || devs[0]).id);
+      if (devs.length === 1 || (active && !anchor)) return await go((active || devs[0]).id);
       showMenu(anchor || document.body, [{ title: 'Play on Spotify device' }, ...devs.map((d) => ({ label: `${d.name} (${d.type}${d.is_active ? ', active' : ''})`, icon: 'zone', run: () => go(d.id) }))]);
-    } catch (e) { toast(e.message, 'error'); }
+      return true;
+    } catch (e) { if (!stale()) toast(e.message, 'error'); return false; }
   };
   // TIDAL's official embed player in a panel: full-length playback for subscribers, inside this UI, no tier needed.
   // (on a phone app.css puts the panel above the mini player where its height, --embed-h, fits under

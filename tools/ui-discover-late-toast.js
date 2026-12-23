@@ -192,6 +192,34 @@ async function runZoneSays(browser, width, how) {
   } finally { await context.close(); }
 }
 
+async function runSpotifyStale(browser, width) {
+  const at = `${width} This browser, slow Spotify Connect overtaken by Bookmarks' Play`;
+  const spFix = {
+    ...fixtures,
+    '/discover/play': { body: { uri: ELSE, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, spotify_uris: ['spotify:track:99'], items: [], track_ids: [], connect: [] } },
+    '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] },
+    '/sources/spotify/play': { body: {} },
+  };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: spFix, zone: 'browser', delay: (v) => (v === '/sources/spotify/devices' ? 1200 : 0) });
+  await logToasts(page);
+  try {
+    await fx.go(page, '/favourites');
+    const play = page.locator('#favother .list-row [data-dplay]').first();
+    await play.waitFor({ timeout: 5000 });
+    await page.locator('#favplay').waitFor({ timeout: 3000 });
+    await page.waitForTimeout(200);
+    await play.click();
+    await page.waitForTimeout(150);
+    await page.click('#favplay');
+    await page.waitForFunction(() => /\/library\/tracks\/21\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 3000 });
+    await page.waitForTimeout(1500);
+    const spCalls = state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+    const said = await page.evaluate(() => window.__toasts);
+    check(spCalls === 0 && !said.includes('Playing on Spotify'), `${at}: superseded Spotify Connect plan does not start Spotify (${spCalls} calls, ${JSON.stringify(said)})`);
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -200,6 +228,7 @@ async function runZoneSays(browser, width, how) {
         try { await run(browser, width, later); } catch (e) { failed++; console.log(`FAIL ${width} ${later ? 'late' : 'alone'}: ${e.message}`); }
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
+      try { await runSpotifyStale(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale: ${e.message}`); }
       for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer', 'switch']) {
         try { await runZoneSays(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} kitchen ${how}: ${e.message}`); }
       }
