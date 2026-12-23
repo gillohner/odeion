@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On a phone, more playback and list buttons are easier to tap.** On the empty Now playing screen, Queue is now 44 px tall. In Bookmarks' "From other services" rows, Play and More grow to 40 px with spacing between them so Play keeps its full tap width. When using Layout › Phone on a computer or tablet, chips, source chips, link-row Open buttons, Edit Home, New smart collection, song row buttons, zone playback and mute buttons keep their look while reaching at least 44 px, and sliders and Settings tabs grow to 44 px. Test: `tools/ui-phone-action-targets.js`.
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
