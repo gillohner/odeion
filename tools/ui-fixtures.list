@@ -343,3 +343,4 @@ ui-genre-select.js genre-select-shots
 ui-library-add-steady.js library-add-steady-shots
 ui-phone-settings-targets.js phone-settings-targets-shots
 ui-phone-link-targets.js phone-link-targets-shots
+ui-service-library-focus.js service-library-focus-shots
