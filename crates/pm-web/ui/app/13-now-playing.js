@@ -529,7 +529,7 @@
     // can't play would leave the zone stopped)
     const rk = await loadSvcRank().catch(() => null);
     if (!$('#npsources', overlay) || gen !== npGen) return;
-    const also = rankSvc((pg && pg.also_on) || [], (v) => srcSvc(v.source));
+    const also = rankSvc((pg && pg.also_on) || [], (v) => srcSvc(v.source), rk || undefined);
     const z0 = currentZone(); const cur = z0 && z0.now_playing ? z0.now_playing.item : null;
     // Full songs only: a service that gives 30 s previews here, or YouTube (only This browser plays it),
     // would swap the song for something less

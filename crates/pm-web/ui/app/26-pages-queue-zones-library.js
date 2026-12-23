@@ -349,6 +349,10 @@
             }
             const [st, pk, ns] = await Promise.all([api('GET', '/storage').catch(() => null), api('GET', '/pubky').catch(() => null), api('GET', '/node/settings').catch(() => ({}))]);
             if (state.view !== 'library' || (state.viewArg && state.viewArg !== 'mine')) return;
+            const again = redrawing('library:mine');
+            const place = again ? keepPlace() : null;
+            const typed = (again ? ['imppath', 'bulklabel', 'copyrate'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
+            const advOpen = again ? $$('details.set-adv', main).map((d) => d.open) : [];
             const hs = (st && st.homeserver) || { mode: 'none' };
             const sv = st && st.saving;
             const room = hs.quota_mb && hs.quota_mb !== 'unlimited' && hs.used_bytes != null ? ` of ${fmtBytes(hs.quota_mb * 1e6)}` : '';
@@ -405,6 +409,11 @@
               drop.ondrop = async (ev) => { ev.preventDefault(); drop.classList.remove('over'); addUploads(await filesFromDrop(ev.dataTransfer)); };
               drawUploads();
             }
+            typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f && f.value !== t.val) f.value = t.val; });
+            if (advOpen.length) $$('details.set-adv', main).forEach((d, k) => { if (advOpen[k]) d.open = true; });
+            state.drawnPage = 'library:mine';
+            if (place) place();
+            typed.forEach((t) => { const f = $(`#${t.id}`, main); if (t.focused && f && document.activeElement === f) { try { f.setSelectionRange(t.s, t.e, t.dir || 'none'); } catch { /* no caret */ } } });
             if (focusUpload) openUploadBox();
             const imp = $('#impform');
             if (imp) imp.onsubmit = async (ev) => {
@@ -442,7 +451,7 @@
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));
             if (scanErrsOpen) { const se = $('#scanerrs', main); if (se) se.open = true; }
             if (oldFix && oldFix.childNodes.length) { const nf = $('#fixout', main); if (nf) nf.replaceWith(oldFix); }
-            bindNodeLibrary(idSt);
+            bindNodeLibrary(idSt, typed.find((t) => t.id === 'acidkey') || null);
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f) { f.value = t.val; f.dispatchEvent(new Event('input', { bubbles: true })); } });
             // The line's unreadable files: one press opens their list (in Music folders, often a screen
             // down) and goes to it, instead of saying the same count twice with no way between them
@@ -453,8 +462,8 @@
             state.drawnPage = 'library:node';
             if (place) place();
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (t.focused && f && document.activeElement === f) { try { f.setSelectionRange(t.s, t.e, t.dir || 'none'); } catch { /* no caret */ } } });
-            // (not while an AcoustID key is typed: it would be emptied under the caret, as idAgain waits)
-            const poll = () => { if (state.view !== 'library' || state.viewArg !== 'node') return; const k = $('#acidkey', main); if (k && k.value) { state.libPoll = setTimeout(poll, 1500); return; } render(); };
+            // (the redraw carries any typed AcoustID key over: wait only while Check runs, so "Scanning…" ends with the scan)
+            const poll = () => { if (state.view !== 'library' || state.viewArg !== 'node') return; const ch = $('#acidcheck', main); if (ch && ch.disabled) { state.libPoll = setTimeout(poll, 1500); return; } render(); };
             if (info.scanning) { clearTimeout(state.libPoll); state.libPoll = setTimeout(poll, 3000); }
           } else {
             main.innerHTML = head + libPanel(tab, importHtml());

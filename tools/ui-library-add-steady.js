@@ -49,7 +49,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           return r.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ homeserver: { mode: 'bundled', quota_mb: 10000, used_bytes: 0 }, saving }),
+            body: JSON.stringify({ homeserver: { mode: 'remote', quota_mb: 10000, used_bytes: 0 }, saving }),
           });
         });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
@@ -91,11 +91,49 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           });
           check(dropGap >= 6, `${at} dropzone buttons have spacing (${dropGap}px)`);
 
-          // Wait across a 3s background savePoll redraw: #libupload must stay open
+          // Wait across a 3s background savePoll redraw: #libupload must stay open and #updrop keep focus
           const beforeSaves = storageGets;
           await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
           await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); // (drawn again)
+          const keptDropFocus = await page.evaluate(() => document.activeElement === document.querySelector('#updrop'));
           check(storageGets > beforeSaves && !(await page.evaluate(() => document.querySelector('#libupload').hidden)), `${at} Upload card stays open across savePoll redraw (${storageGets} storage reads)`);
+          check(keptDropFocus, `${at} My music savePoll redraw keeps focus on #updrop`);
+
+          // Also keep scroll position, typed #imppath/#bulklabel/#copyrate, focus/caret, and open details.set-adv
+          await page.evaluate(() => {
+            document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; });
+            document.querySelector('#imppath').value = '/mnt/usb/Jazz';
+            document.querySelector('#copyrate').value = '500';
+            const b = document.querySelector('#bulklabel');
+            b.value = 'my-jazz';
+            const m = document.querySelector('#main');
+            m.scrollTop = 120;
+            b.focus({ preventScroll: true });
+            b.setSelectionRange(2, 4);
+            document.querySelector('#libupload').dataset.before = '';
+          });
+          const beforeY = await page.evaluate(() => document.querySelector('#main').scrollTop);
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 });
+          const mineState = await page.evaluate(() => {
+            const b = document.querySelector('#bulklabel');
+            return {
+              imp: document.querySelector('#imppath')?.value,
+              rate: document.querySelector('#copyrate')?.value,
+              bulk: b?.value,
+              focused: document.activeElement === b,
+              sel: [b?.selectionStart, b?.selectionEnd],
+              adv: [...document.querySelectorAll('details.set-adv')].map((d) => d.open),
+              y: document.querySelector('#main').scrollTop,
+            };
+          });
+          check(
+            mineState.imp === '/mnt/usb/Jazz' && mineState.rate === '500' && mineState.bulk === 'my-jazz'
+              && mineState.focused && mineState.sel[0] === 2 && mineState.sel[1] === 4
+              && mineState.adv.length === 2 && mineState.adv.every(Boolean)
+              && beforeY >= 50 && Math.abs(mineState.y - beforeY) <= 5,
+            `${at} My music savePoll redraw keeps scroll (${beforeY} -> ${mineState.y}), fields, caret, and open Advanced (${JSON.stringify(mineState)})`
+          );
+          await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
 
           // (saved: no redraws every 3 s under the checks of the focus below)
           saving = { state: 'saved', pending: 0 };
@@ -154,13 +192,30 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       // 2. Node library 3s scan poll preserves #folderadd, #scanerrs, #fixout & #fixgo
       {
         let infoReads = 0;
+        let scanningNow = true;
         let fixWrites = 0;
+        let checkHold = null;
+        let idSettings = { auto_match: true, write_ids: false, acoustid_own: false };
         const fixtures = {
           '/library/folders': { body: [['/mnt/nas/Music', true]] },
-          '/library/identify': { body: { phase: 'ready', write_ids: false, acoustid_configured: true, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: false, done: 10, total: 10 } } },
           '/library/tag-fixes': { body: { total: 1, cannot: 0, files: [{ title: 'Song 1', changes: [{ key: 'ARTISTS', now: ['A, B'], then: ['A', 'B'] }] }] } },
         };
         const { page, context, state } = await fx.create(browser, width, { mobile: phone, fixtures });
+        await context.route('**/v1/library/identify', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ phase: 'ready', write_ids: idSettings.write_ids, auto_match: idSettings.auto_match, acoustid_configured: true, acoustid_own: idSettings.acoustid_own, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: false, done: 10, total: 10 } }),
+        }));
+        await context.route('**/v1/library/identify/settings', async (r) => {
+          const b = JSON.parse(r.request().postData() || '{}');
+          if (typeof b.auto_match === 'boolean') idSettings.auto_match = b.auto_match;
+          if (typeof b.acoustid_key === 'string') idSettings.acoustid_own = !!b.acoustid_key;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        });
+        await context.route('**/v1/library/identify/key/check', async (r) => {
+          if (checkHold) await checkHold;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, detail: 'Key is valid' }) });
+        });
         await context.route('**/v1/info', (r) => {
           infoReads++;
           return r.fulfill({
@@ -169,7 +224,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             body: JSON.stringify({
               name: 'Fixture node',
               offline: false,
-              scanning: true,
+              scanning: scanningNow,
               library: { tracks: 10 + infoReads, albums: 1, artists: 1, files: 10, missing_files: 0 },
               last_scan: { finished_at: Math.floor(Date.now() / 1000) - 60, error_count: 2, errors: [['/mnt/nas/Music/bad.mp3', 'corrupt']] },
             }),
@@ -226,13 +281,16 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const isOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent || document.activeElement.tagName);
           check(wasOn === 'Music/b.flac' && isOn === wasOn, `${at} Bring back keeps the focus on its song (${wasOn} -> ${isOn}; ${await shownPaths()})`);
 
-          // A half-typed AcoustID key is not emptied by the scan poll
+          // While Check runs with #acidkey empty, the scan poll waits (does not wipe #acidout)
           await page.waitForSelector('#acidkey', { timeout: 6000 });
-          await page.evaluate(() => { document.querySelector('#acidkey').dataset.before = ''; });
-          await page.fill('#acidkey', 'half-a-key');
-          await page.waitForTimeout(4200);
-          const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id }));
-          check(acid.v === 'half-a-key' && acid.on === 'acidkey', `${at} a half-typed AcoustID key stays over the scan poll (${JSON.stringify(acid)})`);
+          let releaseCheck; checkHold = new Promise((res) => { releaseCheck = res; });
+          await page.click('#acidcheck');
+          await page.waitForTimeout(3300);
+          const duringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, val: document.querySelector('#acidkey')?.value }));
+          check(duringCheck.val === '' && duringCheck.dis && duringCheck.out === 'Checking…', `${at} scan poll waits while AcoustID Check runs (${JSON.stringify(duringCheck)})`);
+          releaseCheck(); checkHold = null;
+          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+
           // (nor by a redraw whose reads were already on their way when the typing began)
           await page.fill('#acidkey', '');
           const reads = () => state.hits.filter((h) => h.v === '/library/webdav').length;
@@ -245,10 +303,31 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const late = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
           check(late.v === 'typed-late' && late.on === 'acidkey' && late.save, `${at} a key typed while the page is read again stays (${JSON.stringify(late)})`);
           state.delay = 0;
-          await page.fill('#acidkey', '');
 
-          // Adding a folder across a 3s scan poll still clears the live #folderadd after success
-          await page.fill('#folderadd', '/mnt/media/Added');
+          // Scan finishing still redraws when a key is typed in #acidkey, keeping the key and focus
+          await page.fill('#acidkey', 'half-a-key');
+          await page.focus('#acidkey');
+          scanningNow = false;
+          await page.waitForFunction(() => {
+            const st = document.querySelector('#main .libstatus')?.textContent || '';
+            return !/Scanning/.test(st) && /in the library/.test(st);
+          }, null, { timeout: 6000 });
+          const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
+          check(acid.v === 'half-a-key' && acid.on === 'acidkey' && acid.save, `${at} scan ends with half-typed AcoustID key kept and Save enabled (${JSON.stringify(acid)})`);
+
+          // Own-read renderIdentify (e.g. toggling #idauto) also preserves typed AcoustID key, while Save key clears it
+          await page.click('#idauto');
+          await page.waitForTimeout(200);
+          const afterToggle = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, save: !document.querySelector('#acidsave')?.disabled }));
+          check(afterToggle.v === 'half-a-key' && afterToggle.save, `${at} renderIdentify own read keeps typed AcoustID key (${JSON.stringify(afterToggle)})`);
+
+          await page.click('#acidsave');
+          await page.waitForFunction(() => document.querySelector('#acidkey')?.value === '' && document.querySelector('#acidclear'), null, { timeout: 4000 });
+          check((await page.inputValue('#acidkey')) === '', `${at} Save key clears #acidkey after saving`);
+
+          // Restart scan poll for Add folder check
+          scanningNow = true;
+          await page.evaluate(() => { document.querySelector('#folderadd').value = '/mnt/media/Added'; });
           await page.click('#folderbtn');
           await page.waitForFunction(() => document.querySelector('#folderadd')?.value === '', null, { timeout: 7000 }).then(() => true, () => false);
           const clearedVal = await page.evaluate(() => document.querySelector('#folderadd')?.value);
