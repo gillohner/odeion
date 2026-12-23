@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, expanding sections and links in Settings, Sources and Your library are easier to tap, and TIDAL's player keeps clear of the bottom tabs on short screens with system insets.** In Settings › Service apps, "More", "Use your own app" and "Where to make one", in Sources "Turned off" and "Other ways to sign in", and in Your library "Copy between this node and your homeserver" now take a 44 px tap without overlapping nearby controls. In a short phone window under 320 px high, TIDAL's player now applies its inset-aware height cap (previously only under 266 px) so it stays clear of the bottom tabs when system top and bottom insets leave less room. Tests: `tools/ui-phone-settings-targets.js`, `tools/ui-phone-tidal-fit.js`.
+
 ### 2026-12-23
 
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.
