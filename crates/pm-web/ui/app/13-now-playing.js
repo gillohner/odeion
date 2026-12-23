@@ -354,7 +354,7 @@
             <div class="np-big">${itemArt(it, '', npSvc(np))}</div>
             <div class="np-titlerow"><div class="np-titles">${np.stream_title ? `<div class="eyebrow">Live${it.title ? ` · ${esc(it.title)}` : ''}</div>` : ''}<h1>${title}</h1><div class="artist">${artist}</div></div><span id="npheart"></span></div>
             <button class="quality np-quality" id="npquality" title="How the sound gets to you"><span class="qdot" style="background:${h ? colour[h] : 'var(--muted)'}"></span><span>${streamLabel(np) ? esc(streamLabel(np)) : `${h ? LABEL[h] : hereName()}${fmtLine ? ` · ${esc(fmtFormat(np.source_format))}` : ''}`}</span></button>
-            <div class="np-progress"><input type="range" id="npseek" min="0" max="1000" value="${np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0}" aria-label="Seek"><div class="muted small np-times"><span id="nppos">${fmt(np.position_ms)}</span><span>${fmt(np.duration_ms)}</span></div></div>
+            <div class="np-progress"><input type="range" id="npseek" min="0" max="1000" value="${np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0}" aria-label="Seek"><div class="muted small np-times"><span id="nppos">${fmt(np.position_ms)}</span><span>${np.duration_ms ? fmt(np.duration_ms) : ''}</span></div></div>
             <div class="np-transport" role="group" aria-label="Playback"><button class="icon-btn mode-btn" data-npt="shuffle" data-repeat aria-pressed="false" aria-label="Shuffle: off">${icon('shuffle')}</button><button class="icon-btn" data-npt="prev" data-repeat aria-label="Previous">${icon('prev')}</button><button class="icon-btn play" data-npt="toggle" aria-label="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button><button class="icon-btn" data-npt="next" data-repeat aria-label="Next">${icon('next')}</button><button class="icon-btn mode-btn" data-npt="repeat" data-repeat aria-pressed="false" aria-label="Repeat: off">${icon('repeat')}</button></div>${zoneVolume(z) ? `<div class="np-vol">${npMuteHtml(z)}<input type="range" id="npvol" aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : ''}
             ${one ? '' : `<nav class="np-tabs" aria-label="More about this song">${npSheets().map((t) => tab(t, 'np-tab')).join('')}</nav>`}
           </section>
@@ -406,9 +406,9 @@
     const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: () => transport({ action: 'toggle' }), next: () => transport({ action: 'next' }) };
     $$('[data-npt]', overlay).forEach((b) => b.onclick = () => npAct[b.dataset.npt]());
     renderModes();
-    sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}`); });
+    sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}` : fmt((sk.value / 1000) * (np.duration_ms || 0))); });
     // (a seek refused puts the thumb and the time back where the song is)
-    const skBack = () => { sk.value = String(np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0); setFill(sk); $('#nppos').textContent = fmt(np.position_ms); sk.setAttribute('aria-valuetext', `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}`); };
+    const skBack = () => { sk.value = String(np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0); setFill(sk); $('#nppos').textContent = fmt(np.position_ms); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms)); };
     sk.addEventListener('change', () => { delete sk.dataset.dragging; if (!npOnSong()) { skBack(); npStale(); return; } transport({ action: 'seek', position_ms: Math.round((sk.value / 1000) * (np.duration_ms || 0)) }); });
     // (a drag that ends without a change, or is cancelled, lets go too)
     for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) sk.addEventListener(ev, () => { setTimeout(() => { delete sk.dataset.dragging; }, 0); }, { passive: true });
@@ -675,7 +675,7 @@
     const z = currentZone(); const np = z && z.now_playing; const s = $('#npseek');
     // (opened with nothing playing, it is drawn again when a song starts: this browser's zone sends no event for it)
     if (np && !s) { renderNowPlaying(); return; }
-    if (np && s && !s.dataset.dragging) { const words = `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}`; if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
+    if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if (!np || !s || s.dataset.dragging) return;
     if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying.lastTitle = np.stream_title; renderNowPlaying(); }
     if ((z.transport || '') !== (overlay.dataset.transport || '')) {

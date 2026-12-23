@@ -41,10 +41,11 @@ pub struct DsdHeader {
 
 impl DsdHeader {
     pub fn duration_ms(&self) -> Option<u64> {
-        if self.format.rate_hz == 0 {
+        if self.format.rate_hz == 0 || self.sample_count == 0 {
             None
         } else {
-            Some(self.sample_count.checked_mul(1000)? / self.format.rate_hz as u64)
+            let ms = self.sample_count.checked_mul(1000)? / self.format.rate_hz as u64;
+            Some(ms.max(1))
         }
     }
 }

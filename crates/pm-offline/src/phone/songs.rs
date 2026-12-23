@@ -81,7 +81,7 @@ impl Song {
             "title": self.title,
             "artists": self.artists.iter().map(|a| json!({"id": id_of(a), "name": a})).collect::<Vec<_>>(),
             "album": self.album.as_ref().map(|t| json!({"id": self.album_id(), "title": t, "year": self.year})),
-            "duration_ms": self.duration_ms,
+            "duration_ms": self.duration_ms.filter(|&d| d > 0),
             "track_no": self.track_no,
             "disc_no": self.disc_no,
             "file": {"container": self.container, "format": self.format},
@@ -196,6 +196,18 @@ impl Songs {
     }
 
     pub fn store(&self, part: &FsPath, name: &str) -> Result<Song, String> {
+        self.store_with_duration(part, name, None)
+    }
+
+    /// Store an uploaded or downloaded song, falling back to `fallback_duration_ms` (from a
+    /// streaming service's metadata) when the file's own probe found no duration.
+    pub fn store_with_duration(
+        &self,
+        part: &FsPath,
+        name: &str,
+        fallback_duration_ms: Option<u64>,
+    ) -> Result<Song, String> {
+        let fallback_duration_ms = fallback_duration_ms.filter(|&d| d > 0);
         let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(why) = &self.unreadable {
             let _ = std::fs::remove_file(part);
@@ -208,9 +220,30 @@ impl Songs {
         let hash = hasher.finalize().to_hex().to_string();
         let safe = pm_appdata::files::safe_file_name(FsPath::new(name));
         let file = pm_appdata::files::remote_name_for(&hash, &safe);
-        if let Some(s) = self.list().into_iter().find(|s| s.file == file) {
+        if let Some(existing) = self.list().into_iter().find(|s| s.file == file) {
             let _ = std::fs::remove_file(part);
-            return Ok(s);
+            if existing.duration_ms.is_none_or(|d| d == 0) {
+                if let Some(ms) = fallback_duration_ms {
+                    let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = index.iter_mut().find(|s| s.id == existing.id) {
+                        if entry.duration_ms.is_none_or(|d| d == 0) {
+                            let mut next = index.clone();
+                            if let Some(n) = next.iter_mut().find(|s| s.id == existing.id) {
+                                n.duration_ms = Some(ms);
+                            }
+                            if self.save(&next).is_ok() {
+                                *index = next;
+                                return Ok(index
+                                    .iter()
+                                    .find(|s| s.id == existing.id)
+                                    .cloned()
+                                    .unwrap_or(existing));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(existing);
         }
         let path = self.dir.join(&file);
         std::fs::rename(part, &path).map_err(|e| e.to_string())?;
@@ -241,7 +274,7 @@ impl Songs {
             year: tags.year,
             track_no: tags.track_no,
             disc_no: tags.disc_no,
-            duration_ms: probe.duration_ms,
+            duration_ms: probe.duration_ms.filter(|&d| d > 0).or(fallback_duration_ms),
             container: probe.container.clone(),
             format: probe.format,
             bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
@@ -275,6 +308,77 @@ impl Songs {
         }
         *index = new;
         Ok(song)
+    }
+
+    /// Whether any song on a readable list has a missing or zero length that can be repaired.
+    pub fn needs_repair(&self) -> bool {
+        self.unreadable.is_none()
+            && self
+                .index
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|s| s.duration_ms.is_none_or(|d| d == 0))
+    }
+
+    /// Re-probe songs with a missing or zero `duration_ms` once, without re-adding them or
+    /// touching an unreadable list.
+    pub fn repair_missing_durations(&self, keep_going: &dyn Fn() -> bool) {
+        if self.unreadable.is_some() {
+            return;
+        }
+        let todo: Vec<(i64, PathBuf, Option<u64>)> = self
+            .list()
+            .into_iter()
+            .filter(|s| s.duration_ms.is_none_or(|d| d == 0))
+            .map(|s| {
+                let p = self.path_of(&s);
+                (s.id, p, s.duration_ms)
+            })
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let mut updates: Vec<(i64, Option<u64>)> = Vec::new();
+        for (id, path, was) in todo {
+            if !keep_going() {
+                return;
+            }
+            if let Ok((probe, _)) = pm_library::tags::probe_and_read(&path) {
+                if let Some(ms) = probe.duration_ms.filter(|&d| d > 0) {
+                    updates.push((id, Some(ms)));
+                    continue;
+                }
+            }
+            if was == Some(0) {
+                updates.push((id, None));
+            }
+        }
+        if updates.is_empty() || !keep_going() {
+            return;
+        }
+        let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
+        if self.unreadable.is_some() {
+            return;
+        }
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = index.clone();
+        let mut changed = false;
+        for (id, dur) in updates {
+            if let Some(s) = next.iter_mut().find(|s| s.id == id) {
+                if s.duration_ms.is_none_or(|d| d == 0) && s.duration_ms != dur {
+                    s.duration_ms = dur;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Err(e) = self.save(&next) {
+                tracing::warn!("phone mode: could not save repaired song lengths: {e}");
+                return;
+            }
+            *index = next;
+        }
     }
 
     /// The cover of an album, when one of its songs had one.
@@ -812,5 +916,178 @@ mod tests {
     fn ids_are_stable_and_safe_for_the_page() {
         assert_eq!(id_of("Band"), id_of("band"));
         assert!(id_of("x") > 0 && id_of("x") < (1i64 << 53));
+    }
+
+    fn headerless_m4a() -> Vec<u8> {
+        fn b(t: &[u8; 4], p: &[u8]) -> Vec<u8> {
+            let mut v = Vec::with_capacity(8 + p.len());
+            v.extend_from_slice(&((8 + p.len()) as u32).to_be_bytes());
+            v.extend_from_slice(t);
+            v.extend_from_slice(p);
+            v
+        }
+        fn fb(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut p = vec![0u8; 4];
+            p.extend_from_slice(body);
+            b(t, &p)
+        }
+        let mut ftyp_p = b"isom".to_vec();
+        ftyp_p.extend_from_slice(&512u32.to_be_bytes());
+        ftyp_p.extend_from_slice(b"isomiso5");
+        let ftyp = b(b"ftyp", &ftyp_p);
+        let mut mvhd = vec![0u8; 96];
+        mvhd[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        mvhd[16..20].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd[20..22].copy_from_slice(&0x0100u16.to_be_bytes());
+        mvhd[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mut tkhd = vec![0u8; 80];
+        tkhd[8..12].copy_from_slice(&1u32.to_be_bytes());
+        let mut mdhd = vec![0u8; 20];
+        mdhd[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        let mut hdlr = vec![0u8; 20];
+        hdlr[4..8].copy_from_slice(b"soun");
+        let mut alac_b = vec![0u8; 24];
+        alac_b[0..4].copy_from_slice(&4096u32.to_be_bytes());
+        alac_b[5] = 16;
+        alac_b[9] = 2;
+        alac_b[20..24].copy_from_slice(&44_100u32.to_be_bytes());
+        let mut alac_e = vec![0u8; 28];
+        alac_e[6..8].copy_from_slice(&1u16.to_be_bytes());
+        alac_e[16..18].copy_from_slice(&2u16.to_be_bytes());
+        alac_e[18..20].copy_from_slice(&16u16.to_be_bytes());
+        alac_e[24..26].copy_from_slice(&44_100u16.to_be_bytes());
+        alac_e.extend_from_slice(&fb(b"alac", &alac_b));
+        let mut stsd = 1u32.to_be_bytes().to_vec();
+        stsd.extend_from_slice(&b(b"alac", &alac_e));
+        let stbl = b(
+            b"stbl",
+            &[
+                fb(b"stsd", &stsd),
+                fb(b"stts", &0u32.to_be_bytes()),
+                fb(b"stsc", &0u32.to_be_bytes()),
+                fb(b"stsz", &[0u8; 8]),
+                fb(b"stco", &0u32.to_be_bytes()),
+            ]
+            .concat(),
+        );
+        let minf = b(
+            b"minf",
+            &[
+                fb(b"smhd", &[0u8; 4]),
+                b(b"dinf", &fb(b"dref", &0u32.to_be_bytes())),
+                stbl,
+            ]
+            .concat(),
+        );
+        let mdia = b(b"mdia", &[fb(b"mdhd", &mdhd), fb(b"hdlr", &hdlr), minf].concat());
+        let trak = b(b"trak", &[fb(b"tkhd", &tkhd), mdia].concat());
+        let trex = [1u32, 1, 4410, 4, 0]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect::<Vec<_>>();
+        let moov = b(
+            b"moov",
+            &[fb(b"mvhd", &mvhd), trak, b(b"mvex", &fb(b"trex", &trex))].concat(),
+        );
+        [ftyp, moov].concat()
+    }
+
+    #[test]
+    fn store_with_duration_uses_service_fallback_when_probe_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::open(dir.path()).unwrap();
+        let part = dir.path().join("x.part");
+        std::fs::write(&part, headerless_m4a()).unwrap();
+        let song = songs
+            .store_with_duration(&part, "Service Track.m4a", Some(185_000))
+            .unwrap();
+        assert_eq!(song.duration_ms, Some(185_000));
+        assert_eq!(song.track()["duration_ms"], 185_000);
+    }
+
+    #[tokio::test]
+    async fn existing_songs_with_zero_or_missing_length_are_repaired_once_without_readding() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::open(dir.path()).unwrap();
+        let copy_part = |name: &str| {
+            let p = dir.path().join(format!("{name}.part"));
+            std::fs::copy(
+                format!("{}/../pm-audio/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")),
+                &p,
+            )
+            .unwrap();
+            p
+        };
+        let s1 = songs.store(&copy_part("60_mono_audio.flac"), "60.flac").unwrap();
+        let s2 = songs.store(&copy_part("14_wasted_bits.flac"), "14.flac").unwrap();
+        let orig1 = s1.duration_ms.unwrap();
+        let orig2 = s2.duration_ms.unwrap();
+        assert!(orig1 > 0 && orig2 > 0);
+        // Simulate old songs.json entries with 0 and missing duration_ms
+        let broken = vec![
+            Song {
+                id: 7,
+                duration_ms: Some(0),
+                ..s1.clone()
+            },
+            Song {
+                id: 11,
+                duration_ms: None,
+                ..s2.clone()
+            },
+        ];
+        songs.save(&broken).unwrap();
+        drop(songs);
+
+        // Phone::open starts background repair; track() never exposes 0 even before it finishes
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        for _ in 0..100 {
+            let list = p.songs().list();
+            if list.iter().all(|s| s.duration_ms.is_some_and(|d| d > 0)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let list = p.songs().list();
+        assert_eq!(list.len(), 2, "not re-added");
+        assert_eq!(list[0].id, 7);
+        assert_eq!(list[0].file, s1.file);
+        assert_eq!(list[0].duration_ms, Some(orig1));
+        assert_eq!(list[1].id, 11);
+        assert_eq!(list[1].file, s2.file);
+        assert_eq!(list[1].duration_ms, Some(orig2));
+        // Persisted to disk
+        let saved: Vec<Song> =
+            serde_json::from_slice(&std::fs::read(dir.path().join("music/songs.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved[0].duration_ms, Some(orig1));
+        assert_eq!(saved[1].duration_ms, Some(orig2));
+    }
+
+    #[test]
+    fn background_repair_leaves_unreadable_songs_json_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let bad = b"not valid json [{";
+        let list_path = music.join("songs.json");
+        std::fs::write(&list_path, bad).unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        p.songs().repair_missing_durations(&|| true);
+        assert_eq!(std::fs::read(&list_path).unwrap(), bad);
     }
 }

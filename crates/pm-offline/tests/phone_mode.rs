@@ -66,6 +66,22 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
                    "manifestMimeType": "application/vnd.tidal.bts",
                    "manifest": base64::engine::general_purpose::STANDARD.encode(manifest.to_string())})
         }
+        "albums/8" => {
+            json!({"id": 8, "title": "Headerless Album", "cover": "ab12-cd34", "releaseDate": "2026-01-02",
+                              "artists": [{"id": 9, "name": "Fixture Band"}]})
+        }
+        "albums/8/tracks" => {
+            json!({"totalNumberOfItems": 1, "items": [{"id": 8, "title": "Headerless Song", "duration": 185, "trackNumber": 1,
+            "artists": [{"id": 9, "name": "Fixture Band"}], "streamReady": true, "audioQuality": "LOSSLESS"}]})
+        }
+        "tracks/8/playbackinfopostpaywall" => {
+            let base = t.base.get().unwrap();
+            let manifest = json!({"mimeType": "audio/mp4", "codecs": "alac", "encryptionType": "NONE",
+                "urls": [format!("{base}/media/headerless.m4a")]});
+            json!({"assetPresentation": "FULL", "audioQuality": "LOSSLESS",
+                   "manifestMimeType": "application/vnd.tidal.bts",
+                   "manifest": base64::engine::general_purpose::STANDARD.encode(manifest.to_string())})
+        }
         "albums/1/tracks" => json!({"items": [song()], "totalNumberOfItems": 1}),
         "users/42/favorites/tracks" => {
             json!({"items": [{"created": "2026-12-01", "item": song()}], "totalNumberOfItems": 1})
@@ -148,6 +164,81 @@ async fn tidal() -> (Arc<Tidal>, String) {
                     "/../pm-audio/tests/fixtures/60_mono_audio.flac"
                 ))
                 .unwrap()
+            }),
+        )
+        .route(
+            "/media/headerless.m4a",
+            get(|| async {
+                fn b(t: &[u8; 4], p: &[u8]) -> Vec<u8> {
+                    let mut v = Vec::with_capacity(8 + p.len());
+                    v.extend_from_slice(&((8 + p.len()) as u32).to_be_bytes());
+                    v.extend_from_slice(t);
+                    v.extend_from_slice(p);
+                    v
+                }
+                fn fb(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+                    let mut p = vec![0u8; 4];
+                    p.extend_from_slice(body);
+                    b(t, &p)
+                }
+                let mut ftyp_p = b"isom".to_vec();
+                ftyp_p.extend_from_slice(&512u32.to_be_bytes());
+                ftyp_p.extend_from_slice(b"isomiso5");
+                let mut mvhd = vec![0u8; 96];
+                mvhd[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+                mvhd[16..20].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+                mvhd[20..22].copy_from_slice(&0x0100u16.to_be_bytes());
+                mvhd[92..96].copy_from_slice(&2u32.to_be_bytes());
+                let mut tkhd = vec![0u8; 80];
+                tkhd[8..12].copy_from_slice(&1u32.to_be_bytes());
+                let mut mdhd = vec![0u8; 20];
+                mdhd[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+                let mut hdlr = vec![0u8; 20];
+                hdlr[4..8].copy_from_slice(b"soun");
+                let mut alac_b = vec![0u8; 24];
+                alac_b[0..4].copy_from_slice(&4096u32.to_be_bytes());
+                alac_b[5] = 16;
+                alac_b[9] = 2;
+                alac_b[20..24].copy_from_slice(&44_100u32.to_be_bytes());
+                let mut alac_e = vec![0u8; 28];
+                alac_e[6..8].copy_from_slice(&1u16.to_be_bytes());
+                alac_e[16..18].copy_from_slice(&2u16.to_be_bytes());
+                alac_e[18..20].copy_from_slice(&16u16.to_be_bytes());
+                alac_e[24..26].copy_from_slice(&44_100u16.to_be_bytes());
+                alac_e.extend_from_slice(&fb(b"alac", &alac_b));
+                let mut stsd = 1u32.to_be_bytes().to_vec();
+                stsd.extend_from_slice(&b(b"alac", &alac_e));
+                let stbl = b(
+                    b"stbl",
+                    &[
+                        fb(b"stsd", &stsd),
+                        fb(b"stts", &0u32.to_be_bytes()),
+                        fb(b"stsc", &0u32.to_be_bytes()),
+                        fb(b"stsz", &[0u8; 8]),
+                        fb(b"stco", &0u32.to_be_bytes()),
+                    ]
+                    .concat(),
+                );
+                let minf = b(
+                    b"minf",
+                    &[
+                        fb(b"smhd", &[0u8; 4]),
+                        b(b"dinf", &fb(b"dref", &0u32.to_be_bytes())),
+                        stbl,
+                    ]
+                    .concat(),
+                );
+                let mdia = b(b"mdia", &[fb(b"mdhd", &mdhd), fb(b"hdlr", &hdlr), minf].concat());
+                let trak = b(b"trak", &[fb(b"tkhd", &tkhd), mdia].concat());
+                let trex = [1u32, 1, 4410, 4, 0]
+                    .into_iter()
+                    .flat_map(u32::to_be_bytes)
+                    .collect::<Vec<_>>();
+                let moov = b(
+                    b"moov",
+                    &[fb(b"mvhd", &mvhd), trak, b(b"mvex", &fb(b"trex", &trex))].concat(),
+                );
+                ([(header::CONTENT_TYPE, "audio/mp4")], [b(b"ftyp", &ftyp_p), moov].concat())
             }),
         )
         .with_state(t.clone());
@@ -983,6 +1074,40 @@ async fn a_tidal_album_downloaded_lands_in_the_phones_songs_tagged() {
         .as_array()
         .unwrap()
         .contains(&json!("service-downloads")));
+}
+
+#[tokio::test]
+async fn a_tidal_download_without_file_length_keeps_the_services_duration() {
+    let f = Fixture::new().await;
+    let r = f
+        .http
+        .post(format!("{}/v1/sources/tidal/downloads", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"id": "album:8"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    for _ in 0..200 {
+        let (_, jobs) = f.json("/v1/sources/downloads").await;
+        if jobs[0]["state"] == "done" || jobs[0]["state"] == "failed" {
+            assert_eq!(jobs[0]["state"], "done", "{jobs}");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (_, list) = f.json("/v1/offline").await;
+    let song = list["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| {
+            t["title"]
+                .as_str()
+                .is_some_and(|s| s.contains("Headerless Song"))
+        })
+        .unwrap_or_else(|| panic!("not in offline: {list}"));
+    assert_eq!(song["duration_ms"], 185_000, "{song}");
 }
 
 #[tokio::test]

@@ -191,7 +191,7 @@ impl Phone {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(std::io::Error::other)?;
-        Ok(Arc::new(Self {
+        let p = Arc::new(Self {
             dir: c.dir,
             key: new_key(),
             store,
@@ -214,7 +214,19 @@ impl Phone {
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
             life: Default::default(),
-        }))
+        });
+        if p.songs.needs_repair() {
+            let weak = Arc::downgrade(&p);
+            let _ = std::thread::Builder::new()
+                .name("phone-songs-repair".into())
+                .spawn(move || {
+                    let Some(phone) = weak.upgrade() else { return };
+                    phone
+                        .songs
+                        .repair_missing_durations(&|| Arc::strong_count(&phone) > 1);
+                });
+        }
+        Ok(p)
     }
 
     /// Phone mode was left (Settings › Connect to a node): its sync ends, a code sign-in waiting

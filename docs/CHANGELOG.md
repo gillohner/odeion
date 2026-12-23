@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Songs in My songs show their real length.** Fragmented MP4 and FLAC files without a length in their header now work out their length from the file, TIDAL and Qobuz downloads fall back to the service's length when needed, existing songs on the phone are repaired in the background, and rows without a known length leave the time blank instead of showing 0:00.
+
 ### 2026-12-23
 
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.

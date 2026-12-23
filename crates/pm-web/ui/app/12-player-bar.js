@@ -342,9 +342,9 @@
       // Paused because its device went away (a USB DAC unplugged): said where the artist is
       if (pausedBy) { const sub = $('.np-sub', npEl); if (sub) sub.innerHTML = `<span class="warn-text" role="alert">${esc(pausedBy)}</span>`; }
     } else if (linked && !pausedBy) hydrateArtistCredits(npEl);
-    putText($('#pos'), fmt(np.position_ms)); putText($('#dur'), fmt(np.duration_ms));
+    putText($('#pos'), fmt(np.position_ms)); putText($('#dur'), np.duration_ms ? fmt(np.duration_ms) : '');
     // (the seek bar read out as a time, not as a number of a thousand)
-    if (!seek.dataset.dragging) put(seek, '_barWords', `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}`, (v) => { seek.setAttribute('aria-valuetext', v); });
+    if (!seek.dataset.dragging) put(seek, '_barWords', np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms), (v) => { seek.setAttribute('aria-valuetext', v); });
     if (!seek.dataset.dragging) { seek.value = np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0; setFill(seek); }
     miniProgress(np.duration_ms ? np.position_ms / np.duration_ms : 0);
     // The pill (owner, 2026-10-29): where it plays from (the provider's mark), the path in short
