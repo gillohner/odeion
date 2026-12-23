@@ -989,9 +989,15 @@
           // The rules, with a live preview of what they pick
           const sid = state.viewArg;
           let cur = { name: '', rules: [{ field: 'genre', op: 'contains', value: '' }], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
-          if (sid && sid !== 'new') { try { cur = (await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`)).playlist; } catch (e) { toast(e.message, 'error'); } }
-          if (state.view !== 'smart-edit') return;
-          const draw = () => {
+          if (sid && sid !== 'new') {
+            loading();
+            try { cur = (await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`)).playlist; }
+            catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break; }
+          }
+          if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
+          if (!Array.isArray(cur.rules)) cur.rules = [];
+          let prevGen = 0; let busyEdit = false;
+          const draw = (focusSel = null) => {
             main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
               + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night techno"></label>
                 <div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed" style="min-width:220px"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>
@@ -1010,17 +1016,35 @@
             const filled = () => cur.rules.filter((r) => !(typeof r.value === 'string' && !r.value.trim()));
             const body = () => ({ name: cur.name, rules: filled(), matches: cur.matches, sort: cur.sort, limit: cur.limit, seeds: cur.seeds || [], ...(cur.minutes ? { minutes: cur.minutes } : {}), exclude: cur.exclude || {} });
             let st = null;
-            $('#smseedq').oninput = () => { clearTimeout(st); const q = $('#smseedq').value.trim(); const hits = $('#smseedhits'); if (q.length < 2) { hits.innerHTML = ''; return; } st = setTimeout(async () => { try { const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`); if (!$('#smseedhits')) return; const cands = [...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })), ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })), ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })), ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` }))].filter((c) => c.id != null).slice(0, 8); hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join(''); $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(); preview(); }); } catch { hits.innerHTML = ''; } }, 250); };
-            $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { sync(); cur.seeds.splice(Number(b.dataset.smseedrm), 1); draw(); preview(); });
+            $('#smseedq').oninput = () => { clearTimeout(st); const q = $('#smseedq').value.trim(); const hits = $('#smseedhits'); if (q.length < 2) { hits.innerHTML = ''; return; } st = setTimeout(async () => { try { const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`); if (!$('#smseedhits')) return; const cands = [...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })), ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })), ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })), ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` }))].filter((c) => c.id != null).slice(0, 8); hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join(''); $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw('#smseedq'); preview(); }); } catch { hits.innerHTML = ''; } }, 250); };
+            $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
             let t = null;
-            const preview = () => { clearTimeout(t); t = setTimeout(async () => { if (state.view !== 'smart-edit' || !$('#smname')) return; sync(); const box = $('#smprev'); if (!box) return; if (!filled().length && !(cur.seeds || []).length) { box.innerHTML = '<p class="muted small">Add a rule or a seed to see which songs match.</p>'; $('#smcount').textContent = ''; return; } try { const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }); $('#smcount').textContent = `${countOf(r.matched, 'songs')} match`; const songs = r.tracks.map((x, k) => ({ no: k + 1, title: x.title, artist: artists(x), duration_ms: x.duration_ms, track_id: x.id, id: trackPageId(x) })); box.innerHTML = songs.length ? songRows(songs, { numbers: 'index' }) : '<p class="muted small">No song matches yet.</p>'; if (songs.length) bindSongRows(box, songs, {}); } catch (e) { box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; } }, 350); };
+            const preview = () => { clearTimeout(t); t = setTimeout(async () => { if (state.view !== 'smart-edit' || !$('#smname')) return; sync(); const box = $('#smprev'); if (!box) return; const pg = ++prevGen; if (!filled().length && !(cur.seeds || []).length) { box.innerHTML = '<p class="muted small">Add a rule or a seed to see which songs match.</p>'; $('#smcount').textContent = ''; return; } try { const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }); if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return; $('#smcount').textContent = `${countOf(r.matched, 'songs')} match`; const songs = r.tracks.map((x, k) => ({ no: k + 1, title: x.title, artist: artists(x), duration_ms: x.duration_ms, track_id: x.id, id: trackPageId(x) })); box.innerHTML = songs.length ? songRows(songs, { numbers: 'index' }) : '<p class="muted small">No song matches yet.</p>'; if (songs.length) bindSongRows(box, songs, {}); } catch (e) { if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return; box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; } }, 350); };
             main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit')) preview(); };
-            main.onchange = (e) => { if (state.view !== 'smart-edit') { main.onchange = null; return; } if (e.target.dataset && e.target.dataset.k === 'field') { sync(); const i = Number(e.target.closest('[data-smrule]').dataset.smrule); cur.rules[i] = { field: e.target.value, op: SMART_FIELDS[e.target.value].ops[0][0], value: '' }; draw(); } preview(); };
-            $('#smadd').onclick = () => { sync(); cur.rules.push({ field: 'genre', op: 'contains', value: '' }); draw(); };
-            $$('[data-smrm]', main).forEach((b) => b.onclick = () => { sync(); cur.rules.splice(Number(b.dataset.smrm), 1); draw(); });
-            $('#smsave').onclick = async () => { sync(); if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; } try { const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body()); toast(`Saved “${saved.name}”`); setView('smart', saved.id); } catch (e) { toast(e.message, 'error'); } };
-            const del = $('#smdel'); if (del) del.onclick = async () => { if (!del.dataset.armed) { del.dataset.armed = '1'; del.innerHTML = `${icon('trash')} Really delete?`; return; } try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); setView('playlists'); } catch (e) { toast(e.message, 'error'); } };
+            main.onchange = (e) => { if (state.view !== 'smart-edit') { main.onchange = null; return; } if (e.target.dataset && e.target.dataset.k === 'field') { sync(); const i = Number(e.target.closest('[data-smrule]').dataset.smrule); cur.rules[i] = { field: e.target.value, op: SMART_FIELDS[e.target.value].ops[0][0], value: '' }; draw(`[data-smrule="${i}"] [data-k="field"]`); } preview(); };
+            $('#smadd').onclick = () => { sync(); cur.rules.push({ field: 'genre', op: 'contains', value: '' }); draw(`[data-smrule="${cur.rules.length - 1}"] [data-k="field"]`); };
+            $$('[data-smrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smrm); sync(); cur.rules.splice(i, 1); draw(cur.rules.length ? `[data-smrule="${Math.min(i, cur.rules.length - 1)}"] [data-smrm]` : '#smadd'); });
+            $('#smsave').onclick = async () => {
+              if (busyEdit) return;
+              sync(); if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
+              busyEdit = true; const sb = $('#smsave'); const db = $('#smdel');
+              if (sb) sb.disabled = true; if (db) db.disabled = true;
+              try { const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body()); toast(`Saved “${saved.name}”`); setView('smart', saved.id); }
+              catch (e) { toast(e.message, 'error'); busyEdit = false; if (sb && sb.isConnected) sb.disabled = false; if (db && db.isConnected) db.disabled = false; }
+            };
+            const del = $('#smdel');
+            if (del) {
+              del.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+              del.onclick = async () => {
+                if (busyEdit) return;
+                if (!del.dataset.armed) { del.dataset.armed = '1'; del.innerHTML = `${icon('trash')} Really delete?`; return; }
+                busyEdit = true; const sb = $('#smsave'); del.disabled = true; if (sb) sb.disabled = true;
+                try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); setView('playlists'); }
+                catch (e) { toast(e.message, 'error'); busyEdit = false; if (del.isConnected) del.disabled = false; if (sb && sb.isConnected) sb.disabled = false; }
+              };
+            }
             preview();
+            if (focusSel) { const to = $(focusSel, main); if (to) to.focus({ preventScroll: true }); }
           };
           draw();
           break;
