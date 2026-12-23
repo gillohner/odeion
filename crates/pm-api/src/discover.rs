@@ -151,7 +151,8 @@ pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
         .host_str()?
         .trim_start_matches("www.")
         .trim_start_matches("listen.")
-        .trim_start_matches("open.");
+        .trim_start_matches("open.")
+        .trim_start_matches("play.");
     let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
     if host == "archive.org" {
         // An Internet Archive item, `archive.org/details/<identifier>`: a set of recordings, so
@@ -1948,7 +1949,8 @@ pub(crate) fn playable_uri(url: &str) -> Option<String> {
         .host_str()?
         .trim_start_matches("www.")
         .trim_start_matches("listen.")
-        .trim_start_matches("open.");
+        .trim_start_matches("open.")
+        .trim_start_matches("play.");
     let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
     let after = |key: &str| {
         segs.iter()

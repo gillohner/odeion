@@ -2285,8 +2285,14 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
         // Also tag a second stream-only song with "night" and "streamonly"
         lib.add_tag("t4", stream_only_url, "night", 4).unwrap();
         lib.add_tag("t5", stream_only_url, "streamonly", 6).unwrap();
-        // Bookmark Qobuz URL -> visible to bookmark rule too
+        // Bookmark Qobuz URL -> visible to bookmark rule; bookmarked pubky:// post is ignored as non-song
         lib.add_bookmark("b1", qobuz_url, 5).unwrap();
+        lib.add_bookmark(
+            "b2",
+            "pubky://o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy/pub/pubky.app/posts/p1",
+            6,
+        )
+        .unwrap();
         t
     };
 

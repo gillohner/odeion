@@ -273,7 +273,7 @@ fn is_song_kind(kind: &str) -> bool {
 }
 
 fn url_is_non_song(u: &str) -> bool {
-    if u.starts_with("library:album:") || u.starts_with("library:artist:") {
+    if u.starts_with("library:album:") || u.starts_with("library:artist:") || u.starts_with("pubky://") {
         return true;
     }
     if let Ok(mu) = MusicUri::parse(u) {
@@ -1619,6 +1619,18 @@ async fn evaluate_pool(
                 .is_some_and(|id| seed_ids.contains(&id));
             if id_hit || tr_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(&mut pool, std::slice::from_ref(tr), &[], &[], &[], &described);
+            }
+        }
+        for br in &bookmark_rows {
+            let mut br_keys = Vec::new();
+            keys_for_uri(&br.uri, &mut br_keys);
+            let id_hit = br
+                .uri
+                .strip_prefix("library:track:")
+                .and_then(|s| s.parse::<i64>().ok())
+                .is_some_and(|id| seed_ids.contains(&id));
+            if id_hit || br_keys.iter().any(|k| pool.keys.contains_key(k)) {
+                add_non_library_annotations(&mut pool, &[], std::slice::from_ref(br), &[], &[], &described);
             }
         }
         for net in &network {
