@@ -300,6 +300,40 @@ const closeOthers = async (context, page) => { for (const p of context.pages()) 
       const a = await page.evaluate(() => { const e = document.querySelector('#nowplaying [data-np-song]'); return e && { tag: e.tagName, href: e.getAttribute('href') }; });
       check(!!a && a.tag === 'A' && a.href === SONG_PATH, `${at}: Now playing's song name is a link to its page (${JSON.stringify(a)})`);
       await page.screenshot({ path: path.join(SHOTS, `np-phone-${w}.png`) });
+      // Phone Now playing: Add a tag in More sheet guards IME/held Enter, keeps focus in #nptagadd, and shows chip
+      {
+        const tags = []; let putTags = 0; let releaseTag;
+        await context.route(/\/v1\/tags(\?|$)/, async (r) => {
+          if (r.request().method() === 'GET') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags }) });
+          if (r.request().method() === 'PUT') {
+            putTags++;
+            const b = JSON.parse(r.request().postData() || '{}');
+            await new Promise((res) => { releaseTag = res; });
+            tags.push({ label: b.label.toLowerCase(), pending: false });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+          }
+          return r.fallback();
+        });
+        await page.locator('#nowplaying .np-dock [data-npsheet="more"]').tap();
+        await page.waitForSelector('#nptagadd', { timeout: 4000 });
+        await page.focus('#nptagadd');
+        await page.fill('#nptagadd', 'ambient');
+        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })));
+        await page.waitForTimeout(50);
+        check(putTags === 0, `${at}: IME keyCode 229 Enter in phone Now playing Add a tag does not submit (${putTags})`);
+        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })));
+        await page.waitForTimeout(50);
+        check(putTags === 0, `${at}: held Enter in phone Now playing Add a tag does not submit (${putTags})`);
+        await page.keyboard.press('Enter');
+        for (let i = 0; i < 80 && !releaseTag; i++) await page.waitForTimeout(25);
+        const go = releaseTag; releaseTag = null; if (go) go();
+        await page.waitForSelector('#nppubky [data-np-tag="ambient"]', { timeout: 4000 }).catch(() => {});
+        const phoneTag = await page.evaluate(() => ({ chip: !!document.querySelector('#nppubky [data-np-tag="ambient"]'), val: document.querySelector('#nptagadd')?.value, focus: document.activeElement?.id }));
+        check(putTags === 1 && phoneTag.chip && phoneTag.val === '' && phoneTag.focus === 'nptagadd', `${at}: adding a tag in phone Now playing draws chip, clears input, and keeps focus in #nptagadd (${JSON.stringify(phoneTag)})`);
+        await page.locator('#npgrab').tap();
+        await page.waitForFunction(() => document.getElementById('npbsheet')?.hidden, null, { timeout: 4000 }).catch(() => {});
+        await context.unroute(/\/v1\/tags(\?|$)/);
+      }
       await mark(page);
       if (a && await linkThere(page, '#nowplaying [data-np-song]', `${at}: a tap on Now playing's song name`)) await press(page, '#nowplaying [data-np-song]', 'tap', { position: NEAR_START }, `${at}: a tap on Now playing's song name`);
       await page.waitForFunction((p) => location.pathname === p, SONG_PATH, { timeout: 3000 }).catch(() => {});

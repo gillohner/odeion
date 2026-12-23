@@ -208,16 +208,19 @@
   // would end a phone keyboard's word
   let acidTypedAt = 0;
   let acidChecking = false; let acidHad = false; // (Check runs: disabled, on a page drawn again too; it had the focus when it was pressed)
+  let acidKept = null; // { key, said } kept across failed reads until a card is drawn or Node library is left
   const acidBusy = () => acidChecking || (Date.now() - acidTypedAt < 2000 && !!document.activeElement && document.activeElement.id === 'acidkey');
   const acidSays = (o) => (o && o.textContent && !acidChecking ? { text: o.textContent, warn: o.classList.contains('warn-text') } : null);
   // `pre`: the answer the page asked for with its other parts ({ st } or { err }), used unless a
   // card was drawn since it was asked; `acid`: the key typed and Check's answer on the page before
   const renderIdentify = async (pre, acid = {}) => {
+    clearTimeout(idTimer);
     const box = $('#idbox'); if (!box) return;
     if (pre && pre.gen !== idRenderGen) pre = null;
     const g = ++idRenderGen;
     const ak0 = $('#acidkey', box);
-    const preAk = ak0 && ak0.value ? { val: ak0.value, focused: document.activeElement === ak0, s: ak0.selectionStart, e: ak0.selectionEnd, dir: ak0.selectionDirection } : acid.key || null;
+    const preAk = ak0 ? (ak0.value ? { val: ak0.value, focused: document.activeElement === ak0, s: ak0.selectionStart, e: ak0.selectionEnd, dir: ak0.selectionDirection } : null) : (acid.key || (acidKept && acidKept.key) || null);
+    const preSaid = $('#acidcheck', box) ? acidSays($('#acidout', box)) : (acid.said || (acidKept && acidKept.said) || null);
     const setUnsure = (k) => {
       // Changed only when the count does, and a new count goes into the same button, so a redraw of
       // the card keeps the focus
@@ -229,9 +232,17 @@
     };
     let st;
     try { if (pre && pre.err) throw pre.err; st = pre ? pre.st : await api('GET', '/library/identify'); } catch (e) {
-      // (with a key typed the card is read again: it stays meanwhile, or, on a page drawn again, comes back with the key)
-      const typed = $('#acidkey', box) ? $('#acidkey', box).value : preAk;
-      if (g === idRenderGen && typed) { clearTimeout(idTimer); const retry = () => { if (acidBusy()) idTimer = setTimeout(retry, 1500); else renderIdentify(null, { key: preAk, said: acid.said }); }; idTimer = setTimeout(retry, 3000); } else if (g === idRenderGen) { box.textContent = e.message; setUnsure(0); }
+      if (g !== idRenderGen || !box.isConnected) return;
+      const akNow = $('#acidkey', box);
+      const keep = akNow ? (akNow.value ? { val: akNow.value, focused: document.activeElement === akNow, s: akNow.selectionStart, e: akNow.selectionEnd, dir: akNow.selectionDirection } : null) : preAk;
+      const saidNow = $('#acidcheck', box) ? acidSays($('#acidout', box)) : preSaid;
+      if (!akNow || !keep) { box.textContent = e.message; setUnsure(0); }
+      if (keep) {
+        acidKept = { key: keep, said: saidNow };
+        clearTimeout(idTimer);
+        const retry = () => { if (acidBusy()) idTimer = setTimeout(retry, 1500); else renderIdentify(); };
+        idTimer = setTimeout(retry, 3000);
+      } else acidKept = null;
       return;
     }
     if (g !== idRenderGen || !box.isConnected) return;
@@ -259,7 +270,8 @@
     const keepSw = ['idauto', 'idwrite', 'acidkey', 'acidcheck', 'acidsave', 'acidclear'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
     const ak1 = $('#acidkey', box);
     const keepAk = ak1 && ak1.value ? { val: ak1.value, focused: document.activeElement === ak1, s: ak1.selectionStart, e: ak1.selectionEnd, dir: ak1.selectionDirection } : ak1 ? null : preAk;
-    const said = $('#acidcheck', box) ? acidSays($('#acidout', box)) : acid.said;
+    const said = $('#acidcheck', box) ? acidSays($('#acidout', box)) : preSaid;
+    acidKept = null;
     box.innerHTML = `<p class="idphase ${ph === 'failed' || ph === 'interrupted' ? 'warn-text' : ''}" id="idphase" data-phase="${esc(ph)}" role="status">${ph === 'running' ? '<span class="spin"></span> ' : ''}${head}</p>${unsure}${offline}
       ${(() => {
         // One bar, one segment per state (owner, 2026-11-04: half purple, half dark read as "half
@@ -312,7 +324,7 @@
       // Check: the key typed, else the one in use; nothing is saved
       // (a card drawn meanwhile, its read on its way when Check was pressed, waits and shows the answer)
       const chk = $('#acidcheck');
-      const say = (text, warn, wait) => { const o = $('#acidout'); const b = $('#acidcheck'); if (!o || !b) return; o.textContent = text; o.classList.toggle('warn-text', warn); b.disabled = wait; if (!wait && acidHad && lostFocus()) b.focus({ preventScroll: true }); };
+      const say = (text, warn, wait) => { const o = $('#acidout'); const b = $('#acidcheck'); if (!o || !b) { if (!wait && acidKept) acidKept.said = { text, warn }; return; } o.textContent = text; o.classList.toggle('warn-text', warn); b.disabled = wait; if (!wait && acidHad && lostFocus()) b.focus({ preventScroll: true }); };
       if (acidChecking) say('Checking…', false, true); else if (said) say(said.text, said.warn, false);
       chk.onclick = async () => { acidChecking = true; acidHad = document.activeElement === chk; const k = $('#acidkey').value.trim(); say('Checking…', false, true); let r; try { r = await api('POST', '/library/identify/key/check', k ? { acoustid_key: k } : {}); } catch (e) { r = { detail: e.message, ok: false }; } acidChecking = false; say(r.detail, !r.ok, false); acidHad = false; };
       const clr = $('#acidclear'); if (clr) clr.onclick = () => saveKey('');

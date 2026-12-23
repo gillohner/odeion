@@ -298,12 +298,103 @@ async function edits(browser, width) {
   } finally { await context.close(); }
 }
 
+async function barRedrawnDialogs(browser, width) {
+  const at = `${width} dialog redraw`; const phone = width < 600;
+  const Z = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: null };
+  const { context, page, state } = await fx.create(browser, width, { mobile: phone, zone: 'z1', fixtures: { ...fixtures, '/zones': { body: [Z] }, '/outputs': { body: [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp' }] }, '/playlists/c1/play-from': { body: playFrom } }, tracks, collections: [summary] });
+  let sock = null; let rev = 0; let holdQueue = null; let failPl = false;
+  await context.routeWebSocket(/\/v1\/events/, (ws) => {
+    sock = ws;
+    ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: rev, zones: [Z] }));
+  });
+  await context.route('**/v1/zones/z1/queue', async (r) => {
+    if (r.request().method() === 'POST' && holdQueue) await holdQueue;
+    return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...Z, queue: [] }) });
+  });
+  await context.route('**/v1/playlists/c1/items', (r) => {
+    if (r.request().method() === 'POST' && failPl) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver full' }) });
+    return r.fulfill({ contentType: 'application/json', body: '{}' });
+  });
+  const redrawBehind = async (sel) => {
+    await page.evaluate((s) => { const b = document.querySelector(`.selbar [data-sel="${s}"]`); if (b) b.dataset.oldBtn = '1'; }, sel);
+    rev++;
+    sock.send(JSON.stringify({ type: 'snapshot', seq: rev, boot: 'fixture-boot', library_rev: rev, zones: [Z] }));
+    await page.waitForFunction((s) => { const b = document.querySelector(`.selbar [data-sel="${s}"]`); return !!b && !b.dataset.oldBtn; }, sel, { timeout: 5000 });
+  };
+  try {
+    await fx.go(page, '/playlist/c1');
+    await page.waitForSelector('#plsongs [data-psrc]', { state: 'attached' });
+    await startSelect(page, '#plsongs');
+    await tick(page, 0);
+
+    // 1. Add to collection… cancelled after bar redrawn behind dialog -> focus returns to new [data-sel="playlist"]
+    await page.focus('.selbar [data-sel="playlist"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] [data-ppclose]');
+    await redrawBehind('playlist');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    await page.waitForTimeout(50);
+    const plCancelFocus = await page.evaluate(() => document.activeElement?.dataset?.sel);
+    check(plCancelFocus === 'playlist', `${at}: Add to collection… cancelled after bar redraw focuses [data-sel="playlist"] (${plCancelFocus})`);
+
+    // 2. Add to collection… failing after bar redrawn behind dialog -> focus returns to new [data-sel="playlist"]
+    failPl = true;
+    await page.focus('.selbar [data-sel="playlist"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] [data-ppi="0"]');
+    await redrawBehind('playlist');
+    await page.click('dialog[open] [data-ppi="0"]');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar [data-sel="playlist"]')?.hasAttribute('aria-busy'));
+    const plFailFocus = await page.evaluate(() => document.activeElement?.dataset?.sel);
+    check(plFailFocus === 'playlist', `${at}: Add to collection… failed after bar redraw focuses [data-sel="playlist"] (${plFailFocus})`);
+    failPl = false;
+
+    // 3. Tag… cancelled after bar redrawn behind dialog -> focus returns to new [data-sel="tag"]
+    await page.focus('.selbar [data-sel="tag"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] [data-ci="-1"]');
+    await redrawBehind('tag');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    await page.waitForTimeout(50);
+    const tagCancelFocus = await page.evaluate(() => document.activeElement?.dataset?.sel);
+    check(tagCancelFocus === 'tag', `${at}: Tag… cancelled after bar redraw focuses [data-sel="tag"] (${tagCancelFocus})`);
+
+    // 4. Two actions at once: Add to queue still running, then Tag… opened, bar redrawn behind dialog, Tag… cancelled
+    let releaseQueue; holdQueue = new Promise((res) => { releaseQueue = res; });
+    await page.click('.selbar [data-sel="queue"]');
+    await page.waitForFunction(() => document.querySelector('.selbar [data-sel="queue"]')?.getAttribute('aria-busy') === 'true');
+    await page.focus('.selbar [data-sel="tag"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] [data-ci="-1"]');
+    await redrawBehind('tag');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    await page.waitForTimeout(50);
+    const both = await page.evaluate(() => ({
+      active: document.activeElement?.dataset?.sel,
+      queueBusy: document.querySelector('.selbar [data-sel="queue"]')?.getAttribute('aria-busy'),
+      queueDis: document.querySelector('.selbar [data-sel="queue"]')?.getAttribute('aria-disabled'),
+      bar: !!document.querySelector('.selbar'),
+    }));
+    check(both.active === 'tag' && both.queueBusy === 'true' && both.queueDis === 'true' && both.bar, `${at}: with Add to queue still running, Tag… cancelled after redraw focuses [data-sel="tag"] while Queue stays busy (${JSON.stringify(both)})`);
+    releaseQueue(); holdQueue = null;
+    await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+    check((await page.locator('.selbar').count()) === 0, `${at}: Select ends once Add to queue finishes`);
+    check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const w of [360, 412]) await playlist(browser, w, false);
     await playlist(browser, 360, true);
     await playlist(browser, 1280, false);
+    await barRedrawnDialogs(browser, 1280);
+    await barRedrawnDialogs(browser, 360);
     await edits(browser, 360);
     await edits(browser, 1280);
     await search(browser, 360, false);
