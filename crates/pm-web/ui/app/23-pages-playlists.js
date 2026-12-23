@@ -1,33 +1,48 @@
         case 'playlists': {
-          // A listener's are their own, on their own homeserver (no imports or smart playlists: those are the owner's)
+          // A listener's are their own, on their own homeserver (no imports or smart collections: those are the owner's)
           const mine = isListener();
           // (each draw numbered: one that answers after a newer one was drawn draws nothing, its error
           // neither, so the newer list stays; one that answers first is drawn meanwhile)
           const plDraw = state.plDraw = (state.plDraw || 0) + 1; const stale = () => plDraw < (state.plShown || 0);
-          let got; try { got = await Promise.all([api('GET', '/playlists'), mine ? [] : api('GET', '/smart').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
-          const [lists, smarts, hs] = got;
+          let got; try { got = await Promise.all([api('GET', '/playlists'), mine ? [] : api('GET', '/smart').catch(() => []), api('GET', '/shared/following').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
+          const [lists, smarts, followed, hs] = got;
           if (state.view !== 'playlists' || stale()) return;
           state.playlists = lists; state.playlistsFailed = false; state.plShown = plDraw;
-          // Drawn again where it stands (the library changed, an import or a new playlist came in):
-          // what is typed in the name and link boxes and its caret, the scroll and the focus stay.
-          // Opening the page draws it from the start.
           const again = redrawing('playlists'); const place = again ? keepPlace() : null;
           const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
-          const typed = again ? ['plname', 'plshared', 'filter'].map((id) => document.getElementById(id)).filter((el) => el && main.contains(el)).map((el) => ({ id: el.id, value: el.value, sel: [el.selectionStart, el.selectionEnd, el.selectionDirection || 'none'] })) : [];
+          const typed = again ? ['filter'].map((id) => document.getElementById(id)).filter((el) => el && main.contains(el)).map((el) => ({ id: el.id, value: el.value, sel: [el.selectionStart, el.selectionEnd, el.selectionDirection || 'none'] })) : [];
           const hsNote = !hs ? '' : !hs.connected ? `<div class="notice" id="hsnote"><p>Your collections are kept on your own homeserver. Connect it once (one approval in Pubky Ring), then the ones you make here are yours.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>`
             : hs.lost ? `<div class="notice warn" role="alert" id="hsnote"><p>Your homeserver no longer lets this node in. These are the node’s copy; approve it again to change them.</p><button class="btn" data-hsconnect>Approve again</button></div>`
               : hs.pending ? `<p class="muted small" id="hsnote" role="status">${countOf(hs.pending, 'changes')} ${hs.pending === 1 ? 'waits' : 'wait'} on this node until your homeserver answers.</p>`
                 : hs.stale ? '<p class="muted small" id="hsnote" role="status">The node couldn’t read all of your homeserver just now (it didn’t answer, was slow, or has more posts than the node reads at once): this list is the node’s copy.</p>' : '';
           const hasFilter = state.playlists.length > 12;
-          main.innerHTML = pageHead('Collections', state.playlists.length) + hsNote + `
-            <div class="toolbar"><input class="input" id="plname" aria-label="New collection name" placeholder="New collection name"><button class="btn" id="plcreate">${icon('plus')} Create</button>${mine ? '' : `<label class="btn file-btn">${icon('upload')} Import M3U, CSV or Roon export<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx"></label><span id="plimportout" class="sr-only" aria-live="polite"></span>`}</div>
-            <div class="toolbar"><input class="input" id="plshared" aria-label="Shared collection link" placeholder="Shared collection: paste its pubky:// link or a Pubky key"><button class="btn" id="plopenshared">${icon('external')} Open</button></div>`
-            + (state.playlists.length ? `${hasFilter ? `<section class="section"><div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>` : ''}<div class="list" id="pllist">${state.playlists.map((p) => `<div class="list-row clickable" data-pl="${esc(p.id)}" tabindex="0" role="button">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div><span class="pill ${p.synced ? 'ok' : ''}">${p.synced ? 'synced' : mine ? 'waiting' : 'local'}</span><button class="icon-btn" data-plplay="${esc(p.id)}" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</button></div>`).join('')}</div>${hasFilter ? '</section>' : ''}` : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : 'Create one, import a file from another player, or add songs from any list.'))
-            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} New smart collection</button></div><p class="muted small">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="list">${smarts.map((x) => `<div class="list-row clickable" data-smart="${esc(x.id)}">${mosaic([], x.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(x.name)}</div>${((what) => (what ? `<div class="sub">${esc(what)}</div>` : ''))(smartSummary(x))}</div><span class="pill">smart</span></div>`).join('')}</div>` : ''}</section>`);
+          const tileArt = (covers, name, pill, playBtn) => mosaic(covers, name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, `${pill}${playBtn}</div>`);
+          const plTile = (p) => {
+            const pub = p.visibility === 'public';
+            const pill = `<span class="pill tile-pill${pub ? ' ok' : ''}">${pub ? 'Public' : 'Private'}</span>`;
+            const play = `<span class="tile-play" data-plplay="${esc(p.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>`;
+            const sub = [plCount(p), p.description, !p.synced ? (mine ? 'waiting' : 'local') : ''].filter(Boolean).join(' · ');
+            return `<div class="tile" data-pl="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(p.name || 'Collection')}">${tileArt(p.covers, p.name, pill, play)}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
+          };
+          const folTile = (f, k) => {
+            const pill = f.gone ? '<span class="pill tile-pill">Unavailable</span>' : f.note ? '<span class="pill tile-pill">Offline</span>' : '';
+            const play = f.gone ? '' : `<span class="tile-play" data-fplay="${k}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(f.name || 'this collection')}">${icon('play')}</span>`;
+            const sub = f.gone ? 'Removed by author' : f.note ? f.note : `${countOf(f.items, 'songs')} · by ${shortKey(f.user)}`;
+            return `<div class="tile" data-followed="${k}" tabindex="0" role="button" aria-label="${esc(f.name || 'Collection')}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${esc(sub)}</div></div>`;
+          };
+          const smartTile = (x) => {
+            const play = `<span class="tile-play" data-splay="${esc(x.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(x.name || 'this smart collection')}">${icon('play')}</span>`;
+            const what = smartSummary(x);
+            return `<div class="tile" data-smart="${esc(x.id)}" tabindex="0" role="button" aria-label="${esc(x.name || 'Smart collection')}">${tileArt(x.covers || [], x.name, '<span class="pill tile-pill">Smart</span>', play)}<div class="t">${esc(x.name)}</div>${what ? `<div class="a sub">${esc(what)}</div>` : '<div class="a"></div>'}</div>`;
+          };
+          const newAction = `<button class="btn primary" id="plnew" aria-haspopup="menu">${icon('plus')} New</button>${mine ? '' : '<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx" hidden><span id="plimportout" class="sr-only" aria-live="polite"></span>'}`;
+          main.innerHTML = pageHead('Collections', state.playlists.length, newAction) + hsNote
+            + (state.playlists.length
+              ? `<section class="section">${hasFilter ? `<div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>` : (followed.length || !mine ? '<div class="section-head"><h3>Your collections</h3></div>' : '')}<div class="grid" id="pllist">${state.playlists.map(plTile).join('')}</div></section>`
+              : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Use New to create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : 'Use New to create an empty collection, build one from tags or the queue, or import a file.'))
+            + (followed.length ? `<section class="section"><div class="section-head"><h3>Following</h3><span class="muted small">${followed.length}</span></div><div class="grid" id="plfollowed">${followed.map(folTile).join('')}</div></section>` : '')
+            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>`);
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el) el.value = t.value; });
-          // Past a dozen collections a filter right above the list (as on Genres, so on a phone it sits
-          // with the rows instead of above the Create/Import toolbars): rows whose name or description has
-          // what is typed show, the count says how many show, a line says when none does, and Escape empties it.
           { const f = $('#filter', main); const listEl = $('#pllist', main); if (f && listEl) {
             const rows = $$('[data-pl]', listEl).map((el, k) => [el, `${state.playlists[k]?.name || ''} ${state.playlists[k]?.description || ''}`.toLowerCase()]);
             const none = filterNone(listEl, 'collection', oldNone);
@@ -38,21 +53,95 @@
           } }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
-          $$('[data-smart]', main).forEach((r) => r.onclick = () => setView('smart', r.dataset.smart));
-          // (once made, the box is emptied; pressed from the keyboard, the keyboard goes to it for the next one.
-          // A tap doesn't pull the on-screen keyboard up: the focus goes to the new playlist's row (scrolled
-          // to if need be), not lost on the page when Create goes grey. The rows carry their tabindex in the
-          // markup, so a redraw in place (the node's "library changed" right after) puts the focus back on it.
-          // A filter that would hide the new one is emptied: this page's, with the text it had at the press; not
-          // another page's opened meanwhile, nor what is typed since.)
-          $('#plcreate').onclick = pageAct(async (ev) => { const n = $('#plname').value.trim(); if (!n) { $('#plname').focus(); return; } const typedAt = $('#filter', main)?.value || ''; try { const made = await api('POST', '/playlists', { name: n }); toast(`Created “${n}”`); const box = $('#plname'); const nowhere = () => { const here = document.activeElement; return !here || here === document.body || here === $('#plcreate'); }; const tap = ev.pointerType === 'touch'; if (box) { if (box.value.trim() === n) { box.value = ''; box.dispatchEvent(new Event('input')); } if (!tap && nowhere()) box.focus(); } const f = state.view === 'playlists' ? $('#filter', main) : null; const q = f ? f.value.trim().toLowerCase() : ''; if (q && f.value === typedAt && !n.toLowerCase().includes(q)) f.value = ''; const drawn = render(); const id = made && made.summary && made.summary.id; if (tap && id != null) drawn.then(() => { const row = state.view === 'playlists' && nowhere() && $(`#main [data-pl="${CSS.escape(String(id))}"]`); if (row) row.focus(); }, () => {}); } catch (e) { toast(e.message, 'error'); } });
-          $('#plname').onkeydown = (e) => { if (e.key === 'Enter') $('#plcreate').click(); };
-          needsText($('#plname'), $('#plcreate')); needsText($('#plshared'), $('#plopenshared'));
-          const openShared = pageAct(async () => { try { const t = await api('GET', `/shared/resolve?link=${encodeURIComponent($('#plshared').value)}`); setView('shared', t.id ? { user: t.user, id: t.id } : { user: t.user }); } catch (e) { toast(e.message, 'error'); } });
-          $('#plopenshared').onclick = openShared; $('#plshared').onkeydown = (e) => { if (e.key === 'Enter' && $('#plshared').value.trim()) $('#plopenshared').click(); };
+          const createEmpty = async () => {
+            const r = await choiceDialog({ title: 'New collection', field: { label: 'Name', placeholder: 'e.g. Sunday morning' }, choices: [{ label: 'Create', value: 'create', primary: true }] });
+            if (!r || !r.text) return;
+            const gen = navGen;
+            try {
+              const made = await api('POST', '/playlists', { name: r.text });
+              toast(`Created “${r.text}”`);
+              if (gen !== navGen || state.view !== 'playlists') return;
+              if (made && made.summary && made.summary.id) setView('playlist', made.summary.id);
+              else render();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+          const createFromQueue = async () => {
+            const z = currentZone();
+            const def = state.zone === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
+            const r = await choiceDialog({ title: 'New collection from the queue', field: { label: 'Name', value: def }, choices: [{ label: 'Create', value: 'create', primary: true }] });
+            if (!r || !r.text) return;
+            const body = state.zone === BROWSER
+              ? { uris: state.browserQueue.map((it) => it.uri), name: r.text }
+              : { zone: state.zone, name: r.text };
+            if (state.zone === BROWSER && !body.uris.length) { toast('Nothing in the queue yet', 'error'); return; }
+            const gen = navGen;
+            try {
+              const res = await api('POST', '/playlists/from-queue', body);
+              state.playlists = await api('GET', '/playlists').catch(() => state.playlists);
+              toast(res.skipped && res.skipped.length ? `Saved “${res.playlist.summary.name}”; ${countOf(res.skipped.length, 'songs')} skipped` : `Created “${res.playlist.summary.name}”`);
+              if (gen === navGen && state.view === 'playlists') setView('playlist', res.playlist.summary.id);
+            } catch (e) { toast(e.message, 'error'); }
+          };
+          const openSharedLink = async () => {
+            const r = await choiceDialog({ title: 'Open shared collection', field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…' }, choices: [{ label: 'Open', value: 'open', primary: true }] });
+            if (!r || !r.text) return;
+            const gen = navGen;
+            try { const t = await api('GET', `/shared/resolve?link=${encodeURIComponent(r.text)}`); if (gen === navGen && state.view === 'playlists') setView('shared', t.id ? { user: t.user, id: t.id } : { user: t.user }); } catch (e) { toast(e.message, 'error'); }
+          };
+          const plNew = $('#plnew');
+          if (plNew) plNew.onclick = (e) => showMenu(e.currentTarget, [
+            { label: 'Empty collection…', icon: 'playlist', run: createEmpty },
+            ...(mine ? [] : [
+              { label: 'From tags…', icon: 'tag', run: () => setView('smart-edit', 'new') },
+              { label: 'From the queue…', icon: 'queue', run: createFromQueue },
+              { label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() },
+            ]),
+            { label: 'Open shared link…', icon: 'external', run: openSharedLink },
+          ]);
           bindPlaylistFile($('#plimport'), 'plimportout');
-          $$('[data-pl]', main).forEach((el) => el.onclick = (e) => { if (e.target.closest('[data-plplay]')) return; setView('playlist', el.dataset.pl); });
-          $$('[data-plplay]', main).forEach((b) => b.onclick = () => playPlaylist(b.dataset.plplay));
+          const keyOpen = (el, open) => { el.onkeydown = (e) => { if (e.target === el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }; };
+          $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyOpen(el, open); });
+          const keyAct = (el, fn) => { el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(e); } }; };
+          $$('[data-plplay]', main).forEach((b) => { const run = (e) => { e.stopPropagation(); playPlaylist(b.dataset.plplay); }; b.onclick = run; keyAct(b, run); });
+          $$('[data-followed]', main).forEach((el) => { const f = followed[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay]')) open(); }; keyOpen(el, open); });
+          $$('[data-fplay]', main).forEach((b) => {
+            let busy = false;
+            const run = async (e) => {
+              e.stopPropagation();
+              if (busy) return;
+              busy = true;
+              const gen = navGen; const f = followed[Number(b.dataset.fplay)];
+              try {
+                const sp = await api('GET', `/shared/${f.user}/playlists/${f.id}`);
+                if (gen !== navGen || state.view !== 'playlists') return;
+                const playable = (sp.play_from.items || []).filter((r) => r.plays_from).map((r, k) => {
+                  const lib = r.plays_from.service === 'library';
+                  return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from };
+                });
+                if (!playable.length) { toast('None of these songs plays on your services', 'error'); return; }
+                playSongs(playable, 0, 'replace', null, b);
+              } catch (er) { toast(er.message, 'error'); } finally { busy = false; }
+            };
+            b.onclick = run; keyAct(b, run);
+          });
+          $$('[data-smart]', main).forEach((el) => { const open = () => setView('smart', el.dataset.smart); el.onclick = (e) => { if (!e.target.closest('[data-splay]')) open(); }; keyOpen(el, open); });
+          $$('[data-splay]', main).forEach((b) => {
+            let busy = false;
+            const run = async (e) => {
+              e.stopPropagation();
+              if (busy) return;
+              busy = true;
+              const gen = navGen;
+              try {
+                const d = await api('GET', `/smart/${encodeURIComponent(b.dataset.splay)}/tracks`);
+                if (gen !== navGen || state.view !== 'playlists') return;
+                const songs = (typeof smartSongsOf === 'function' ? smartSongsOf(d) : []).filter((t) => !t.unavailable);
+                if (!songs.length) { toast('Nothing here plays on your services', 'error'); return; }
+                playSongs(songs, 0, 'replace', null, b);
+              } catch (er) { toast(er.message, 'error'); } finally { busy = false; }
+            };
+            b.onclick = run; keyAct(b, run);
+          });
           state.drawnPage = 'playlists'; if (place) place();
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el && document.activeElement === el) { try { el.setSelectionRange(...t.sel); } catch { /* no caret */ } } });
           break;
@@ -98,6 +187,8 @@
             $$('[data-shpl]', main).forEach((r) => r.onclick = () => setView('shared', { user: a.user, id: r.dataset.shpl }));
             break;
           }
+          const canFollow = offers('bookmarks') && !signedOut() && !accountForgotten;
+          const bmP = canFollow ? api('GET', '/bookmarks').catch(() => null) : Promise.resolve(null);
           let sp; try { sp = await api('GET', `/shared/${a.user}/playlists/${a.id}`); } catch (e) {
             if (state.view !== 'shared' || state.viewArg !== a) return;
             // A link pasted into search that names a post but no playlist (a comment, an ordinary post,
@@ -136,22 +227,46 @@
             // back. A homeserver that doesn't answer keeps its Try again.
             main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This collection isn’t shared any more.</div>' : failedHtml(e)); break;
           }
-          if (state.view !== 'shared') return;
+          const shGen = navGen;
+          if (shGen !== navGen || state.view !== 'shared' || state.viewArg !== a) return;
           state.itemTitle = sp.summary.name;
           // A web page or a post plays nowhere: its card, in its place (review of #155, M4)
           const cardOf = (k) => { const e = sp.entries && sp.entries[k]; if (!e || (e.kind !== 'link' && e.kind !== 'post')) return null; return { no: k + 1, card: true, title: (() => { try { return new URL(e.uri).hostname.replace(/^www\./, ''); } catch { return e.uri; } })(), page: e.uri }; };
           const songs = sp.play_from.items.map((r, k) => { const card = cardOf(k); if (card) return card; const lib = r.plays_from && r.plays_from.service === 'library'; return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services') }; });
           const playable = songs.filter((t) => !t.unavailable && !t.card);
           const songCount = songs.filter((t) => !t.card).length; const linkCount = songs.length - songCount;
+          const [bm, shTagRes] = await Promise.all([bmP, canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null)]);
+          if (shGen !== navGen || state.view !== 'shared' || state.viewArg !== a) return;
+          let isFollowed = !!(bm && sp.summary.link && (bm.posts || []).includes(sp.summary.link));
+          const shTags = (shTagRes && shTagRes.tags) || [];
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
+          const followBtn = canFollow ? `<button class="btn ${isFollowed ? '' : 'primary'}" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
+          const tagRow = (shTags.length || canTag()) ? `<div class="pl-tags" id="shtags">${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}</div>` : '';
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((sp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by <code>${esc(who)}</code></div><h1>${esc(sp.summary.name)}</h1><p class="sub">${countOf(songCount, 'songs')}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''} · ${playable.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${playable.length ? '' : 'disabled title="None of these songs is on your services"'}>${icon('play')} Play</button>${can('owner_music') ? `<button class="btn" id="shcopy">${icon('plus')} Save a copy</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${playable.length ? '' : 'disabled title="None of these songs is on your services"'}>${icon('play')} Play</button>${followBtn}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${tagRow}</div></div>`
             + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on your node</span></div>${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs, {});
           $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; toast(`Saved “${d.summary.name}” to your collections`); setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shf = $('#shfollow');
+          if (shf) shf.onclick = async () => {
+            if (!sp.summary.link) return;
+            shf.disabled = true;
+            try {
+              const next = !isFollowed;
+              if (next) await api('PUT', '/bookmarks', { uri: sp.summary.link });
+              else await api('DELETE', `/bookmarks?uri=${encodeURIComponent(sp.summary.link)}`);
+              isFollowed = next;
+              shf.setAttribute('aria-pressed', String(isFollowed));
+              shf.className = `btn ${isFollowed ? '' : 'primary'}`;
+              shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+              toast(isFollowed ? `Following “${sp.summary.name}”` : `Unfollowed “${sp.summary.name}”`);
+            } catch (e) { toast(e.message, 'error'); } finally { shf.disabled = false; }
+          };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); state.plPf = null; toast(`Duplicated “${d.summary.name}” to your collections`); setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
+          $$('[data-shtag-open]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
+          const sht = $('#shtag'); if (sht) sht.onclick = () => openTagDialog({ uri: sp.summary.link }, sp.summary.name, { onDone: (ch) => { if (ch) render(); } });
           break;
         }
         case 'playlist': {
@@ -320,10 +435,10 @@
           const pfNote = !mine && !pf && !pfPending && songs.length ? '<p class="muted small pfnote" role="status">Couldn’t find where these songs play. <button class="link" id="pfretry">Try again</button></p>' : '';
           // Whose homeserver a shared copy is on: the owner's Pubky identity, or the listener's own
           const sharer = mine ? state.me && state.me.key : state.pubkyUser;
-          const sharingActions = d.summary.visibility === 'public'
-            ? `${sharer ? `<button class="btn hero-zone" id="plcopylink" aria-label="Copy link" title="Copy link">${icon('copy')}<span class="lbl"> Copy link</span></button>` : ''}<button class="btn ghost hero-zone" id="plunshare" aria-label="Make private" title="Make private">${icon('eye-off')}<span class="lbl"> Make private</span></button>`
-            : `<button class="btn hero-zone" id="plshare" aria-label="Share on Pubky" title="Share on Pubky">${icon('upload')}<span class="lbl"> Share on Pubky</span></button>`;
-          const sharingNote = d.summary.visibility === 'public'
+          const pub = d.summary.visibility === 'public';
+          const postUri = sharer ? `pubky://${sharer.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}` : null;
+          const sharingActions = `<button class="btn ghost hero-zone plshare-btn" id="plshare" aria-pressed="${pub}" aria-haspopup="${pub ? 'menu' : 'dialog'}"${pub ? ' aria-expanded="false"' : ''} aria-label="${pub ? 'Public on Pubky' : 'Share on Pubky'}" title="${pub ? 'Public on Pubky' : 'Share on Pubky'}">${icon(pub ? 'check' : 'upload')}<span class="lbl"> ${pub ? 'Public' : 'Share'}</span></button>`;
+          const sharingNote = pub
             ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : mine ? 'Public copy pending: shared once your homeserver answers.' : 'Public copy pending: shared on the next sync with your homeserver.')
             : (d.summary.synced ? 'Private on your homeserver.' : mine ? 'Private; it waits on this node until your homeserver answers.' : 'Private on this node; saved to your homeserver on the next sync.');
           // (a song's control that had focus before this draw: put back on that same song wherever it
@@ -341,7 +456,7 @@
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${cardCount ? ` · ${countOf(cardCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay">${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" role="status">${sharingNote}</p></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay">${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings)
             + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', mine ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
@@ -404,7 +519,12 @@
               const fa = document.activeElement; if (key === 'description' && (!fa || fa === document.body) && state.view === 'playlist' && state.viewArg === plId) { const to = $('#pldesc') || $('#plmore'); if (to) to.focus({ preventScroll: true }); } } catch (er) { toast(er.message, 'error'); }
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
-          $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [{ label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
+          const copyLink = async (whoKey = sharer) => {
+            if (!whoKey) return;
+            const t = `pubky://${whoKey.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+            try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast(t); }
+          };
+          $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
             ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from this node and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (!ok) return; try { await api('DELETE', `/playlists/${d.summary.id}`); toast('Collection deleted'); setView('playlists'); } catch (er) { toast(er.message, 'error'); } } }])] });
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
@@ -437,20 +557,93 @@
               ...(t.connect && t.connect.length ? [{ label: `Connect ${t.connect.map((c) => SERVICE_NAMES[c] || c).join(' or ')}`, icon: 'plus', run: () => setView('sources', connectArg(t.connect)) }] : []),
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
-          const setVis = async (pub) => { try { const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: pub }); toast(mine ? (pub ? 'Shared' : 'Private again: the public copy is removed') + (r.summary.synced ? '' : ' once your homeserver answers') : pub ? 'Shared: it goes public on the next sync' : 'Private again: the public copy is removed on the next sync'); render(); } catch (e) { toast(e.message, 'error'); } };
-          // Going public asks first, and says what happens without a Pubky sign-in (second review)
-          const sh = $('#plshare'); if (sh) sh.onclick = async () => {
-            const who = mine ? sharer : await pubkyUser();
-            // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
-            if (!mine && state.pubkyUser === undefined) { toast('Couldn’t check your Pubky sign-in: the node didn’t answer. Try again in a moment.', 'error'); return; }
-            const go = await choiceDialog({ title: `Share “${d.summary.name}”?`, text: who
-              ? (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.'
-              : 'You aren\'t signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › My accounts); the collection stays on this node until then.',
-              choices: who ? [{ label: 'Share', value: 'share', primary: true }] : [{ label: 'Open Accounts', value: 'accounts', primary: true }] });
-            if (go === 'share') return setVis(true); else if (go === 'accounts') setView('settings', 'accounts');
+          const setVis = async (nextPub) => {
+            const gen = navGen;
+            try {
+              const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
+              toast(mine ? (nextPub ? 'Shared' : 'Private again: the public copy is removed') + (r.summary.synced ? '' : ' once your homeserver answers') : nextPub ? 'Shared: it goes public on the next sync' : 'Private again: the public copy is removed on the next sync');
+              if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) render();
+            } catch (e) { toast(e.message, 'error'); }
           };
-          const us = $('#plunshare'); if (us) us.onclick = () => setVis(false);
-          const cl = $('#plcopylink'); if (cl) cl.onclick = async () => { const t = `pubky://${sharer.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`; try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast(t); } };
+          const askShare = async (forTag = false) => {
+            const gen = navGen;
+            const who = mine ? sharer : await pubkyUser();
+            if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
+            // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
+            if (!mine && state.pubkyUser === undefined) { toast('Couldn’t check your Pubky sign-in: the node didn’t answer. Try again in a moment.', 'error'); return null; }
+            const go = await choiceDialog({
+              title: forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`,
+              text: who
+                ? (forTag
+                  ? 'Tags on Pubky are public, so this collection must be public first. You can make it private again at any time.'
+                  : (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.')
+                : 'You aren\'t signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › My accounts); the collection stays on this node until then.',
+              choices: who ? [{ label: forTag ? 'Share & tag' : 'Share', value: 'share', primary: true }] : [{ label: 'Open Accounts', value: 'accounts', primary: true }],
+            });
+            if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
+            if (go === 'accounts') { setView('settings', 'accounts'); return null; }
+            return go === 'share' ? who : null;
+          };
+          // One Share button with a plain Private / Public state
+          let shBusy = false;
+          const sh = $('#plshare'); if (sh) sh.onclick = async () => {
+            if (shBusy) return;
+            shBusy = true;
+            try {
+              if (!pub) {
+                const who = await askShare(false);
+                if (who) await setVis(true);
+                return;
+              }
+              showMenu(sh, [
+                { title: 'Public on Pubky' },
+                ...(sharer ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink() }] : []),
+                { label: 'Make private', icon: 'eye-off', run: () => setVis(false) },
+              ]);
+            } finally { shBusy = false; }
+          };
+          const tagsBox = $('#pltags');
+          let tagBusy = false;
+          const bindTagBtn = () => {
+            const tb = $('#pltag', tagsBox); if (!tb) return;
+            tb.onclick = async () => {
+              if (tagBusy) return;
+              tagBusy = true;
+              const gen = navGen;
+              try {
+                if (pub) {
+                  let targetUri = postUri;
+                  if (!targetUri && !mine) {
+                    const who = await pubkyUser();
+                    if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                    if (who) targetUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+                  }
+                  if (!targetUri) { toast('Sign in with Pubky Ring first (Settings › My accounts) to tag collections.', 'error'); return; }
+                  await openTagDialog({ uri: targetUri }, d.summary.name, { onDone: (ch) => { if (ch && gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
+                  return;
+                }
+                const who = await askShare(true);
+                if (!who || gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: true });
+                const newUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+                await openTagDialog({ uri: newUri }, d.summary.name, { onDone: () => { if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
+              } catch (e) { toast(e.message, 'error'); } finally { tagBusy = false; }
+            };
+          };
+          bindTagBtn();
+          if (pub && postUri && canTag() && tagsBox) {
+            const tagsGen = navGen;
+            api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).then((tr) => {
+              if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected) return;
+              const tags = (tr && tr.tags) || [];
+              if (!tags.length) return;
+              const hadFocus = tagsBox.contains(document.activeElement);
+              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${tags.map((t) => `<button class="chip" data-pltag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}`;
+              $$('[data-pltag-open]', tagsBox).forEach((b) => b.onclick = () => setView('tag', b.dataset.pltagOpen));
+              bindTagBtn();
+              if (hadFocus) { const nb = $('#pltag', tagsBox); if (nb) nb.focus({ preventScroll: true }); }
+            }).catch(() => {});
+          }
           $$('[data-pfilter]', main).forEach((b) => b.onclick = () => { state.plFilter = b.dataset.pfilter ? { id: plId, key: b.dataset.pfilter } : null; render(); });
           state.drawnPage = 'playlist'; plShown = { id: plId, uris: d.playlist.items.map((it) => it.uri), local: localKeys }; if (place) place();
           // (after the page's own place: focus they moved elsewhere meanwhile stays there; a song's

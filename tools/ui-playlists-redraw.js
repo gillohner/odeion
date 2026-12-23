@@ -46,10 +46,10 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
       });
       await page.route('**/v1/playlists/import/file*', async (r) => { await sleep(900); state.collections = [...state.collections, IMPORTED]; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'imp1', name: 'Road trip', parsed: 1, imported: 1, kept: 0, unresolved: [] }) }); });
       const rows = () => page.locator('#main [data-pl]').count();
-      // A new list element: the redraw is done
-      const mark = () => page.evaluate(() => { document.querySelector('#main .list').dataset.old = '1'; });
-      const redrawn = () => until(() => page.evaluate(() => { const l = document.querySelector('#main .list'); return !!l && !l.dataset.old; }));
-      const look = () => page.evaluate(() => { const n = document.querySelector('#plname'); const s = document.querySelector('#plshared'); const a = document.activeElement; return { name: n && n.value, link: s && s.value, focus: a && (a.id || a.dataset.plplay || a.tagName), caret: n ? [n.selectionStart, n.selectionEnd] : null, top: document.querySelector('#main').scrollTop, create: document.querySelector('#plcreate')?.disabled, skeleton: !!window.__skeleton }; });
+      // A new list grid: the redraw is done
+      const mark = () => page.evaluate(() => { document.querySelector('#pllist').dataset.old = '1'; });
+      const redrawn = () => until(() => page.evaluate(() => { const l = document.querySelector('#pllist'); return !!l && !l.dataset.old; }));
+      const look = () => page.evaluate(() => { const f = document.querySelector('#filter'); const a = document.activeElement; return { filter: f ? f.value : '', focus: a && (a.id || a.dataset.plplay || a.tagName), caret: f ? [f.selectionStart, f.selectionEnd] : null, top: document.querySelector('#main').scrollTop, skeleton: !!window.__skeleton }; });
       try {
         await fx.go(page, '/playlists');
         await page.waitForSelector('#main [data-pl]');
@@ -57,24 +57,22 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         check(!!socket, `${width}: events connected`);
         await page.evaluate(() => { window.__skeleton = false; new MutationObserver(() => { if (document.querySelector('#main .sk-grid, #main .navskel')) window.__skeleton = true; }).observe(document.querySelector('#main'), { childList: true, subtree: true }); });
 
-        // 1. A name half typed and a pasted link: a library change keeps both, the caret and the focus.
-        await page.fill('#plshared', 'pubky://abc');
-        await page.fill('#plname', 'Late night');
-        await page.locator('#plname').press('ArrowLeft'); await page.locator('#plname').press('ArrowLeft');
+        // 1. Filter text half typed: a library change keeps it, its caret, and the focus.
+        await page.fill('#filter', 'Mix 0');
+        await page.locator('#filter').press('ArrowLeft'); await page.locator('#filter').press('ArrowLeft');
         state.collections = [...state.collections, pl(31)];
         await mark(); changed(); await redrawn();
         await until(async () => (await rows()) === 31, 2000);
         let l = await look();
-        check((await rows()) === 31, `${width}: a library change draws the new row (${await rows()} rows)`);
-        check(l.name === 'Late night' && l.link === 'pubky://abc', `${width}: the typed name and link stay ("${l.name}", "${l.link}")`);
-        check(l.focus === 'plname' && l.caret && l.caret[0] === 8 && l.caret[1] === 8, `${width}: the keyboard stays in the name box, caret where it was (${l.focus}, ${JSON.stringify(l.caret)})`);
-        check(l.create === false, `${width}: Create stays usable with the kept name (disabled ${l.create})`);
-        await page.keyboard.type('s');
-        check((await page.locator('#plname').inputValue()) === 'Late nigsht', `${width}: typing goes on at the caret`);
+        check((await rows()) === 31, `${width}: a library change draws the new tile (${await rows()} tiles)`);
+        check(l.filter === 'Mix 0', `${width}: the typed filter stays ("${l.filter}")`);
+        check(l.focus === 'filter' && l.caret && l.caret[0] === 3 && l.caret[1] === 3, `${width}: the keyboard stays in Filter collections, caret where it was (${l.focus}, ${JSON.stringify(l.caret)})`);
+        await page.keyboard.type('1');
+        check((await page.locator('#filter').inputValue()) === 'Mix1 0', `${width}: typing goes on at the caret`);
         await page.screenshot({ path: path.join(SHOTS, `typed-kept-${width}.png`) });
 
-        // 2. Scrolled down, keyboard on a row's Play: both stay.
-        await page.fill('#plname', ''); await page.fill('#plshared', '');
+        // 2. Scrolled down, keyboard on a tile's Play: both stay.
+        await page.fill('#filter', ''); await page.locator('#filter').dispatchEvent('input');
         const play = page.locator('#main [data-plplay="p25"]');
         await play.focus(); await play.scrollIntoViewIfNeeded();
         const before = await look();
@@ -82,51 +80,37 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         await mark(); changed(); await redrawn(); await sleep(150);
         l = await look();
         check(before.top > 0 && Math.abs(l.top - before.top) <= 1, `${width}: the scroll stays (${before.top} → ${l.top})`);
-        check(l.focus === 'p25', `${width}: the keyboard stays on the row's Play (${l.focus})`);
+        check(l.focus === 'p25', `${width}: the keyboard stays on the tile's Play (${l.focus})`);
         check(!l.skeleton, `${width}: no skeleton while drawn again`);
         await page.screenshot({ path: path.join(SHOTS, `scroll-kept-${width}.png`) });
 
-        // 3. An import that finishes while the person types a name: they stay, the new row is there.
+        // 3. An import that finishes while the person types in Filter: they stay, the new tile is there.
         await page.evaluate(() => document.querySelector('#main').scrollTo({ top: 0, behavior: 'instant' }));
         await page.locator('#plimport').setInputFiles(FILE); await sleep(150);
-        await page.locator('#plname').fill('Road');
+        await page.locator('#filter').fill('Mix');
         const shown = await until(() => page.evaluate(() => !!document.querySelector('#main [data-pl="imp1"]')), 4000);
         l = await look();
         const open = await page.evaluate(() => [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent));
-        check(shown, `${width}: the imported collection shows in the list while the person stays on Collections`);
-        check(new URL(page.url()).pathname === '/playlists' && l.name === 'Road' && l.focus === 'plname', `${width}: they stay, typing (${new URL(page.url()).pathname}, "${l.name}", focus ${l.focus})`);
+        check(shown, `${width}: the imported collection shows in the grid while the person stays on Collections`);
+        check(new URL(page.url()).pathname === '/playlists' && l.filter === 'Mix' && l.focus === 'filter', `${width}: they stay, typing (${new URL(page.url()).pathname}, "${l.filter}", focus ${l.focus})`);
         check(open.includes('Open collection'), `${width}: the toast still offers ${JSON.stringify(open)}`);
         await page.screenshot({ path: path.join(SHOTS, `import-shown-${width}.png`) });
 
-        // 3b. The keyboard on a playlist's row: a library change keeps it on that row (before, the new
-        // row had no tabindex until the next frame, so the focus fell to the page)
+        // 3b. The keyboard on a collection's tile: a library change keeps it on that tile
+        await page.fill('#filter', ''); await page.locator('#filter').dispatchEvent('input');
         await page.focus('#main [data-pl="p5"]'); await mark(); changed();
         const kept = await redrawn(); await sleep(150);
         const on = await page.evaluate(() => { const a = document.activeElement; return a && (a.dataset.pl || a.id || a.tagName); });
-        check(kept && on === 'p5', `${width}: the keyboard on a collection's row stays on it when the list is drawn again (redrawn ${kept}, ${on})`);
+        check(kept && on === 'p5', `${width}: the keyboard on a collection's tile stays on it when the grid is drawn again (redrawn ${kept}, ${on})`);
         await page.screenshot({ path: path.join(SHOTS, `keyboard-kept-${width}.png`) });
 
-        // 4. Create: the new row is there, the box is emptied and keeps the keyboard.
-        await page.fill('#plname', 'Sunday');
-        await page.locator('#plname').press('Enter');
-        const made = await until(() => page.evaluate(() => !!document.querySelector('#main [data-pl="new1"]')), 3000);
-        await sleep(150); l = await look();
-        check(made && l.name === '' && l.focus === 'plname', `${width}: Create draws the new row, empties the box and keeps the keyboard there (made ${made}, "${l.name}", ${l.focus})`);
-        // Enter on the Create button itself, or a mouse click on it: the keyboard goes to the box for
-        // the next name (before, a click left focus on Create, which then went grey, so it fell to the page)
-        let n = await rows(); await page.fill('#plname', 'Monday'); await page.focus('#plcreate'); await page.keyboard.press('Enter');
-        await until(async () => (await rows()) === n + 1, 3000); await sleep(150); l = await look();
-        check(l.name === '' && l.focus === 'plname', `${width}: Enter on Create empties the box and puts the keyboard in it ("${l.name}", ${l.focus})`);
-        n = await rows(); await page.fill('#plname', 'Tuesday');
-        gets.push({ ms: 450 });
-        await page.click('#plcreate');
-        await until(async () => (await look()).name === '', 2000);
-        check((await look()).create === true, `${width}: Create disables as soon as #plname clears, even while the list reloads`);
-        await until(async () => (await rows()) === n + 1, 3000); await sleep(150); l = await look();
-        check(l.name === '' && l.focus === 'plname' && l.create === true, `${width}: a mouse click on Create empties the box and puts the keyboard in it, Create greyed until the next name ("${l.name}", ${l.focus}, disabled ${l.create})`);
-        if (l.focus === 'plname') { await page.keyboard.type('Wednesday'); l = await look(); } // (typed on the page, letters are shortcuts)
-        check(l.name === 'Wednesday' && l.create === false, `${width}: the next name is typed straight away after a click ("${l.name}", Create disabled ${l.create})`);
-        await page.fill('#plname', '');
+        // 4. New -> Empty collection creates and opens the new collection
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        await page.locator('dialog.dialog input').fill('Sunday');
+        await page.locator('dialog.dialog button.primary').click();
+        const made = await until(() => page.evaluate(() => location.pathname === '/playlist/new1'), 3000);
+        check(made, `${width}: New -> Empty collection creates & opens the new collection`);
 
         // 4b. Share on Pubky: #plshare stays busy until PUT /visibility finishes (no duplicate Share? dialog)
         let releaseVis; let visCalls = 0;
@@ -149,11 +133,11 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         await fx.go(page, '/playlists'); await page.waitForSelector('#main [data-pl]');
 
         // 5. Opened again from the sidebar: drawn from the start, at the top, nothing typed carried over.
-        await page.fill('#plname', 'Carry'); await page.evaluate(() => document.querySelector('#main').scrollTo({ top: 400, behavior: 'instant' }));
+        await page.fill('#filter', 'Mix'); await page.evaluate(() => document.querySelector('#main').scrollTo({ top: 400, behavior: 'instant' }));
         await page.click('[data-view="tracks"]'); await until(() => page.evaluate(() => location.pathname === '/tracks'));
         await page.click('[data-view="playlists"]'); await page.waitForSelector('#main [data-pl]');
         await sleep(200); l = await look();
-        check(l.name === '' && l.top === 0, `${width}: opened again it starts fresh ("${l.name}", top ${l.top})`);
+        check(l.filter === '' && l.top === 0, `${width}: opened again it starts fresh ("${l.filter}", top ${l.top})`);
 
         // 6. Opened while the library changes: the first answer is drawn while the newer one comes,
         // and an older answer (or its error) that comes after a newer one was drawn doesn't replace it.
@@ -180,53 +164,25 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         check(!state.errors.length, `${width}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    // A tap on Create (a touch screen, 1024 and 768 px tablets): the box empties but isn't focused, so
-    // no on-screen keyboard pops up over the list. The focus goes to the new playlist's row (before, it
-    // fell to the page when Create went grey: a screen reader lost its place). Someone who put the
-    // focus somewhere else while the playlist was being made keeps it there.
+    // Keyboard focus on a collection tile across in-place redraw on touch screens (1024 and 768 px tablets)
     for (const width of [1024, 768]) {
       const { page, context, state } = await fx.create(browser, width, { touch: true });
       state.collections = Array.from({ length: 30 }, (_, i) => pl(i + 1));
       let socket = null;
       await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
-      let made = 0; let wait = 0;
-      await page.route('**/v1/playlists', async (r) => {
-        if (r.request().method() !== 'POST') return r.fallback();
-        const name = JSON.parse(r.request().postData() || '{}').name; const id = `tap${++made}`;
-        if (wait) await sleep(wait);
-        state.collections = [...state.collections, { ...fx.summary, id, name, items: 0 }];
-        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, id, name } }) });
-      });
-      const look = () => page.evaluate(() => { const a = document.activeElement; const r = a && a.closest('[data-pl]'); return { name: document.querySelector('#plname').value, focus: a && (a.id || (r && r.dataset.pl) || a.tagName), row: !!r && r === a, top: document.querySelector('#main').scrollTop }; });
+      const look = () => page.evaluate(() => { const a = document.activeElement; const r = a && a.closest('[data-pl]'); return { focus: a && (a.id || (r && r.dataset.pl) || a.tagName), row: !!r && r === a, top: document.querySelector('#main').scrollTop }; });
       try {
         await fx.go(page, '/playlists');
         await page.waitForSelector('#main [data-pl]');
-        await page.fill('#plname', 'Thursday'); await page.tap('#plcreate');
-        const drawn = await until(() => page.evaluate(() => !!document.querySelector('#main [data-pl="tap1"]')), 3000);
-        await until(async () => (await look()).focus !== 'BODY', 1500);
-        let l = await look();
-        check(drawn && l.name === '' && l.focus !== 'plname', `${width} touch: a tap on Create draws the row and empties the box without pulling the keyboard up (made ${drawn}, "${l.name}", ${l.focus})`);
-        check(l.focus === 'tap1' && l.row, `${width} touch: the focus goes to the new collection's row, not to the page (${l.focus})`);
-        // (#main scrolls smoothly: the row is in view once that ends)
-        const seen = await until(() => page.evaluate(() => { const r = document.querySelector('#main [data-pl="tap1"]').getBoundingClientRect(); const m = document.querySelector('#main').getBoundingClientRect(); return r.top >= m.top && r.bottom <= m.bottom; }), 3000);
-        check(seen, `${width} touch: the new row, here at the foot of a long list, is scrolled into view (top ${(await look()).top})`);
-        await page.screenshot({ path: path.join(SHOTS, `touch-create-${width}.png`) });
-        // The node says "library changed" after a create: that redraw (in place) keeps the focus on the row
         for (let i = 0; i < 50 && !socket; i++) await sleep(100);
-        await page.evaluate(() => { document.querySelector('#main .list').dataset.old = '1'; });
+        await page.focus('#main [data-pl="p25"]');
+        await page.evaluate(() => { document.querySelector('#pllist').dataset.old = '1'; });
+        state.collections = [...state.collections, pl(31)];
         socket.send(JSON.stringify({ type: 'library_changed' }));
-        const again = await until(() => page.evaluate(() => { const x = document.querySelector('#main .list'); return !!x && !x.dataset.old; }));
+        const again = await until(() => page.evaluate(() => { const x = document.querySelector('#pllist'); return !!x && !x.dataset.old; }));
         await sleep(150);
-        l = await look();
-        check(again && l.focus === 'tap1' && l.row, `${width} touch: the redraw "library changed" brings keeps the focus on the new row (redrawn ${again}, ${l.focus})`);
-        // While the next one is being made, the person taps into the shared-link box: the focus stays there
-        wait = 600;
-        await page.fill('#plname', 'Friday'); await page.tap('#plcreate');
-        await sleep(100); await page.focus('#plshared');
-        await until(() => page.evaluate(() => !!document.querySelector('#main [data-pl="tap2"]')), 3000);
-        await sleep(300);
-        l = await look();
-        check(l.focus === 'plshared', `${width} touch: focus moved elsewhere during the request stays there (${l.focus})`);
+        const l = await look();
+        check(again && l.focus === 'p25' && l.row, `${width} touch: library_changed keeps focus on the collection tile (${l.focus})`);
         check(!state.errors.length, `${width} touch: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

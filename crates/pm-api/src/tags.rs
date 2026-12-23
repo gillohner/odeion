@@ -20,13 +20,28 @@ use pubky_social_specs::PubkySocialTag;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Trim and lowercase a label, then validate it as a social v1 tag for any valid URL; returns
+/// the tag object (with the normalized label) and its id (the hash of `url:label`).
+pub(crate) fn make_tag_url(url: &str, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
+    let label = label.trim().to_lowercase();
+    let (tag, id, _) = pm_pubky::v1::music_tag(url, &label, pm_pubky::ids::now_micros())
+        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    Ok((tag, id))
+}
+
 /// Trim and lowercase a label, then validate it as a social v1 tag; returns the tag object
 /// (with the normalized label) and its id (the hash of `uri:label`).
 pub(crate) fn make_tag(uri: &MusicUri, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
-    let label = label.trim().to_lowercase();
-    let (tag, id, _) = pm_pubky::v1::music_tag(&uri.to_url(), &label, pm_pubky::ids::now_micros())
-        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
-    Ok((tag, id))
+    make_tag_url(&uri.to_url(), label)
+}
+
+/// The taggable URL for an item reference: either a public Pubky post URI (e.g. a shared
+/// collection) or a canonical music URL from the library/lookup.
+fn target_url(lib: &Library, r: &ItemRef) -> Result<String, ApiError> {
+    if let Some(post) = r.uri.as_deref().and_then(pm_pubky::schemas::post_uri) {
+        return Ok(post);
+    }
+    Ok(canonical_for(lib, r)?.to_url())
 }
 
 fn target(r: &TagRef) -> ItemRef {
@@ -208,8 +223,8 @@ pub(crate) async fn list(
             None
         } else {
             let lib = s.library.lock().expect("library poisoned");
-            match canonical_for(&lib, &target(&r)) {
-                Ok(u) => Some(u.to_url()),
+            match target_url(&lib, &target(&r)) {
+                Ok(u) => Some(u),
                 Err(e) if e.status == StatusCode::UNPROCESSABLE_ENTITY => {
                     return Ok(Json(Tags {
                         uri: None,
@@ -270,7 +285,7 @@ pub(crate) async fn list(
         .into_response());
     }
     // An item with no identity yet (an album or artist without a MusicBrainz id) has no tags yet
-    let uri = match canonical_for(&lib, &target(&r)) {
+    let url = match target_url(&lib, &target(&r)) {
         Ok(u) => u,
         Err(e) if e.status == StatusCode::UNPROCESSABLE_ENTITY => {
             return Ok(Json(Tags {
@@ -283,7 +298,6 @@ pub(crate) async fn list(
         }
         Err(e) => return Err(e),
     };
-    let url = uri.to_url();
     Ok(Json(Tags {
         tags: rows_for(&lib, Some(&url))?,
         uri: Some(url),
@@ -300,11 +314,11 @@ pub(crate) async fn put(
 ) -> Result<Response, ApiError> {
     let label = r.label.clone().unwrap_or_default();
     if let Some(key) = listener(&c) {
-        let uri = {
+        let url = {
             let lib = s.library.lock().expect("library poisoned");
-            canonical_for(&lib, &target(&r))?
+            target_url(&lib, &target(&r))?
         };
-        return crate::personal_tags::put(&s, key, &uri, &label).await;
+        return crate::personal_tags::put(&s, key, &url, &label).await;
     }
     let (url, label) = {
         let lib = s.library.lock().expect("library poisoned");
@@ -326,8 +340,8 @@ pub(crate) async fn put(
             })
             .into_response());
         }
-        let uri = canonical_for(&lib, &target(&r))?;
-        let (tag, id) = make_tag(&uri, &label)?;
+        let target = target_url(&lib, &target(&r))?;
+        let (tag, id) = make_tag_url(&target, &label)?;
         lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
         (tag.uri, tag.label)
     };
@@ -461,7 +475,7 @@ pub(crate) async fn delete(
     if let Some(key) = listener(&c) {
         let target_uri = if has_target {
             let lib = s.library.lock().expect("library poisoned");
-            Some(canonical_for(&lib, &target(&r))?.to_url())
+            Some(target_url(&lib, &target(&r))?)
         } else {
             None
         };
@@ -513,8 +527,7 @@ pub(crate) async fn delete(
             })
             .into_response());
         } else {
-            let uri = canonical_for(&lib, &target(&r))?;
-            let url = uri.to_url();
+            let url = target_url(&lib, &target(&r))?;
             let matching_id = lib
                 .list_tags(Some(&url))?
                 .into_iter()
@@ -587,8 +600,12 @@ async fn owner_rename_or_merge(s: &Arc<NodeState>, sources: &[String], to: &str)
     // write fails, stop before removing a single old tag so nothing can be lost.
     let mut built = Vec::with_capacity(need_uris.len());
     for uri in &need_uris {
-        let mu = MusicUri::parse(uri).map_err(|e| ApiError::bad_request(format!("{uri}: {e}")))?;
-        let (tag, id) = make_tag(&mu, &to_label)?;
+        let valid_url = MusicUri::parse(uri)
+            .map(|u| u.to_url())
+            .ok()
+            .or_else(|| pm_pubky::schemas::post_uri(uri))
+            .ok_or_else(|| ApiError::bad_request(format!("{uri}: unsupported tag target")))?;
+        let (tag, id) = make_tag_url(&valid_url, &to_label)?;
         built.push((tag, id));
     }
 
@@ -709,7 +726,7 @@ pub(crate) async fn suggestions(
     let (canonical_url, file_genres, owner_mine, owner_applied) = {
         let lib = s.library.lock().expect("library poisoned");
         let canonical_url = if has_target {
-            canonical_for(&lib, &target(&r)).ok().map(|u| u.to_url())
+            target_url(&lib, &target(&r)).ok()
         } else {
             None
         };

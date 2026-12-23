@@ -10,11 +10,12 @@
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use pm_pubky::homeserver::{ListBounds, NodeHomeserver};
 use pm_pubky::{v1, Playlist, Visibility};
+use serde::Serialize;
 use std::sync::Arc;
 
 /// At most this many shared collections are listed per person.
@@ -63,6 +64,15 @@ pub fn parse_post(uri: &str) -> Option<(String, String)> {
     let (key, path) = rest.split_once('/')?;
     let id = path.strip_prefix("pub/")?.rsplit_once("/posts/")?.1;
     (key.len() == 52 && v1::micros_of(id).is_some()).then(|| (key.to_string(), id.to_string()))
+}
+
+/// The author and id of a social collection post link (`pubky://<key>/pub/social/v1/posts/<id>`).
+pub fn parse_social_post(uri: &str) -> Option<(String, String)> {
+    let rest = uri.strip_prefix("pubky://")?;
+    let (key, path) = rest.split_once('/')?;
+    let id = path.strip_prefix("pub/social/v1/posts/")?;
+    (!id.contains('/') && key.len() == 52 && v1::micros_of(id).is_some())
+        .then(|| (key.to_string(), id.to_string()))
 }
 
 fn homeserver(s: &NodeState) -> Result<NodeHomeserver, ApiError> {
@@ -266,6 +276,224 @@ pub(crate) async fn get_collection(
     }))
 }
 
+/// A followed shared collection (private bookmark of its `pubky://` link), read live so
+/// changes on the author's homeserver show automatically.
+#[derive(Debug, Clone, Serialize)]
+pub struct FollowedCollection {
+    pub user: String,
+    pub id: String,
+    pub link: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub items: usize,
+    pub covers: Vec<String>,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `GET /v1/shared/following`: the caller's followed collections (private bookmarks of
+/// `pubky://.../posts/<id>` links), read live from each author's homeserver.
+pub(crate) async fn following(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<crate::accounts::Caller>,
+) -> ApiResult<Vec<FollowedCollection>> {
+    let posts = if caller.role == crate::accounts::Role::Listener {
+        let Some(k) = caller.key.as_deref() else {
+            return Ok(Json(Vec::new()));
+        };
+        let (uris, _) = crate::personal::bookmark_uris(&s, k).await?;
+        let mut out = Vec::new();
+        for u in uris {
+            if pm_pubky::schemas::post_uri(&u).is_some() {
+                out.push(u);
+            }
+        }
+        out
+    } else {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::bookmarks::collect(&lib)?.posts
+    };
+
+    let mut targets: Vec<(String, v1::PubkyId, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in posts {
+        let Some((key, id)) = parse_social_post(&raw) else {
+            continue;
+        };
+        if !seen.insert((key.clone(), id.clone())) {
+            continue;
+        }
+        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
+            continue;
+        };
+        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
+        targets.push((key, owner, id, link));
+        if targets.len() >= LIST_MAX {
+            break;
+        }
+    }
+
+    let reads = fetch_following(targets, |key, owner, id| {
+        let s = s.clone();
+        async move { read_one(&s, &key, &owner, &id).await }
+    })
+    .await;
+
+    let mut out = {
+        let lib = s.library.lock().expect("library poisoned");
+        build_followed(&lib, reads)
+    };
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.name.cmp(&b.name)));
+    Ok(Json(out))
+}
+
+struct FollowedRead {
+    user: String,
+    id: String,
+    link: String,
+    playlist: Option<Playlist>,
+    gone: bool,
+    note: Option<String>,
+}
+
+async fn fetch_following<F, Fut>(
+    targets: Vec<(String, v1::PubkyId, String, String)>,
+    fetch: F,
+) -> Vec<FollowedRead>
+where
+    F: Fn(String, v1::PubkyId, String) -> Fut + Clone,
+    Fut: std::future::Future<Output = Result<Playlist, ApiError>>,
+{
+    use futures_util::StreamExt;
+    let total = targets.len();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    let mut pending_meta: Vec<(String, String, String)> = targets
+        .iter()
+        .map(|(k, _, id, link)| (k.clone(), id.clone(), link.clone()))
+        .collect();
+    let mut done: std::collections::HashMap<(String, String), FollowedRead> =
+        std::collections::HashMap::with_capacity(total);
+
+    let mut stream = futures_util::stream::iter(targets.into_iter().enumerate().map(
+        |(idx, (key, owner, id, link))| {
+            let fetch = fetch.clone();
+            async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    fetch(key.clone(), owner, id.clone()),
+                )
+                .await;
+                let row = match res {
+                    Ok(Ok(p)) => FollowedRead {
+                        user: key,
+                        id,
+                        link,
+                        playlist: Some(p),
+                        gone: false,
+                        note: None,
+                    },
+                    Ok(Err(e))
+                        if matches!(e.status, StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY) =>
+                    {
+                        FollowedRead {
+                            user: key,
+                            id,
+                            link,
+                            playlist: None,
+                            gone: true,
+                            note: Some("This collection isn’t shared any more.".into()),
+                        }
+                    }
+                    Ok(Err(e)) => FollowedRead {
+                        user: key,
+                        id,
+                        link,
+                        playlist: None,
+                        gone: false,
+                        note: Some(e.message),
+                    },
+                    Err(_) => FollowedRead {
+                        user: key,
+                        id,
+                        link,
+                        playlist: None,
+                        gone: false,
+                        note: Some("Their homeserver didn’t answer in time".into()),
+                    },
+                };
+                (idx, row)
+            }
+        },
+    ))
+    .buffer_unordered(4);
+
+    while let Ok(Some((_, row))) = tokio::time::timeout_at(deadline, stream.next()).await {
+        done.insert((row.user.clone(), row.id.clone()), row);
+    }
+
+    pending_meta
+        .drain(..)
+        .map(|(user, id, link)| {
+            done.remove(&(user.clone(), id.clone())).unwrap_or(FollowedRead {
+                user,
+                id,
+                link,
+                playlist: None,
+                gone: false,
+                note: Some("Their homeserver didn’t answer in time".into()),
+            })
+        })
+        .collect()
+}
+
+fn build_followed(lib: &pm_library::Library, reads: Vec<FollowedRead>) -> Vec<FollowedCollection> {
+    let mut out = Vec::with_capacity(reads.len());
+    for r in reads {
+        match r.playlist {
+            Some(p) => {
+                let covers = crate::playlists::covers_with(lib, &p, &[]);
+                let sm = summary(&r.user, &r.id, &p);
+                out.push(FollowedCollection {
+                    user: r.user,
+                    id: r.id,
+                    link: r.link,
+                    name: sm.name,
+                    description: sm.description,
+                    items: sm.items,
+                    covers,
+                    updated_at: sm.updated_at,
+                    gone: false,
+                    note: None,
+                });
+            }
+            None => {
+                let short: String = r.user.chars().take(8).collect();
+                out.push(FollowedCollection {
+                    user: r.user,
+                    id: r.id,
+                    link: r.link,
+                    name: if r.gone {
+                        "Unavailable collection".into()
+                    } else {
+                        format!("Collection by {short}…")
+                    },
+                    description: None,
+                    items: 0,
+                    covers: Vec::new(),
+                    updated_at: 0,
+                    gone: r.gone,
+                    note: r.note,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// `GET /v1/shared/resolve?link=`: who (and which playlist) a pasted link names.
 pub(crate) async fn resolve(Query(q): Query<SharedLink>) -> ApiResult<SharedTarget> {
     let (user, id) =
@@ -360,18 +588,21 @@ mod tests {
     #[test]
     fn post_items_name_their_author() {
         assert_eq!(
-            super::parse_post(&format!("pubky://{KEY}/pub/social/v1/posts/0035WKVKQDHSM")),
+            super::parse_social_post(&format!("pubky://{KEY}/pub/social/v1/posts/0035WKVKQDHSM")),
             Some((KEY.into(), "0035WKVKQDHSM".into()))
         );
         assert_eq!(
-            super::parse_post(&format!("pubky://{KEY}/pub/music/v1/posts/0035WKVKQDHSM")),
-            Some((KEY.into(), "0035WKVKQDHSM".into()))
-        );
-        assert_eq!(
-            super::parse_post(&format!("pubky://{KEY}/priv/social/v1/posts/0035WKVKQDHSM")),
+            super::parse_social_post(&format!("pubky://{KEY}/pub/music/v1/posts/0035WKVKQDHSM")),
             None
         );
-        assert_eq!(super::parse_post("https://musicbrainz.org/release/x"), None);
+        assert_eq!(
+            super::parse_social_post(&format!("pubky://{KEY}/priv/social/v1/posts/0035WKVKQDHSM")),
+            None
+        );
+        assert_eq!(
+            super::parse_social_post("https://musicbrainz.org/release/x"),
+            None
+        );
     }
 
     #[test]
@@ -457,5 +688,70 @@ mod tests {
         let f = gather(posts(&many), false, read_one_of).await;
         assert_eq!((f.list.len(), f.failed, f.cut), (LIST_MAX, 0, false));
         assert!(answer(f).unwrap().headers().get(PARTIAL).is_none());
+    }
+
+    #[tokio::test]
+    async fn followed_collections_reflect_live_updates_and_gone_or_offline_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = pm_library::Library::open(&dir.path().join("lib.sqlite")).unwrap();
+        let owner = super::v1::PubkyId::try_from(KEY).unwrap();
+        let live_id = "0035WKVKQDHSM";
+        let gone_id = "0035WKVKQDHSN";
+        let offline_id = "0035WKVKQDHSP";
+        let targets = vec![
+            (
+                KEY.to_string(),
+                owner.clone(),
+                live_id.to_string(),
+                format!("pubky://{KEY}/pub/social/v1/posts/{live_id}"),
+            ),
+            (
+                KEY.to_string(),
+                owner.clone(),
+                gone_id.to_string(),
+                format!("pubky://{KEY}/pub/social/v1/posts/{gone_id}"),
+            ),
+            (
+                KEY.to_string(),
+                owner,
+                offline_id.to_string(),
+                format!("pubky://{KEY}/pub/social/v1/posts/{offline_id}"),
+            ),
+        ];
+
+        let reads = super::fetch_following(targets.clone(), |_k, _o, id| async move {
+            match id.as_str() {
+                "0035WKVKQDHSM" => {
+                    let mut p = pm_pubky::schemas::Playlist::new(
+                        "Live Mix v2",
+                        Some("Updated live".into()),
+                        None,
+                        Vec::new(),
+                    );
+                    p.updated_at = 42;
+                    Ok(p)
+                }
+                "0035WKVKQDHSN" => Err(super::ApiError::not_found("missing")),
+                _ => Err(super::ApiError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "their homeserver: unreachable",
+                )),
+            }
+        })
+        .await;
+        let out = super::build_followed(&lib, reads);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].name, "Live Mix v2");
+        assert_eq!(out[0].updated_at, 42);
+        assert!(!out[0].gone);
+        assert_eq!(out[0].note, None);
+
+        assert_eq!(out[1].name, "Unavailable collection");
+        assert!(out[1].gone);
+        assert!(out[1].note.is_some());
+
+        assert!(out[2].name.starts_with("Collection by "));
+        assert!(!out[2].gone);
+        assert_eq!(out[2].note.as_deref(), Some("their homeserver: unreachable"));
     }
 }

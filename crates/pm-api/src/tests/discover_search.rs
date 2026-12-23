@@ -4165,3 +4165,95 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
     let (_, after) = call(&app, "GET", "/v1/tags?include_pending=1", None).await;
     assert!(after["tags"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn collection_urls_can_be_tagged_and_shared_following_is_accessible() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let key = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+    let post_uri = format!("pubky://{key}/pub/social/v1/posts/0035WKVKQDHSM");
+    let music_uri = format!("pubky://{key}/pub/music/v1/posts/0035WKVKQDHSN");
+
+    // Put & list & suggest & delete on public collection post URIs (social + music)
+    for uri in [&post_uri, &music_uri] {
+        let (st, put) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({"uri": uri, "label": "late-night"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{put}");
+        assert_eq!(put["uri"], uri.as_str());
+
+        let (st, got) = call(
+            &app,
+            "GET",
+            &format!("/v1/tags?uri={}", uri.replace(':', "%3A").replace('/', "%2F")),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{got}");
+        assert_eq!(got["tags"][0]["label"], "late-night");
+
+        let (st, sug) = call(
+            &app,
+            "GET",
+            &format!(
+                "/v1/tags/suggestions?uri={}",
+                uri.replace(':', "%3A").replace('/', "%2F")
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sug}");
+        assert_eq!(sug["genres"].as_array().unwrap().len(), 0);
+
+        let (st, ren) = call(
+            &app,
+            "POST",
+            "/v1/tags/rename",
+            Some(serde_json::json!({"from": "late-night", "to": "dub-sessions"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{ren}");
+        assert_eq!(ren["updated"], 1);
+
+        let (st, del) = call(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/tags?uri={}&label=dub-sessions",
+                uri.replace(':', "%3A").replace('/', "%2F")
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+    }
+
+    // Non-post / private URIs remain rejected (400 BAD_REQUEST)
+    let priv_uri = format!("pubky://{key}/priv/social/v1/posts/0035WKVKQDHSM");
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": priv_uri, "label": "bad"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // GET /v1/shared/following returns [] cleanly for owner with no post bookmarks
+    let (st, following) = call(&app, "GET", "/v1/shared/following", None).await;
+    assert_eq!(st, StatusCode::OK, "{following}");
+    assert_eq!(following, serde_json::json!([]));
+
+    // App and Guest callers lack Capability::Own and cannot read private followed collections
+    for role in [crate::accounts::Role::App, crate::accounts::Role::Guest] {
+        let caller = crate::accounts::Caller { role, key: None };
+        assert!(
+            crate::access::decide_path(&s, &caller, &axum::http::Method::GET, "/shared/following").is_some()
+        );
+    }
+}

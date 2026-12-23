@@ -576,7 +576,10 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) { grid-te
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > .art { width: 112px; grid-row: 1 / span 4; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin: 0; min-width: 0; }
-html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.actions, p.muted) { grid-column: 1 / -1; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.actions, p.muted, .pl-tags) { grid-column: 1 / -1; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .pl-tags { margin-top: var(--sp-1); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) + #plsongs { margin-top: var(--sp-3); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) + #plsongs .section-head { margin-bottom: var(--sp-2); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .eyebrow { font-size: var(--fs-2xs); }
@@ -585,6 +588,7 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .eyebrow 
    with Copy link too the row takes two, and ⋯ stays on the right, under the others) */
 html[data-shell="phone"] #main > .hero .actions:has(> #plplay) { justify-content: flex-end; }
 html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) { width: 44px; min-width: 44px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main > .hero .actions > #plshare[aria-pressed="true"] { color: var(--accent-strong); }
 html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) .ic { width: 24px; height: 24px; }
 html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 @container plhero (width < calc(276px + 9.7ch)) { #plshuffle > .ic { display: none; } #plshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } #plshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
@@ -1168,6 +1172,14 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .src-badge.lib { background: var(--accent-soft); color: var(--accent-strong); }
 .tile .art .src-badge { position: absolute; left: 8px; bottom: 8px; margin: 0; background: rgba(0,0,0,0.65); color: #fff; }
 .tile .art .src-badge.lib { left: auto; right: 8px; }
+/* Phase 3 collections cover grid, Share state, and collection tag chips */
+.tile .art .tile-pill { position: absolute; left: 8px; top: 8px; margin: 0; background: rgba(0, 0, 0, 0.72); color: #fff; border: 0; font-size: var(--fs-xs); }
+.tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
+.pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); margin-top: var(--sp-2h); }
+.pl-tags .chips { margin: 0; }
+.plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+.pl-vis-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1h); margin-bottom: var(--sp-3); }
 .src-badge.ico { width: 24px; height: 24px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.72); color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
 .src-badge.ico svg { width: 14px; height: 14px; fill: currentColor; display: block; }
 .tile .art .src-badge.ico { left: 8px; bottom: 8px; }
@@ -2547,7 +2559,7 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 #smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-md); color: var(--fg); cursor: default; }
 #smtags .ptag-l { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
 .reachopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-2); }
-.reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
+.reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
 .reachopt:hover { border-color: var(--line-strong); }
 .reachopt.on { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
 .reachopt .reach-lbl { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
@@ -2570,11 +2582,12 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 .np-tagsugg { width: 100%; margin-top: var(--sp-2); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.dialog.tagdialog { max-width: 480px; }
 .tagdlg-head h2 { margin: 0; font-size: var(--fs-lg); }
 .tagdlg-form { margin-top: var(--sp-3); }
 .yourtag-row { align-items: center; gap: var(--sp-2); }
 .yourtag-sel { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; cursor: pointer; }
-.yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
+.yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
 .yourtag-open .name { font-weight: var(--fw-medium); }
 .yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
 .danger-text { color: var(--danger, #e05252); }
@@ -2908,7 +2921,7 @@ body.offline .nav-item:not([data-view="downloads"]):not([data-view="queue"]):not
 body.offline .nav-label, body.offline .search, body.offline #zonebtn, body.offline #jobchip, body.offline #volbtn,
 body.offline [data-bnav="search"], body.offline .track [data-act="more"], body.offline .track .idmark { display: none; }
 .dl-note { margin-top: var(--sp-1); }
-body.offline [data-bnav="home"] { display: none; }
+body.offline [data-bnav="home"], body.offline [data-bnav="playlists"] { display: none; }
 body.offline .bottomnav { grid-template-columns: repeat(2, 1fr); }
 /* Phone mode (the app's own backend, no node): only what the phone lists (app.js PHONE_CAPS; a
    body.no-<capability> class for each one it doesn't), never a greyed-out teaser */
@@ -2919,7 +2932,7 @@ body.no-search :is(.topbar .search, [data-bnav="search"]), body.no-sources .nav-
 body.no-library :is(.nav-item:is([data-view="albums"], [data-view="artists"], [data-view="genres"], [data-view="tracks"])),
 body.no-library.no-songs [data-bnav="library"],
 body.no-bookmarks :is(.nav-item[data-view="favourites"], #ifav, #npheart, [data-sfav], .track [data-act="fav"]),
-body.no-collections :is(.nav-item[data-view="playlists"], .selbar [data-sel="playlist"]), body.no-tags .selbar [data-sel="tag"] { display: none; }
+body.no-collections :is(.nav-item[data-view="playlists"], [data-bnav="playlists"], .selbar [data-sel="playlist"]), body.no-tags .selbar [data-sel="tag"] { display: none; }
 /* The source line on item pages (STEWARD-UX-PLAYER-SOURCES §1): small, one line, no pills */
 .srcline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-0h) var(--sp-2h); margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--muted); min-width: 0; }
 .srcline .src, .srcline .srcrest { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }

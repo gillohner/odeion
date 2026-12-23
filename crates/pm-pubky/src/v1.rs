@@ -538,6 +538,18 @@ pub fn music_tag_from(path: &str, body: &[u8]) -> Option<(String, PubkySocialTag
     Some((id.to_string(), tag))
 }
 
+/// A tag read from `path` for node/listener sync: accepts canonical music URLs as well as public
+/// Pubky post URIs (collections tagged on Pubky).
+pub fn node_tag_from(path: &str, body: &[u8]) -> Option<(String, PubkySocialTag)> {
+    let id = tag_id_of(path)?;
+    let tag: PubkySocialTag = serde_json::from_slice(body).ok()?;
+    tag.validate(Some(id), &pubky_social_specs::PUB_CTX).ok()?;
+    if MusicUri::parse(&tag.uri).is_err() && crate::schemas::post_uri(&tag.uri).is_none() {
+        return None;
+    }
+    Some((id.to_string(), tag))
+}
+
 /// A timestamp id for `micros`, the same encoding as v1 ids.
 pub fn id_of(micros: i64) -> String {
     ids::timestamp_id(micros)
@@ -968,6 +980,7 @@ mod tests {
         let post = format!("pubky://{OWNER}/pub/social/v1/posts/0033SCZXVEPNG");
         let (t, _, p) = music_tag(&post, "nice", 1).unwrap();
         assert!(music_tag_from(&p, &serde_json::to_vec(&t).unwrap()).is_none());
+        assert!(node_tag_from(&p, &serde_json::to_vec(&t).unwrap()).is_some());
     }
 
     /// pubky-social-migrator (npm) copies a person's `/pub/pubky.app/` tree to v1 with these

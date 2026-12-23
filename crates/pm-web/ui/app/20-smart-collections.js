@@ -161,7 +161,7 @@
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag" style="min-width:160px"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
           </div>
-          <div class="field smreach"><span>Tagged by</span>
+          <div class="field"><span>Tagged by</span>
             <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(hint)}</span></button>`).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
@@ -270,7 +270,7 @@
               const others = (res.others || []).filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
               const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
               tagHits.innerHTML = all.length
-                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip${x.own ? ' on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
+                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
                 : '';
               $$('[data-smtagpick]', tagHits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick));
             } catch { if (tagHits) tagHits.innerHTML = ''; }

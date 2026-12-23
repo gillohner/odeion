@@ -148,7 +148,7 @@
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
     if (signedOut() || accountForgotten) return;
-    const uris = (o.songs || []).map((t) => t.page || (t.id && (uriOf('song', t.id) || null))).filter(Boolean);
+    const uris = (o.songs || []).map((t) => t.page || t.url || (t.id && (uriOf('song', t.id) || null)) || (t.uri && !/^track:\d+$/.test(t.uri) ? t.uri : null)).filter(Boolean);
     // A library song's page id is lib-<n> until it is matched (trackPageId)
     const libSongs = (o.songs || []).filter((t) => t.track_id != null).map((t) => ({ id: t.track_id, local: !t.id || /^lib-\d+$/.test(String(t.id)) }));
     const trackIds = libSongs.map((t) => t.id);
@@ -454,7 +454,7 @@
           return runSel('playlist', e, async (job) => {
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
-            const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
+            const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || t.url || (t.id && uriOf('song', t.id)) || (t.uri && !/^track:\d+$/.test(t.uri) ? t.uri : null)).filter(Boolean);
             const add = async (pl) => { try { if (ids.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { track_ids: ids }); if (uris.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);

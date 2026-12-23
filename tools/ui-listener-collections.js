@@ -72,16 +72,20 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       assert.ok(!asked.some((a) => a.includes('/smart')), 'smart collections aren’t even asked for');
       await shot('collections-connect');
       // Creating one before connecting opens the Ring dialog; approved, it goes again
-      await page.locator('#plname').fill('Road trip');
-      await page.locator('#plcreate').click();
-      const dlg = page.locator('dialog.dialog');
-      await dlg.locator('.qr svg').waitFor();
-      assert.match(await dlg.locator('h2').innerText(), /Connect your homeserver/);
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+      await page.locator('dialog.dialog input').fill('Road trip');
+      await page.locator('dialog.dialog button.primary').click();
+      const dlg = page.locator('dialog.dialog h2').filter({ hasText: /Connect your homeserver/ });
+      await dlg.waitFor();
+      await page.locator('dialog.dialog .qr svg').waitFor();
       await dlg.waitFor({ state: 'detached', timeout: 10000 });
-      await page.locator('[data-pl]').first().waitFor({ timeout: 5000 });
+      await page.locator('#plplay').waitFor({ timeout: 5000 });
       assert.equal(mine.length, 1, 'created once connected');
+      await go('/playlists');
+      await page.locator('[data-pl]').first().waitFor({ timeout: 5000 });
       assert.equal(await page.locator('#hsnote').count(), 0, 'connected, nothing to say');
-      assert.match(await page.locator('[data-pl]').first().innerText(), /Road trip[\s\S]*synced/i);
+      assert.match(await page.locator('[data-pl]').first().innerText(), /Road trip/i);
       await shot('collections-list');
       // Its row's Play, in this browser: what the library has of it, never the owner's play-from
       await page.locator('[data-plplay]').first().click(); await sleep(600);
@@ -95,7 +99,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       mine[0].items.pop();
 
       // ---- her collection's page: hers to change and share, nothing of the owner's ----
-      await page.locator('[data-pl] .name').first().click();
+      await page.locator('[data-pl] .t').first().click();
       await page.locator('#plshare').waitFor();
       await sleep(300);
       let txt = await main();
@@ -106,7 +110,9 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       const share = page.locator('dialog.dialog');
       assert.match(await share.innerText(), /A public copy goes to your homeserver: the songs/);
       await share.locator('button', { hasText: 'Share' }).click();
-      await page.locator('#plcopylink').click(); await sleep(300);
+      await page.locator('#plshare[aria-pressed="true"]').waitFor();
+      await page.locator('#plshare').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Copy link' }).click(); await sleep(300);
       assert.match(await page.evaluate(() => window.copied), new RegExp(`^pubky://${ANN}/pub/social/v1/posts/${ID}$`), 'the link is on her homeserver');
       await shot('collection-shared');
       // Her ⋯ menu offers Add to playlist… (no longer hidden for listeners)
@@ -130,7 +136,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       assert.match(await page.locator('#hsnote').innerText(), /1 change waits on this node/);
       assert.match(await page.locator('[data-pl]').first().innerText(), /waiting/i);
       if (width < 1100) {
-        for (const sel of ['#plcreate', '[data-plplay]']) {
+        for (const sel of ['#plnew', '[data-plplay]']) {
           const h = await page.locator(sel).first().evaluate((e) => e.getBoundingClientRect().height);
           assert.ok(h >= 40, `${sel} is 40 px to touch at ${width} (${h})`);
         }
@@ -141,7 +147,10 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       listener = false;
       await go('/playlists');
       txt = await main();
-      assert.match(txt, /Import M3U/); assert.match(txt, /Smart collections/);
+      assert.match(txt, /Smart collections/);
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Import M3U' }).waitFor();
+      await page.keyboard.press('Escape');
       assert.equal(await page.locator('#hsnote').count(), 0);
       await shot('owner-playlists');
 

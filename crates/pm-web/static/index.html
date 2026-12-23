@@ -32,13 +32,13 @@
       <div class="nav-group">
         <div class="nav-label">Library</div>
         <button class="nav-item" data-view="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
+        <button class="nav-item" data-view="playlists"><svg class="ic"><use href="#i-playlist"/></svg><span>Collections</span></button>
         <button class="nav-item" data-view="library"><svg class="ic"><use href="#i-library"/></svg><span>Your library</span></button>
         <button class="nav-item" data-view="favourites"><svg class="ic"><use href="#i-heart"/></svg><span>Bookmarks</span></button>
         <button class="nav-item" data-view="albums"><svg class="ic"><use href="#i-disc"/></svg><span>Albums</span></button>
         <button class="nav-item" data-view="artists"><svg class="ic"><use href="#i-artist"/></svg><span>Artists</span></button>
         <button class="nav-item" data-view="genres"><svg class="ic"><use href="#i-genre"/></svg><span>Genres</span></button>
         <button class="nav-item" data-view="tracks"><svg class="ic"><use href="#i-notes"/></svg><span>Songs</span></button>
-        <button class="nav-item" data-view="playlists"><svg class="ic"><use href="#i-playlist"/></svg><span>Collections</span></button>
         <button class="nav-item" data-view="radio"><svg class="ic"><use href="#i-radio"/></svg><span>Radio</span></button>
         <button class="nav-item" data-view="sources"><svg class="ic"><use href="#i-archive"/></svg><span>Sources</span></button>
       </div>
@@ -112,6 +112,7 @@
   <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = k.sub || ''; } } } catch (e) { /* nothing kept */ }</script>
   <nav class="bottomnav" id="bottomnav" aria-label="Main">
     <button class="bnav" data-bnav="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
+    <button class="bnav" data-bnav="playlists"><svg class="ic"><use href="#i-playlist"/></svg><span>Collections</span></button>
     <button class="bnav" data-bnav="search"><svg class="ic"><use href="#i-search"/></svg><span>Search</span></button>
     <button class="bnav" data-bnav="library"><svg class="ic"><use href="#i-disc"/></svg><span>Library</span></button>
     <button class="bnav" data-bnav="zones"><svg class="ic"><use href="#i-zone"/></svg><span>Zones</span></button>

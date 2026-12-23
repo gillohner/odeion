@@ -177,13 +177,15 @@
   const fileRead = (f) => f.arrayBuffer().catch(() => { throw new Error("This file can’t be read any more. Choose it again."); });
   const PL_FILES = ['libplimport', 'plimport'];
   const plImportLook = () => PL_FILES.forEach((id) => {
-    const input = document.getElementById(id); const lab = input && input.closest('label'); if (!lab) return;
-    const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    const input = document.getElementById(id); if (!input) return;
     const on = !!plImport;
+    if (on) input.setAttribute('aria-disabled', 'true'); else input.removeAttribute('aria-disabled');
+    const lab = input.closest('label'); if (!lab) return;
+    const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
     if (on && lab.dataset.word == null && word) { lab.dataset.word = word.textContent; word.textContent = ' Importing…'; }
     if (!on && lab.dataset.word != null) { if (word) word.textContent = lab.dataset.word; delete lab.dataset.word; }
     lab.classList.toggle('is-busy', on); lab.classList.toggle('is-spinning', on && !!plImport.spin);
-    if (on) { lab.setAttribute('aria-busy', 'true'); input.setAttribute('aria-disabled', 'true'); } else { lab.removeAttribute('aria-busy'); input.removeAttribute('aria-disabled'); }
+    if (on) lab.setAttribute('aria-busy', 'true'); else lab.removeAttribute('aria-busy');
   });
   const importPlaylistFile = async (input, outId) => {
     const f = input.files[0]; if (!f || plImport) { input.value = ''; return; }
@@ -211,7 +213,7 @@
         const typing = a && a.matches('input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"]), textarea, [contenteditable="true"]');
         // (the import button itself, or its copy on a page drawn again, and the body don't count)
         const other = a && a !== document.body && a.id !== input.id && main.contains(a) && a.matches('input, select, textarea, button, a[href], summary, [tabindex]:not([tabindex="-1"])');
-        const left = ['plname', 'plshared', 'filter'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
+        const left = ['filter'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
         return location.pathname === from && !transients.some((t) => t.open()) && !document.querySelector('dialog[open]') && !typing && !other && !left
           && (pageWork.started[from] || 0) === started && !pageWork.busy[from];
       };

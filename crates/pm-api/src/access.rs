@@ -611,6 +611,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
     (
         Own,
         &[
+            (Get, "/shared/following"),
             (Get, "/tags"),
             (Put, "/tags"),
             (Delete, "/tags"),

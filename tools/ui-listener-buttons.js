@@ -126,20 +126,20 @@ const clean = async (page, state, where) => {
         await page.locator('#shsongs .name', { hasText: track.title }).first().waitFor();
         row = await actionsRow(page);
         if (c.owner) {
-          assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);
-          assert.equal((await page.locator('#shcopy').innerText()).trim(), 'Save a copy', `${at}: Save a copy`);
+          assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);
+          assert.equal((await page.locator('#shcopy').innerText()).trim(), 'Duplicate', `${at}: Duplicate`);
           noHoles(row, `${at}: the shared collection's buttons`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });
           await clean(page, state, `${at}: the shared collection's page`);
           await page.locator('#shcopy').click();
           await until(() => new URL(page.url()).pathname === `/playlist/${detail.summary.id}`, `${at}: the copy opens`);
           await sleep(300);
-          assert.equal(count(`POST /shared/${KEY}/playlists/${ID}/copy`), 1, `${at}: Save a copy is sent once`);
+          assert.equal(count(`POST /shared/${KEY}/collections/${ID}/duplicate`), 1, `${at}: Duplicate is sent once`);
           assert.equal(sent.length, 3, `${at}: nothing else was sent (${sent.join(', ')})`);
           assert.deepEqual(state.errors, [], `${at}: no page errors after the copy`);
         } else {
-          assert.equal(await page.locator('#shcopy').count(), 0, `${at}: no Save a copy button`);
-          assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shlink'], `${at}: the shared collection's buttons`);
+          assert.equal(await page.locator('#shcopy').count(), 0, `${at}: no Duplicate button`);
+          assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shlink'], `${at}: the shared collection's buttons`);
           noHoles(row, `${at}: the shared collection's buttons`);
           assert.deepEqual((await controls(page)).filter((t) => /save a copy|duplicate/i.test(t)), [], `${at}: nothing offers a copy`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });

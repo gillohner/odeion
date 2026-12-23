@@ -215,7 +215,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   w2.history.back(); await sleep(1500);
   console.log('phone shell:', w2.document.documentElement.dataset.shell, '| tabs', tabs, '| chips', libChips.join(','), '| artists', onArtists, 'library tab on', libOn, '| settings', onSettings, '| back', w2.location.pathname);
   if (w2.document.documentElement.dataset.shell !== 'phone') errors.push('Layout: Compact does not give the phone arrangement');
-  if (tabs !== 'home,search,library,zones') errors.push(`the phone tabs are ${tabs}`);
+  if (tabs !== 'home,playlists,search,library,zones') errors.push(`the phone tabs are ${tabs}`);
   if (!libChips.includes("albums") || !onArtists || !libOn) errors.push('the Library tab and its section chips do not work');
   if (!onSettings || w2.location.pathname !== '/artists') errors.push('the account menu does not open Settings, or back does not return');
   // ☰ does something at every width: desktop collapses the sidebar to icons and back.

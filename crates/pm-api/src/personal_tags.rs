@@ -7,7 +7,7 @@ use crate::personal::{
     backend, is_lost, mark_lost, needs_connect, person_lock, request_started, require_access, PersonalError,
 };
 use crate::state::NodeState;
-use crate::tags::{make_tag, normal_label};
+use crate::tags::{make_tag, make_tag_url, normal_label};
 use crate::types::*;
 use crate::{ApiError, ApiResult};
 use axum::http::StatusCode;
@@ -200,7 +200,7 @@ async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, Pers
                         left -= 1;
                         match b.read(key, &path).await {
                             Ok(Some(bytes)) => {
-                                if let Some((tid, t)) = v1::music_tag_from(&path, &bytes) {
+                                if let Some((tid, t)) = v1::node_tag_from(&path, &bytes) {
                                     c.items.push(PersonalTag {
                                         id: tid,
                                         uri: t.uri,
@@ -266,12 +266,7 @@ pub(crate) async fn list(s: &Arc<NodeState>, key: &str, filter_uri: Option<&str>
     }))
 }
 
-pub(crate) async fn put(
-    s: &Arc<NodeState>,
-    key: &str,
-    uri: &MusicUri,
-    label: &str,
-) -> Result<Response, ApiError> {
+pub(crate) async fn put(s: &Arc<NodeState>, key: &str, url: &str, label: &str) -> Result<Response, ApiError> {
     let started = request_started(s);
     let b = backend(s);
     let lock = person_lock(s, key);
@@ -284,7 +279,7 @@ pub(crate) async fn put(
     if is_lost(s, key)? {
         return Ok(needs_connect(true));
     }
-    let (tag, id) = make_tag(uri, label)?;
+    let (tag, id) = make_tag_url(url, label)?;
     let path = pubky_social_specs::PubkySocialTag::create_path(&id);
     if c.items.iter().any(|t| t.id == id && !t.pending) {
         return Ok(Json(TagChanged {
@@ -538,8 +533,12 @@ pub(crate) async fn rename_or_merge(
             ));
         }
         left -= 1;
-        let mu = MusicUri::parse(uri).map_err(|e| ApiError::bad_request(format!("{uri}: {e}")))?;
-        let (tag, id) = make_tag(&mu, &to_label)?;
+        let valid_url = MusicUri::parse(uri)
+            .map(|u| u.to_url())
+            .ok()
+            .or_else(|| pm_pubky::schemas::post_uri(uri))
+            .ok_or_else(|| ApiError::bad_request(format!("{uri}: unsupported tag target")))?;
+        let (tag, id) = make_tag_url(&valid_url, &to_label)?;
         let path = pubky_social_specs::PubkySocialTag::create_path(&id);
         let val = serde_json::to_value(&tag).expect("tag serializes");
         match b.write(key, &path, &val).await {

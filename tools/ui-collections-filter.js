@@ -32,7 +32,7 @@ const ITEMS = [
   { id: 'c13', name: 'Indie Picks', description: 'New releases', items: 6 },
 ];
 const pls = (n) => ITEMS.slice(0, n).map((p) => ({ ...p, covers: [], visibility: 'private', synced: false, layout: 'list' }));
-const shown = (page) => page.$$eval('#pllist [data-pl]', (els) => els.filter((e) => e.offsetParent).map((e) => e.querySelector('.name').textContent));
+const shown = (page) => page.$$eval('#pllist [data-pl]', (els) => els.filter((e) => e.offsetParent).map((e) => e.querySelector('.t, .name').textContent));
 const head = (page) => page.evaluate(() => { const c = document.querySelector('.page-head .count'); const sc = document.querySelector('#plhead .count'); return { count: c && c.textContent, filtered: c && (c.dataset.filtered || ''), secFiltered: sc && (sc.dataset.filtered || '') }; });
 const smart = (page) => page.$$eval('.main [data-smart]', (els) => els.filter((e) => e.offsetParent).length);
 const noneLine = (page) => page.evaluate(() => document.querySelector('.main .filter-none')?.textContent || '');
@@ -101,25 +101,20 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
           check(row.beside, `${width}: while typing, #filter stays beside "Your collections" (${row.w} px)`);
         }
         check(await smart(page) === 1, `${width}: the smart collection below stays, and is not counted (${await smart(page)})`);
-        // In-place redraw (creating a matching collection while filtering) keeps filter text and applies it to the updated list
-        await page.fill('#plname', 'Ambient Rain');
-        await page.click('#plcreate');
+        // In-place redraw (library_changed adding a matching collection while filtering) keeps filter text and applies it to the updated list
+        list.push({ id: `c${list.length + 1}`, name: 'Ambient Rain', description: '', items: 0, covers: [], visibility: 'private', synced: false, layout: 'list' });
+        socket.send(JSON.stringify({ type: 'library_changed' }));
         await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 14);
         check((await f.inputValue()).trim() === 'AMBIENT' && JSON.stringify(await shown(page)) === JSON.stringify(['Ambient Mornings', 'Morning Run', 'Ambient Rain']), `${width}: in-place redraw keeps filter and includes matching new collection`);
         check((await head(page)).filtered === '3 shown', `${width}: filtered count updates to 3 shown after redraw`);
-        // Creating a non-matching collection empties the filter so the new collection is visible and focusable
-        await page.fill('#plname', 'Rock Classics');
-        await page.click('#plcreate');
+        // Creating a collection via #plnew -> Empty collection… creates & opens it
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        await page.locator('dialog.dialog input').fill('Rock Classics');
+        await page.locator('dialog.dialog button.primary').click();
+        await page.waitForFunction(() => document.querySelector('#plplay') || location.pathname.startsWith('/playlist/'));
+        await fx.go(page, '/playlists');
         await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 15);
-        check((await f.inputValue()) === '' && (await shown(page)).includes('Rock Classics') && (await head(page)).filtered === '', `${width}: non-matching new collection empties filter and shows in list`);
-        // What is typed in the filter while a new one is being made stays, even if it hides it
-        {
-          let go; postHold = new Promise((r) => { go = r; });
-          await f.fill('jazz'); await page.fill('#plname', 'Slow Waves'); await page.click('#plcreate');
-          await f.fill('ambient'); go(); postHold = null;
-          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 16);
-          check((await f.inputValue()) === 'ambient' && !(await shown(page)).includes('Slow Waves'), `${width}: text typed while a collection is being made is kept ("${await f.inputValue()}")`);
-        }
         await f.fill('ambient');
         // Importing a file while #filter has text (the focus not in it: a field being typed in stays anyway) keeps the user on /playlists with the filter and offers "Open collection"
         if (!phone) {
@@ -127,7 +122,7 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
           await page.locator('#plimport').setInputFiles(IMPORT_FILE);
           const stayed = await until(() => page.evaluate(() => [...document.querySelectorAll('#toast .toast-act')].some((b) => b.textContent === 'Open collection')));
           check(stayed && new URL(page.url()).pathname === '/playlists' && (await f.inputValue()).trim() === 'ambient', `${width}: import while filtering stays on /playlists with filter intact`);
-          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 17);
+          await page.waitForFunction(() => document.querySelectorAll('#pllist [data-pl]').length === 16);
         }
         await fx.cleanCopy(page).then(() => check(true, `${width}: clean copy and no overflow while filtering`), (e) => check(false, `${width}: ${e.message}`));
         await page.screenshot({ path: path.join(SHOTS, `ambient-${width}.png`) });
@@ -149,7 +144,7 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         // Escape empties it: every collection back, no count, no line
         await f.focus(); await page.keyboard.press('Escape');
         s = await shown(page); h = await head(page);
-        check(s.length === (phone ? 16 : 17) && h.filtered === '' && await noneLine(page) === '' && await f.inputValue() === '', `${width}: Escape empties the filter and every collection shows (${s.length}, "${h.filtered}")`);
+        check(s.length === (phone ? 15 : 16) && h.filtered === '' && await noneLine(page) === '' && await f.inputValue() === '', `${width}: Escape empties the filter and every collection shows (${s.length}, "${h.filtered}")`);
         // A row found by the filter opens its collection
         await f.fill('jazz');
         s = await shown(page);
@@ -168,7 +163,11 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         let go; const held = new Promise((r) => { go = r; });
         await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); await held; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: { ...list[0], id: 'c14', name: 'Slow Waves' }, playlist: { items: [] }, tracks: [], entries: [], local_tracks: [] }) }); });
         await fx.go(page, '/playlists');
-        await page.fill('#plhead #filter', 'jazz'); await page.fill('#plname', 'Slow Waves'); await page.click('#plcreate');
+        await page.fill('#plhead #filter', 'jazz');
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        await page.locator('dialog.dialog input').fill('Slow Waves');
+        await page.locator('dialog.dialog button.primary').click();
         await page.click('.sidebar .nav-item[data-view="artists"]');
         await page.waitForFunction(() => location.pathname === '/artists' && !!document.querySelector('.page-head #filter'));
         await page.fill('.page-head #filter', 'jazz'); go();

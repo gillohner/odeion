@@ -14,7 +14,7 @@
     if (t.track_id != null) return { track_id: Number(t.track_id) };
     if (t.id != null && (typeof t.id === 'number' || /^\d+$/.test(String(t.id)))) return { track_id: Number(t.id) };
     if (t.id && /^lib-\d+$/.test(String(t.id))) return { track_id: Number(String(t.id).slice(4)) };
-    const u = t.page || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
+    const u = t.page || t.url || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
     return u ? { uri: u } : null;
   };
 
@@ -353,7 +353,7 @@
     };
 
     const controls = `${entries.length > 6 ? filterBox('Filter your tags') : ''}${entries.length >= 2 ? '<button type="button" class="btn sm" id="ytmerge" disabled>Merge…</button>' : ''}`;
-    main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list yourtags-list" id="yourtags"></div>';
+    main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
     $('[data-back]', main).onclick = () => goBack('genres');
     const hc = $('[data-hsconnect]', main);
     if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };

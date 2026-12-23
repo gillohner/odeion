@@ -56,7 +56,8 @@ const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/p
     } else {
       await fx.go(page, '/albums'); await sleep(300);
       const chips = await page.evaluate(() => [...document.querySelectorAll('#main .libnav .chip, #main .libnav button')].map((b) => b.innerText.trim()));
-      check(chips.includes('Bookmarks') && chips.includes('Collections'), `${at}: the library's chips say Bookmarks and Collections (${chips.join(' · ')})`);
+      const bnav = await page.evaluate(() => [...document.querySelectorAll('#bottomnav .bnav')].map((b) => b.innerText.trim()));
+      check(chips.includes('Bookmarks') && bnav.includes('Collections'), `${at}: Library chips say Bookmarks and phone bottom nav says Collections (${chips.join(' · ')} | ${bnav.join(' · ')})`);
     }
     await fx.go(page, '/favourites'); await sleep(300);
     check(await page.evaluate(() => document.querySelector('#main h2, #main h1').innerText.trim().startsWith('Bookmarks')) && /Bookmarks/.test(await page.title()), `${at}: the page and its tab are named Bookmarks (${await page.title()})`);

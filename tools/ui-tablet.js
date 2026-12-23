@@ -204,7 +204,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await page.evaluate(() => { document.querySelector('#jobchip').hidden = true; });
     if (w !== 390 || touch) { await context.close(); continue; }
     const p = await page.evaluate(() => ({ shell: document.documentElement.dataset.shell, tabs: [...document.querySelectorAll('.bottomnav .bnav')].filter((b) => b.getBoundingClientRect().width > 0).map((b) => b.dataset.bnav).join(',') }));
-    check(p.shell === 'phone' && p.tabs === 'home,search,library,zones', `390: the phone, with its four tabs (${p.shell}: ${p.tabs})`);
+    check(p.shell === 'phone' && p.tabs === 'home,playlists,search,library,zones', `390: the phone, with its five tabs (${p.shell}: ${p.tabs})`);
     check(!(await visible(page, '#sidebar')), '390: no sidebar');
     await page.screenshot({ path: path.join(SHOTS, 'album-390x844-light.png') });
     await context.close();

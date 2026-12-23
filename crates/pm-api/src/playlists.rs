@@ -167,7 +167,7 @@ fn covers(lib: &Library, row_id: &str, p: &Playlist) -> Vec<String> {
 }
 
 /// The mosaic of a collection with these node-only songs after its items.
-fn covers_with(lib: &Library, p: &Playlist, local: &[Track]) -> Vec<String> {
+pub(crate) fn covers_with(lib: &Library, p: &Playlist, local: &[Track]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let albums = p
         .items

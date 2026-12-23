@@ -1114,7 +1114,7 @@ impl NodeHomeserver {
             .filter(|p| crate::v1::tag_id_of(p).is_some_and(|id| !known.contains(id)))
             .collect();
         for (path, bytes) in self.fetch_many(&user, v1_paths, Visibility::Public, None).await? {
-            match crate::v1::music_tag_from(&path, &bytes) {
+            match crate::v1::node_tag_from(&path, &bytes) {
                 Some((id, t)) => out.tags.push(RemoteTag {
                     path,
                     id,
