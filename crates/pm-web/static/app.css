@@ -2542,6 +2542,15 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 .art.mosaic img { position: static; width: 100%; height: 100%; object-fit: cover; }
 .art.pl-thumb { width: 44px; height: 44px; flex: none; border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .homeedit .list-row label { display: flex; align-items: center; gap: var(--sp-2h); cursor: pointer; }
+html[data-shell="phone"] .homeedit .list-row label { min-height: 44px; padding-block: var(--sp-1); }
+/* Phone: Edit Home, Settings › Play from, and Queue row icon buttons keep a 44 px hit area even
+   on Layout › Phone with a fine pointer, without moving rows or overlapping Play from's 10 px gap */
+html[data-shell="phone"] :is(.homeedit .list-row, .porder-row) .icon-btn,
+html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative; isolation: isolate; }
+@media not all and (pointer: coarse) {
+  html[data-shell="phone"] :is(.homeedit .list-row, .porder-row) .icon-btn::before,
+  html[data-shell="phone"] .list.queue :is([data-qi], .qmore)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+}
 /* Smart playlist editor */
 .smartedit { max-width: 760px; }
 .smartedit .field { display: grid; gap: var(--sp-1); margin-bottom: var(--sp-3); }
