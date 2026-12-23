@@ -178,7 +178,9 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    // Radio's search box has a name too, and an empty one's Search says what to type by that name.
+    // Radio's search box has a name too, an empty one's Search says what to type by that name,
+    // and on phones the search row stays on one line, search results appear above saved stations,
+    // and station names wrap up to two lines instead of clipping to a dozen characters.
     {
       const { page, context } = await fx.create(browser, 360, { mobile: true, fixtures: { '/radio/stations': { body: { stations: [] } } } });
       try {
@@ -188,14 +190,98 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(r.label === 'Station search' && r.off && r.hint === 'Type in “Station search” first', `360 /radio: the search box is named and an empty one's Search says "${r.hint}"`);
       } finally { await context.close(); }
     }
+    for (const width of [360, 412]) for (const android of [false, true]) {
+      const at = `${android ? 'android' : 'browser'}-${width}`;
+      const saved = [
+        { id: 'st1', name: 'SomaFM Groove Salad', url: 'https://ice.somafm.com/groovesalad', homepage: 'https://somafm.com', tags: ['ambient', 'drum-and-bass-superlong'], country: 'US', bitrate: 128 },
+        { id: 'st2', name: 'Radio Paradise Main Mix', url: 'https://stream.radioparadise.com/flac', tags: ['eclectic'], country: 'US', bitrate: 320 },
+      ];
+      const found = [
+        { id: 'st3', name: 'Jazz24 Seattle Public Radio', url: 'https://live.wostreaming.net/jazz24', homepage: 'https://jazz24.org', tags: ['jazz'], country: 'US', bitrate: 128 },
+      ];
+      const { page, context } = await fx.create(browser, width, { mobile: true, fixtures: { '/radio/stations': { body: { stations: saved } }, '/radio/search': { body: { stations: found } } } });
+      try {
+        if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await page.setViewportSize({ width, height: 640 });
+        await fx.go(page, '/radio');
+        await page.waitForSelector('[data-st-row]');
+        const pre = await page.evaluate(() => {
+          const rq = document.querySelector('#rq').getBoundingClientRect();
+          const rs = document.querySelector('#rsearch').getBoundingClientRect();
+          const savRow = document.querySelector('[data-st-row]');
+          const nm = savRow.querySelector('.name');
+          const nr = nm.getBoundingClientRect();
+          const ns = getComputedStyle(nm);
+          const lineH = parseFloat(ns.lineHeight) || parseFloat(ns.fontSize) * 1.35;
+          const hit = (el, dx = 0) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const h = document.elementFromPoint(r.left + r.width / 2 + dx, r.top + r.height / 2);
+            return !!h && (h === el || el.contains(h));
+          };
+          const del = savRow.querySelector('[data-st-del]');
+          const home = savRow.querySelector('a.icon-btn');
+          const grow = savRow.querySelector('.grow');
+          const sub = savRow.querySelector('.sub');
+          return {
+            rqTop: rq.top, rsTop: rs.top, rqH: rq.height, rsH: rs.height,
+            whiteSpace: ns.whiteSpace, clamp: ns.webkitLineClamp, nameH: nr.height, lineH,
+            subFits: sub.scrollWidth <= grow.clientWidth + 1 && sub.getBoundingClientRect().right <= del.getBoundingClientRect().left + 1,
+            savPlay: hit(savRow.querySelector('[data-st-play]')),
+            savDel: hit(del) && hit(del, del.getBoundingClientRect().width / 2 + 2),
+            savHome: hit(home) && hit(home, -(home.getBoundingClientRect().width / 2 + 4)),
+            sw: document.documentElement.scrollWidth, vw: innerWidth,
+          };
+        });
+        check(Math.abs(pre.rqTop - pre.rsTop) <= 4 && pre.rqH >= 44 && pre.rsH >= 44, `${at} /radio: search input and Search share one 44 px row (${pre.rqTop.toFixed(0)} vs ${pre.rsTop.toFixed(0)})`);
+        check(pre.whiteSpace === 'normal' && pre.clamp === '2' && pre.nameH > pre.lineH * 1.4 && pre.nameH <= pre.lineH * 2.4 && pre.subFits && pre.sw <= pre.vw, `${at} /radio: station names and tags wrap cleanly without sideways overflow (${pre.nameH.toFixed(1)}/${pre.lineH.toFixed(1)} px, clamp ${pre.clamp}, subFits ${pre.subFits}, ${pre.sw}/${pre.vw})`);
+        check(pre.savPlay && pre.savDel && pre.savHome, `${at} /radio: saved station Play, Remove and Homepage keep distinct touch layers`);
+        await page.locator('#rq').fill('jazz');
+        await page.locator('#rsearch').tap();
+        await page.waitForFunction(() => [...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')));
+        const after = await page.evaluate(() => {
+          const hs = [...document.querySelectorAll('#main .section-head h3')];
+          const resH = hs.find((h) => h.textContent.includes('Results for'));
+          const savH = hs.find((h) => h.textContent.includes('Saved stations'));
+          const resRow = resH.closest('section').querySelector('[data-st-row]');
+          const pl = document.querySelector('.player');
+          const hit = (el, dx = 0) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const h = document.elementFromPoint(r.left + r.width / 2 + dx, r.top + r.height / 2);
+            return !!h && (h === el || el.contains(h));
+          };
+          const save = resRow.querySelector('[data-st-save]');
+          const home = resRow.querySelector('a.icon-btn');
+          return {
+            resTop: resH.getBoundingClientRect().top,
+            savTop: savH.getBoundingClientRect().top,
+            rowBottom: resRow.getBoundingClientRect().bottom,
+            playerTop: pl ? pl.getBoundingClientRect().top : innerHeight,
+            hitPlay: hit(resRow.querySelector('[data-st-play]')),
+            hitSave: hit(save) && hit(save, save.getBoundingClientRect().width / 2 + 2),
+            hitHome: hit(home) && hit(home, -(home.getBoundingClientRect().width / 2 + 4)),
+            sw: document.documentElement.scrollWidth,
+            vw: innerWidth,
+          };
+        });
+        check(after.resTop < after.savTop, `${at} /radio: search results appear above Saved stations (${after.resTop.toFixed(0)} < ${after.savTop.toFixed(0)})`);
+        check(after.rowBottom <= after.playerTop + 1, `${at} /radio: first search result is visible above the mini player (${after.rowBottom.toFixed(0)} <= ${after.playerTop.toFixed(0)})`);
+        check(after.hitPlay && after.hitSave && after.hitHome && after.sw <= after.vw, `${at} /radio: station row controls stay separate tap targets without overflow`);
+      } finally { await context.close(); }
+    }
     {
-      const { page, context } = await fx.create(browser, 1024, { collections: [fx.summary] });
+      const { page, context } = await fx.create(browser, 1024, { collections: [fx.summary], fixtures: { '/radio/stations': { body: { stations: [] } } } });
       try {
         await fx.go(page, '/playlists');
         await page.waitForSelector('[data-pl]');
         const t = await toolbar(page);
         check(Math.abs(t.name.width - 260) < 1 && Math.abs(t.create.top - t.file.top) < 1, `1024 px desktop keeps the name box at 260 px with Create and Import beside it`);
         check(t.link.top > t.name.top + 40 && t.link.width > 600, `1024 px desktop keeps the link box on its own long row (${t.link.width.toFixed(0)} px)`);
+        await fx.go(page, '/radio');
+        await page.waitForSelector('#rq');
+        const rqW = await page.locator('#rq').evaluate((el) => el.getBoundingClientRect().width);
+        check(Math.abs(rqW - 360) <= 1, `1024 px desktop keeps Radio search box at 360 px (${rqW.toFixed(0)} px)`);
       } finally { await context.close(); }
     }
     // The desktop layout keeps its compact buttons.
