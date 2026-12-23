@@ -17,6 +17,10 @@
     if (r.status === 401 && json && json.error === NODE_REFUSED) sessionEnded(sent);
     return { status: r.status, ok: r.ok, json: json || {} };
   };
+  const callErr = (r, path = '') => {
+    if (r.json && r.json.error) return humanError(r.json.error, path);
+    return r.status ? `The node answered ${r.status}.` : 'Can’t reach the node.';
+  };
   const skelRows = (n) => `<div class="skeleton sk-row" style="height:${n * 36}px" aria-hidden="true"></div>`;
   // "Still loading…" under a skeleton after 2 s, as long as `still()` says it is the same load
   const slowNote = (el, still) => setTimeout(() => { if (still() && el.isConnected) { const n = el.querySelector('.slow-note'); if (n) n.hidden = false; } }, 2000);
@@ -62,11 +66,12 @@
     const fetchLevel = async (p, more) => {
       const n = node(p);
       const qs = new URLSearchParams({ limit: '200' }); if (p !== ROOT) qs.set('path', p); if (more && n.next) qs.set('after', n.next);
-      n.loading = true; n.error = null; drawTree();
+      n.loading = true; n.error = null; n.errorMore = !!more; drawTree();
       const r = await call('GET', `/library/tree?${qs}`);
       n.loading = false;
       if (r.status === 404 || r.status === 405) { t.missing = true; drawPanel(); return; }
-      if (!r.ok) { n.error = r.json.error || `HTTP ${r.status}`; drawTree(); return; }
+      if (!r.ok) { n.error = callErr(r, '/library/tree'); drawTree(); return; }
+      n.errorMore = false;
       const kids = Array.isArray(r.json) ? r.json : r.json.children || [];
       if (!more) n.kids = [];
       for (const k of kids) { if (!t.nodes.has(k.path)) t.nodes.set(k.path, { ...k, parent: p, kids: null, next: null, open: false }); n.kids.push(k.path); }
@@ -91,12 +96,35 @@
     };
     const drawTree = () => {
       const box = $('#ctree', d); if (!box) return;
-      const had = document.activeElement && document.activeElement.closest && document.activeElement.closest('#ctree') ? document.activeElement.dataset.cpath : null;
+      const a = document.activeElement;
+      const inTree = a && box.contains(a);
+      if (inTree && a.dataset.cpath != null) t.waitFocus = null;
+      const had = inTree && a.dataset.cpath != null ? { kind: 'row', path: a.dataset.cpath }
+        : inTree && a.dataset.cmore != null ? { kind: 'more', path: a.dataset.cmore }
+        : inTree && a.dataset.cretry != null ? { kind: 'retry', path: a.dataset.cretry }
+        : t.waitFocus;
       if (t.focus == null || !t.nodes.has(t.focus)) t.focus = (node(ROOT).kids || [])[0] ?? null;
       box.innerHTML = rowsOf(ROOT) || (node(ROOT).kids ? '<p class="muted small">No music folders on this node yet.</p>' : '');
       const n = node(ROOT); if (n.loading) slowNote(box, () => n.loading);
       $$('.ctwait', box).forEach((w) => { const p = w.parentElement; if (p) slowNote(w, () => w.isConnected); });
-      if (had != null) { const r = box.querySelector(`[data-cpath="${cssStr(had)}"]`); if (r) r.focus(); }
+      if (had) {
+        if (had.kind === 'row') {
+          const r = box.querySelector(`[data-cpath="${cssStr(had.path)}"]`);
+          if (r) r.focus({ preventScroll: true });
+        } else {
+          const tn = node(had.path);
+          if (!tn || !tn.loading) {
+            t.waitFocus = null;
+            if (!a || a === document.body || box.contains(a)) {
+              const target = box.querySelector(`[data-cretry="${cssStr(had.path)}"]`)
+                || box.querySelector(`[data-cmore="${cssStr(had.path)}"]`)
+                || (had.path !== ROOT ? box.querySelector(`[data-cpath="${cssStr(had.path)}"]`) : null)
+                || (t.focus != null ? box.querySelector(`[data-cpath="${cssStr(t.focus)}"]`) : null);
+              if (target) target.focus({ preventScroll: true });
+            }
+          }
+        }
+      }
     };
     // Only the boxes change on a tick: no redraw of the whole tree
     const refreshBoxes = () => $$('#ctree .ctrow', d).forEach((r) => r.setAttribute('aria-checked', boxState(r.dataset.cpath)));
@@ -146,15 +174,29 @@
     const lists = { artists: null, albums: null }; const partial = { artists: null, albums: null };
     const pickList = (kind) => {
       const all = lists[kind] || partial[kind]; const box = $('#cplist', d); if (!box || !all) return;
+      const a = document.activeElement;
+      const hadId = a && box.contains(a) && a.dataset && a.dataset.cpid != null ? a.dataset.cpid : null;
       const q = ($('#cpq', d).value || '').trim().toLowerCase();
       const hit = (x) => !q || String(kind === 'artists' ? x.name : `${x.title} ${x.album_artist || x.artist || ''}`).toLowerCase().includes(q);
       const rows = []; for (const x of all) { if (hit(x)) rows.push(x); if (rows.length >= 30) break; }
       const chosen = kind === 'artists' ? pick.artist : pick.album;
       box.innerHTML = rows.length ? rows.map((x) => `<button class="list-row cpitem${chosen && chosen.id === x.id ? ' on' : ''}" type="button" role="radio" aria-checked="${!!(chosen && chosen.id === x.id)}" data-cpid="${x.id}"><span class="grow">${esc(kind === 'artists' ? x.name : x.title)}</span><span class="muted small">${esc(kind === 'artists' ? countOf(x.track_count ?? x.tracks ?? 0, 'songs') : x.album_artist || x.artist || '')}</span></button>`).join('') : '<p class="muted small">Nothing matches.</p>';
-      $$('[data-cpid]', box).forEach((b) => b.onclick = () => { const x = all.find((y) => String(y.id) === b.dataset.cpid); if (kind === 'artists') pick.artist = x; else pick.album = x; pickList(kind); totalsSoon(); });
+      $$('[data-cpid]', box).forEach((b) => b.onclick = () => {
+        const x = all.find((y) => String(y.id) === b.dataset.cpid);
+        if (kind === 'artists') pick.artist = x; else pick.album = x;
+        $$('[data-cpid]', box).forEach((o) => {
+          const on = o === b;
+          o.classList.toggle('on', on);
+          o.setAttribute('aria-checked', String(on));
+        });
+        totalsSoon();
+      });
+      if (hadId != null) { const r = box.querySelector(`[data-cpid="${cssStr(hadId)}"]`); if (r) r.focus({ preventScroll: true }); }
     };
     const loadList = async (kind) => {
-      const box = $('#cplist', d); box.innerHTML = skelRows(4) + SLOW; const gen = ++loadGen; slowNote(box, () => gen === loadGen);
+      const box = $('#cplist', d);
+      const hadRetry = keyedLast && document.activeElement && document.activeElement.id === 'cplretry';
+      box.innerHTML = skelRows(4) + SLOW; const gen = ++loadGen; slowNote(box, () => gen === loadGen);
       try {
         if (kind === 'artists') lists.artists = await api('GET', '/library/artists');
         else {
@@ -176,10 +218,22 @@
         // error), and its Try again is the one bound
         if (gen !== loadGen) return;
         partial[kind] = null;
-        if (box.isConnected) { box.innerHTML = `<div class="notice warn small retry">${esc(e.message)} <button class="btn sm" type="button" id="cplretry">Try again</button></div>`; $('#cplretry', d).onclick = () => loadList(kind); }
+        if (box.isConnected) {
+          box.innerHTML = `<div class="notice warn small retry">${esc(e.message)} <button class="btn sm" type="button" id="cplretry">Try again</button></div>`;
+          $('#cplretry', d).onclick = () => loadList(kind);
+          const a = document.activeElement;
+          if (hadRetry && (!a || a === document.body || box.contains(a))) $('#cplretry', d).focus({ preventScroll: true });
+        }
         return;
       }
-      if (gen === loadGen) pickList(kind);
+      if (gen === loadGen) {
+        pickList(kind);
+        const a = document.activeElement;
+        if (hadRetry && (!a || a === document.body || box.contains(a))) {
+          const first = $('[data-cpid]', box) || $('#cpq', d);
+          if (first) first.focus({ preventScroll: true });
+        }
+      }
     };
     let loadGen = 0;
     // ---- the panel for each choice ----
@@ -194,9 +248,23 @@
         panel.innerHTML = '<p class="muted small">Tick folders: a folder copies everything inside it. Open one to pick inside it.</p><div class="ctree" id="ctree" role="tree" aria-label="Music folders" aria-multiselectable="true"></div>';
         const box = $('#ctree', d);
         box.addEventListener('click', (e) => {
-          const more = e.target.closest('[data-cmore]'); if (more) { more.disabled = true; loadLevel(more.dataset.cmore, true); return; }
-          const retry = e.target.closest('[data-cretry]'); if (retry) { loadLevel(retry.dataset.cretry); return; }
-          const r = e.target.closest('.ctrow'); if (!r || t.busy) return; moveFocus(r);
+          const more = e.target.closest('[data-cmore]');
+          if (more) {
+            t.waitFocus = keyedLast && document.activeElement === more ? { kind: 'more', path: more.dataset.cmore } : null;
+            more.disabled = true;
+            loadLevel(more.dataset.cmore, true);
+            return;
+          }
+          const retry = e.target.closest('[data-cretry]');
+          if (retry) {
+            const p = retry.dataset.cretry; const n = node(p);
+            t.waitFocus = keyedLast && document.activeElement === retry ? { kind: 'retry', path: p } : null;
+            retry.disabled = true;
+            loadLevel(p, !!(n && n.errorMore));
+            return;
+          }
+          const r = e.target.closest('.ctrow'); if (!r || t.busy) return;
+          t.waitFocus = null; moveFocus(r);
           if (e.target.closest('[data-ccaret]')) toggleOpen(r.dataset.cpath); else tick(r.dataset.cpath);
         });
         box.addEventListener('keydown', treeKeys);
@@ -226,18 +294,46 @@
     const totalsSoon = () => { clearTimeout(tot.timer); tot.gen++; tot.body = null; go.disabled = true; tot.timer = setTimeout(showTotals, 400); };
     const showTotals = async () => {
       const gen = ++tot.gen; let body;
-      try { body = await selection(); } catch (e) { totals.textContent = e.message; return; }
+      const hadRetry = keyedLast && document.activeElement && document.activeElement.id === 'copyretot';
+      const restoreCopyFocus = () => {
+        if (!hadRetry) return;
+        const a = document.activeElement;
+        if (!a || a === document.body) {
+          const target = !go.disabled ? go : $('[data-cclose]', d);
+          if (target) target.focus({ preventScroll: true });
+        }
+      };
+      const setTotalsRetry = (msg) => {
+        const curRetry = keyedLast && document.activeElement && document.activeElement.id === 'copyretot';
+        totals.innerHTML = `<span class="warn-text">${esc(msg)}</span> <button class="btn sm again" type="button" id="copyretot">Try again</button>`;
+        $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); };
+        go.disabled = true;
+        if (hadRetry || curRetry) {
+          const a = document.activeElement;
+          if (!a || a === document.body || a.id === 'copyretot') $('#copyretot', d).focus({ preventScroll: true });
+        }
+      };
+      if (pick.mode === 'artist' && pick.artist && !pick.artist.track_ids) {
+        totals.innerHTML = '<span class="muted"><span class="spin" aria-hidden="true"></span> Counting…</span>';
+      }
+      try { body = await selection(); } catch (e) { if (gen === tot.gen) setTotalsRetry((e && e.message) || 'Couldn’t load songs.'); return; }
       if (gen !== tot.gen) return;
       tot.body = body;
-      if (!body) { totals.innerHTML = '<span class="muted">Pick what to copy.</span>'; go.disabled = true; return; }
+      if (!body) {
+        const emptyArtist = pick.mode === 'artist' && pick.artist && pick.artist.track_ids && !pick.artist.track_ids.length;
+        totals.innerHTML = `<span class="muted">${emptyArtist ? 'This artist has no songs.' : 'Pick what to copy.'}</span>`;
+        go.disabled = true;
+        restoreCopyFocus();
+        return;
+      }
       totals.innerHTML = '<span class="muted"><span class="spin" aria-hidden="true"></span> Counting…</span>';
       const r = await call('POST', '/pubky/files/upload', { ...body, dry_run: true });
       if (gen !== tot.gen) return;
       // (a count that waited for the connection in vain says only that: nothing was going to change,
       // and its Try again is beside it)
-      if (r.status === 0) { totals.innerHTML = `<span class="warn-text">${esc(r.down ? 'Not connected to the node.' : r.json.error)}</span> <button class="btn sm again" type="button" id="copyretot">Try again</button>`; $('#copyretot', d).onclick = () => { clearTimeout(tot.timer); tot.body = null; showTotals(); }; go.disabled = true; return; }
+      if (r.status === 0) { setTotalsRetry(r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload')); return; }
       const j = r.json;
-      if (!r.ok && r.status !== 507) { totals.innerHTML = `<span class="warn-text">${esc(j.error || `HTTP ${r.status}`)}</span>`; go.disabled = true; return; }
+      if (!r.ok && r.status !== 507) { setTotalsRetry(callErr(r, '/pubky/files/upload')); return; }
       const files = j.total ?? 0; const bytes = j.bytes_total ?? 0; const skip = j.skipped ?? 0;
       const need = j.needed_bytes; const free = j.free_bytes;
       const room = need != null && free != null ? ` · needs ${fmtBytes(need)}, ${fmtBytes(free)} free` : '';
@@ -245,15 +341,17 @@
       totals.innerHTML = `${countOf(files, 'files')} · ${fmtBytes(bytes)}${skip ? ` · ${skip} already on your homeserver` : ''}${room}`
         + (full ? `<br><span class="warn-text">${esc(j.error || `Not enough room on your homeserver: ${fmtBytes(need)} needed, ${fmtBytes(free)} free.`)}</span>` : '');
       go.disabled = full || !(files - skip > 0 || files > 0);
+      restoreCopyFocus();
     };
     go.onclick = async () => {
       if (!tot.body) return; go.disabled = true;
       const r = await call('POST', '/pubky/files/upload', tot.body);
-      if (!r.ok) { totals.innerHTML = `<span class="warn-text">${esc(r.json.error || `HTTP ${r.status}`)}</span>`; go.disabled = false; return; }
+      if (!r.ok) { totals.innerHTML = `<span class="warn-text">${esc(r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload'))}</span>`; go.disabled = false; return; }
       done(true);
       toast(r.json.state === 'queued' ? 'Queued: it starts when the copy before it is done' : 'Copying in the background: the chip in the player bar shows how far it is');
       watchJob(r.json.id);
     };
+    d.addEventListener('focusin', () => { if (t.waitFocus) t.waitFocus = null; });
     nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
     drawPanel();
     const first = $('[data-cpick].on', d); if (first) first.focus();
@@ -311,23 +409,47 @@
       else if (!files.length) list.innerHTML = '<p class="muted">Nothing matches.</p>';
       else list.innerHTML = (songs.length ? `<section class="section"><div class="section-head"><h3>On your homeserver</h3><span class="muted small">${st.q ? `${countOf(st.count, 'matches')}` : countOf(st.count, 'files')}</span></div><div class="list">${songs.map((f) => songRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (loose.length ? `<section class="section"><div class="section-head"><h3>${loose.every((f) => f.removed) ? 'Not in the library' : 'Being added'}</h3></div><div class="list">${loose.map((f) => looseRow(f, files.indexOf(f))).join('')}</div></section>` : '')
-        + (files.length < st.count ? `<div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div>` : '');
+        + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
       $$('[data-mplay]', list).forEach((b) => b.onclick = async () => { b.classList.add('starting'); const ask = pressAsk(); try { await playTracks([await api('GET', `/library/tracks/${b.dataset.mplay}`)], true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); } finally { b.classList.remove('starting'); } });
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => delFile(files[Number(b.dataset.mdel)]));
       $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(f.song.id) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => delFile(f) }]); });
-      const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { mm.disabled = true; load(true); };
+      const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; load(true); };
       $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());
+      if (st.moreFocus) {
+        const at = st.moreAt;
+        st.moreFocus = false;
+        st.moreAt = null;
+        const a = document.activeElement;
+        if (!a || a === document.body || list.contains(a)) {
+          const nextBtn = (at != null ? $('[data-mmmore]', list) || $(`[data-mrow="${at}"] [data-mplay], [data-mdel="${at}"]`, list) : null) || $('[data-mplay], [data-mdel]', list);
+          if (nextBtn) nextBtn.focus({ preventScroll: true });
+        }
+      } else st.moreAt = null;
     };
     const load = async (more) => {
       const gen = ++st.gen;
+      if (!more) st.moreAt = null;
       // A node before paging sent every file: page and search here, no new request
       if (st.local) { const all = st.q ? st.local.filter(match) : st.local; st.count = all.length; st.bytes = all.reduce((n, f) => n + (f.size || 0), 0); st.files = all.slice(0, more ? st.files.length + MINE_PAGE : MINE_PAGE); draw(); return; }
       if (!more) { box.setAttribute('aria-busy', 'true'); list.innerHTML = skelRows(5) + SLOW; slowNote(list, () => gen === st.gen); }
       const qs = new URLSearchParams({ offset: String(more ? st.files.length : 0), limit: String(MINE_PAGE) }); if (st.q) qs.set('q', st.q);
       let r; try { r = await api('GET', `/me/music?${qs}`); } catch (e) {
         if (gen !== st.gen || !box.isConnected) return;
-        box.removeAttribute('aria-busy'); list.innerHTML = `<div class="notice warn retry">${esc(e.message)} <button class="btn sm" data-mmretry>Try again</button></div>`; $('[data-mmretry]', list).onclick = () => load(more); return;
+        box.removeAttribute('aria-busy');
+        const mb = more && st.files.length ? $('#mmmorebox', list) : null;
+        const errHtml = `<div class="notice warn retry">${esc(e.message)} <button class="btn sm" data-mmretry>Try again</button></div>`;
+        if (mb) mb.innerHTML = errHtml; else list.innerHTML = errHtml;
+        const rt = $('[data-mmretry]', list);
+        if (rt) {
+          rt.onclick = () => { st.moreFocus = keyedLast && document.activeElement === rt; st.moreAt = more ? st.files.length : null; rt.disabled = true; load(more); };
+          if (st.moreFocus) {
+            st.moreFocus = false;
+            const a = document.activeElement;
+            if (!a || a === document.body || list.contains(a)) rt.focus({ preventScroll: true });
+          }
+        }
+        return;
       }
       if (gen !== st.gen || !box.isConnected) return;
       // Every file came (a node before paging, or one page holds them all): search and page here
@@ -361,7 +483,7 @@
   // details with Pause, Cancel and the errors. It follows the node's `jobs` events, and asks
   // `/pubky/files/jobs` every 2 s while a job runs and no event came (a node before the events).
   // After a reload or a restart the chip finds the job, or the last one's summary, by itself.
-  const jobs = { cur: null, queued: [], last: null, eventAt: 0, timer: null, showErrors: false, watch: null, hideAt: null, lookFails: 0, bringing: new Set() };
+  const jobs = { cur: null, queued: [], last: null, eventAt: 0, timer: null, showErrors: false, watch: null, hideAt: null, lookFails: 0, bringing: new Set(), busyAct: null, actFocus: null };
   const fjob = { get p() { return jobs.cur || jobs.last; } };
   const jobDone = (p) => !!(p && (p.finished || ['finished', 'cancelled', 'failed'].includes(p.state)));
   // A job that ended before its last file: cancelled, or stopped by the node (`stopped_reason`:
@@ -401,9 +523,10 @@
     const pace = !done && p.state !== 'paused' && p.state !== 'queued' && p.speed_bps ? `${fmtRate(p.speed_bps)}${p.eta_s ? ` · ${fmtLeft(p.eta_s)}` : ''}` : '';
     const why = done && jobStopped(p) ? jobStopWhy(p) : p.stopped_reason || '';
     const canAct = p.kind !== 'bring' && p.kind !== 'import' && p.state;
+    const actDis = (act) => (jobs.busyAct === act ? ' disabled' : '');
     const btns = done
-      ? `${(p.failed_retryable ?? p.failed) && canAct ? '<button class="btn" data-jact="retry">Retry failed</button>' : ''}${canAct ? '<button class="btn ghost" data-jact="dismiss">Dismiss</button>' : ''}<button class="btn ghost" data-jobclose>Close</button>`
-      : `${canAct ? (p.state === 'paused' ? '<button class="btn" data-jact="resume">Resume</button>' : p.state === 'queued' ? '' : '<button class="btn" data-jact="pause">Pause</button>') : ''}<button class="btn ghost" data-jact="cancel">Cancel</button><button class="btn ghost" data-jobclose>Hide</button>`;
+      ? `${(p.failed_retryable ?? p.failed) && canAct ? `<button class="btn" data-jact="retry"${actDis('retry')}>Retry failed</button>` : ''}${canAct ? `<button class="btn ghost" data-jact="dismiss"${actDis('dismiss')}>Dismiss</button>` : ''}<button class="btn ghost" data-jobclose>Close</button>`
+      : `${canAct ? (p.state === 'paused' ? `<button class="btn" data-jact="resume"${actDis('resume')}>Resume</button>` : p.state === 'queued' ? '' : `<button class="btn" data-jact="pause"${actDis('pause')}>Pause</button>`) : ''}<button class="btn ghost" data-jact="cancel"${actDis('cancel')}>Cancel</button><button class="btn ghost" data-jobclose>Hide</button>`;
     return `<div class="pop-title">${esc(jobTitle(p))}</div><div class="jobpop-body">`
       + `<div class="jobbar"><span style="width:${jobPct(p)}%"></span></div>`
       + `<p class="small">${facts}</p>`
@@ -415,21 +538,67 @@
       + (jobs.queued.length ? `<p class="muted small">Then: ${jobs.queued.map((q) => esc(q.label || countOf(q.total || 0, 'files'))).join(', ')}</p>` : '')
       + `<div class="row-btns">${btns}</div></div>`;
   };
+  const jobKey = (el) => (!el ? null : el.dataset.jact ? `act:${el.dataset.jact}` : el.hasAttribute('data-jerrs') ? 'errs' : el.hasAttribute('data-jobclose') ? 'close' : null);
+  const jobFocusTarget = (root, key) => {
+    if (!key) return null;
+    if (key === 'errs') return $('[data-jerrs]', root);
+    if (key === 'close') return $('[data-jobclose]', root);
+    const act = key.slice(4);
+    if (jobs.busyAct === act) return null;
+    const order = act === 'pause' ? ['pause', 'resume', 'dismiss', 'retry']
+      : act === 'resume' ? ['resume', 'pause', 'dismiss', 'retry']
+      : act === 'cancel' ? ['cancel', 'dismiss', 'retry']
+      : act === 'retry' ? ['retry', 'pause', 'dismiss']
+      : [act];
+    for (const a of order) { const b = $(`[data-jact="${a}"]`, root); if (b && !b.disabled) return b; }
+    return $('[data-jobclose]', root) || $('button:not([disabled])', root);
+  };
   const jobAct = async (act, btn) => {
-    const p = fjob.p; if (!p) return; if (btn) btn.disabled = true;
+    const p = fjob.p; if (!p || jobs.busyAct) return;
+    const root = btn && btn.closest('#jobpop, #dljob');
+    jobs.busyAct = act;
+    jobs.actFocus = keyedLast && root && document.activeElement === btn ? { root, key: `act:${act}` } : null;
+    if (btn) btn.disabled = true;
     try {
       if (act === 'dismiss') { await api('DELETE', '/pubky/files/jobs/last'); jobs.last = null; }
       else if (act === 'cancel') await api('POST', `/pubky/files/jobs/${p.id}/cancel`);
       else await api('POST', `/pubky/files/upload/${p.id}/${act}`);
-    } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
-    refreshJobs();
+    } catch (e) { toast(e.message, 'error'); }
+    jobs.busyAct = null;
+    await refreshJobs();
+    const cur = root ? $(`[data-jact="${act}"]`, root) : btn;
+    if (cur) cur.disabled = false;
+    else if (btn && btn.isConnected) btn.disabled = false;
+    if (jobs.actFocus && jobs.actFocus.root === root) {
+      const a = document.activeElement;
+      if (!a || a === document.body) {
+        const target = jobFocusTarget(root, jobs.actFocus.key);
+        if (target) target.focus({ preventScroll: true });
+      }
+    }
+    jobs.actFocus = null;
   };
   const bindJobCard = (root) => {
     $$('[data-jact]', root).forEach((b) => b.onclick = () => jobAct(b.dataset.jact, b));
     const cl = $('[data-jobclose]', root); if (cl) cl.onclick = () => { if (jobDone(fjob.p) && !jobs.cur) hideJobChip(); closeJobPop(); };
     const er = $('[data-jerrs]', root); if (er) er.onclick = () => { jobs.showErrors = !jobs.showErrors; drawJobs(); };
   };
-  const drawJobPop = () => { const jp = jobPop(); const p = fjob.p; if (!jp || !p) return; jp.innerHTML = jobCard(p); bindJobCard(jp); };
+  const renderJobInto = (root, html, dropClose = false) => {
+    const a = document.activeElement;
+    const hadKey = a && root.contains(a) ? jobKey(a) : ((!a || a === document.body) && jobs.actFocus && jobs.actFocus.root === root ? jobs.actFocus.key : null);
+    const errEl = $('.joberr', root);
+    const errScroll = errEl ? errEl.scrollTop : 0;
+    root.innerHTML = html;
+    if (dropClose) $$('[data-jobclose]', root).forEach((b) => b.remove());
+    bindJobCard(root);
+    const newErr = $('.joberr', root);
+    if (newErr && errScroll) newErr.scrollTop = errScroll;
+    if (hadKey) {
+      const target = jobFocusTarget(root, hadKey);
+      if (target) target.focus({ preventScroll: true });
+    }
+  };
+  const drawJobPop = () => { const jp = jobPop(); const p = fjob.p; if (!jp || !p) return; renderJobInto(jp, jobCard(p)); };
   const drawJobChip = () => {
     const c = $('#jobchip'); const p = fjob.p; if (!c) return;
     if (!p) { hideJobChip(); return; }
@@ -446,7 +615,7 @@
     // Dismissed, or the job is gone: the popover has nothing left to show
     if (!jobPop().hidden) { if (fjob.p) drawJobPop(); else closeJobPop(); }
     // On Downloads the card is part of the page: no Hide or Close (they belong to the popover)
-    const dj = $('#dljob'); if (dj) { const p = fjob.p; dj.innerHTML = p ? `<div class="card jobcard">${jobCard(p)}</div>` : ''; $$('[data-jobclose]', dj).forEach((b) => b.remove()); bindJobCard(dj); }
+    const dj = $('#dljob'); if (dj) { const p = fjob.p; renderJobInto(dj, p ? `<div class="card jobcard">${jobCard(p)}</div>` : '', true); }
   };
   // What `/jobs` (or an event) says, in either shape: `{current, queued, last}`, or one job
   const onJobs = async (j) => {
