@@ -16,7 +16,7 @@ const BARE = { id: 's1', name: 'Chill from friends', rules: [], matches: 'all', 
 const TIMED = { id: 's3', name: 'Half an hour', rules: [], matches: 'all', reach: 'following', tags: ['chill'], minutes: 30 };
 const RULED = { id: 's2', name: 'Nineties', rules: [{ field: 'year', op: 'between', value: 1990, to: 1999 }], matches: 'all' };
 const result = (p) => ({ body: { playlist: p, tracks: [fx.track, fx.track2], matched: 2 } });
-const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks': result(BARE), '/smart/s3/tracks': result(TIMED), '/smart/s2/tracks': result(RULED), '/library/tracks/2': { body: fx.track2 } };
+const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s2': { body: RULED }, '/smart/s1/tracks': result(BARE), '/smart/s3/tracks': result(TIMED), '/smart/s2/tracks': result(RULED), '/library/tracks/2': { body: fx.track2 } };
 
 (async () => {
   const browser = await chromium.launch();
@@ -162,7 +162,7 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       // Failed load shows failedHtml with Try again instead of empty form with Delete
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');
-      editFixtures['/smart/s2/tracks'] = { status: 500, body: { error: 'boom' } };
+      editFixtures['/smart/s2'] = { status: 500, body: { error: 'boom' } };
       await page.click('#smedit');
       await page.waitForSelector('#main [data-failed] [data-retry], #main #smdel', { timeout: 5000 }).catch(() => {});
       const errShown = await page.evaluate(() => ({ retry: !!document.querySelector('#main [data-failed] [data-retry]'), del: !!document.querySelector('#main #smdel') }));

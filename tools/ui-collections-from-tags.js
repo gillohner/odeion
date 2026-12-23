@@ -53,15 +53,25 @@ const TAGGED_COL = {
     for (const [width, phone] of [[1280, false], [360, true]]) {
       const at = `${width}px`;
       let savedPayloads = [];
-      let queued = null;
+      let queueRequests = [];
+      const Z = { id: 'living', name: 'Living', output: 'upnp:living', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] };
       const fixtures = {
         '/discover/tags/ambient': { body: TAG_INFO },
         '/discover/co-tags': { body: { tags: [] } },
         '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }], others: ['ambi'] } },
+        '/zones': { body: [Z] },
+        '/outputs': { body: [{ id: 'upnp:living', name: 'Living', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/living/queue': { body: [] },
+        '/smart/s-rule': { body: WITH_RULE },
+        '/smart/s-new': { body: TAGGED_COL },
         '/smart/s-rule/tracks': { body: { playlist: WITH_RULE, matched: 0, tracks: [], items: [] } },
         '/smart/s-new/tracks': { body: { playlist: TAGGED_COL, matched: 2, unchecked: 1, tracks: PREVIEW_MIX.tracks, items: PREVIEW_MIX.items } },
       };
-      const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: [fx.track], fixtures });
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, zone: 'living', tracks: [fx.track], fixtures });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z] }));
+      });
       await page.route('**/v1/smart/preview', (route) => route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -75,9 +85,9 @@ const TAGGED_COL = {
         }
         return route.fallback();
       });
-      await page.route('**/v1/zones/*/queue', (route) => {
-        if (route.request().method() === 'POST') queued = JSON.parse(route.request().postData() || '{}');
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      await page.route('**/v1/zones/*/load', (route) => {
+        if (route.request().method() === 'POST') queueRequests.push(JSON.parse(route.request().postData() || '{}'));
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...Z, transport: 'playing' }) });
       });
 
       // 1. Tag page -> Make a collection
@@ -114,13 +124,29 @@ const TAGGED_COL = {
       const overflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
       check(overflow === 0, `${at}: no horizontal overflow (${overflow})`);
 
-      // 5. Save -> opens smart collection page -> Play sends items
+      // 5. Save -> opens smart collection page -> Play & Shuffle send unified items
       await page.click('#smsave');
       await page.waitForSelector('#smsongs [data-srow]');
       check(savedPayloads.length === 1, `${at}: Save sent POST once`);
       check((await page.$$('#smsongs [data-srow]')).length === 2, `${at}: collection page lists both songs`);
       await page.click('#smplay');
-      await page.waitForFunction(() => document.querySelector('#smplay') !== null);
+      const deadline = Date.now() + 3000;
+      while (queueRequests.length < 1 && Date.now() < deadline) await page.waitForTimeout(50);
+      const q0 = queueRequests[0] && queueRequests[0].items ? queueRequests[0].items : [];
+      check(
+        queueRequests[0] && queueRequests[0].shuffle === false
+          && q0.length === 2 && q0[0].track_id === fx.track.id && q0[1].uri === 'tidal:track:42',
+        `${at}: Play queues library song and TIDAL stream in order (${JSON.stringify(queueRequests[0])})`,
+      );
+      await page.click('#smshuffle');
+      while (queueRequests.length < 2 && Date.now() < deadline) await page.waitForTimeout(50);
+      const q1 = queueRequests[1] && queueRequests[1].items ? queueRequests[1].items : [];
+      const q1Ids = q1.map((x) => x.track_id != null ? `lib:${x.track_id}` : x.uri).sort();
+      check(
+        queueRequests[1] && queueRequests[1].shuffle === true
+          && q1.length === 2 && q1Ids[0] === `lib:${fx.track.id}` && q1Ids[1] === 'tidal:track:42',
+        `${at}: Shuffle queues both items (${JSON.stringify(queueRequests[1])})`,
+      );
 
       // 6. Existing rule-based collection opens More rules automatically
       await fx.go(page, '/smart/s-rule');

@@ -465,7 +465,7 @@ fn v1_routes() -> access::Routes {
         .route("/smart/preview", post(smart::preview))
         .route(
             "/smart/{id}",
-            axum::routing::put(smart::update).delete(smart::delete),
+            get(smart::get).put(smart::update).delete(smart::delete),
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
         .route("/smart/{id}/play", post(smart::play))

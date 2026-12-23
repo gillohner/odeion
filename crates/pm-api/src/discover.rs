@@ -633,21 +633,37 @@ pub(crate) async fn describe(
     Ok(Json(describe_uris(&s, &req.uris).await))
 }
 
-/// The rows behind [`describe`], one per URL in order (at most 500).
-pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
-    let uris: Vec<String> = uris
-        .iter()
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())
-        .take(500)
-        .collect();
+fn miss_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Shared cached Pinakes `/lookup` helper used by both `describe_uris` and
+/// `describe_pinakes_cached`. When `budget` is `Some`, bounds the Pinakes request to that
+/// duration and remembers misses for 5 minutes so repeated smart evaluations stay fast.
+async fn pinakes_cached_lookup(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    budget: Option<std::time::Duration>,
+    remember_misses: bool,
+) -> (std::collections::HashMap<String, DiscoverItem>, Vec<String>, i64) {
     let now = pm_library::db::now_unix();
-    // v2: track links are named by their song, not their album
     let cache_key = |u: &str| format!("describe2.{u}");
     let mut found: std::collections::HashMap<String, DiscoverItem> = Default::default();
+    let mut missed_recently: std::collections::HashSet<String> = Default::default();
+    if remember_misses {
+        let mut misses = miss_cache().lock().expect("miss cache");
+        misses.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(300));
+        for u in uris {
+            if misses.contains_key(u) {
+                missed_recently.insert(u.clone());
+            }
+        }
+    }
     {
         let lib = s.library.lock().expect("library poisoned");
-        for u in &uris {
+        for u in uris {
             if let Some((at, it)) = lib
                 .get_setting(&cache_key(u))
                 .ok()
@@ -666,39 +682,135 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
     // nor named); it stays a bare row
     let missing: Vec<String> = uris
         .iter()
-        .filter(|u| !found.contains_key(*u) && !crate::activity::is_search_link(u))
+        .filter(|u| {
+            !found.contains_key(*u) && !missed_recently.contains(*u) && !crate::activity::is_search_link(u)
+        })
         .cloned()
         .collect();
     let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
+    let mut answered = false;
     if !missing.is_empty() {
         if let Some(d) = s.discovery() {
-            match d.pinakes().lookup(&missing).await {
-                Ok(cards) => {
-                    let acc = service_access(s);
-                    let lib = s.library.lock().expect("library poisoned");
-                    let norm = |u: &str| u.trim_end_matches('/').replace("://www.", "://").to_lowercase();
-                    for u in &missing {
-                        let Some(card) = cards.iter().find(|c| norm(&c.uri) == norm(u)) else {
-                            continue;
-                        };
-                        let Ok(uri) = MusicUri::parse(u).or_else(|_| MusicUri::parse(&card.uri)) else {
-                            continue;
-                        };
-                        let di = DiscoveredItem {
-                            uri,
-                            card: card.clone(),
-                            taggers: None,
-                        };
-                        fresh.push((u.clone(), item(&acc, &lib, &di)));
+            let fut = d.pinakes().lookup(&missing);
+            let res = match budget {
+                Some(b) => match tokio::time::timeout(b, fut).await {
+                    Ok(Ok(cards)) => Some(cards),
+                    Ok(Err(e)) => {
+                        tracing::debug!("describe: pinakes lookup: {e}");
+                        None
                     }
+                    Err(_) => {
+                        tracing::debug!("pinakes lookup timed out after {b:?}");
+                        None
+                    }
+                },
+                None => match fut.await {
+                    Ok(cards) => Some(cards),
+                    Err(e) => {
+                        tracing::debug!("describe: pinakes lookup: {e}");
+                        None
+                    }
+                },
+            };
+            if let Some(cards) = res {
+                answered = true;
+                let acc = service_access(s);
+                let lib = s.library.lock().expect("library poisoned");
+                let norm = |u: &str| {
+                    u.trim()
+                        .trim_end_matches('/')
+                        .replace("://www.", "://")
+                        .replace("://open.", "://")
+                        .replace("://play.", "://")
+                        .replace("://listen.", "://")
+                        .to_lowercase()
+                        .replace("tidal.com/browse/", "tidal.com/")
+                };
+                for u in &missing {
+                    let u_norm = norm(u);
+                    let u_svc = service_link(u, false);
+                    let Some(card) = cards.iter().find(|c| {
+                        norm(&c.uri) == u_norm
+                            || u_svc
+                                .as_ref()
+                                .zip(service_link(&c.uri, false).as_ref())
+                                .is_some_and(|(a, b)| {
+                                    a.service == b.service && a.kind == b.kind && a.id == b.id
+                                })
+                    }) else {
+                        continue;
+                    };
+                    let Ok(uri) = MusicUri::parse(u).or_else(|_| MusicUri::parse(&card.uri)) else {
+                        continue;
+                    };
+                    let di = DiscoveredItem {
+                        uri,
+                        card: card.clone(),
+                        taggers: None,
+                    };
+                    fresh.push((u.clone(), item(&acc, &lib, &di)));
                 }
-                Err(e) => tracing::debug!("describe: pinakes lookup: {e}"),
             }
         }
     }
+    if remember_misses && answered {
+        let now_inst = std::time::Instant::now();
+        let mut misses = miss_cache().lock().expect("miss cache");
+        for u in &missing {
+            if !fresh.iter().any(|(x, _)| x == u) {
+                misses.insert(u.clone(), now_inst);
+            }
+        }
+    }
+    if !fresh.is_empty() && budget.is_some() {
+        let lib = s.library.lock().expect("library poisoned");
+        for (u, it) in &fresh {
+            if let Ok(j) = serde_json::to_string(&(now, it)) {
+                let _ = lib.set_setting(&cache_key(u), &j);
+            }
+        }
+    }
+    for (u, it) in &fresh {
+        found.insert(u.clone(), it.clone());
+    }
+    (found, missing, now)
+}
+
+/// Pinakes-only bounded description of URIs (smart collections with a network reach): no provider
+/// HTTP calls, no MusicBrainz pacing, no crawl queue; respects `budget` total and caches misses for
+/// 5 minutes.
+pub(crate) async fn describe_pinakes_cached(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    budget: std::time::Duration,
+) -> std::collections::HashMap<String, DiscoverItem> {
+    let mut clean: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    for u in uris {
+        let t = u.trim();
+        if !t.is_empty() && seen.insert(t.to_string()) {
+            clean.push(t.to_string());
+        }
+    }
+    if clean.is_empty() {
+        return Default::default();
+    }
+    pinakes_cached_lookup(s, &clean, Some(budget), true).await.0
+}
+
+/// The rows behind [`describe`], one per URL in order (at most 500).
+pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
+    let uris: Vec<String> = uris
+        .iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .take(500)
+        .collect();
+    let (mut found, missing, now) = pinakes_cached_lookup(s, &uris, None, false).await;
+    let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
     let mut unknown_to_pinakes = Vec::new();
     for u in &missing {
-        if fresh.iter().any(|(x, _)| x == u) {
+        if found.contains_key(u) {
             continue;
         }
         unknown_to_pinakes.push(u.clone());
@@ -710,6 +822,7 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
     crate::pinakes_reader::resolve_later(s, unknown_to_pinakes);
     {
         let lib = s.library.lock().expect("library poisoned");
+        let cache_key = |u: &str| format!("describe2.{u}");
         for (u, it) in &fresh {
             if let Ok(j) = serde_json::to_string(&(now, it)) {
                 let _ = lib.set_setting(&cache_key(u), &j);
@@ -770,6 +883,7 @@ fn site_of(u: &str) -> Option<String> {
     Some(
         match host.as_str() {
             "tidal.com" | "listen.tidal.com" => "TIDAL",
+            "qobuz.com" | "open.qobuz.com" | "play.qobuz.com" => "Qobuz",
             "open.spotify.com" => "Spotify",
             "deezer.com" => "Deezer",
             "music.apple.com" => "Apple Music",
@@ -800,21 +914,24 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
         ("spotify", Access::External) => Box::new(crate::spotify::Spotify),
         _ => return None,
     };
-    let src = svc.item(s, &svc_item_id(&l)).await.ok()?;
+    let (src_title, src_creator, src_image, tracks) = if l.kind == "artist" {
+        let a = svc.artist(s, &svc_item_id(&l)).await.ok()?;
+        (a.name, None, a.image, Vec::new())
+    } else {
+        let src = svc.item(s, &svc_item_id(&l)).await.ok()?;
+        (src.title, src.creator, src.image, src.tracks)
+    };
     // A track link's item is its album; the song is its one track
-    let song = (l.kind == "track" && src.tracks.len() == 1).then(|| &src.tracks[0]);
+    let song = (l.kind == "track" && tracks.len() == 1).then(|| &tracks[0]);
     let mut it = DiscoverItem {
         versions: 0,
         uri: u.to_string(),
         title: song
             .map(|t| t.title.clone())
-            .or_else(|| Some(src.title.clone()))
-            .filter(|t| !t.trim().is_empty()),
-        artist: song
-            .and_then(|t| t.artist.clone())
-            .or_else(|| src.creator.clone()),
+            .or_else(|| (!src_title.trim().is_empty()).then_some(src_title)),
+        artist: song.and_then(|t| t.artist.clone()).or(src_creator),
         description: None,
-        image: src.image.clone(),
+        image: src_image,
         taggers: None,
         in_library: None,
         kind: l.kind.to_string(),
@@ -1416,6 +1533,7 @@ async fn fetch_contents(
         {
             let svc: Option<Box<dyn StreamingService>> = match l.service {
                 "tidal" => Some(Box::new(crate::tidal::Tidal)),
+                "qobuz" => Some(Box::new(crate::qobuz::Qobuz)),
                 "deezer" => Some(Box::new(crate::deezer::Deezer)),
                 "spotify" => Some(Box::new(crate::spotify::Spotify)),
                 // No account needed: the archive's items and Jamendo's albums list their files,
@@ -1597,6 +1715,7 @@ async fn expand_link(
     use crate::streaming::StreamingService;
     let svc: Box<dyn StreamingService> = match l.service {
         "tidal" => Box::new(crate::tidal::Tidal),
+        "qobuz" => Box::new(crate::qobuz::Qobuz),
         "deezer" => Box::new(crate::deezer::Deezer),
         "jamendo" => Box::new(crate::jamendo::Jamendo),
         "archive" => Box::new(crate::archive::InternetArchive),
@@ -1615,6 +1734,7 @@ async fn expand_link(
     if l.kind == "track" {
         let uri = match l.service {
             "tidal" => crate::tidal::track_uri(&l.id),
+            "qobuz" => crate::qobuz::track_uri(&l.id),
             "jamendo" => crate::jamendo::track_uri(&l.id),
             _ => crate::deezer::track_uri(&l.id),
         };
@@ -1632,6 +1752,30 @@ async fn expand_link(
         }]);
     }
     if l.kind == "artist" {
+        if l.service == "qobuz" {
+            let a = svc.artist(s, &format!("artist:{}", l.id)).await?;
+            let Some(first) = a.albums.first() else {
+                return Ok(Vec::new());
+            };
+            let al = svc.item(s, &first.hit.id).await?;
+            return Ok(al
+                .tracks
+                .iter()
+                .take(20)
+                .map(|t| pm_zones::QueueItem {
+                    id: 0,
+                    uri: t.url.clone(),
+                    title: Some(t.title.clone()),
+                    artist: t.artist.clone().or_else(|| al.creator.clone()),
+                    album: Some(al.title.clone()),
+                    duration_ms: t.duration_ms,
+                    image: al.image.clone().or_else(|| it.image.clone()),
+                    limit: None,
+                    by: None,
+                    reason: None,
+                })
+                .collect());
+        }
         // An artist plays its top songs.
         let top = match l.service {
             "tidal" => crate::tidal::artist_top_tracks(s, &l.id, 20).await?,
