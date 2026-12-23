@@ -29,7 +29,7 @@ const LIST = { offline: false, device_id: null, synced_at: null, bytes: 1234, qu
 
 const run = async (browser, w) => {
   const r = await fx.create(browser, w, { mobile: w < 600 });
-  r.reqs = []; r.offline = 0; r.favs = new Set();
+  r.reqs = []; r.offline = 0; r.favs = new Set(); r.failUpload = 0;
   await r.context.route((u) => u.origin === fx.ORIGIN && u.pathname.startsWith('/v1/'), async (route) => {
     const req = route.request(); const u = new URL(req.url()); const v = u.pathname.slice(3);
     r.reqs.push(`${req.method()} ${v}${u.search}`);
@@ -53,7 +53,11 @@ const run = async (browser, w) => {
       const on = req.method() === 'PUT' ? JSON.parse(req.postData() || '{}').on : false; return json({ on: !!on, chosen: req.method() === 'PUT' ? on : null, bundled: false, uploaded: 0, total: 1 });
     }
     if (v === '/library/uploads' && req.method() === 'POST') return json({ id: 'up1', offset: 0, chunk_size: 4194304, already: false });
-    if (v === '/library/uploads/up1' && req.method() === 'PUT') return json({ offset: Number(req.headers()['content-length'] || 4), state: 'stored' });
+    if (v === '/library/uploads/up1' && req.method() === 'PUT') {
+      if (r.failUpload === 1) { r.failUpload = 2; return json({ error: 'Temporary failure' }, 500); }
+      if (r.failUpload === 2) { r.failUpload = 0; await sleep(700); }
+      return json({ offset: Number(req.headers()['content-length'] || 4), state: 'stored' });
+    }
     if (/^\/library\/tracks\/1\/file/.test(v)) return route.fulfill({ status: 404, body: '' });
     return json({ error: 'Not available on this phone' }, 503);
   });
@@ -105,6 +109,38 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     check(ups.filter((x) => x.startsWith('POST /library/uploads')).length === 1, `${at}: the picked file starts one upload (${ups.join(', ')})`);
     check(ups.some((x) => x.startsWith('PUT /library/uploads/up1?offset=0')), `${at}: and its bytes go up from the start`);
     check(r.offline > before, `${at}: the list is read again after`);
+    // Held Enter on Retry failed moves focus to #phoneadd without opening the file chooser on repeats
+    if (w < 600) {
+      r.failUpload = 1;
+      await p.setInputFiles('#phoneaddin', { name: 'Retry Song.flac', mimeType: 'audio/flac', buffer: Buffer.from('fLaCdata') });
+      await p.waitForSelector('#upretry', { timeout: 5000 });
+      await p.evaluate(() => {
+        window.__pickerClicks = 0;
+        if (!window.__pickerHooked) {
+          window.__pickerHooked = true;
+          document.addEventListener('click', (e) => { if (e.target && e.target.id === 'phoneaddin') { window.__pickerClicks++; e.preventDefault(); } }, true);
+        }
+      });
+      await p.focus('#upretry');
+      await p.keyboard.down('Enter');
+      const end = Date.now() + 3000;
+      while (Date.now() < end) {
+        await sleep(50);
+        await p.keyboard.down('Enter');
+        if (await p.evaluate(() => document.activeElement && document.activeElement.id === 'phoneadd')) break;
+      }
+      for (let i = 0; i < 10; i++) { await sleep(50); await p.keyboard.down('Enter'); }
+      await p.keyboard.up('Enter');
+      const afterHold = await p.evaluate(() => ({ clicks: window.__pickerClicks, focused: document.activeElement && document.activeElement.id }));
+      check(afterHold.focused === 'phoneadd' && afterHold.clicks === 0, `${at}: holding Enter on Retry failed lands on #phoneadd with 0 file-chooser clicks (${JSON.stringify(afterHold)})`);
+      await p.waitForFunction(() => !document.querySelector('#upbox .jobbar'), null, { timeout: 5000 }).catch(() => {});
+      await sleep(100);
+      await p.focus('#phoneadd');
+      await p.keyboard.press('Enter');
+      await sleep(100);
+      const afterPress = await p.evaluate(() => window.__pickerClicks);
+      check(afterPress === 1, `${at}: a fresh Enter on #phoneadd opens the file chooser (${afterPress})`);
+    }
     // Shuffle plays the phone's own file
     await p.click('[data-dlplay="all"]').catch(() => {});
     await sleep(800);

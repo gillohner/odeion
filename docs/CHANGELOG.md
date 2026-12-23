@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, the connection bar reads "Offline" when the full message does not fit, and holding Enter on Retry failed no longer opens the file chooser.** On a narrow Now playing screen or with large text, the connection bar now shortens to "Offline" instead of cutting its message down to a letter or two, and switches back once there is room. On a phone's My songs page, holding Enter on Retry failed moves the focus to Add songs without its repeats opening the file picker. Tests: `tools/ui-phone-connbar-place.js`, `tools/ui-phone-songs.js`, `tools/ui-phone-tidal-fit.js`, `tools/ui-phone-simplify.js`.
+
 ### 2026-12-23
 
 - **A Radio search shows its results above the saved stations.** On a phone the search box and Search share one row, and a station's name takes up to two lines instead of being cut after a dozen letters. When you come back to Radio later, the saved stations are first again. When a saved station has a new address in the directory, playing or saving it from the results now uses the new one. Tests: `tools/ui-phone-page-buttons.js`.
