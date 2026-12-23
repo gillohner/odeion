@@ -211,6 +211,37 @@ async function azStrip(browser, width, android) {
       await page.evaluate(() => document.documentElement.dataset.shell = 'phone');
       await measure(page, 'phone layout at 600 px');
     } finally { await context.close(); }
+    // Node library scan errors summary: 44 px tall tap on phone without overlapping Add folder or Scan now; compact on desktop.
+    const scanFixtures = {
+      ...fixtures,
+      '/info': { body: { name: 'Fixture node', offline: false, library: { tracks: 10, albums: 2, artists: 2, files: 10, missing_files: 0 }, last_scan: { error_count: 2, errors: [['/music/a/b.flac', 'bad header'], ['/music/c/d.flac', 'timeout']] } } },
+    };
+    for (const width of [360, 412]) {
+      const { page, context } = await fx.create(browser, width, { mobile: true, fixtures: scanFixtures });
+      try {
+        await fx.go(page, '/settings/library');
+        await page.waitForSelector('#scanerrs > summary');
+        const box = await page.evaluate(() => {
+          const s = document.querySelector('#scanerrs > summary');
+          s.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const r = s.getBoundingClientRect();
+          const fb = document.querySelector('#folderbtn').getBoundingClientRect();
+          const sc = document.querySelector('#scan').getBoundingClientRect();
+          return { h: r.height, clearTop: r.top >= fb.bottom, clearBot: r.bottom <= sc.top, over: document.documentElement.scrollWidth > innerWidth };
+        });
+        check(box.h >= 44 && box.clearTop && box.clearBot && !box.over, `scanerrs ${width}: summary is ${box.h.toFixed(1)} px tall and clear of neighbours`);
+        await tapEdge(page, '#scanerrs > summary');
+        check(await page.locator('#scanerrs[open] li').count() === 2, `scanerrs ${width}: tapping the bottom edge opens the unread-files list`);
+      } finally { await context.close(); }
+    }
+    {
+      const { page, context } = await fx.create(browser, 600, { fixtures: scanFixtures });
+      try {
+        await fx.go(page, '/settings/library');
+        await page.waitForSelector('#scanerrs > summary');
+        check(await page.locator('#scanerrs > summary').evaluate((el) => el.getBoundingClientRect().height < 44), '600 px desktop keeps scanerrs summary compact');
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed; ${failed} failed`);
   if (failed) process.exitCode = 1;
