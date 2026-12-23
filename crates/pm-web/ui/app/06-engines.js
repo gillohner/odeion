@@ -73,18 +73,23 @@
     // to the song handed ahead; want: play pressed, the app not there yet; ahead: last handed
     let st = null; let stAt = 0; let src = ''; let at = 0; let live = false; let adopt = false; let want = false; let done = false; let vol = 1; let ahead = null; let held = false; let seq = 0; let fresh = false; let opening = false;
     let nativeCommand = 0; let external = null;
-    // The length of src for the lock screen, which moves only in a song that has one: the page's own
-    // where the stream doesn't say it (TIDAL). Said with each new src, so that no song has the length
-    // of the one before
-    let shownLength = 0;
+    // The lengths for the lock screen, which moves only in a song that has one: the page's own where
+    // the stream doesn't say it (TIDAL). By URL, of src and of the song handed ahead: the app may go
+    // on to that one while the page sleeps, and no song gets the length of another
+    let shownLengths = ''; let aheadMs = 0;
+    // The first word of a song being opened after another one: a seek missed since is its own
+    let opened = null;
     // A seek that didn't work stops nothing: said once
     const sayMissed = (was) => { if (was && was.url === src && st && st.url === src && st.missed_seeks > was.missed_seeks) toast('Couldn’t move to that place in the song.', 'error'); };
     const sayLength = () => {
       const it = src && state.browserQueue[state.browserIndex]; const own = src && st && st.url === src && st.duration_ms;
-      const secs = (own || (it && it.duration_ms) || 0) / 1000;
-      if (secs === shownLength) return;
-      shownLength = secs;
-      try { navigator.mediaSession.setPositionState(secs > 0 ? { duration: secs } : undefined); } catch { /* no Media Session here */ }
+      const secs = (own || (it && it.duration_ms) || 0) / 1000; const lengths = {};
+      if (ahead && aheadMs > 0) lengths[ahead] = aheadMs / 1000;
+      if (secs > 0) lengths[src] = secs;
+      const said = src ? { duration: secs, lengths } : undefined; const key = JSON.stringify(said) || '';
+      if (key === shownLengths) return;
+      shownLengths = key;
+      try { navigator.mediaSession.setPositionState(said); } catch { /* no Media Session here */ }
     };
     window.addEventListener('pmdesktop:native-command', (e) => {
       const d = e.detail || {}; if (!(d.id > nativeCommand)) return;
@@ -107,7 +112,11 @@
     const playing = () => mine() && st.transport === 'playing';
     window.addEventListener('pmdesktop:native', (e) => {
       const was = st; st = e.detail || null; stAt = Date.now(); if (!st) return;
+      // The app went on to the song handed ahead and has used it up: what comes next is said again,
+      // also when it is the same song (repeat one) or none (`undefined`: neither)
+      if (was && st.advanced > was.advanced) { ahead = undefined; aheadMs = 0; }
       if (!live) return;
+      if (opening && !opened && st.url === src && !(was && was.url === src)) opened = st;
       // The song opens again (the same one tapped while it played): the old copy's updates and
       // its end wait
       if (opening && (st.url === src || (was && was.url === src))) return;
@@ -214,7 +223,7 @@
         await new Promise((r) => setTimeout(r, 0));
         if (src !== u || tok !== seq) return;
         fire('waiting');
-        opening = true;
+        opening = true; opened = null;
         try { await call('native_load', { url: u, atMs: Math.round(at * 1000), ahead: ahead || null }); } catch (e) {
           if (tok === seq) opening = false;
           if (src !== u || tok !== seq || (e && e.overtaken)) return;
@@ -226,7 +235,7 @@
           return;
         }
         if (tok !== seq) return;
-        opening = false;
+        opening = false; sayMissed(opened);
         // Its start, as the app says it now (the updates waited while it opened)
         if (src === u && st && st.url === u && st.transport === 'playing' && !held) { fresh = false; want = false; done = false; fire('play'); fire('playing'); }
         else if (st !== prior && mine() && st.transport === 'paused' && st.error && !st.broke) { want = false; fire('pause'); }
@@ -237,7 +246,8 @@
       pause() { external = null; want = false; held = true; if (live) call('native_pause').catch(() => {}); },
       stop() { external = null; want = false; adopt = false; done = false; opening = false; if (live || src) call('native_stop').catch(() => {}); live = false; src = ''; at = 0; ahead = null; sayLength(); },
       // What follows what plays now (the page's next song), for a gapless join
-      ahead(u) { const a = u ? abs(u) : null; if (a === ahead) return; ahead = a; if (live) call('native_ahead', { url: a }).catch(() => {}); },
+      // (`ms`: its length, for the lock screen)
+      ahead(u, ms) { const a = u ? abs(u) : null; if (a === ahead) return; ahead = a; aheadMs = ms || 0; if (live) call('native_ahead', { url: a }).catch(() => {}); sayLength(); },
       status: () => (mine() ? st : null),
     };
   })();
@@ -272,7 +282,7 @@
     const q = state.browserQueue; const r = browserRepeat(); const i = state.browserIndex;
     const n = r === 'one' ? i : i + 1 < q.length ? i + 1 : r === 'all' && q.length ? 0 : -1;
     const it = q[n]; const u = it && itemUrl(it);
-    nat.ahead(it && nativeFor(it, u) ? u : null);
+    nat.ahead(it && nativeFor(it, u) ? u : null, it && it.duration_ms);
   };
   // ---- Downloads in the Android app: songs, albums and playlists kept on this phone ----
   // The app keeps them (pm-offline) and says what it has (`pmdesktop:downloads`); online, the

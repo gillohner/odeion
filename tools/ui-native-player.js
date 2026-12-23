@@ -44,7 +44,7 @@ const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
   const send = () => { const { ahead, ...st } = s; window.dispatchEvent(new CustomEvent('pmdesktop:native', { detail: JSON.parse(JSON.stringify(st)) })); };
   window.__send = send;
   const path = { stages: [{ name: 'decode', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }, { name: 'output', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }] };
-  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: nolen ? null : len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } }); send(); };
+  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: nolen || /radio/.test(url) ? null : len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } }); send(); };
   setInterval(() => {
     if (s.transport !== 'playing') return;
     s.position_ms += 100;
@@ -115,10 +115,10 @@ const waitFor = async (fn, ms = 8000) => {
 // Every toast the page shows from now on: a toast already gone when the check looks is still seen
 // (a slow runner can take longer than a toast's 3.8 s between the failure and the check)
 const watchToasts = (page) => page.evaluate(() => {
-  window.__toastsSeen = []; const t = document.querySelector('#toast');
+  window.__toastsSeen = []; window.__toastsShown = 0; const t = document.querySelector('#toast');
   if (window.__toastObs) window.__toastObs.disconnect();
   // (with whether the player was paused as the toast came: a later retry pausing it doesn't count)
-  window.__toastObs = new MutationObserver(() => { const x = t.textContent; const last = window.__toastsSeen[window.__toastsSeen.length - 1]; if (x && (!last || last.text !== x)) window.__toastsSeen.push({ text: x, paused: window.pmPlayer.now().paused }); });
+  window.__toastObs = new MutationObserver(() => { const x = t.textContent; if (x) window.__toastsShown += 1; const last = window.__toastsSeen[window.__toastsSeen.length - 1]; if (x && (!last || last.text !== x)) window.__toastsSeen.push({ text: x, paused: window.pmPlayer.now().paused }); });
   window.__toastObs.observe(t, { childList: true, characterData: true, subtree: true });
 });
 // The last toast's words are gone (the same ones again would be no change to see)
@@ -288,7 +288,32 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await sleep(900);
       const late = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
       check(late.length === 0 && !(await now(p)).paused, `${at}: a miss of the copy before it isn't said for a song opened again (${JSON.stringify(late)})`);
+      // Another song, opened mid-way: its move refused before its load is answered is its own, and said
+      await noToast(p); await watchToasts(p);
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(2).slice(1));
+      await waitFor(() => p.evaluate(() => window.__toastsSeen.length > 0), 3000); await sleep(300);
+      const other = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      const shown = await p.evaluate(() => window.__toastsShown);
+      check(other.length === 1 && shown === 1 && /Couldn’t move to that place/.test(other[0]) && !(await now(p)).paused, `${at}: a move refused while another song still opens is said once (${JSON.stringify(other)}, ${shown} shown)`);
       check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
+      await r.context.close();
+    }
+    {
+      // The lengths go to the lock screen by song: the next one's too, for the time the page sleeps
+      // while the app goes on to it, and none for a station, also right after a song that says its own
+      const r = await open(browser, w, { nativePlayer: true, len: 60000, mirror: w < 600 ? 'webview' : true });
+      const p = r.page;
+      const mirrored = () => p.evaluate(() => window.__media.filter((m) => m.t === 'session').at(-1));
+      const lengthsOf = (m) => (m && m.lengths) || {};
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(2).map((t, i) => ({ ...t, duration_ms: 240000 - i * 60000 })));
+      const both = await waitFor(async () => { const l = lengthsOf(await mirrored()); return l[fileUrl(1)] === 60 && l[fileUrl(2)] === 180; }, 5000);
+      check(both, `${at}: the lock screen gets this song's length and the next one's (${JSON.stringify(await mirrored())})`);
+      const radio = 'http://odeion-fixture.test/v1/sources/x/stream/radio';
+      await p.evaluate((uri) => window.pmPlayer.play([{ uri, title: 'A station' }]), radio);
+      await waitFor(async () => { const m = await mirrored(); return !!m && !!m.meta && m.meta.title === 'A station' && m.dur === 0; }, 5000);
+      const said = await p.evaluate(() => window.__media.filter((m) => m.t === 'session' && m.meta && m.meta.title === 'A station').map((m) => m.lengths));
+      check(said.length > 0 && said.every((l) => l && Object.keys(l).length === 0) && (await mirrored()).dur === 0, `${at}: a station after a song that says its length has none (${JSON.stringify(said)})`);
+      check(!r.state.errors.length, `${at}: lengths: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
     }
     // The app with its player; each song lasts 1.5 s here
@@ -419,8 +444,12 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const loads0 = (await calls(p, 'native_load')).length;
       const ah = (await calls(p, 'native_load')).pop();
       check(ah && ah[1].ahead === fileUrl(1), `${at}: repeat one hands the same song ahead at once (${JSON.stringify(ah && ah[1].ahead)})`);
-      await sleep(2200);
-      check((await calls(p, 'native_load')).length === loads0 && !(await now(p)).paused, `${at}: and goes on with it without opening it again`);
+      // (three times round: the app uses up what it was handed at each end)
+      const ends0 = await p.evaluate(() => window.__app.ended - window.__app.advanced);
+      const from = await p.evaluate(() => window.__app.ended);
+      await waitFor(() => p.evaluate((n) => window.__app.ended >= n + 3, from), 15000);
+      const ends = await p.evaluate(() => ({ ended: window.__app.ended, advanced: window.__app.advanced }));
+      check(ends.ended >= from + 3 && ends.ended - ends.advanced === ends0 && (await calls(p, 'native_load')).length === loads0 && !(await now(p)).paused, `${at}: and goes on with it three times without opening it again (${JSON.stringify(ends)}, ${(await calls(p, 'native_load')).length - loads0} more loads)`);
       // A break at the very start: the song's one retry (a new load)
       await p.evaluate(() => localStorage.setItem('pm.repeat', 'off'));
       const h0 = r.state.hits.filter((h) => h.v === '/library/history').length;
