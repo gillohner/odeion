@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Play to, Listening now, and Leave keep keyboard focus where you are.** Opening Play to with the keyboard moves focus into the zone list, Arrow keys move between its items without skipping songs, and moving what plays keeps focus on Move here if the move fails or moves to the picked zone when it works. On Home, Listening now keeps focus on Listen along across refreshes and failures and moves to Leave once you join; Leave in the player bar returns focus to Leave if leaving fails and to the zone button (or Play on a phone) once you leave. Tests: `tools/ui-zones-focus.js`.
+
 ### 2026-12-23
 
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.
