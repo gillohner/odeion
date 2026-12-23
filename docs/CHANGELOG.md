@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Move from Roon says what was actually imported, and keeps lost-answer warnings across pages.** Importing a playlist export with only Bookmarks ticked now says "Nothing was imported for the chosen options" instead of "Imported."; when something is imported, the summary states the bookmarks, tags, or collections created. An unclear-import warning stays if you leave Import to check Collections or Bookmarks, shows on a failed re-check too, is read aloud to screen readers, and names any other failed file alongside it when nothing else was imported. Tests: `tools/ui-roon-import.js`, `tools/ui-roon-announce.js`.
+
 ### 2026-12-23
 
 - **On a phone, rating notes' More and item Details are easier to tap.** Under My rating on an item page, More and Less keep their look and take a tap 44 px high, and the closed Details heading at the foot of the page is 44 px tall. Tests: `tools/ui-rating-hero.js`, `tools/ui-item-about.js`.
