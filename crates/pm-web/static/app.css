@@ -1296,9 +1296,8 @@ html[data-shell="phone"] .set-label:has(#spkguide) { margin-bottom: var(--sp-1);
 html[data-shell="phone"] :is(.idkey .lnk, #libreview, #liberrs) { position: relative; }
 html[data-shell="phone"] :is(.idkey .lnk, #libreview, #liberrs)::before { content: ''; position: absolute; inset: -14px -6px; }
 #acidrow .set-help .lnk { text-decoration: underline; }
-html[data-shell="phone"] #acidrow .set-help .lnk { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
-html[data-shell="phone"] #acidrow .set-help .lnk::before { content: ''; position: absolute; inset: -1px 0; }
-html[data-shell="phone"] #acidrow .set-help:has(.lnk) { margin-bottom: var(--sp-2); }
+html[data-shell="phone"] #acidrow .set-help .lnk { position: relative; padding-block: 15px; }
+html[data-shell="phone"] #acidrow .set-help:has(.lnk) { margin-bottom: var(--sp-4); }
 .idswatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .idswatch.unchecked { box-shadow: inset 0 0 0 1px var(--line-strong); }
 /* The AcoustID key is short: the field keeps to 320 px, with Check, Save key and Remove beside it */
@@ -1786,10 +1785,9 @@ html[data-shell="phone"] [data-roon-again]::before { content: ''; position: abso
 .setup-suggest .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setup-step .lnk { color: var(--accent-strong); text-decoration: underline; }
 .setup-card > p .lnk { color: var(--accent-strong); text-decoration: underline; }
-html[data-shell="phone"] .setup-card a.lnk { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
-html[data-shell="phone"] .setup-card a.lnk::before { content: ''; position: absolute; inset: -1px 0; }
-html[data-shell="phone"] .setup-card > p.muted.small { margin: var(--sp-3) 0 var(--sp-2); }
-html[data-shell="phone"] .setup-step .toolbar + p.muted.small { margin-top: var(--sp-2); }
+html[data-shell="phone"] .setup-card a.lnk { position: relative; padding-block: 15px; }
+html[data-shell="phone"] .setup-card > p.muted.small { margin: var(--sp-4) 0; }
+html[data-shell="phone"] .setup-step .toolbar + p.muted.small { margin-top: var(--sp-4); }
 
 /* Backup and restore (steward next-4, item 1) */
 .stack { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -1986,8 +1984,9 @@ html[data-shell="phone"] .src-offgroup > summary { padding-block: var(--sp-3h); 
 #lbform { margin-top: var(--sp-2); }
 html[data-shell="phone"] .guide-lnk { position: relative; }
 html[data-shell="phone"] .guide-lnk::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
-html[data-shell="phone"] .sg-ext { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
-html[data-shell="phone"] .sg-ext::before { content: ''; position: absolute; inset: -1px 0; }
+html[data-shell="phone"] .sg-ext { position: relative; padding-block: 15px; }
+html[data-shell="phone"] .stack > p:has(.sg-ext) { margin-bottom: var(--sp-2); }
+html[data-shell="phone"] #lbform { margin-top: var(--sp-4); }
 html[data-shell="phone"] .sg-lead:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
 html[data-shell="phone"] .card-step .sub:has(.guide-lnk) { margin-bottom: var(--sp-3h); }
 html[data-shell="phone"] .set-row:has(> .set-ctl) .set-help:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
@@ -2113,16 +2112,20 @@ html[data-shell="phone"] .ytpanel {
 html[data-shell="phone"] .embedpanel > .embedhead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
 html[data-shell="phone"] .embedpanel > .embedhead > :is(strong, .muted) { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-shell="phone"] .embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2 / span 2; }
+/* Cap TIDAL's iframe when the room after safe-area insets drops under what 160 px + the head +
+   2 px panel border + 2 px top clearance + the 56 px bottom tabs need (~279 px for the two-line
+   head, ~265 px for the compact one-line head under 320 px), so large insets above 319 px still
+   keep the panel clear of the tabs and 266–271 px keeps the full 160 px player. */
+html[data-shell="phone"] #embedpanel iframe { max-height: max(0px, calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 119px)); }
 /* On a very short phone screen (< 320 px, e.g. split screen or on-screen keyboard), TIDAL's
    player cannot shrink below 160 px by itself, so hide its hint line and tighten head padding to
    keep its title and Close inside the screen (under about 295 px it lies over the mini player:
-   Close brings that back), and cap the iframe when the room after safe-area insets drops under
-   what 160 px + the compact head + the 56 px bottom tabs need (~272 px). */
+   Close brings that back), and cap the iframe from the 45 px compact head's sum (105 px). */
 @media (max-height: 319px) {
   html[data-shell="phone"] #embedpanel > .embedhead { padding-block: var(--sp-1); }
   html[data-shell="phone"] #embedpanel > .embedhead > .muted { display: none; }
   html[data-shell="phone"] #embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2; }
-  html[data-shell="phone"] #embedpanel iframe { max-height: max(0px, calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 112px)); }
+  html[data-shell="phone"] #embedpanel iframe { max-height: max(0px, calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 105px)); }
 }
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }
 /* (with TIDAL's panel open too, YouTube's goes above it, 8 px apart: TIDAL's covered its video, and on

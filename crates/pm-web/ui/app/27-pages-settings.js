@@ -450,13 +450,6 @@
           // A storage limit as the node gives it: MB, "unlimited", or nothing set (the homeserver's own)
           const limitWords = (q) => (q == null ? 'the homeserver’s usual limit' : /^unlimited$/i.test(String(q)) ? 'no limit' : `a limit of ${fmtBytes(Number(q) * 1e6)}`);
           const inviteQr = (inv, hsKey) => (inv.url ? `<div class="notice qrbox pa-qr">${inv.qr_svg ? `<div class="qr">${inv.qr_svg}</div>` : ''}<div class="pa-qr-text"><p>Send this to ${inv.name ? esc(inv.name) : 'them'}: they scan it with Pubky Ring (or open the link on their phone), and Ring makes their account on this node’s homeserver.</p><p class="muted small">Older Ring versions can’t open it; they can sign up by hand with the code <code>${esc(inv.token || '')}</code>${hsKey ? ` and this homeserver’s key <code>${esc(hsKey)}</code>` : ''}.</p><div class="actions"><a class="btn sm" href="${esc(ringUrl(inv.url))}">Open in Pubky Ring</a><button class="btn sm ghost" data-copylink="${esc(inv.url)}">Copy link</button></div></div></div>` : '');
-          // A dialog with one field: the field has the focus, and Enter in it is the first choice
-          const askText = (opts) => {
-            const asked = choiceDialog(opts);
-            const f = $$('dialog.dialog [data-field]').pop();
-            if (f) { f.focus(); f.select(); f.onkeydown = (e) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat) return; e.preventDefault(); const go = $('.choice', f.closest('dialog')); if (go) go.click(); }; }
-            return asked;
-          };
           // What Add someone last answered with (the invite, or what to send them): it stays over a redraw
           let pinvOut = '';
           // People whose Remove failed on this visit (key -> who they are and what the node said). A
@@ -642,7 +635,7 @@
             const change = async (p, body, done, to) => { try { await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body); toast(done); } catch (e) { toast(e.message, 'error'); } await loadPeople({ focus: to }); };
             $$('[data-prename]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.prename); if (!p) return;
-              const a = await askText({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '' }, choices: [{ label: 'Save', value: true, primary: true }] });
+              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '' }, choices: [{ label: 'Save', value: true, primary: true }] });
               if (!a || a.text === (p.name || '')) return;
               await change(p, { name: a.text }, a.text ? `Renamed to ${a.text}` : 'Name removed');
             });
@@ -668,7 +661,7 @@
               // (what was wrong with the last answer is said in the dialog that asks again, where it is read)
               let wrong = '';
               for (;;) {
-                const a = await askText({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
+                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
                 if (!a) return;
                 if (a.value === 'unlimited') { await change(p, { storage_quota_mb: 'unlimited' }, `${p.name || 'This person'} has no storage limit now`); return; }
                 if (a.value === 'usual') { await change(p, { storage_quota_mb: null }, `${p.name || 'This person'} has the homeserver’s usual limit now`); return; }
