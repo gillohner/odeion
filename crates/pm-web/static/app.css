@@ -2541,6 +2541,44 @@ html[data-shell="phone"] .selbar :is(.btn, .icon-btn)::before { content: none; }
    selecting on top, then the actions side by side, each an icon over a short word, as the tabs */
 .selacts { display: contents; }
 .selbar .sel-short { display: none; }
+/* Desktop widths under 960 px (or up to 1100 px with the expanded 232 px sidebar): show the
+   shorter action labels (keeping the full aria-labels) and tighten spacing so the bar stays on
+   one row down to 768 px instead of wrapping All or × onto a second row alone; where even that
+   exceeds the page width (600–720 px, or 768 px with the sidebar expanded), wrap cleanly into
+   two balanced rows with the count, All and × on top and the actions below. */
+@media (max-width: 960px) {
+  html:not([data-shell="phone"]) .selbar { gap: var(--sp-1h); padding: var(--sp-1h) var(--sp-2); }
+  html:not([data-shell="phone"]) .selbar > .selcount { margin-right: var(--sp-0h); }
+  html:not([data-shell="phone"]) .selbar .btn.sm { padding: var(--sp-1) var(--sp-1h); gap: var(--sp-1); }
+  html:not([data-shell="phone"]) .selbar .sel-long { display: none; }
+  html:not([data-shell="phone"]) .selbar .sel-short { display: inline; }
+}
+@media (max-width: 1100px) {
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar { gap: var(--sp-1h); padding: var(--sp-1h) var(--sp-2); }
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar > .selcount { margin-right: var(--sp-0h); }
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar .btn.sm { padding: var(--sp-1) var(--sp-1h); gap: var(--sp-1); }
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar .sel-long { display: none; }
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar .sel-short { display: inline; }
+}
+@media (not (max-width: 1100px)) and (max-width: 1120px) {
+  html:not([data-shell="phone"]) .shell:not(.collapsed) ~ .selbar { gap: var(--sp-1h); padding: var(--sp-1h) var(--sp-2); }
+  html:not([data-shell="phone"]) .shell:not(.collapsed) ~ .selbar > .selcount { margin-right: var(--sp-0h); }
+  html:not([data-shell="phone"]) .shell:not(.collapsed) ~ .selbar .btn.sm { padding: var(--sp-1) var(--sp-1h); gap: var(--sp-1); }
+  html:not([data-shell="phone"]) .shell:not(.collapsed) ~ .selbar .sel-long { display: none; }
+  html:not([data-shell="phone"]) .shell:not(.collapsed) ~ .selbar .sel-short { display: inline; }
+}
+@media (max-width: 760px) {
+  html:not([data-shell="phone"]) .selbar > .selcount { flex: 1 1 0; min-width: 0; margin: 0; }
+  html:not([data-shell="phone"]) .selbar > .selacts { order: 1; display: flex; flex-wrap: wrap; flex: 1 0 100%; min-width: 0; gap: var(--sp-1h); }
+}
+@media (max-width: 920px) {
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar > .selcount { flex: 1 1 0; min-width: 0; margin: 0; }
+  html:not([data-shell="phone"]) .shell.expanded ~ .selbar > .selacts { order: 1; display: flex; flex-wrap: wrap; flex: 1 0 100%; min-width: 0; gap: var(--sp-1h); }
+}
+@media (pointer: coarse) {
+  html:not([data-shell="phone"]) .selbar :is(.btn, .icon-btn)::before { inset: -3px; }
+  html:not([data-shell="phone"]) .selbar .btn.sm { min-height: 34px; }
+}
 html[data-shell="phone"] .selbar { gap: var(--sp-1); padding: var(--sp-1h) var(--sp-2); }
 /* (a large font size on Android: the actions wrap to a third row rather than run off the screen, and
    the count wraps before All and Stop selecting leave its row) */

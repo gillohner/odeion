@@ -1,0 +1,196 @@
+// Genre pages (/genre/:id) support multi-select on their Songs section just like Bookmarks,
+// Collections, Album, Artist, Smart collections, and Search.
+//   * 1280, 768 desktop and 412, 360 phone:
+//     - >= 2 songs: Select shows in #gsongs .section-head; clicking it reveals row checkboxes and
+//       the selection bar; ticking songs updates the count; Play, Add to queue, Add to collection…,
+//       Tag…, All, None, and Stop selecting work cleanly;
+//     - 1 song: Select is hidden (.selone), keeping its space;
+//     - in-place library_changed redraw re-fetches /library/genres/5 and keeps ticked songs;
+//     - no page errors and no horizontal overflow.
+// Isolated API fixtures; no node needed: node tools/ui-genre-select.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: ['/tmp/pw', process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'genre-select-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+let passed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+
+const tracks = Array.from({ length: 18 }, (_, i) => ({
+  ...fx.track,
+  id: i + 1,
+  track_no: i + 1,
+  title: `Genre Song ${i + 1}`,
+  canonical_uri: `https://musicbrainz.org/recording/00000000-0000-4000-9000-${String(i + 1).padStart(12, '0')}`,
+}));
+
+const genreBody = (ts, suffix = '') => ({
+  genre: { id: 5, name: `Jazz${suffix}`, albums: 1, tracks: ts.length },
+  albums: [{ id: 7, title: 'Journey', album_artist: 'Sefa', year: 2021 }],
+  tracks: ts,
+});
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const width of [1280, 768, 412, 360]) {
+      const phone = width < 600;
+      const at = `${width} Genre`;
+      // Multi-song genre: Select, library_changed redraw, queue, collection, tag, All/None, Cancel, Play
+      {
+        let genreReads = 0;
+        let addedToCol = null;
+        const tagged = [];
+        const fixtures = {
+          '/playlists': { body: [fx.summary] },
+        };
+        const { page, context, state } = await fx.create(browser, width, { tracks, mobile: phone, fixtures });
+        await context.route('**/v1/library/genres/5', (r) => {
+          genreReads++;
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(genreBody(tracks, genreReads > 1 ? ' Updated' : '')),
+          });
+        });
+        await context.route('**/v1/playlists/c1/items', (r) => {
+          addedToCol = JSON.parse(r.request().postData() || '{}');
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        });
+        await context.route('**/v1/tags', (r) => {
+          if (r.request().method() === 'PUT') {
+            tagged.push(JSON.parse(r.request().postData() || '{}'));
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+          }
+          return r.fallback();
+        });
+        let emitWs;
+        await context.routeWebSocket(/\/v1\/events/, (ws) => {
+          emitWs = (msg) => ws.send(JSON.stringify(msg));
+          ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        });
+        try {
+          await fx.go(page, '/genre/5');
+          const hasSel = await page.locator('#gsongs [data-selstart]').waitFor({ timeout: 5000 }).then(() => true, () => false);
+          check(hasSel, `${at}: Songs section has Select button`);
+          if (!hasSel) continue;
+          const visible = await page.evaluate(() => { const b = document.querySelector('#gsongs [data-selstart]'); return !!b && b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden'; });
+          check(visible, `${at}: Select button is visible for ${tracks.length} songs`);
+          await page.click('#gsongs [data-selstart]');
+          await page.waitForSelector('.selbar', { timeout: 4000 });
+          const boxes = await page.locator('#gsongs .selbox input').count();
+          check(boxes === tracks.length, `${at}: clicking Select shows ${boxes}/${tracks.length} row checkboxes`);
+
+          await page.click('#gsongs .track[data-i="1"] .selbox input');
+          await page.click('#gsongs .track[data-i="3"] .selbox input');
+          const c2 = (await page.textContent('.selbar .selcount')).trim();
+          check(c2 === '2 songs selected', `${at}: ticking 2 rows updates count (${c2})`);
+
+          // Scroll down and focus checkbox 3 before library_changed redraws in place
+          await page.evaluate(() => {
+            const m = document.querySelector('#main');
+            m.scrollTop = 200;
+            document.querySelector('#gsongs .track[data-i="3"] .selbox input').focus();
+          });
+          const scrollBefore = await page.evaluate(() => document.querySelector('#main').scrollTop);
+
+          // In-place library_changed redraw re-fetches /library/genres/5 and preserves ticked songs, scroll, and focus
+          const readsBefore = genreReads;
+          emitWs({ type: 'library_changed', library_rev: 1 });
+          await page.waitForFunction((want) => {
+            const h = document.querySelector('#main h1');
+            return h && h.textContent.includes(want);
+          }, 'Jazz Updated', { timeout: 4000 });
+          await page.waitForTimeout(80);
+          const kept = await page.evaluate(() => {
+            const a = document.activeElement;
+            return {
+              bar: !!document.querySelector('.selbar'),
+              c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
+              checked: [...document.querySelectorAll('#gsongs .selbox input')].map((x, idx) => (x.checked ? idx : -1)).filter((x) => x >= 0),
+              scroll: document.querySelector('#main').scrollTop,
+              focusK: a && a.matches('.selbox input') ? a.dataset.k : null,
+            };
+          });
+          check(genreReads > readsBefore && kept.bar && kept.c === '2 songs selected' && kept.checked.join(',') === '1,3' && Math.abs(kept.scroll - scrollBefore) <= 2 && kept.focusK === '3', `${at}: library_changed redrew Genre (${readsBefore} -> ${genreReads}) and kept ticked songs, scroll (${scrollBefore} -> ${kept.scroll}), and focus (${kept.focusK})`);
+
+          await page.screenshot({ path: path.join(SHOTS, `genre-select-${width}.png`) });
+
+          // Tag…
+          await page.click('.selbar [data-sel="tag"]');
+          await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+          await page.fill('dialog[open] input', 'late-night');
+          await page.click('dialog[open] .btn.primary');
+          await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+          check(tagged.length === 2 && tagged.every((t) => t.label === 'late-night'), `${at}: Tag… tags picked songs and ends Select (${tagged.length})`);
+
+          // Re-open Select, test Add to collection…
+          await page.click('#gsongs [data-selstart]');
+          await page.waitForSelector('.selbar', { timeout: 4000 });
+          await page.click('#gsongs .track[data-i="1"] .selbox input');
+          await page.click('#gsongs .track[data-i="3"] .selbox input');
+          await page.click('.selbar [data-sel="playlist"]');
+          await page.waitForSelector('#pplist [data-ppi]', { timeout: 3000 });
+          await page.click('#pplist [data-ppi]');
+          await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+          check(addedToCol && Array.isArray(addedToCol.track_ids) && addedToCol.track_ids.join(',') === '2,4', `${at}: Add to collection… adds picked songs and ends Select (${JSON.stringify(addedToCol)})`);
+
+          // Re-open Select, test All / None and Stop selecting (cancel)
+          await page.click('#gsongs [data-selstart]');
+          await page.waitForSelector('.selbar', { timeout: 4000 });
+          await page.click('.selbar [data-sel="all"]');
+          const allCount = (await page.textContent('.selbar .selcount')).trim();
+          check(allCount === `${tracks.length} songs selected`, `${at}: All selects all ${tracks.length} songs (${allCount})`);
+          await page.click('.selbar [data-sel="all"]');
+          const noneCount = (await page.textContent('.selbar .selcount')).trim();
+          check(noneCount === '0 songs selected', `${at}: None clears selection (${noneCount})`);
+          await page.click('.selbar [data-sel="cancel"]');
+          await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+          check(await page.locator('#gsongs .selbox').count() === 0, `${at}: Stop selecting ends Select and removes checkboxes`);
+
+          // Add to queue
+          await page.click('#gsongs [data-selstart]');
+          await page.waitForSelector('.selbar', { timeout: 4000 });
+          await page.click('#gsongs .track[data-i="1"] .selbox input');
+          await page.click('#gsongs .track[data-i="3"] .selbox input');
+          await page.click('.selbar [data-sel="queue"]');
+          await page.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === 2, null, { timeout: 3000 });
+          await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+          const queuedIds = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','));
+          check(queuedIds === '2,4', `${at}: Add to queue from Genre queues picked songs and ends Select (${queuedIds})`);
+
+          // Play
+          await page.click('#gsongs [data-selstart]');
+          await page.waitForSelector('.selbar', { timeout: 4000 });
+          await page.click('#gsongs .track[data-i="0"] .selbox input');
+          await page.click('.selbar [data-sel="play"]');
+          await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+          await page.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).map((x) => x.track_id).join(',') === '1', null, { timeout: 3500 }).catch(() => {});
+          const playedIds = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','));
+          check(playedIds === '1', `${at}: Play replaces queue with picked song and ends Select (${playedIds})`);
+
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          check(over <= 0 && !state.errors.length, `${at}: no overflow (${over}) and no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
+      // Single-song genre: Select is hidden (.selone)
+      {
+        const one = tracks.slice(0, 1);
+        const { page, context, state } = await fx.create(browser, width, { tracks: one, mobile: phone, fixtures: { '/library/genres/5': { body: genreBody(one) } } });
+        try {
+          await fx.go(page, '/genre/5');
+          await page.waitForSelector('#gsongs .track', { timeout: 5000 });
+          const hiddenOne = await page.evaluate(() => { const b = document.querySelector('#gsongs [data-selstart]'); return !!b && b.classList.contains('selone') && getComputedStyle(b).visibility === 'hidden'; });
+          check(hiddenOne && !state.errors.length, `${at}, 1 song: Select stays hidden (.selone)`);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);
+  process.exit(failed ? 1 : 0);
+})();
