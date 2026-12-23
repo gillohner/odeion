@@ -641,6 +641,52 @@ async function backOnSong3(page, width, index, label, shot) {
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    // 16. Play pressed while the failed-start probe is still asking stops the question and starts
+    // again; and a replaced song's late "can't play here" probe does not toast over the new song
+    await check('1280: Play during a stalled start probe aborts it and starts again; replaced song stays quiet', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      await context.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(saved), JSON.stringify({ index: 1, id: 2, pos: 30 })]);
+      let probePhase = 'stall';
+      let probeCount = 0;
+      let releaseStalled = null;
+      await page.route(/\/v1\/library\/tracks\/\d+\/file/, async (r) => {
+        if (/bytes=0-1$/.test(r.request().headers().range || '')) {
+          probeCount++;
+          if (probePhase === 'stall') {
+            await new Promise((res) => { releaseStalled = res; });
+            return r.fulfill({ status: 503, contentType: 'text/plain', body: 'stalled late' }).catch(() => {});
+          }
+          if (probePhase === 'fail2') return r.fulfill({ status: 503, contentType: 'text/plain', body: 'busy' }).catch(() => {});
+        }
+        if (probePhase === 'ok') return serveWav(r);
+        return r.fulfill({ status: 503, contentType: 'text/plain', body: 'busy' }).catch(() => {});
+      });
+      try {
+        await fx.go(page, '/queue');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 1 && !!document.querySelector('#browser').error), 'Song 2 restored and failed');
+        await said(page);
+        await page.click('#toggle');
+        await until(() => probeCount === 1, 'probe 1 started and stalled');
+        probePhase = 'ok';
+        await page.click('#toggle');
+        const p = await until(async () => { const v = await now(page); return !v.paused && v.time > 30 ? v : null; }, 'Play during probe plays Song 2 immediately', 7000);
+        assert.equal(p.index, 1, `Song 2 plays (${JSON.stringify(p)})`);
+        // Now test a replaced song whose probe finishes late after queue was replaced: no "can't play here" toast
+        probePhase = 'stall';
+        probeCount = 0;
+        await page.evaluate(() => { pmPlayer.play([{ id: 1, uri: 'track:1', track_id: 1, title: 'Song 1', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }]); });
+        await until(() => probeCount === 1, 'Song 1 probe started');
+        probePhase = 'ok';
+        await page.evaluate(() => { pmPlayer.play([{ id: 3, uri: 'track:3', track_id: 3, title: 'Song 3', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }]); });
+        await until(async () => { const v = await now(page); return !v.paused && /\/3\/file/.test(v.src); }, 'Song 3 plays');
+        await page.evaluate(() => { window.saidLog = []; document.querySelector('#toast').textContent = ''; });
+        releaseStalled();
+        await sleep(300);
+        const lateToasts = await said(page);
+        assert.equal(lateToasts.some((x) => /Song 1.*can't play|did not start/.test(x)), false, `replaced song stays quiet (${lateToasts.join(' | ')})`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
   } finally { await browser.close(); }
   if (failed) { console.log(`${failed} failed`); process.exit(1); }
   console.log('all browser-place checks passed');

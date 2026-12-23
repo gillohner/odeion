@@ -114,7 +114,7 @@
         + group('Identify', block('Match songs to MusicBrainz', 'Gives every file an identity that collections, tags and other apps understand: IDs in the tags first, then the folder as an album (one MusicBrainz lookup for a whole album), then how it sounds (AcoustID) for the rest. Unsure matches, and songs where two ways disagree, wait for you.', '<div id="idcard"><div id="idbox" class="muted small">Loading…</div></div>'));
     return library;
   };
-  const bindNodeLibrary = (idSt) => {
+  const bindNodeLibrary = (idSt, acidTyped = null) => {
       // Fix my files' tags: the list first, then the write
       const loadFixes = async () => {
         const out = $('#fixout'); if (!out) return;
@@ -155,7 +155,7 @@
       $$('[data-wd-del]').forEach((b) => b.onclick = async () => { if (!(await askRemove(b, 'share', 'The files on the share stay.'))) return; try { const r = await api('DELETE', `/library/webdav/${b.dataset.wdDel}`); toast(`Removed, with ${countOf(r.tracks, 'songs')}`); render(); } catch (e) { toast(e.message, 'error'); } });
       $('#folderbtn').onclick = addFolder; $('#folderadd').onkeydown = (e) => { if (e.key === 'Enter') $('#folderbtn').click(); };
       $$('[data-folder-del]', main).forEach((b) => b.onclick = async () => { if (!(await askRemove(b, 'folder', 'The files in it stay where they are.'))) return; try { const r = await api('DELETE', '/library/folders?path=' + encodeURIComponent(b.dataset.folderDel)); toast(`Folder removed · ${countOf(r.removed_tracks, 'songs')} gone`); render(); } catch (e) { toast(e.message, 'error'); } });
-    renderIdentify(idSt);
+    renderIdentify(idSt, acidTyped);
   };
   // Choose a playlist file (Your library › Import) and Playlists' Import: one file at a time. While it
   // goes up, the button says Importing… (aria-busy and aria-disabled, so the keyboard stays on it; a

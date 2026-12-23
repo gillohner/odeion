@@ -86,10 +86,22 @@ async function artistPage(browser, width) {
     await page.waitForTimeout(150);
     assert.ok(Math.abs(await top(page) - foot) < 2, `${where} foot: still there once Similar is back (${await top(page)} of ${foot})`);
     assert.equal(await page.evaluate(() => document.querySelector('#main').hasAttribute('data-hold')), false, `${where} foot: the page's own height once Similar is back`);
-    // The songs are all in: the last redraw keeps the place too, and the page stops asking
-    fixtures[ITEM].body = artist(false);
+    // The songs are all in: a song added above row 12 moves Song 13 down to index 13, and keepPlace
+    // follows Song 13 by its address (both data-splay and Select checkbox data-k) instead of staying
+    // on index 12; then the page stops asking
+    const prepended = [{ title: 'Song 0', artist: 'Sefa', artist_id: ID, uri: 'tidal:track:999', duration_ms: 180000 }, ...songs];
+    await scrollTo(page, 600);
+    await page.locator('[data-splay="12"]').focus({ preventScroll: true });
+    fixtures[ITEM].body = { ...artist(true), songs: prepended };
+    await nextRedraw(page, state, `${where} shifted`);
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.suri), 'tidal:track:13', `${where}: focus stays on Song 13 when a song is added above (${await active(page)})`);
+    await page.click('#isongs [data-selstart]');
+    await page.waitForSelector('#isongs .selbox input[data-k="13"]');
+    await page.locator('#isongs .selbox input[data-k="13"]').focus({ preventScroll: true });
+    fixtures[ITEM].body = { ...artist(false), songs: [{ title: 'Song -1', artist: 'Sefa', artist_id: ID, uri: 'tidal:track:998', duration_ms: 180000 }, ...prepended] };
     await nextRedraw(page, state, `${where} last`);
-    assert.equal(await page.locator('[data-splay="12"]').evaluate((el) => el === document.activeElement), true, `${where}: focus kept on the last redraw (${await active(page)})`);
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('.selbox input') && document.activeElement?.closest('[data-srow]')?.dataset.suri), 'tidal:track:13', `${where}: Select checkbox focus stays on Song 13 on the last redraw (${await active(page)})`);
+    await page.click('.selbar [data-sel="cancel"]');
     const settled = asks(state); await page.waitForTimeout(3400);
     assert.equal(asks(state), settled, `${where}: the page stops asking once everything is in`);
     // The heart redraws the page: it keeps focus (one Enter, no Tab back from the top). It shows

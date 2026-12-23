@@ -205,10 +205,12 @@
   const unsureSlot = (k) => k ? lsPart(`<button class="lnk" type="button" id="libreview">Review ${k.toLocaleString()} unsure</button>`, ` id="libunsure" data-n="${k}"`) : `<span id="libunsure" data-n="0"></span>`;
   // `pre`: the answer the page asked for with its other parts ({ st } or { err }), used unless a
   // card was drawn since it was asked
-  const renderIdentify = async (pre) => {
+  const renderIdentify = async (pre, acidKeep = null) => {
     const box = $('#idbox'); if (!box) return;
     if (pre && pre.gen !== idRenderGen) pre = null;
     const g = ++idRenderGen;
+    const ak0 = $('#acidkey', box);
+    const preAk = ak0 && ak0.value ? { val: ak0.value, focused: document.activeElement === ak0, s: ak0.selectionStart, e: ak0.selectionEnd, dir: ak0.selectionDirection } : acidKeep;
     const setUnsure = (k) => {
       // Changed only when the count does, and a new count goes into the same button, so a redraw of
       // the card keeps the focus
@@ -243,6 +245,8 @@
     const offline = c.suggested_missing ? `<p class="small muted" id="idmissing">${n(c.suggested_missing)} more unsure ${c.suggested_missing === 1 ? 'song’s file is' : 'songs’ files are'} out of reach now (a share offline or a folder moved); they wait until the files are back.</p>` : '';
     // A switch with the keyboard on it keeps it through the redraw (its own change, or the 1.5 s one during a run)
     const keepSw = ['idauto', 'idwrite'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
+    const ak1 = $('#acidkey', box);
+    const keepAk = ak1 && ak1.value ? { val: ak1.value, focused: document.activeElement === ak1, s: ak1.selectionStart, e: ak1.selectionEnd, dir: ak1.selectionDirection } : ak1 ? null : preAk;
     box.innerHTML = `<p class="idphase ${ph === 'failed' || ph === 'interrupted' ? 'warn-text' : ''}" id="idphase" data-phase="${esc(ph)}" role="status">${ph === 'running' ? '<span class="spin"></span> ' : ''}${head}</p>${unsure}${offline}
       ${(() => {
         // One bar, one segment per state (owner, 2026-11-04: half purple, half dark read as "half
@@ -278,8 +282,19 @@
     if (keepSw) $(`#${keepSw}`).focus({ preventScroll: true });
     $$('[data-view="identify"]', box).forEach((b) => b.onclick = () => setView('identify'));
     const acf = $('#acidform'); if (acf) {
-      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
+      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); const f = $('#acidkey'); if (key && f && f.value.trim() === key) f.value = ''; toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
       needsText($('#acidkey'), $('#acidsave'));
+      if (keepAk && keepAk.val) {
+        const nak = $('#acidkey', box);
+        if (nak) {
+          nak.value = keepAk.val;
+          nak.dispatchEvent(new Event('input', { bubbles: true }));
+          if (keepAk.focused && (lostFocus() || document.activeElement === nak)) {
+            if (document.activeElement !== nak) nak.focus({ preventScroll: true });
+            try { nak.setSelectionRange(keepAk.s, keepAk.e, keepAk.dir || 'none'); } catch { /* no caret */ }
+          }
+        }
+      }
       acf.onsubmit = (e) => { e.preventDefault(); const k = $('#acidkey').value.trim(); return k ? saveKey(k) : undefined; };
       // Check: the key typed, else the one in use; nothing is saved
       const chk = $('#acidcheck'); const out = $('#acidout');
@@ -322,8 +337,8 @@
       };
     }
     clearTimeout(idTimer);
-    // While a run goes on the card is drawn again; not while a Check waits or a key is being typed
-    const idAgain = () => { const k = $('#acidkey'); const ch = $('#acidcheck'); if ((k && k.value) || (ch && ch.disabled)) { idTimer = setTimeout(idAgain, 1500); return; } renderIdentify(); };
+    // While a run goes on the card is drawn again; not while a Check waits
+    const idAgain = () => { const ch = $('#acidcheck'); if (ch && ch.disabled) { idTimer = setTimeout(idAgain, 1500); return; } renderIdentify(); };
     if (p.running) idTimer = setTimeout(idAgain, 1500);
   };
   const watchScan = (info) => {

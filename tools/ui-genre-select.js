@@ -223,6 +223,50 @@ const genreBody = (ts, suffix = '') => ({
           const playedIds = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.track_id).join(','));
           check(playedIds === '1', `${at}: Play replaces queue with picked song and ends Select (${playedIds})`);
 
+          // Add to queue while a library change redraws Genre: the new bar keeps Add to queue busy
+          // and focused, drops a second click, and closes once the queue request finishes
+          if (width === 1280) {
+            const z1 = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', queue: [], queue_index: 0, volume: { percent: 40 } };
+            let qPosts = 0; let releaseQ = null;
+            await context.route('**/v1/zones/z1/queue**', (r) => {
+              if (r.request().method() === 'POST') {
+                qPosts++;
+                return new Promise((res) => { releaseQ = () => res(r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(z1) })); });
+              }
+              return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+            });
+            emitWs({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 10, zones: [z1] });
+            await page.click('#zonebtn');
+            await page.waitForSelector('#zonepop [data-zone="z1"]', { timeout: 3000 });
+            await page.click('#zonepop [data-zone="z1"]');
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => document.querySelector('#zonename')?.textContent.includes('Kitchen'), null, { timeout: 3000 });
+            await page.click('#gsongs [data-selstart]');
+            await page.waitForSelector('.selbar', { timeout: 4000 });
+            await page.click('#gsongs .track[data-i="1"] .selbox input');
+            await page.click('#gsongs .track[data-i="3"] .selbox input');
+            await page.focus('.selbar [data-sel="queue"]');
+            await page.keyboard.press('Enter');
+            for (let i = 0; i < 60 && qPosts < 1; i++) await page.waitForTimeout(30);
+            await page.evaluate(() => { window.__oldBar = document.querySelector('.selbar'); });
+            await page.waitForTimeout(1100);
+            answer = { name: ' Queued', songs: [{ ...tracks[0], id: 98, title: 'Genre Song 00', canonical_uri: null }, ...tracks] };
+            emitWs({ type: 'library_changed', library_rev: 11 });
+            await page.waitForFunction(() => window.__oldBar && !window.__oldBar.isConnected && document.querySelector('.selbar [data-sel="queue"]'), null, { timeout: 4000 });
+            const carried = await page.evaluate(() => {
+              const b = document.querySelector('.selbar [data-sel="queue"]');
+              return { busy: b?.getAttribute('aria-busy'), dis: b?.getAttribute('aria-disabled'), focused: document.activeElement === b };
+            });
+            await page.locator('.selbar [data-sel="queue"]').click({ force: true });
+            await page.waitForTimeout(100);
+            check(qPosts === 1 && carried.busy === 'true' && carried.dis === 'true' && carried.focused, `${at}: library_changed while Add to queue runs keeps new bar button busy/focused and blocks 2nd send (${JSON.stringify({ qPosts, carried })})`);
+            releaseQ();
+            await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+            emitWs({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 11, zones: [] });
+            await page.evaluate(() => { localStorage.removeItem('pm.zone'); });
+            answer = { name: ' Newer', songs: tracks };
+          }
+
           const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
           check(over <= 0 && !state.errors.length, `${at}: no overflow (${over}) and no page errors (${state.errors.join('; ') || 'none'})`);
         } finally { await context.close(); }
