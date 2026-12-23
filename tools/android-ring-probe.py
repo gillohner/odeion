@@ -20,6 +20,7 @@ Usage: android-ring-probe.py <apk> <fixture dir with ca.pem, leaf.pem, leaf.key>
 import http.server
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -228,6 +229,21 @@ def main():
         keep = [l.strip() for l in text.splitlines() if any(k in l.lower() for k in ("frozen", "procstate", "cached", "oom adj", "setprocstate"))]
         return keep[:12]
 
+    deep_link = {}
+
+    def activity_state():
+        dumpsys = sh("dumpsys", "activity", "activities", timeout=30)
+        ids = sorted(set(re.findall(
+            r"ActivityRecord\{([0-9a-fA-F]+)\s+u\d+\s+" + re.escape(PKG) + r"/\.MainActivity\b",
+            dumpsys,
+        )))
+        resumed = any(
+            PKG + "/.MainActivity" in line
+            for line in dumpsys.splitlines()
+            if "ResumedActivity" in line or "mResumedActivity" in line or "topResumedActivity" in line
+        )
+        return ids, resumed
+
     try:
         launch = ["shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"]
         try:
@@ -249,11 +265,43 @@ def main():
             states["background_100s"] = process_state()
             adb(*launch)
             steps = wait_for("done", 300)
+        if "done" in steps:
+            before_ids, before_resumed = activity_state()
+            adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            for _ in range(20):
+                _, r_now = activity_state()
+                if not r_now:
+                    break
+                time.sleep(0.5)
+            adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+                "-c", "android.intent.category.BROWSABLE", "-d", "odeion://ring/done")
+            after_ids, after_resumed = [], False
+            for _ in range(30):
+                after_ids, after_resumed = activity_state()
+                if after_resumed:
+                    break
+                time.sleep(0.5)
+            canary = "RING_CANARY_DO_NOT_LOG"
+            adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+                "-c", "android.intent.category.BROWSABLE",
+                "-d", f"odeion://ring/error?errorCode=TEST&errorMessage={canary}")
+            time.sleep(1.5)
+            err_ids, err_resumed = activity_state()
+            deep_link = {
+                "before_ids": before_ids,
+                "before_resumed": before_resumed,
+                "after_ids": after_ids,
+                "after_resumed": after_resumed,
+                "err_ids": err_ids,
+                "err_resumed": err_resumed,
+                "canary": canary,
+            }
     finally:
         time.sleep(1)
         lc.terminate()
         save_diagnostics("end")
-    report = {"android": release, "api": api, "steps": steps, "fixture_requests": seen, "process_states": states}
+    report = {"android": release, "api": api, "steps": steps, "fixture_requests": seen,
+              "process_states": states, "deep_link": deep_link}
     (out / "ring-probe.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
 
@@ -331,6 +379,19 @@ def main():
         failures.append("public homeserver: no lookup (relays, DHT, default) found its ICANN endpoint "
                         f"(relays: {steps.get('resolve_relays', {}).get('lookup')}, "
                         f"DHT: {steps.get('resolve_dht', {}).get('lookup')}, relay TLS: {steps.get('relay_tls')})")
+    if deep_link:
+        if len(deep_link["before_ids"]) != 1 or not deep_link["before_resumed"]:
+            failures.append(f"deep link: expected one resumed MainActivity before HOME ({deep_link})")
+        if not deep_link["after_resumed"]:
+            failures.append(f"deep link: odeion://ring/done did not bring MainActivity to the front ({deep_link})")
+        if deep_link["after_ids"] != deep_link["before_ids"] or len(deep_link["after_ids"]) != 1:
+            failures.append(f"deep link: odeion://ring/done opened a second activity ({deep_link})")
+        if not deep_link["err_resumed"] or deep_link["err_ids"] != deep_link["before_ids"]:
+            failures.append(f"deep link: odeion://ring/error broke MainActivity ({deep_link})")
+        if deep_link["canary"] in logfile.read_text(errors="replace"):
+            failures.append("deep link: errorMessage from odeion://ring/error reached logcat")
+    elif "done" in steps:
+        failures.append("deep link check did not run")
     for f in failures:
         log("FAIL " + f)
     if failures:

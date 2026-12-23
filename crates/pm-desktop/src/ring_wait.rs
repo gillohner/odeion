@@ -173,6 +173,9 @@ pub trait Pending: Sized {
 pub const DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// The error of a sign-in the user cancelled (the page shows no error for it).
 pub const CANCELLED: &str = "Sign-in cancelled";
+/// The error of a sign-in where Pubky Ring returned via `x-error` (fixed text: we never read
+/// or show anything from the link itself).
+pub const RING_ERROR: &str = "Pubky Ring could not finish signing in. Try again.";
 /// How long a relay that answered 5xx gets before the one listen-again.
 const RELAY_5XX_PAUSE: Duration = if cfg!(test) {
     Duration::from_secs(1)
@@ -182,21 +185,31 @@ const RELAY_5XX_PAUSE: Duration = if cfg!(test) {
 /// The error of a sign-in that ran out of time ([`DEADLINE`]).
 pub const TIMED_OUT: &str = "Pubky Ring did not answer within 10 minutes. Sign in again.";
 
-/// The latest sign-in, and the latest one the user cancelled.
+/// The latest sign-in, the currently active one (0 when none), and the latest cancelled/errored.
 static SIGNIN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_SIGNIN: AtomicU64 = AtomicU64::new(0);
 static CANCELLED_SIGNIN: AtomicU64 = AtomicU64::new(0);
+static ERRORED_SIGNIN: AtomicU64 = AtomicU64::new(0);
 
-/// When a sign-in stops waiting: its deadline, or the user's Cancel.
+/// When a sign-in stops waiting: its deadline, the user's Cancel, or Ring returning an error.
 pub struct Stop {
     id: u64,
     deadline: tokio::time::Instant,
 }
 
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = ACTIVE_SIGNIN.compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
 impl Stop {
     /// A new sign-in that waits at most `within`; it replaces any earlier one for [`cancel`].
     pub fn begin(within: Duration) -> Self {
+        let id = SIGNIN.fetch_add(1, Ordering::AcqRel) + 1;
+        ACTIVE_SIGNIN.store(id, Ordering::Release);
         Stop {
-            id: SIGNIN.fetch_add(1, Ordering::AcqRel) + 1,
+            id,
             deadline: tokio::time::Instant::now() + within,
         }
     }
@@ -205,6 +218,8 @@ impl Stop {
     pub(crate) fn reason(&self) -> Option<&'static str> {
         if CANCELLED_SIGNIN.load(Ordering::Acquire) == self.id {
             Some(CANCELLED)
+        } else if ERRORED_SIGNIN.load(Ordering::Acquire) == self.id {
+            Some(RING_ERROR)
         } else if tokio::time::Instant::now() >= self.deadline {
             Some(TIMED_OUT)
         } else {
@@ -213,10 +228,28 @@ impl Stop {
     }
 }
 
-/// The Cancel button: the running sign-in stops before its next check (an exchange already under
-/// way finishes first; it is never cut off halfway).
+/// Whether a sign-in started by this app is currently waiting.
+pub fn is_active() -> bool {
+    ACTIVE_SIGNIN.load(Ordering::Acquire) != 0
+}
+
+/// The Cancel button (or Ring returning via `x-cancel` while a sign-in is active): the running
+/// sign-in stops before its next check (an exchange already under way finishes first; it is never
+/// cut off halfway). Ignored when no sign-in is waiting.
 pub fn cancel() {
-    CANCELLED_SIGNIN.store(SIGNIN.load(Ordering::Acquire), Ordering::Release);
+    let id = ACTIVE_SIGNIN.load(Ordering::Acquire);
+    if id != 0 {
+        CANCELLED_SIGNIN.store(id, Ordering::Release);
+    }
+}
+
+/// Ring returned via `x-error` while a sign-in is active: ends the wait with [`RING_ERROR`].
+/// Ignored when no sign-in is waiting.
+pub fn ring_error() {
+    let id = ACTIVE_SIGNIN.load(Ordering::Acquire);
+    if id != 0 {
+        ERRORED_SIGNIN.store(id, Ordering::Release);
+    }
 }
 
 /// Returns once the app is on screen and `host:port` answers, or with why `stop` ended the wait.
@@ -693,5 +726,31 @@ mod tests {
         .unwrap();
         assert_eq!(r, Err(TIMED_OUT.to_string()));
         assert!(started.elapsed() >= Duration::from_millis(1500));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ring_cancel_and_error_only_affect_an_active_signin() {
+        let _one = SERIAL.lock().await;
+        assert!(!is_active());
+        // With no active sign-in, cancel() and ring_error() are ignored and do not poison the next one.
+        cancel();
+        ring_error();
+        let port = relay_port().await;
+        let stop = Stop::begin(Duration::from_secs(10));
+        assert!(is_active());
+        assert_eq!(stop.reason(), None);
+        drop(stop);
+        assert!(!is_active());
+
+        // When a sign-in is active, ring_error() ends it with RING_ERROR.
+        let task = tokio::spawn(approval(Silent, trips(), "127.0.0.1", port, soon(), |_| {}));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        ring_error();
+        let r = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r, Err(RING_ERROR.to_string()));
+        assert!(!is_active());
     }
 }

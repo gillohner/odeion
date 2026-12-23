@@ -218,17 +218,30 @@ pub async fn phone_ring(app: AppHandle, state: State<'_, AppState>) -> Result<Op
         return Err("Phone mode is in the Android app".into());
     }
     let (hs, session) = crate::ring_session(&app, &state, pm_pubky::homeserver::PHONE_CAPABILITIES).await?;
+    drop(hs);
+    open_with_session(&app, &state, &session).await
+}
+
+/// Open phone mode with an already-approved Pubky session (reused by both `phone_ring` and the
+/// unified `sign_in` flow when no node is found or the found node is unreachable).
+pub async fn open_with_session(
+    app: &AppHandle,
+    state: &AppState,
+    session: &pm_pubky::homeserver::PubkySession,
+) -> Result<Option<String>, String> {
+    if !AVAILABLE {
+        return Err("Phone mode is in the Android app".into());
+    }
     let saved = Saved {
         pubky: session.public_key().z32(),
     };
-    if let Some(secret) = pm_pubky::homeserver::export_session_secret(&session).await {
-        keep_session_secret(&dir(&app, &saved.pubky)?, &secret)?;
+    if let Some(secret) = pm_pubky::homeserver::export_session_secret(session).await {
+        keep_session_secret(&dir(app, &saved.pubky)?, &secret)?;
     }
-    drop(hs);
-    let path = saved_path(&app).ok_or("no folder for the app's settings")?;
+    let path = saved_path(app).ok_or("no folder for the app's settings")?;
     store_saved(&path, Some(&saved))?;
     tracing::info!("phone mode: signed in with Pubky Ring");
-    open(&app, &state, &saved, false).await
+    open(app, state, &saved, false).await
 }
 
 /// Where TIDAL is: TIDAL itself, or (Android emulator CI only, feature `phone-mode-fixture`)

@@ -1396,7 +1396,7 @@ def run(node):
                           stdout=open(out / "logcat.txt", "w"), stderr=subprocess.STDOUT)
     try:
         adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-        tap(lambda n: "connect by address" in n, "“Or connect by address”")
+        tap(lambda n: "Connect to a node by address" in n, "“Connect to a node by address”")
         # The address field is the page's first text field (its id and hint differ between WebViews)
         type_into(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field", app_node)
         # The node's token in the form's token field (a password field shows no text to check)

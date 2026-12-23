@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **One sign-in with Pubky Ring or Pubky Passport, and Ring brings you back to Odeion.** The connect screen now starts with one **Sign in with Pubky Ring** button, **Log in with Pubky Passport**, and a **Connect to a node by address** toggle. After approval the app checks for a node by itself: on a phone with no node it opens phone mode straight away with no second approval; if the node does not answer it offers **Try again** and **Use on this phone for now**; on desktop with no node it shows how to set one up or connect by address. When a node is found, the second approval says **Step 2 of 2: let this phone in to &lt;node&gt;** and opens Pubky Ring by itself when back on screen, and the temporary wider homeserver session is ended once connected. Opening Ring on this device adds `x-success`, `x-error` and `x-cancel` return links (keeping QR codes and Passport plain), Android brings the running app back via `odeion://ring`, and a browser tab opened by Ring resumes the pending sign-in from origin storage.
+
 ### 2026-12-23
 
 - **Songs in My songs show their real length.** Some files do not say how long they are (many TIDAL and Qobuz downloads, some FLAC files), and showed 0:00 in the phone app. The length is now worked out from the file itself; for a new download the service's own length is used when the file can't tell. Songs already on the phone are put right once after the update, beside everything else, and their rows fill in by themselves. A song whose length is not known shows no time. A node does not read a whole file over the network only for its length.

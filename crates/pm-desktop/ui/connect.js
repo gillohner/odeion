@@ -2,8 +2,8 @@
 // then it jumped to the middle (owner's recording, 2026-11-06). The window's colour shows meanwhile.
 // First in the file, so nothing below can keep the page hidden.
 (function ready(n) { if (innerHeight > 200 || n > 30) document.body.classList.add('ready'); else requestAnimationFrame(() => ready(n + 1)); })(0);
-// The connect page: reconnect to the remembered node, or connect with
-// Pubky Ring or by address. Commands live in src/lib.rs.
+// The connect page: reconnect to the remembered node or phone mode, or sign in with Pubky Ring /
+// Pubky Passport, or connect to a node by address. Commands live in src/lib.rs.
 (() => {
   'use strict';
   const { invoke } = window.__TAURI__.core;
@@ -13,23 +13,41 @@
   // countdown's seconds are not: a screen reader would read every one)
   const announce = (text) => { const l = $('saved-live'); if (l) l.textContent = text; };
   const say = (text) => { $('saved-msg').textContent = text; announce(text); };
+
   let ringUrl = '';
+  let passportUrl = '';
+  let passportAt = '';
+  let passportTs = 0;
+  let usedRingOpen = false;
+  let usedPassport = false;
+  let pendingAutoOpen = false;
 
   const show = (id, on = true) => { $(id).hidden = !on; };
   const fail = (e) => { $('err').textContent = String(e); show('err'); $('err').scrollIntoView({ block: 'nearest' }); };
   const clearErr = () => show('err', false);
 
-  function connectView() {
-    show('saved', false);
-    show('connect');
-    // Phone mode (the app without a node) where this build has it
-    invoke('phone_available').then((on) => show('phone', !!on)).catch(() => show('phone', false));
-    searchLan();
+  const SECTIONS = ['saved', 'aside', 'node-down', 'no-node-desktop', 'record-err', 'connect'];
+  function showOnly(id) {
+    for (const s of SECTIONS) show(s, s === id);
   }
 
-  // Which sign-in is waiting for Ring: the node's (Sign in with Pubky Ring) or phone mode's
-  let ringFor = 'node';
-  const ringButton = () => $(ringFor === 'phone' ? 'phone-go' : 'ring');
+  function resetRingUi() {
+    show('ring-out', false);
+    show('ring-step', false);
+    $('ring').disabled = false;
+    $('passport').disabled = false;
+    $('ring').textContent = 'Sign in with Pubky Ring';
+    pendingAutoOpen = false;
+    ringUrl = '';
+    passportUrl = '';
+  }
+
+  function connectView() {
+    clearErr();
+    resetRingUi();
+    showOnly('connect');
+    searchLan();
+  }
 
   // Nodes on the LAN (mDNS and SSDP). A node without a token connects at once; one with a token
   // fills the address form and asks for it.
@@ -103,6 +121,7 @@
     } finally { btn.disabled = false; }
   }
   $('lan-again').onclick = () => searchLan();
+  $('manual-box').ontoggle = () => { if ($('manual-box').open && !$('lan-list').children.length) searchLan(); };
 
   // The remembered node is tried again for about a minute before the page gives up: a phone
   // opening the app as Wi-Fi comes back, or a node still starting, answers a few seconds later.
@@ -117,8 +136,7 @@
     if (!m.startsWith(MOVED)) return false;
     const url = m.slice(MOVED.length);
     attempt++;
-    show('connect', false);
-    show('saved');
+    showOnly('saved');
     show('saved-spin', false);
     clearErr();
     say((oldUrl ? 'Your node didn’t answer at ' + oldUrl + ', and a' : 'A')
@@ -143,8 +161,7 @@
   const SLOW_MS = 5000;
   async function reconnect(nodeUrl) {
     const mine = ++attempt;
-    show('connect', false);
-    show('saved');
+    showOnly('saved');
     show('moved-yes', false);
     show('retry', false);
     show('other', false);
@@ -175,6 +192,13 @@
         }
         show('retry');
         show('other');
+        // If open_saved started a Ring sign-in (`ring-url` showed `#connect`) and it failed or was
+        // cancelled, reset the Ring UI and show the error on `#connect` (unless cancelled).
+        if (!$('connect').hidden) {
+          resetRingUi();
+          if (String(e) !== 'Sign-in cancelled') fail(e);
+          return;
+        }
         // Only an unreachable node is worth waiting for; a refused token is not
         if (i >= RETRIES.length || !String(e).startsWith("Can't reach")) {
           say(String(e) + '.');
@@ -198,49 +222,60 @@
   };
   $('other').onclick = async () => { attempt++; await invoke('forget'); connectView(); };
 
+  function openPassport(url) {
+    if (!url) return;
+    if (passportAt === url && Date.now() - passportTs < 3000) return;
+    passportAt = url;
+    passportTs = Date.now();
+    window.open(url, '_blank');
+  }
+
+  function tryAutoOpenRing() {
+    if (!pendingAutoOpen || !ringUrl || document.hidden) return;
+    pendingAutoOpen = false;
+    invoke('open_ring', { url: ringUrl }).catch(() => {});
+  }
+  document.addEventListener('visibilitychange', tryAutoOpenRing);
+  window.addEventListener('pmdesktop:resumed', tryAutoOpenRing);
+
   listen('ring-url', (ev) => {
     // Also while reconnecting: a node that refused this device's sign-in asks for a new one
-    show('saved', false);
-    show('connect');
-    ringUrl = ev.payload.url;
-    $('qr').innerHTML = ev.payload.qr_svg;
-    ringButton().textContent = 'Waiting for Pubky Ring…';
+    showOnly('connect');
+    const p = ev.payload || {};
+    ringUrl = p.url || '';
+    passportUrl = p.passport_url || '';
+    $('qr').innerHTML = p.qr_svg || '';
+    if (p.step) {
+      $('ring-step').textContent = String(p.step);
+      show('ring-step');
+      announce(String(p.step));
+    } else {
+      show('ring-step', false);
+    }
+    $('ring').disabled = true;
+    $('ring').textContent = 'Waiting for Pubky Ring…';
+    if (passportUrl) $('passport').disabled = false;
     $('ring-cancel').disabled = false;
     $('ring-cancel').textContent = 'Cancel';
     show('ring-out');
+    if (usedPassport && passportUrl && !p.step) {
+      openPassport(passportUrl);
+    } else if (p.auto_open && usedRingOpen && !usedPassport) {
+      pendingAutoOpen = true;
+      tryAutoOpenRing();
+    }
   });
 
   // While the sign-in waits for the app to be on screen and online (ring_wait.rs).
   // Only while a sign-in runs (the button is disabled then): a late event must not relabel it.
-  listen('ring-state', (ev) => { const b = ringButton(); if (b.disabled) b.textContent = String(ev.payload); });
-
-  $('ring').onclick = async () => {
-    clearErr();
-    ringFor = 'node';
-    $('ring').disabled = true;
-    $('phone-go').disabled = true;
-    $('ring').textContent = 'Starting…';
-    try {
-      await invoke('ring_connect');
-    } catch (e) {
-      // Cancel (ring_wait::CANCELLED) is not an error.
-      if (String(e) !== 'Sign-in cancelled' && !askMoved(e)) fail(e);
-      show('ring-out', false);
-    } finally {
-      $('ring').disabled = false;
-      $('phone-go').disabled = false;
-      $('ring').textContent = 'Sign in with Pubky Ring';
-    }
-  };
+  listen('ring-state', (ev) => { const b = $('ring'); if (b.disabled) b.textContent = String(ev.payload); });
 
   // Phone mode started with sign-ins it couldn't read: they were set aside (the file kept), and
   // the person is told before its page opens; Continue opens it (open_phone, src/phone.rs)
   function showAside(text) {
-    show('connect', false);
-    show('saved', false);
     show('ring-out', false);
+    showOnly('aside');
     $('aside-msg').textContent = String(text);
-    show('aside');
     announce(String(text));
     $('aside-go').focus();
   }
@@ -251,7 +286,6 @@
       const more = await invoke('open_phone', { seen: true });
       if (more) showAside(more);
     } catch (e) {
-      show('aside', false);
       connectView();
       fail(e);
     } finally {
@@ -259,37 +293,158 @@
     }
   };
 
-  // Use without a node: Pubky Ring first (it keeps phone mode's settings, sign-ins and data),
-  // then the app opens on this phone (phone_ring, src/phone.rs)
-  $('phone-go').onclick = async () => {
-    clearErr();
-    ringFor = 'phone';
-    $('phone-go').disabled = true;
-    $('ring').disabled = true;
-    $('phone-go').textContent = 'Starting…';
-    try {
-      const notice = await invoke('phone_ring');
-      if (notice) {
-        $('phone-go').disabled = false;
-        $('phone-go').textContent = 'Use without a node';
-        showAside(notice);
-      }
-    } catch (e) {
-      if (String(e) !== 'Sign-in cancelled') fail(e);
-      show('ring-out', false);
-      $('phone-go').disabled = false;
-      $('phone-go').textContent = 'Use without a node';
-    } finally {
-      $('ring').disabled = false;
+  function showNodeDown(res) {
+    show('ring-out', false);
+    showOnly('node-down');
+    const name = res.node_name ? `${res.node_name} (${res.node_url})` : res.node_url;
+    const msg = `${name} didn’t answer. ${res.message || ''}`.trim();
+    $('node-down-msg').textContent = msg;
+    show('node-down-phone', !!res.phone_available);
+    announce(msg);
+    $('node-down-retry').focus();
+  }
+
+  function showNoNodeDesktop() {
+    show('ring-out', false);
+    showOnly('no-node-desktop');
+    announce('No node found');
+    $('no-node-address').focus();
+  }
+
+  function showRecordErr(message) {
+    show('ring-out', false);
+    showOnly('record-err');
+    $('record-err-msg').textContent = String(message);
+    announce(String(message));
+    $('record-err-retry').focus();
+  }
+
+  function handleOutcome(res) {
+    if (!res || typeof res !== 'object') return;
+    switch (res.outcome) {
+      case 'connected': return;
+      case 'phone_notice': showAside(res.notice); return;
+      case 'no_node_desktop': showNoNodeDesktop(); return;
+      case 'node_unreachable': showNodeDown(res); return;
+      case 'record_failed': showRecordErr(res.message); return;
+      default: return;
     }
+  }
+
+  async function startSignIn(mode) {
+    clearErr();
+    if ($('ring').disabled) return;
+    usedRingOpen = false;
+    usedPassport = mode === 'passport';
+    pendingAutoOpen = false;
+    ringUrl = '';
+    passportUrl = '';
+    $('ring').disabled = true;
+    $('passport').disabled = true;
+    $('ring').textContent = 'Starting…';
+    try {
+      const res = await invoke('sign_in');
+      handleOutcome(res);
+    } catch (e) {
+      if (String(e) !== 'Sign-in cancelled' && !askMoved(e)) fail(e);
+    } finally {
+      resetRingUi();
+    }
+  }
+
+  $('ring').onclick = () => startSignIn('ring');
+  $('passport').onclick = () => {
+    clearErr();
+    if (passportUrl && $('ring').disabled) {
+      usedPassport = true;
+      usedRingOpen = false;
+      openPassport(passportUrl);
+      return;
+    }
+    startSignIn('passport');
   };
-  $('ring-open').onclick = () => { if (ringUrl) invoke('open_ring', { url: ringUrl }).catch(fail); };
-  // Stops the running sign-in; ring_connect then ends with 'Sign-in cancelled'.
+
+  $('ring-open').onclick = () => {
+    usedRingOpen = true;
+    usedPassport = false;
+    if (ringUrl) invoke('open_ring', { url: ringUrl }).catch(fail);
+  };
+  // Stops the running sign-in; sign_in then ends with 'Sign-in cancelled'.
   // An approval already being finished is not cut off: the button says so until the sign-in ends.
   $('ring-cancel').onclick = () => {
     $('ring-cancel').disabled = true;
     $('ring-cancel').textContent = 'Cancelling…';
     invoke('ring_cancel').catch(fail);
+  };
+
+  $('node-down-retry').onclick = async () => {
+    clearErr();
+    $('node-down-retry').disabled = true;
+    $('node-down-phone').disabled = true;
+    $('node-down-retry').textContent = 'Trying again…';
+    try {
+      handleOutcome(await invoke('retry_sign_in'));
+    } catch (e) {
+      if (String(e) === 'Sign-in cancelled') {
+        connectView();
+      } else if (!askMoved(e)) {
+        connectView();
+        fail(e);
+      }
+    } finally {
+      $('node-down-retry').disabled = false;
+      $('node-down-phone').disabled = false;
+      $('node-down-retry').textContent = 'Try again';
+    }
+  };
+  $('node-down-phone').onclick = async () => {
+    clearErr();
+    $('node-down-phone').disabled = true;
+    $('node-down-retry').disabled = true;
+    try {
+      handleOutcome(await invoke('use_phone_for_now'));
+    } catch (e) {
+      connectView();
+      fail(e);
+    } finally {
+      $('node-down-phone').disabled = false;
+      $('node-down-retry').disabled = false;
+    }
+  };
+  $('node-down-back').onclick = () => {
+    invoke('clear_sign_in').catch(() => {});
+    connectView();
+  };
+
+  $('no-node-address').onclick = () => {
+    connectView();
+    $('manual-box').open = true;
+    $('url').focus();
+    $('manual-box').scrollIntoView({ block: 'nearest' });
+  };
+  $('no-node-back').onclick = () => connectView();
+
+  $('record-err-retry').onclick = async () => {
+    clearErr();
+    $('record-err-retry').disabled = true;
+    $('record-err-retry').textContent = 'Trying again…';
+    try {
+      handleOutcome(await invoke('retry_sign_in'));
+    } catch (e) {
+      if (String(e) === 'Sign-in cancelled') {
+        connectView();
+      } else if (!askMoved(e)) {
+        connectView();
+        fail(e);
+      }
+    } finally {
+      $('record-err-retry').disabled = false;
+      $('record-err-retry').textContent = 'Try again';
+    }
+  };
+  $('record-err-back').onclick = () => {
+    invoke('clear_sign_in').catch(() => {});
+    connectView();
   };
 
   $('manual').onsubmit = async (ev) => {
@@ -308,8 +463,7 @@
 
   // Phone mode chosen before (and no node since): open it again
   async function openPhone() {
-    show('connect', false);
-    show('saved');
+    showOnly('saved');
     show('retry', false);
     show('other', false);
     show('saved-spin');

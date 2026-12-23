@@ -352,7 +352,7 @@ def run():
         # The search page's one text field (its id and hint differ between WebViews)
         search = lambda n: "EditText" in n
         until("the phone page's search box", lambda: find(search), timeout=120)
-        assert not find(labelled("Or connect by address")), "the connect page shows instead of phone mode"
+        assert not find(labelled("Connect to a node by address")), "the connect page shows instead of phone mode"
         shot("1-phone-mode")
         tap(search, "the search box")
         adb("shell", "input", "text", "Fixture")
