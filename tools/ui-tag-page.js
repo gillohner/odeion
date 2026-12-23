@@ -196,6 +196,24 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(r.del.length === 3 && fits(r), `${w}: long labels and nothing found: chips stay, nothing wider than the screen (page ${r.wide}, chips end at ${r.right} of ${r.vw})`);
       await context.close();
     }
+    // ---- event/other rows on a tag page are keyboard-reachable and open with Enter ----
+    if (w >= 1025) {
+      const { page, context, state } = await open(browser, w, '/tag/ambient', () => ({ body: { items: [item('Ambient Festival')], tags: [] } }));
+      await page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return {}; }; });
+      await fx.go(page, '/tag/ambient');
+      await until(page, () => document.querySelector('#tagbody [data-hopen]'));
+      const rowMeta = await page.evaluate(() => {
+        const r = document.querySelector('#tagbody [data-hopen]');
+        return { tab: r.getAttribute('tabindex'), role: r.getAttribute('role') };
+      });
+      await page.focus('#tagbody [data-hopen]');
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      const opened = await page.evaluate(() => window.__opened || []);
+      check(rowMeta.tab === '0' && rowMeta.role === 'link' && opened.some((u) => /Ambient%20Festival/.test(u)), `${w}: tag page link row is keyboard-reachable and opens on Enter (${JSON.stringify(rowMeta)}, ${JSON.stringify(opened)})`);
+      check(!state.errors.length, `${w}: no page errors on tag page link row`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);

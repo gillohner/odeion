@@ -365,10 +365,10 @@
   // failed or another change of this playlist still holds it. `focus`: where the focus goes in the
   // list that ends the hold once the change is made (Move: the moved song's button), else (and when
   // it failed) back where it was
-  const plWrite = async (id, run, focus) => {
-    if (plHeld(id)) return false;
+  const plWrite = async (id, run, focus, tf) => {
+    if (plHeld(id)) { if (tf) tf.stop(); return false; }
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
-    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
+    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null) }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
     const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error('The node didn’t answer in time; the collection updates once it does'); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }
@@ -401,7 +401,34 @@
     root.style.setProperty('--selbar-bottom', `${Math.max(ceiling > 8 ? 8 : 16, Math.min(want, window.innerHeight - selBar.offsetHeight - ceiling))}px`);
   };
   onConnbarPlace = placeSelbar;
-  const endSelect = (keepBusy = false) => { if (!keepBusy) selBusy.clear(); const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
+  const selFind = (where) => (where ? $(where.startsWith('skind:') ? `[data-skind="${CSS.escape(where.slice(6))}"]` : `#${CSS.escape(where)}`, main) : null);
+  const focusSelReturn = (sec, where, page) => {
+    if (signedOut() || accountForgotten) return;
+    const live = sec && sec.isConnected ? sec : (selPage() === page ? selFind(where) : null);
+    if (live && live.closest('[inert]')) return;
+    const can = (el) => !!el && el.getClientRects().length > 0 && !el.closest('[hidden], [inert]') && getComputedStyle(el).visibility !== 'hidden';
+    if (live && !live.closest('[hidden]')) {
+      const to = ['[data-selstart]', '[data-splay], [data-act="play"], [data-smore], [data-cmore], [data-act="more"]']
+        .map((q) => $$(q, live).find(can))
+        .find(Boolean);
+      if (to) { to.focus({ preventScroll: true }); return; }
+      const h = $('.section-head h3', live);
+      if (can(h)) { h.tabIndex = -1; h.focus({ preventScroll: true }); return; }
+    }
+    const ph = pageHeading();
+    if (can(ph)) { ph.tabIndex = -1; ph.focus({ preventScroll: true }); }
+  };
+  const endSelect = (keepBusy = false, restore = false) => {
+    if (!keepBusy) selBusy.clear();
+    const was = selNow; const had = !!selBar;
+    if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); }
+    $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); });
+    if (had) placeConnbar();
+    if (restore && !signedOut() && !accountForgotten && lostFocus()) {
+      if (typeof restore === 'function') restore();
+      else if (was) focusSelReturn(was.section, was.where, was.page);
+    }
+  };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
@@ -424,24 +451,36 @@
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
       selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${act('tag', '', 'tag', 'Tag…')}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      const trackSelFocus = () => {
+        const had = !!selBar && selBar.contains(document.activeElement);
+        const gen = navGen; let acted = false; const ctl = new AbortController();
+        if (had) {
+          if (navCtl) navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true });
+          const mark = (ev) => { if (!ev.target.closest || !ev.target.closest('dialog, .selbar')) acted = true; };
+          for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, mark, { capture: true, passive: true, signal: ctl.signal });
+        }
+        return { ok: () => had && !acted && gen === navGen, stop: () => ctl.abort() };
+      };
       const runSel = (what, ev, fn, closeOnDone = true) => {
-        const job = { page: selNow.page, where: selNow.where, what, ev, p: null };
+        const tf = trackSelFocus();
+        const job = { page: selNow.page, where: selNow.where, what, ev, tf, p: null };
         const raw = (async () => {
           try { return await fn(job); }
           finally {
+            tf.stop();
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
-            if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect();
+            if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(false, tf.ok());
           }
         })();
         job.p = raw.catch(() => {});
         selBusy.set(what, job);
         return raw;
       };
-      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(); };
+      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); };
       $$('[data-sel]', selBar).forEach((b) => b.onclick = async (e) => {
         const what = b.dataset.sel;
-        if (what === 'cancel') return endSelect();
+        if (what === 'cancel') return endSelect(false, true);
         if (what === 'all') { if (sel.size === shown().length) sel.clear(); else shown().forEach((k) => sel.add(k)); $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); }); return draw(); }
         // Picked cards (web pages, posts) don't play: the songs among the picked ones do
         const songsPicked = picked.filter((t) => !t.card);
@@ -462,6 +501,7 @@
             const r = await choiceDialog({ title: `Tag ${countOf(picked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
             if (!r || !r.text) return;
             let n = 0; for (const t of picked) { const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.id) ? { uri: t.page || uriOf('song', t.id) } : null; if (!ref) continue; try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch { /* skip that one */ } }
+            if (!n) { toast('Couldn’t tag those songs', 'error'); return; }
             toast(`Tagged ${countOf(n, 'songs')} #${r.text.toLowerCase()}`); closeSame(job);
           }, false);
         }
@@ -469,7 +509,7 @@
         // than handing its ticks to the half-changed list)
         // (a failure part way ends Select: the ticks no longer point at the same songs; the list is
         // drawn again by opts.remove)
-        if (what === 'remove') { const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a)); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; if (!(opts.held && opts.held())) job.held.forEach((x) => { x.inert = false; }); if (selOn() && selNow.sel === sel) endSelect(); } }
+        if (what === 'remove') { const tf = trackSelFocus(); const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a), tf); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; const held = !!(opts.held && opts.held()); if (!held) { tf.stop(); job.held.forEach((x) => { x.inert = false; }); } const after = !held && tf.ok() ? (opts.afterRemove || true) : false; if (selOn() && selNow.sel === sel) endSelect(false, after); else if (after && !signedOut() && !accountForgotten && lostFocus()) { if (typeof after === 'function') after(); else focusSelReturn(null, job.where, job.page); } } }
       });
       if ((selRemoving && selRemoving.sel === sel) || (opts.held && opts.held())) $$('button', selBar).forEach((b) => { b.disabled = true; });
       for (const job of selBusy.values()) {
@@ -521,7 +561,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') escOverLayer = !$('#nowplaying').hidden || !!document.querySelector('dialog[open], .fb-menu, .popover.menu:not([hidden]), #qpanel:not([hidden]), #zonepop:not([hidden]), #volpop:not([hidden]), #jobpop:not([hidden])');
   }, true);
-  document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (e.key === 'Escape' && selBar && !over && !e.defaultPrevented) endSelect(); });
+  document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (e.key === 'Escape' && selBar && !over && !e.defaultPrevented) { const fromSel = selBar.contains(document.activeElement) || (!!selNow && !!selNow.section && !!document.activeElement && !!document.activeElement.closest('.selbox') && selNow.section.contains(document.activeElement)); endSelect(false, fromSel || lostFocus()); } });
   // A compact header once the page's big one scrolls away: the title and Play stay at hand
   const stickyHead = (title, onPlay) => {
     const hero = $('.hero', main); if (!hero || !window.IntersectionObserver) return;

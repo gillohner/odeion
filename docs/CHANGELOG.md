@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Selecting songs keeps your keyboard place when you finish, cancel, or remove bookmarks or collection songs, and tells you when tagging fails.** Cancelling selection with Escape or Stop selecting, tagging or collecting songs, or removing songs from Bookmarks or a collection moves focus back to Select, the next song, or the next section instead of the top of the page. If tagging selected songs fails for every song, it says so instead of reporting zero tagged. Link rows on tag pages and Home concerts are announced as links rather than buttons. Tests: `tools/ui-select-bar-focus.js`, `tools/ui-bookmarks-scale.js`, `tools/ui-tag-page.js`.
+
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.

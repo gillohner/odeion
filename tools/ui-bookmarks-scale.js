@@ -431,6 +431,119 @@ const DESCRIBED = OTHER.map((u, i) => ({
         check(!state.errors.length, `listener 1280: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
+
+    // Keyboard Select -> Remove focus recovery on Bookmarks across 1280, 1024, 768 px:
+    // fail -> Select, user click-away -> not stolen, partial -> Select, 1 left -> row ⋯,
+    // last song gone -> next section (Albums) -> empty page heading
+    for (const width of [1280, 1024, 768]) {
+      let tracks = makeTracks().slice(0, 3);
+      let albums = [...ALBUMS.slice(0, 1)];
+      let failDel = true; let holdDel = null;
+      const favs = () => ({ uris: tracks.map((t) => `track:${t.id}`), albums, artists: [], tracks, other: [] });
+      const { page, context, state } = await fx.create(browser, width, { tracks, albums });
+      await page.route('**/v1/favourites**', async (r) => {
+        const req = r.request();
+        if (req.method() === 'DELETE') {
+          if (holdDel) await holdDel;
+          if (failDel) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+          const tid = Number(new URL(req.url()).searchParams.get('track_id'));
+          tracks = tracks.filter((t) => t.id !== tid);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: `track:${tid}`, on: false }) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(favs()) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs [data-selstart]');
+        // 1. Failed first delete returns focus to Select
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#favsongs .selbox input');
+        await page.locator('#favsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const failFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#favsongs [data-selstart]'));
+        check(failFocus, `${width} Bookmarks Remove fail: focus returns to Select (${failFocus})`);
+
+        // 2. Partial remove (3 -> 2) moves focus to redrawn Select
+        failDel = false;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#favsongs .selbox input');
+        await page.locator('#favsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && document.querySelectorAll('#favsongs .track').length === 2, null, { timeout: 5000 });
+        const partialFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#favsongs [data-selstart]:not(.selone)'));
+        check(partialFocus, `${width} Bookmarks Remove partial (3→2): focus moves to Select (${partialFocus})`);
+
+        // 3. Remove leaving 1 song (.selone hides Select): focus moves to remaining song's ⋯
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#favsongs .selbox input');
+        await page.locator('#favsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && document.querySelectorAll('#favsongs .track').length === 1, null, { timeout: 5000 });
+        const oneLeftFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#favsongs [data-act="more"]'));
+        check(oneLeftFocus, `${width} Bookmarks Remove to 1 song: focus moves to song ⋯ instead of hidden Select (${oneLeftFocus})`);
+
+        // 4. User click-away while delete is in flight does not steal focus
+        tracks = makeTracks().slice(0, 2);
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs [data-selstart]');
+        let relDel; holdDel = new Promise((res) => { relDel = res; });
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#favsongs .selbox input');
+        await page.locator('#favsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await new Promise((r) => setTimeout(r, 80));
+        const pt = await page.locator('#search').evaluate((el) => { const r = el.parentElement.getBoundingClientRect(); return { x: r.right + 20, y: r.top + 4 }; });
+        await page.mouse.click(pt.x, pt.y); // click empty topbar space outside .selbar, searchbox, and #main
+        relDel(); holdDel = null;
+        await page.waitForFunction(() => !document.querySelector('.selbar') && document.querySelectorAll('#favsongs .track').length === 1, null, { timeout: 5000 });
+        const awayFocus = await page.evaluate(() => document.activeElement === document.body);
+        check(awayFocus, `${width} Bookmarks Remove click-away: focus is not stolen back (${awayFocus})`);
+
+        // 5. Removing all remaining songs moves focus to next visible section (Albums tile), and empty -> heading
+        tracks = makeTracks().slice(0, 2);
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs [data-selstart]');
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar [data-sel="all"]');
+        await page.focus('.selbar [data-sel="all"]');
+        await page.keyboard.press('Enter');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#favsongs'), null, { timeout: 5000 });
+        const albumFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#favalbums [data-album]'));
+        check(albumFocus, `${width} Bookmarks Remove all songs: focus moves to Albums tile (${albumFocus})`);
+
+        tracks = makeTracks().slice(0, 2); albums = [];
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs [data-selstart]');
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar [data-sel="all"]');
+        await page.focus('.selbar [data-sel="all"]');
+        await page.keyboard.press('Enter');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !!document.querySelector('#main .empty'), null, { timeout: 5000 });
+        const emptyFocus = await page.evaluate(() => {
+          const a = document.activeElement;
+          return !!a && (a.matches('.empty > .btn, .page-head h2'));
+        });
+        check(emptyFocus, `${width} Bookmarks Remove to empty: focus moves to empty action or heading (${emptyFocus})`);
+        check(!state.errors.length, `${width} Bookmarks Remove focus: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
