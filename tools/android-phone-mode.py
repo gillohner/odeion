@@ -536,7 +536,7 @@ def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before
     search_for("Idle" if tid == TRACK_IDLE[0] else "Switch")
     into_view(labelled(album_title), f"{album_title} in search results")
     tap(labelled(album_title), album_title)
-    into_view(row_named(track_title), f"{track_title} on {album_title}")
+    until(f"{track_title} on {album_title}", lambda: find(row_named(track_title)), timeout=60)
     into_view(labelled("Play"), f"Play on {album_title}")
     mark_b = len(logcat())
     tap(labelled("Play"), f"Play on {album_title}")
@@ -623,7 +623,8 @@ def run():
         tap(labelled("Play"), "the album's Play")
 
         def started():
-            return next((m for m in NATIVE.finditer(logcat()[mark:]) if m.group(1) == "playing"), None)
+            return next((m for m in NATIVE.finditer(logcat()[mark:])
+                         if m.group(1) == "playing" and "path " in m.group(3)), None)
         m = until("the app's own player playing the TIDAL song", started, timeout=90)
         log(f"the app's own player: {m.group(0).strip()}")
         assert m.group(2).startswith(f"/v1/sources/tidal/stream/{TRACK}"), f"it plays the phone's TIDAL stream: {m.group(2)}"
