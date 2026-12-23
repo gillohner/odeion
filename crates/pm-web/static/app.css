@@ -2669,8 +2669,22 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 .selecting .track > .no { display: none; }
 .selecting .track > .selbox { justify-content: center; padding: 0; }
 @media (max-width: 720px) {
-  .selecting .track { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); }
+  .selecting .track { grid-template-columns: 28px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(28px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-2); }
   .selecting .track .row-actions { display: none; }
+}
+/* Phone / coarse touch: selection checkboxes keep a >= 44x44 px tap target inside overflow-hidden lists
+   and tracks without shifting row layout or clipping at the list border. */
+html[data-shell="phone"] .selecting .srow { padding-left: 0; }
+html[data-shell="phone"] .srow > .selbox { width: 44px; min-height: 44px; padding: 0; justify-content: center; flex: none; }
+html[data-shell="phone"] .srow > .selbox::before { content: none; }
+html[data-shell="phone"] .selecting .track > .selbox { position: relative; isolation: isolate; min-height: 44px; }
+html[data-shell="phone"] .selecting .track > .selbox::before { content: ''; position: absolute; inset: 0 -4px; z-index: var(--z-below); }
+@media (pointer: coarse) {
+  html:not([data-shell="phone"]) .selbox { position: relative; isolation: isolate; min-height: 44px; justify-content: center; }
+  html:not([data-shell="phone"]) .srow > .selbox { width: 32px; padding: 0; flex: none; }
+  html:not([data-shell="phone"]) .srow > .selbox::before { content: ''; position: absolute; inset: 0 -6px; z-index: var(--z-below); }
+  html:not([data-shell="phone"]) .selecting .track > .selbox::before { content: ''; position: absolute; inset: 0 -4px; z-index: var(--z-below); }
+  @media (max-width: 720px) { html:not([data-shell="phone"]) .selecting .track > .selbox::before { inset: 0 -8px; } }
 }
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
@@ -3533,7 +3547,9 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
    album and format columns, and its numbers) */
 @media (max-width: 720px) {
   html[data-shell="phone"] .track.seq { grid-template-columns: minmax(0, 1fr) minmax(38px, max-content) 32px; grid-template-columns: minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content) 32px; position: relative; padding-left: var(--sp-3); }
-  html[data-shell="phone"] .selecting .track.seq { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-1h); }
+  html[data-shell="phone"] .selecting .track,
+  html[data-shell="phone"] .selecting .track.seq { grid-template-columns: 28px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(28px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-2); }
+  html[data-shell="phone"] .selecting .track > .selbox::before { inset: 0 -8px; }
   html[data-shell="phone"] .track.seq > .no { position: absolute; left: 0; top: 0; bottom: 0; width: 40px; pointer-events: none; }
   html[data-shell="phone"] .track.seq .num { display: none; }
   html[data-shell="phone"] .track.seq .rowplay:not(:focus-visible) { opacity: 0; }
@@ -3543,6 +3559,8 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
   html[data-shell="phone"] .track.seq:has(> .no .rowplay:focus-visible) { padding-left: 48px; }
 }
 @media (pointer: coarse) { .section-head > .btn.selstart { line-height: 40px; margin-top: -4px; margin-bottom: -4px; } }
+/* Keep symmetric horizontal padding on the phone Select pill so its active background clears "Select". */
+html[data-shell="phone"] .section-head > .btn.selstart { padding: 0 var(--sp-2); }
 
 /* (review round 1) A desktop window up to 720 px wide: the old one-screen minimum height goes, and the
    sheet ends above the player bar */

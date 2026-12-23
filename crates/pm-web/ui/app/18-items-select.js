@@ -549,12 +549,14 @@
     // A quick tap on the next row can come as a double tap's second (a phone counts taps up to 100 dp
     // apart, more than a row), so only a second click on the row the first one hit is held. The
     // mousedown guard stays on every row: a word selected on the next row would hold its click too
-    $$('[data-srow]:not([data-card]):not([data-search])', box).forEach((r) => {
-      r.onmousedown = (e) => { if (e.detail > 1 && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); };
+    $$('[data-srow]', box).forEach((r) => {
+      const card = r.matches('[data-card], [data-search]');
+      r.onmousedown = (e) => { if ((!card || r.closest('.selecting')) && e.detail > 1 && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); };
       r.onclick = (e) => {
-        const again = e.detail > 1 && clickWas === srowSpot(r);
         if (e.target.closest('a,button')) return;
         if (r.closest('.selecting')) { const c = $('.selbox input', r); if (c && !e.target.closest('.selbox')) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); } return; }
+        if (card) return;
+        const again = e.detail > 1 && clickWas === srowSpot(r);
         const s = getSelection(); if (again || (String(s) !== '' && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return;
         state.startAnchor = null; // (a tap on the row, not a press of a Play: no spinner on one pressed before)
         playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback);
