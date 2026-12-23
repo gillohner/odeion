@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Collections keep keyboard focus when retrying where songs play, or removing the last song, and empty renames warn.** Pressing Try again when finding where songs play succeeds moves focus to the source chips instead of dropping it to the page; removing the last song leaves focus on the Songs heading; saving a blank name in a collection's or album's Rename tells you to give it a name. Tests: `tools/ui-playlist-filter-remove-focus.js`, `tools/ui-playlist-focus-onward.js`, `tools/ui-playlist-description.js`, `tools/ui-item-menu-kind.js`.
+
 ### 2026-12-23
 
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.

@@ -40,7 +40,7 @@ const LOCAL = { E: { ...fx.track, id: 105, title: 'Echo', canonical_uri: null, m
 const FROM = { A: 'library', B: 'tidal', C: 'library', D: 'tidal' };
 // L: a link card (a web page in the collection, it plays nowhere)
 const uriOf = (k) => (k === 'L' ? fx.LINK : SONGS[k].canonical_uri);
-const NAMES = { k1: 'Chip back on', k2: 'Last synced', k3: 'Last local', k4: 'Chip back on, row', k5: 'Chip back on, move', k6: 'Chip hides the last', k7: 'Last local, chip on', k8: 'Next to a card', k9: 'A long one', k10: 'Moved out of sight', k11: 'An answer that does not fit' };
+const NAMES = { k1: 'Chip back on', k2: 'Last synced', k3: 'Last local', k4: 'Chip back on, row', k5: 'Chip back on, move', k6: 'Chip hides the last', k7: 'Last local, chip on', k8: 'Next to a card', k9: 'A long one', k10: 'Moved out of sight', k11: 'An answer that does not fit', k12: 'Only synced', k13: 'Only local' };
 const sum = (id, n) => ({ ...fx.summary, id, name: NAMES[id], items: n });
 const detailOf = (id, keys, local) => ({ summary: sum(id, keys.length + local.length), playlist: { ...sum(id, keys.length + local.length), items: keys.map((k) => ({ uri: uriOf(k) })) }, tracks: keys.map((k) => (FROM[k] === 'library' ? SONGS[k] : null)), entries: keys.map((k) => ({ kind: k === 'L' ? 'link' : 'track', uri: uriOf(k) })), local_tracks: local.map((k) => LOCAL[k]) });
 const pfOf = (keys) => ({ order: { order: ['library', 'tidal'], services: [{ id: 'library', name: 'Your library', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] }, own_order: false, items: keys.map((k, i) => (k === 'L' ? { index: i, uri: fx.LINK, plays_from: null, sources: [] } : { index: i, uri: SONGS[k].canonical_uri, title: SONGS[k].title, artist: 'Sefa', duration_ms: 240000, track_id: FROM[k] === 'library' ? SONGS[k].id : null, stream_uri: FROM[k] === 'tidal' ? `tidal:track:${SONGS[k].id}` : null, plays_from: { service: FROM[k], label: FROM[k] === 'library' ? 'Your library' : 'TIDAL' }, sources: [] })) });
@@ -50,8 +50,8 @@ async function run(browser, width, android) {
   const tag = `${width}${android ? '-android' : ''}`; const phone = width < 600;
   const { page, context, state } = await fx.create(browser, width, { mobile: phone });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
-  const lists = { k1: ['A', 'B', 'C', 'D'], k2: ['A'], k3: ['A', 'B', 'C'], k4: ['A', 'B', 'C', 'D'], k5: ['A', 'B', 'C', 'D'], k6: ['A', 'B', 'C', 'D'], k7: ['A', 'B', 'C'], k8: ['A', 'L', 'C'], k9: [...Array(20).fill('C'), 'A', 'B', ...Array(24).fill('D')], k10: ['A', 'B', 'C', 'D'], k11: ['A', 'B', 'C', 'D'] };
-  const locals = { k1: [], k2: ['E', 'F'], k3: ['E'], k4: [], k5: [], k6: [], k7: ['E'], k8: [], k9: [], k10: [], k11: [] };
+  const lists = { k1: ['A', 'B', 'C', 'D'], k2: ['A'], k3: ['A', 'B', 'C'], k4: ['A', 'B', 'C', 'D'], k5: ['A', 'B', 'C', 'D'], k6: ['A', 'B', 'C', 'D'], k7: ['A', 'B', 'C'], k8: ['A', 'L', 'C'], k9: [...Array(20).fill('C'), 'A', 'B', ...Array(24).fill('D')], k10: ['A', 'B', 'C', 'D'], k11: ['A', 'B', 'C', 'D'], k12: ['A'], k13: [] };
+  const locals = { k1: [], k2: ['E', 'F'], k3: ['E'], k4: [], k5: [], k6: [], k7: ['E'], k8: [], k9: [], k10: [], k11: [], k12: [], k13: ['E'] };
   const writes = []; let pfSlow = 0; let pfStale = null; // (pfStale: the next play-from answer is for this list, not the one the node has)
   const keyOf = (u) => (u === fx.LINK ? 'L' : Object.keys(SONGS).find((k) => SONGS[k].canonical_uri === u));
   await page.route('**/v1/pubky', (r) => json(r, { user: null, sync: { running: false } }));
@@ -248,6 +248,20 @@ async function run(browser, width, android) {
     check(await until(async () => (await all()) === 'Charlie', 4000), `${tag}: the card is removed (${await all()})`);
     await until(async () => (await focused()) === `Charlie:${kind}`, 3000);
     check((await focused()) === `Charlie:${kind}`, `${tag}: the focus goes on to Charlie, its ${kind} (${await focused()})`);
+
+    // 5. Removing the very last song from a collection (no local songs): focus lands on the Songs heading, not body
+    check(await open('k12', 'Alpha'), `${tag}: the single-song collection opens (${await all()})`);
+    check(await keyRemove('Alpha'), `${tag}: Alpha's Remove from collection (last item)`);
+    check(await until(async () => /This collection is empty/.test(await page.textContent('#plsongs').catch(() => '')), 4000), `${tag}: collection becomes empty`);
+    await until(async () => (await focused()) !== 'body', 2000);
+    check(await page.evaluate(() => !!document.activeElement?.closest?.('#plsongs .section-head h3')), `${tag}: focus lands on Songs heading when collection empties (${await focused()})`);
+
+    // 6. Removing the very last local song when Songs is empty: focus lands on the Songs heading, not body
+    check(await open('k13', 'Echo'), `${tag}: the local-only collection opens (${await all()})`);
+    await ctl('#pllocal', 'Echo', '[data-lrm]').focus(); await page.keyboard.press('Enter');
+    check(await until(async () => /This collection is empty/.test(await page.textContent('#plsongs').catch(() => '')), 4000), `${tag}: local-only collection becomes empty`);
+    await until(async () => (await focused()) !== 'body', 2000);
+    check(await page.evaluate(() => !!document.activeElement?.closest?.('#plsongs .section-head h3')), `${tag}: focus lands on Songs heading when local-only collection empties (${await focused()})`);
 
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no sideways overflow`);
     check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);

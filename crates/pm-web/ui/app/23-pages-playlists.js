@@ -161,6 +161,7 @@
           const again = redrawing('playlist'); if (!again) loading();
           const plRead = ++plDraws; // (plWrite: a change's hold ends with a draw that read after it)
           const plId = state.viewArg;
+          if (state.plPfRetry && (state.plPfRetry.id !== plId || state.plPfRetry.gen !== navGen)) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; }
           const plMine = ++plGen; drawStale = () => plMine !== plGen || state.view !== 'playlist' || state.viewArg !== plId;
           // (under a hold: a read that doesn't answer ends in Try again after 15 s, plHolds; the
           // Pubky user's question gives up after 15 s of its own and the read goes on without it,
@@ -193,6 +194,7 @@
           let pfP = mine ? Promise.resolve(null) : cachedPf ? Promise.resolve(cachedPf) : pfFailed ? Promise.resolve(null) : askPf();
           let d;
           try { d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone); } catch (e) {
+            if (state.plPfRetry && state.plPfRetry.id === plId && state.plPfRetry.gen === navGen) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; }
             // A collection the node doesn't have (deleted here or on another device, an old link or
             // bookmark) says so in words, not "no playlist 7", with Back to Collections and no Try
             // again: asking again can't bring it back. Any other failure keeps its Try again. (Drawn
@@ -255,7 +257,7 @@
           // One asked before the read that doesn't fit, dropped above, holds the rows too: the list
           // changed between the two, and which came first isn't known, so the rows on screen may go by
           // places the node no longer has. The read it asks for ends the hold, plWrite)
-          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (here && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (here) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
+          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (here && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (here) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
           state.itemTitle = d.summary.name;
           // Each song as it plays here: the library file, a service, or unavailable (play_from.rs).
           // (a song listed twice: its k-th copy takes the earlier answer's k-th copy, each place its own pin)
@@ -353,7 +355,22 @@
           // the row's ⋯ menu offers them and presses the same buttons
           const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
           bindSongRows($('#plsongs'), songs, { rowExtra: rowActs });
-          const pfr = $('#pfretry'); if (pfr) pfr.onclick = () => { state.plPf = null; render(); };
+          const pfr = $('#pfretry');
+          if (pfr) pfr.onclick = () => {
+            const had = document.activeElement === pfr;
+            if (state.plPfRetry) state.plPfRetry.ctl.abort();
+            let r = null;
+            if (had) {
+              const ctl = new AbortController();
+              r = { id: plId, gen: navGen, acted: false, ctl };
+              const mark = () => { r.acted = true; ctl.abort(); };
+              for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
+              navCtl.signal.addEventListener('abort', () => { ctl.abort(); if (state.plPfRetry === r) state.plPfRetry = null; }, { once: true, signal: ctl.signal });
+            }
+            state.plPfRetry = r;
+            state.plPf = null;
+            render();
+          };
           // A change by place still waiting for a read made after it holds this list too (plWrite),
           // its bar too; the read after it ends the hold (before Select carries over, so its bar takes presses),
           // and the focus the hold took goes back to its place (heldFocus, below)
@@ -397,7 +414,8 @@
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
             const r = await choiceDialog({ title: key === 'name' ? 'Rename collection' : 'Collection description', field: { label, value: value || '' }, choices: [{ label: 'Save', value: 'save', primary: true }] });
-            if (!r || (key === 'name' && !r.text)) return;
+            if (!r) return;
+            if (key === 'name' && !r.text) { toast('Give the collection a name', 'error'); return; }
             try { await api('PUT', `/playlists/${d.summary.id}`, { [key]: r.text }); state.playlists = await api('GET', '/playlists'); toast(key === 'name' ? `Renamed to “${r.text}”` : 'Description saved'); await render();
               // (a description emptied with its Edit takes its section away, and Edit with it: the
               // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
@@ -474,7 +492,9 @@
               if (f.song == null) return null;
               let rows = shown(f.box); let row;
               if (rows.length) { const at = f.was ? plPlaceOf(f.was, f.song, f.copy) : -1; row = rows[Math.min(Math.max(at, 0), rows.length - 1)]; } else { rows = shown(f.box === 'pllocal' ? 'plsongs' : 'pllocal'); row = f.box === 'pllocal' ? rows[rows.length - 1] : rows[0]; }
-              const m = row && $(PL_MORE, row); return can(m) ? { b: m } : null;
+              const m = row && $(PL_MORE, row); if (can(m)) return { b: m };
+              const h = $('#plsongs .section-head h3', main); if (h && h.getClientRects().length) { h.tabIndex = -1; return { b: h }; }
+              const pm = $('#plmore', main); return can(pm) ? { b: pm } : null;
             };
             const box = $(`#${f.box}`, main); if (!box) return across();
             if (f.song == null) { let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box); return can(b) ? { b } : null; }
@@ -499,6 +519,13 @@
             return across();
           };
           const nowhere = () => { const now = document.activeElement; return !now || now === document.body || now === main; };
+          if (!pfPending && !pfReadAgain && state.plPfRetry && state.plPfRetry.id === plId && state.plPfRetry.gen === navGen) {
+            const r = state.plPfRetry; r.ctl.abort(); state.plPfRetry = null;
+            if (!r.acted && nowhere()) {
+              const to = $('#pfretry', main) || $('.plsummary [data-pfilter]', main) || $('#plsongs .section-head h3', main);
+              if (to) { if (to.tagName === 'H3') to.tabIndex = -1; to.focus({ preventScroll: true }); }
+            }
+          }
           const give = heldFocus || (rowWas && rowWas.song != null ? rowWas : null);
           // (passed on to another song, or its song moved far up or down the list by another device, it
           // is scrolled into sight when the row it was on was in sight: preventScroll keeps the place
