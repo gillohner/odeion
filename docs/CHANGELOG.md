@@ -6,6 +6,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Move from Roon takes the export of a large library.** One over 2 MB, some 9,000 songs as CSV, was refused. It can now be up to 32 MB: about 150,000 songs as CSV, more as Excel. A larger one is refused with the limit in the message. The node goes on playing and answering while it matches a long list. The same goes for playlist files; a collection holds up to 10,000 songs, and Move from Roon now says so when a playlist has more.
+- **A Roon import that fails leaves nothing behind.** After a database error halfway, the bookmarks and tags up to there stayed, though the page said "Nothing was imported".
+- **A playlist import sent again makes no second collection.** When the node's answer got lost, Try again or the same file chosen again now gives you the collection that is already there, as long as the page stays open. Tests: `tools/ui-roon-import.js`, `tools/ui-playlist-file-import.js`.
+- **In the Android app, a song opened mid-way that can't start there says so also when you pause at once from the lock screen.** Test: `tools/ui-native-player.js`.
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
