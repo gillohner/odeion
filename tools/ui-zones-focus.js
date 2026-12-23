@@ -281,7 +281,7 @@ const K_CAROL = 'c'.repeat(52);
         // Focus Alice's Listen along and fail -> focus returns to Alice's button
         await page.keyboard.press('Enter');
         await until(() => joinCalls === 1);
-        await until(() => page.evaluate((k) => !document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.disabled, K_ALICE));
+        await until(() => page.evaluate((k) => { const b = document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`); return !!b && !b.disabled && b.getAttribute('aria-busy') !== 'true'; }, K_ALICE));
         const afterJoinErr = await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey'));
         assert.equal(afterJoinErr, K_ALICE, `focus returns to Alice Listen along on failure (${afterJoinErr})`);
 
@@ -319,6 +319,86 @@ const K_CAROL = 'c'.repeat(52);
         await page.click('#alongleave');
         assert.ok(await until(() => leaveCalls === 3 && page.evaluate(() => document.querySelector('#along').hidden)), 'left by mouse');
         assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'zonebtn', 'mouse click on Leave does not move focus to #zonebtn');
+
+        // Keyboard "Listen from" menu when active zone is browser, with a presence poll redraw while
+        // the menu is open, then a slow join: focus stays on Joining… (no second join, no Space
+        // playback toggle) and moves to #alongleave when settled
+        let releaseJoin;
+        let slowJoin = true;
+        await page.route('**/v1/presence/along', async (r) => {
+          if (r.request().method() === 'POST') {
+            joinCalls++;
+            const body = r.request().postDataJSON();
+            if (slowJoin) {
+              slowJoin = false;
+              await new Promise((res) => { releaseJoin = res; });
+              presence = presence.map((p) => (p.key === K_ALICE ? { ...p, mine: true, your_zone: 'z1' } : p));
+              return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(GROUP) });
+            }
+            if (body && body.zone === 'z1') {
+              return r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Someone else is listening on Living room' }) });
+            }
+            presence = presence.map((p) => (p.key === K_ALICE ? { ...p, mine: true, your_zone: 'z2' } : p));
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...GROUP, id: 'group:upnp:k+alice+z2', name: 'Studio + Kitchen' }) });
+          }
+          leaveCalls++;
+          presence = presence.map((p) => ({ ...p, mine: false }));
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
+        });
+        await page.click('#zonebtn');
+        await page.waitForSelector('#zonepop:not([hidden]) [data-zone="browser"]');
+        await page.click('#zonepop [data-zone="browser"]');
+        await until(() => page.evaluate(() => localStorage.getItem('pm.zone') === 'browser'));
+        await page.focus(`[data-alongjoin][data-alongkey="${K_BOB}"]`);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'focused Alice via Shift+Tab on browser zone');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
+        const readsMenu = presenceReads;
+        presence = [
+          presence[0],
+          { key: K_CAROL, name: 'Carol', you: false, mine: false, playing: true, title: 'Midnight', artist: 'M83', zone: { id: 'z5', name: 'Loft' }, can_join: true },
+          ...presence.slice(1),
+        ];
+        wsSend({ type: 'zone', seq: 4, state: Z3 });
+        await until(() => presenceReads > readsMenu && page.evaluate(() => /Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
+        await page.keyboard.press('Enter');
+        await until(() => joinCalls === 4);
+        const joiningFocus = await page.evaluate(() => ({
+          key: document.activeElement?.getAttribute('data-alongkey'),
+          busy: document.activeElement?.getAttribute('aria-busy'),
+          ariaDisabled: document.activeElement?.getAttribute('aria-disabled'),
+          disabled: document.activeElement?.disabled,
+        }));
+        assert.equal(joiningFocus.key, K_ALICE, `focus stays on Alice button while joining (${JSON.stringify(joiningFocus)})`);
+        assert.equal(joiningFocus.busy, 'true', 'joining button has aria-busy=true');
+        assert.equal(joiningFocus.ariaDisabled, 'true', 'joining button has aria-disabled=true');
+        assert.equal(joiningFocus.disabled, false, 'joining button stays focusable (not disabled)');
+        const hitsJoin = state.hits.length;
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Enter');
+        await sleep(60);
+        assert.equal(joinCalls, 4, 'Enter/Space while joining does not send a second join');
+        assert.equal(state.hits.length, hitsJoin, 'Space while joining does not toggle playback or re-send');
+        releaseJoin();
+        await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'focus moves to #alongleave after Listen from menu + slow join');
+
+        // Leave back to z1, then hit a 409 ("Someone else is listening") -> Listen from menu opens
+        // in keyboard focus -> picking Kitchen moves focus to #alongleave
+        await page.keyboard.press('Enter');
+        await until(() => leaveCalls === 4 && page.evaluate(() => document.querySelector('#along').hidden));
+        assert.equal(await page.evaluate(() => localStorage.getItem('pm.zone')), 'z1', 'returned to z1 after leaving');
+        await page.focus(`[data-alongjoin][data-alongkey="${K_BOB}"]`);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'focused Alice before 409');
+        await page.keyboard.press('Enter');
+        await until(() => joinCalls === 5);
+        await page.waitForSelector('.popover.menu:not([hidden]) [data-mi]');
+        assert.ok(await page.evaluate(() => document.querySelector('.popover.menu')?.contains(document.activeElement)), '409 Listen from menu opens in keyboard focus');
+        await page.keyboard.press('Enter');
+        await until(() => joinCalls === 6 && page.evaluate(() => !document.querySelector('#along').hidden));
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'focus moves to #alongleave after 409 Listen from pick');
 
         await fx.cleanCopy(page);
         assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);

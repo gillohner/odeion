@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Listen along keeps keyboard focus while joining and when choosing another speaker.** While joining, Joining… stays focusable without starting a second join or toggling playback on Space, and choosing another speaker from Listen from or after a busy-speaker error moves focus to Leave when joined. Test: `tools/ui-zones-focus.js`.
+
 ### 2026-12-23
 
 - **On a phone, Edit Home, Play from and the queue are easier to tap.** Each row of Home › Edit Home is a little taller, and its whole name ticks the box. With Settings › Display › Layout on Phone and a mouse, the arrows in Edit Home and Play from, and Play from here and More in the queue, take a click 44 px wide and high. Test: `tools/ui-phone-home-edit-targets.js`.

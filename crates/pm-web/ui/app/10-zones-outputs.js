@@ -11,7 +11,10 @@
   const barZoneOrNext = () => ['#zonebtn', '#toggle', '#np'].map((s) => $(s)).find((el) => el && !el.disabled && el.getClientRects().length);
   const trackAct = () => {
     let acted = false;
-    const mark = () => { acted = true; };
+    const mark = (e) => {
+      if (e.type === 'keydown' && (e.key === ' ' || e.key === 'Enter') && e.target instanceof Element && e.target.getAttribute('aria-disabled') === 'true') return;
+      acted = true;
+    };
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
     return { get acted() { return acted; }, stop() { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); } };
   };
@@ -346,7 +349,7 @@
       const face = l.avatar ? `<img class="thumb round" src="${esc(imgSrc(l.avatar))}" alt="" loading="lazy" data-err="hide">` : `<div class="avatar" aria-hidden="true">${esc(initials(name))}</div>`;
       const what = l.title ? ` to <b>${esc(l.title)}</b>${l.artist ? ` <span class="muted">· ${esc(l.artist)}</span>` : ''}` : '';
       const joining = state.joiningAlong === l.key;
-      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'disabled aria-label="Joining…"' : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
+      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm${joining ? ' is-busy' : ''}" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'aria-busy="true" aria-disabled="true" aria-label="Joining…"' : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
       return `<div class="list-row listening">${face}${l.image ? `<img class="thumb" src="${esc(imgSrc(l.image))}" alt="" loading="lazy" data-err="hide">` : ''}<div class="grow"><div class="name">${esc(name)} is listening${what}</div>${l.zone ? `<div class="sub">on ${esc(l.zone.name)}${l.playing === false ? ' · paused' : ''}</div>` : ''}</div>${act}</div>`;
     }).join('')}</div></section>`;
     $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => joinAlong(others[Number(b.dataset.alongjoin)], b));
@@ -362,22 +365,24 @@
   // group. The zone in use when it is one, else a menu of them. The page only sees listeners who
   // let it, so the node is the guard: it refuses (409) a zone where someone else's music plays,
   // and then the menu offers the others (`skip`: zones refused so far).
-  const joinAlong = (l, b, skip = new Set(), quiet = false) => {
+  const joinAlong = (l, b, skip = new Set(), quiet = false, fromKey = null) => {
+    if (state.joiningAlong) return;
+    const keyed = fromKey ?? !!(keyedLast && b && (document.activeElement === b || ($('#h-listenwrap') && $('#h-listenwrap').contains(document.activeElement))));
     const busy = new Set((state.presence || []).filter((p) => !p.you && p.zone).map((p) => p.zone.id));
     const free = (id) => id !== BROWSER && !!state.zones[id] && !String(id).startsWith('group:') && !busy.has(id) && !skip.has(id) && (!l.zone || id !== l.zone.id);
-    if (!skip.size && free(state.zone)) return doJoinAlong(l, state.zone, b, skip);
+    if (!skip.size && free(state.zone)) return doJoinAlong(l, state.zone, b, skip, keyed);
     const mine = zoneList().filter((z) => free(z.id));
     if (!mine.length) { if (quiet) return; toast(skip.size ? 'Someone else is listening on your other speakers too: Listen along needs free ones.' : `Listening along needs speakers on this node that nobody else is using: ${hereName()} can’t join.`, 'error'); return; }
-    showMenu(b, [{ title: skip.size ? 'Someone listens there: listen from' : 'Listen from' }, ...mine.map((z) => ({ label: z.name, icon: 'zone', run: () => doJoinAlong(l, z.id, b, skip) }))], { all: true });
+    showMenu(b, [{ title: skip.size ? 'Someone listens there: listen from' : 'Listen from' }, ...mine.map((z) => ({ label: z.name, icon: 'zone', run: () => doJoinAlong(l, z.id, b, skip, keyed) }))], { all: true });
   };
-  const doJoinAlong = async (l, zone, b, skip = new Set()) => {
+  const doJoinAlong = async (l, zone, b, skip = new Set(), fromKey = false) => {
     const wrap = $('#h-listenwrap');
     const ae = document.activeElement;
-    const had = !!(keyedLast && wrap && (wrap.contains(ae) || (b && ae === b)));
+    const had = !!(keyedLast && (fromKey || (wrap && (wrap.contains(ae) || (b && ae === b)))));
     const tracker = had ? trackAct() : null;
-    const still = () => had && tracker && !tracker.acted && state.view === 'home' && (!document.activeElement || document.activeElement === document.body);
+    const still = () => had && tracker && !tracker.acted && state.view === 'home' && (!document.activeElement || document.activeElement === document.body || (wrap && wrap.contains(document.activeElement)));
     // The row may be drawn again while this runs (a zone came, the 20 s poll): it stays "Joining…"
-    state.joiningAlong = l.key; renderListening();
+    state.joiningAlong = l.key; renderListening(had ? l.key : null);
     try {
       const zs = await api('POST', '/presence/along', { key: l.key, zone });
       state.zones[zs.id] = zs; state.zone = zs.id; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ }
@@ -398,7 +403,7 @@
         skip.add(zone); toast(e.message, 'error');
         const others = (state.presence || []).filter((p) => !p.you);
         const again = $$('#h-listenwrap [data-alongjoin]').find((x) => (others[Number(x.dataset.alongjoin)] || {}).key === l.key) || b;
-        if (again.isConnected) joinAlong(l, again, skip, true);
+        if (again.isConnected) joinAlong(l, again, skip, true, had && !(tracker && tracker.acted));
         return;
       }
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
