@@ -136,6 +136,27 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+static OPEN_CANCEL_HOOKS: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
+
+/// Register a callback invoked when an open thread's context is cancelled or promoted from
+/// ahead-of-time (e.g. to wake waiters in [`pm_sources::readahead`]).
+pub fn on_open_cancel(f: fn()) {
+    let mut hooks = OPEN_CANCEL_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    if !hooks.iter().any(|&existing| std::ptr::fn_addr_eq(existing, f)) {
+        hooks.push(f);
+    }
+}
+
+fn wake_open_cancel_hooks() {
+    let hooks = OPEN_CANCEL_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for f in hooks {
+        f();
+    }
+}
+
 /// For a source opening on a zone's open thread: a flag set once the zone gives the open up,
 /// and whether the open is ahead of time (the next song while one plays). `None` on any other
 /// thread. A source that waits before it opens (its account's turn to download) waits only
@@ -575,6 +596,18 @@ impl Engine {
         })
     }
 
+    /// Whether a direct play choice, stop or shutdown is already waiting before the next item
+    /// starts opening (unlike [`Self::interrupted`], `Next` still starts the current item briefly
+    /// before skipping to the following one).
+    fn superseded_for_play(&mut self) -> bool {
+        while let Ok(c) = self.cmds.try_recv() {
+            self.deferred.push_back(c);
+        }
+        self.deferred.iter().any(|(_, c)| {
+            matches!(c, Command::Stop | Command::Play(Some(_)) | Command::Shutdown)
+        })
+    }
+
     /// Start the queue item at `index` from the top, skipping unopenable
     /// items (at most one pass over the queue). A Stop, Next or Play that arrives while an
     /// item is being skipped ends the pass.
@@ -586,6 +619,9 @@ impl Engine {
         let mut index = index;
         let mut last_reason: Option<String> = None;
         for _ in 0..len.max(1) {
+            if self.superseded_for_play() {
+                return;
+            }
             let Some(item) = self.queue.lock().expect("queue poisoned").get(index).cloned() else {
                 break;
             };
@@ -1050,6 +1086,7 @@ impl Engine {
 
     fn park(&mut self, mut p: Prefetched) {
         p.cancel.store(true, Ordering::SeqCst);
+        wake_open_cancel_hooks();
         if !p.settle(Duration::ZERO) {
             self.parked.push(p.running.clone());
         }
@@ -1460,6 +1497,7 @@ impl Engine {
                 Some(p) if p.index == index && p.item.id == item.id => {
                     // Its turn has come: no longer ahead of time
                     p.ahead_now.store(false, Ordering::SeqCst);
+                    wake_open_cancel_hooks();
                     p
                 }
                 other => {

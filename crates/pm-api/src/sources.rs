@@ -917,7 +917,6 @@ impl FrameSource for SegmentedStream {
         let Some((k, start)) = self.segments.at(ms) else {
             return Err(SourceError::Seek("the stream gives no segment times".into()));
         };
-        let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
         // A read-ahead stream: the old download stops first and hands the new one the account's
         // turn (never two downloads of one account at once); one that had ended already waits
         // its turn like any open. A seek that then fails plays on what the old one had fetched.
@@ -926,18 +925,27 @@ impl FrameSource for SegmentedStream {
                 // (a seek after the download had ended goes on at once, beside the next song's
                 // download if one runs: it is the song being heard, and a seek never waits)
                 let hold = old.stop_and_take_hold();
-                let ahead = pm_sources::readahead::ReadAhead::new(Box::new(reader), hold);
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let ahead = pm_sources::readahead::with_context(Some(cancel), false, || {
+                    let reader =
+                        crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
+                    pm_sources::readahead::ReadAhead::new(Box::new(reader), hold)
+                });
                 let control = ahead.control();
                 let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
                     .map_err(|e| SourceError::Seek(e.to_string()))?;
                 (inner, Some(control))
             }
             // Opened before the old decoder is let go: a seek that fails leaves playback as it was
-            None => (
-                decoder_for(Box::new(reader), self.ext, &self.name)
-                    .map_err(|e| SourceError::Seek(e.to_string()))?,
-                None,
-            ),
+            None => {
+                let reader =
+                    crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
+                (
+                    decoder_for(Box::new(reader), self.ext, &self.name)
+                        .map_err(|e| SourceError::Seek(e.to_string()))?,
+                    None,
+                )
+            }
         };
         if inner.format() != self.inner.format() {
             return Err(SourceError::Seek(format!(
@@ -1009,6 +1017,8 @@ impl NodeSources {
 
 impl SourceFactory for NodeSources {
     fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+        static WAKE: std::sync::Once = std::sync::Once::new();
+        WAKE.call_once(|| pm_zones::on_open_cancel(pm_sources::readahead::wake));
         // A zone's open ahead of time waits for its account's turn to download as long as the
         // track before it takes, and stops waiting once the zone gives it up
         let ctx = pm_zones::open_context();

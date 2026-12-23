@@ -304,14 +304,16 @@ fn one(
     let (mut reader, ext): (Box<dyn std::io::Read + Send>, &'static str) = if source == "tidal" {
         let ep = crate::tidal::endpoints(s);
         // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC file
-        let first = crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who);
-        let again = matches!(&first, Ok(Some(f)) if f.segments.is_some());
-        let got = if again {
-            drop(first);
-            crate::tidal_unofficial::open_blocking_at(&s.library, &ep, &tid, who, Some("LOSSLESS"))
-        } else {
-            first
-        };
+        let got = pm_sources::readahead::with_saving(true, || {
+            let first = crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who);
+            let again = matches!(&first, Ok(Some(f)) if f.segments.is_some());
+            if again {
+                drop(first);
+                crate::tidal_unofficial::open_blocking_at(&s.library, &ep, &tid, who, Some("LOSSLESS"))
+            } else {
+                first
+            }
+        });
         match got {
             Ok(Some(f)) => (f.reader, f.ext),
             Ok(None) => {

@@ -47,7 +47,8 @@ impl Segments {
 pub struct SegmentReader {
     client: &'static reqwest::blocking::Client,
     urls: VecDeque<String>,
-    current: Option<reqwest::blocking::Response>,
+    current: Option<Box<dyn Read + Send>>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl SegmentReader {
@@ -56,6 +57,7 @@ impl SegmentReader {
             client,
             urls: urls.into(),
             current: None,
+            cancel: crate::readahead::cancel_flag(),
         }
     }
 
@@ -68,6 +70,17 @@ impl SegmentReader {
 impl Read for SegmentReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                self.current = None;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "the play was given up",
+                ));
+            }
             if let Some(r) = self.current.as_mut() {
                 let n = r.read(buf)?;
                 if n > 0 {
@@ -78,13 +91,11 @@ impl Read for SegmentReader {
             let Some(url) = self.urls.pop_front() else {
                 return Ok(0);
             };
-            let resp = self
-                .client
-                .get(&url)
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| std::io::Error::other(format!("segment: {}", e.without_url())))?;
-            self.current = Some(resp);
+            let (reader, _) = crate::readahead::with_context(self.cancel.clone(), false, || {
+                crate::readahead::open_stream_cancellable(self.client, &url, "segment")
+            })
+            .map_err(std::io::Error::other)?;
+            self.current = Some(reader);
         }
     }
 }

@@ -327,9 +327,11 @@ pub fn qobuz_file_in_turn(
     gate: &str,
     url: impl FnOnce() -> Result<String, String>,
 ) -> Result<crate::readahead::ReadAhead, String> {
-    let hold = crate::readahead::acquire(gate).map_err(|e| e.to_string())?;
-    let url = url()?;
-    crate::qobuz::open_file_blocking(client, &url, hold)
+    crate::readahead::with_saving(true, || {
+        let hold = crate::readahead::acquire(gate).map_err(|e| e.to_string())?;
+        let url = url()?;
+        crate::qobuz::open_file_blocking(client, &url, hold)
+    })
 }
 
 #[cfg(test)]

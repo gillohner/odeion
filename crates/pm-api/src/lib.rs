@@ -541,10 +541,10 @@ fn v1_routes() -> access::Routes {
         .route("/sources/tidal/collection", get(tidal::collection))
         .route("/sources/tidal/callback", post(tidal::pasted_callback))
         .route("/sources/spotify/callback", post(spotify::pasted_callback))
-        .route("/sources/tidal/stream/{id}", get(tidal::stream))
+        .route("/sources/tidal/stream/{id}", get(tidal::stream_route))
         .route("/sources/deezer/stream/{id}", get(deezer::stream))
         .route("/sources/jamendo/stream/{id}", get(jamendo::stream))
-        .route("/sources/qobuz/stream/{id}", get(qobuz::stream))
+        .route("/sources/qobuz/stream/{id}", get(qobuz::stream_route))
         .route(
             "/sources/qobuz/unofficial",
             get(qobuz::get_status).put(qobuz::put),

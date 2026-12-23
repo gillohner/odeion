@@ -69,7 +69,29 @@ const COME_BACK_S: u64 = 5;
 
 /// Every place is taken.
 #[derive(Debug)]
-pub(crate) struct Full;
+struct Full;
+
+/// Why `join_or_start` / `kept` could not start or continue for this ask.
+#[derive(Debug)]
+pub(crate) enum StartErr {
+    Full,
+    Overtaken,
+}
+
+impl From<Full> for StartErr {
+    fn from(_: Full) -> Self {
+        Self::Full
+    }
+}
+
+/// 409 for an older play ask overtaken by a newer one from the same player.
+pub(crate) fn overtaken() -> Response {
+    crate::ApiError::new(
+        axum::http::StatusCode::CONFLICT,
+        "a newer song choice came first",
+    )
+    .into_response()
+}
 
 /// 503 with `Retry-After`, for an ask that got no place.
 pub(crate) fn come_back_later() -> Response {
@@ -215,6 +237,8 @@ pub(crate) struct Fetch {
     /// Asked ahead of time (the app player's next song): it may wait for the account's download
     /// under way however long that takes, so no first-byte limit.
     ahead: bool,
+    /// Optional player identity whose newer non-ahead click replaces earlier fetches.
+    player: Option<String>,
 }
 
 /// The most room made at once for a track of a known length.
@@ -229,6 +253,7 @@ const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 impl Fetch {
     fn give_up(&self) {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        pm_sources::readahead::wake();
     }
 
     /// Give it up unless some of it has come; `false` if it has.
@@ -336,6 +361,9 @@ pub(crate) struct Ask<'a> {
     pub(crate) mime: &'a str,
     /// The app player's next song, asked for while one plays.
     pub(crate) ahead: bool,
+    /// Single-player stream replacement id (`x-pm-player` / `pmp`) and monotonic click seq.
+    pub(crate) player: Option<&'a str>,
+    pub(crate) seq: Option<u64>,
 }
 
 impl Ask<'_> {
@@ -362,6 +390,7 @@ struct Fetches {
 pub struct Streams {
     fetches: Arc<Mutex<Fetches>>,
     taken: Arc<Mutex<Taken>>,
+    player_seq: Mutex<HashMap<(String, String), u64>>,
 }
 
 /// An ask's wait for a place: since it began, or since it ended another fetch for it.
@@ -441,6 +470,8 @@ impl Streams {
                 track: &track,
                 mime: "",
                 ahead: false,
+                player: None,
+                seq: None,
             };
             let song = || Some((bytes::Bytes::from_static(b"song"), String::new()));
             held.push(self.kept(ask, song).await.unwrap().unwrap().0);
@@ -483,6 +514,46 @@ impl Streams {
 
     /// The fetch of `ask.key` under way, or a new one started once it has a place: `start` runs on
     /// a blocking thread, pushes the track into the fetch it gets and answers how it ended; `keep`
+    fn prepare(&self, ask: &Ask<'_>) -> Result<(), StartErr> {
+        if let (Some(pl), Some(sq)) = (ask.player, ask.seq) {
+            let mut seqs = self.player_seq.lock().expect("player seq");
+            let k = (ask.who.to_string(), pl.to_string());
+            let prev = seqs.get(&k).copied().unwrap_or(0);
+            if sq < prev {
+                return Err(StartErr::Overtaken);
+            }
+            if seqs.len() >= 1024 && !seqs.contains_key(&k) {
+                seqs.clear();
+            }
+            seqs.insert(k, sq);
+        }
+        if !ask.ahead {
+            let mut fetches = self.fetches.lock().expect("fetches");
+            for (k, f) in fetches.running.iter() {
+                if k == ask.key {
+                    continue;
+                }
+                let same_player =
+                    ask.player.is_some() && f.place.who == ask.who && f.player.as_deref() == ask.player;
+                let disconnected_same_who =
+                    f.place.who == ask.who && f.progress.receiver_count() == 0;
+                if same_player || disconnected_same_who {
+                    f.give_up();
+                }
+            }
+            fetches.running.retain(|k, f| {
+                k == ask.key
+                    || !(ask.player.is_some()
+                        && f.place.who == ask.who
+                        && f.player.as_deref() == ask.player
+                        && f.given_up())
+            });
+        }
+        Ok(())
+    }
+
+    /// The fetch of `ask.key` under way, or a new one started once it has a place: `start` runs on
+    /// a blocking thread, pushes the track into the fetch it gets and answers how it ended; `keep`
     /// gets the whole track and its media type when it ended well (before any ask hears it ended,
     /// so the next ask finds it kept). The fetch is forgotten once it has ended and its answers
     /// are sent.
@@ -491,9 +562,10 @@ impl Streams {
         ask: Ask<'_>,
         start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
         keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
-    ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full> {
+    ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), StartErr> {
+        self.prepare(&ask)?;
         let (mut run, mut wait) = (Some((start, keep)), Wait::default());
-        within(|| {
+        Ok(within(|| {
             let mut fetches = self.fetches.lock().expect("fetches");
             let running = fetches.running.get(ask.key).filter(|f| !f.given_up()).cloned();
             if let Some(f) = running.or_else(|| fetches.ended.get(ask.key)?.upgrade()) {
@@ -508,7 +580,7 @@ impl Streams {
             let (start, keep) = run.take()?;
             Some(self.begin(&mut fetches, &ask, place, start, keep))
         })
-        .await
+        .await?)
     }
 
     fn begin(
@@ -531,6 +603,7 @@ impl Streams {
             place,
             total: Mutex::new(None),
             ahead,
+            player: ask.player.map(str::to_string),
         });
         fetches.running.insert(ask.key.to_string(), f.clone());
         // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
@@ -595,9 +668,10 @@ impl Streams {
         &self,
         ask: Ask<'_>,
         find: impl Fn() -> Option<(bytes::Bytes, String)>,
-    ) -> Result<Option<(bytes::Bytes, String)>, Full> {
+    ) -> Result<Option<(bytes::Bytes, String)>, StartErr> {
+        self.prepare(&ask)?;
         let mut wait = Wait::default();
-        within(|| {
+        Ok(within(|| {
             let fetches = self.fetches.lock().expect("fetches");
             // (looked up again at each try: an ask that waits holds none of it)
             let Some((bytes, mime)) = find() else {
@@ -609,7 +683,7 @@ impl Streams {
             };
             Some(Some((placed(bytes, place), mime)))
         })
-        .await
+        .await?)
     }
 }
 
@@ -797,6 +871,8 @@ mod tests {
             track,
             mime: "audio/flac",
             ahead: false,
+            player: None,
+            seq: None,
         }
     }
 
@@ -963,7 +1039,7 @@ mod tests {
         }
     }
 
-    type Got = Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full>;
+    type Got = Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), StartErr>;
 
     impl Held {
         /// [`Held::get`], and its first part is there.

@@ -55,12 +55,18 @@ enum Fetch {
     Failed(StatusCode, String),
 }
 
+struct RunningFetch {
+    rx: tokio::sync::watch::Receiver<Fetch>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// The cache of fetched tracks (`streams/` in the app's cache), emptied at every start, and the
 /// fetches on their way: one per track, whoever asked first; a later ask (a retry, the player
 /// reading again) follows the same one.
 pub struct Streams {
     dir: PathBuf,
-    fetches: std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Receiver<Fetch>>>,
+    fetches: std::sync::Mutex<std::collections::HashMap<String, RunningFetch>>,
+    player_seq: std::sync::Mutex<std::collections::HashMap<String, u64>>,
     /// [`WHOLE_WITHIN_MS`] (tests shorten it).
     whole_within_ms: std::sync::atomic::AtomicU64,
 }
@@ -78,6 +84,7 @@ impl Streams {
         Ok(Self {
             dir: dir.to_path_buf(),
             fetches: Default::default(),
+            player_seq: Default::default(),
             whole_within_ms: WHOLE_WITHIN_MS.into(),
         })
     }
@@ -111,27 +118,82 @@ impl Streams {
         }
     }
 
-    /// The fetch of `id`: the one on its way, or a new one (`start` runs it on a blocking thread
-    /// and reports through the sender).
-    fn fetch(
+    fn prepare(
         &self,
         id: &str,
+        player: Option<&str>,
+        seq: Option<u64>,
+        ahead: bool,
+    ) -> Result<(), (StatusCode, &'static str)> {
+        if let (Some(pl), Some(sq)) = (player, seq) {
+            let mut seqs = self.player_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = seqs.get(pl).copied().unwrap_or(0);
+            if sq < prev {
+                return Err((StatusCode::CONFLICT, "the play was overtaken"));
+            }
+            if seqs.len() >= 1024 && !seqs.contains_key(pl) {
+                seqs.clear();
+            }
+            seqs.insert(pl.to_string(), sq);
+        }
+        if !ahead {
+            let mut woke = false;
+            {
+                let f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+                for (other, entry) in f.iter() {
+                    if other != id
+                        && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..))
+                    {
+                        entry.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        woke = true;
+                    }
+                }
+            }
+            if woke {
+                pm_sources::readahead::wake();
+            }
+        }
+        Ok(())
+    }
+
+    /// The fetch of `id`: the one on its way, or a new one (`start` runs it on a blocking thread
+    /// and reports through the sender). When `!ahead`, any other active stream fetch on this phone
+    /// is ended immediately so the new choice takes the account's turn.
+    fn fetch_for(
+        &self,
+        id: &str,
+        player: Option<&str>,
+        seq: Option<u64>,
+        ahead: bool,
         start: impl FnOnce(Arc<tokio::sync::watch::Sender<Fetch>>, Arc<std::sync::atomic::AtomicBool>)
             + Send
             + 'static,
     ) -> tokio::sync::watch::Receiver<Fetch> {
+        if let Err((status, msg)) = self.prepare(id, player, seq, ahead) {
+            let (_, rx) = tokio::sync::watch::channel(Fetch::Failed(status, msg.into()));
+            return rx;
+        }
         let mut f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = f.get(id) {
-            if !matches!(&*rx.borrow(), Fetch::Done(_) | Fetch::Failed(..)) {
-                return rx.clone();
+        if let Some(entry) = f.get(id) {
+            if !entry.stop.load(std::sync::atomic::Ordering::SeqCst)
+                && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..))
+            {
+                return entry.rx.clone();
             }
         }
         let (tx, rx) = tokio::sync::watch::channel(Fetch::Running(PathBuf::new(), 0, "audio/flac"));
         let tx = Arc::new(tx);
-        f.insert(id.to_string(), rx.clone());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        f.insert(
+            id.to_string(),
+            RunningFetch {
+                rx: rx.clone(),
+                stop: stop.clone(),
+            },
+        );
+        drop(f);
         // Nobody reading it for UNREAD_FOR (only the map's receiver left): the fetch stops at its
         // next chunk
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (watch_tx, watch_stop) = (tx.clone(), stop.clone());
         tokio::spawn(async move {
             let mut alone = None::<tokio::time::Instant>;
@@ -142,7 +204,8 @@ impl Streams {
                 if watch_tx.receiver_count() > 1 {
                     alone = None;
                 } else if alone.get_or_insert_with(tokio::time::Instant::now).elapsed() >= UNREAD_FOR {
-                    watch_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    pm_sources::readahead::wake();
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -190,7 +253,12 @@ fn write_track(
             return Err(fail("nobody plays it any more".into()));
         }
         let k = match reader.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => {
+                if !keep_on() {
+                    return Err(fail("nobody plays it any more".into()));
+                }
+                break;
+            }
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(fail(e.to_string())),
@@ -270,11 +338,35 @@ fn early_ask(headers: &HeaderMap) -> bool {
     headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1")
 }
 
+fn player_ask(headers: &HeaderMap, query: Option<&str>) -> (Option<String>, Option<u64>) {
+    let header_s = |k: &str| {
+        headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut player = header_s("x-pm-player");
+    let mut seq = header_s("x-pm-seq").and_then(|s| s.parse::<u64>().ok());
+    if let Some(q) = query {
+        for part in q.split('&') {
+            if let Some(v) = part.strip_prefix("pmp=").filter(|v| !v.is_empty() && player.is_none()) {
+                player = Some(v.to_string());
+            } else if let Some(v) = part.strip_prefix("pms=").filter(|_| seq.is_none()) {
+                seq = v.parse::<u64>().ok();
+            }
+        }
+    }
+    (player, seq)
+}
+
 /// `GET /v1/sources/tidal/stream/{id}`: the full track. Whole in the cache: with ranges. Still on
 /// its way after [`WHOLE_WITHIN_MS`]: as it arrives.
 pub(crate) async fn tidal(
     State(p): State<Arc<Phone>>,
     Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     if !numeric(&id) {
@@ -289,11 +381,16 @@ pub(crate) async fn tidal(
     }
     let st = pm_sources::tidal::full::load(p.store.as_ref());
     let quality = pm_sources::tidal::full::quality_of(&st);
+    let ahead = early_ask(&headers);
+    let (player, seq) = player_ask(&headers, raw_query.as_deref());
     let name = tidal_name(
         &id,
         quality,
         st.session.as_ref().and_then(|s| s.user_id.as_deref()),
     );
+    if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
+        return err(status, msg);
+    }
     if let Some(f) = p.streams.kept(&name) {
         return crate::server::send_file(&f, &headers).await;
     }
@@ -305,13 +402,15 @@ pub(crate) async fn tidal(
     };
     // (Named for the session it is fetched with: renewed, or another sign-in taken meanwhile)
     let name = tidal_name(&id, quality, sess.user_id.as_deref());
+    if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
+        return err(status, msg);
+    }
     if let Some(f) = p.streams.kept(&name) {
         return crate::server::send_file(&f, &headers).await;
     }
     let p2 = p.clone();
     let id2 = id.clone();
-    let ahead = early_ask(&headers);
-    let rx = p.streams.fetch(&name.clone(), move |tx, stop| {
+    let rx = p.streams.fetch_for(&name.clone(), player.as_deref(), seq, ahead, move |tx, stop| {
         // The player's early ask for the next song waits for the account's track before it to be
         // whole, until nobody wants this one; any other open (a song started by hand) waits at most
         // `URGENT_WAIT` for it, or for a download of the account under way
@@ -330,7 +429,7 @@ pub(crate) async fn tidal(
                 let progress = |part: &FsPath, n: u64| {
                     let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
                 };
-                let keep_on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+                let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
                 match write_track(&p2.streams.dir, &name, ext, &mut full.reader, &progress, &keep_on) {
                     Ok(path) => {
                         tracing::info!(track = %id2, bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), "phone mode: TIDAL full track fetched");
@@ -423,6 +522,7 @@ fn qobuz_client() -> &'static reqwest::blocking::Client {
 pub(crate) async fn qobuz(
     State(p): State<Arc<Phone>>,
     Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     if !numeric(&id) {
@@ -435,12 +535,16 @@ pub(crate) async fn qobuz(
     let st = qobuz::state(&p);
     let format = pm_sources::qobuz::format_id(&st);
     let name = qobuz_name(&id, format, sess.user_id.as_deref());
+    let ahead = early_ask(&headers);
+    let (player, seq) = player_ask(&headers, raw_query.as_deref());
+    if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
+        return err(status, msg);
+    }
     if let Some(f) = p.streams.kept(&name) {
         return crate::server::send_file(&f, &headers).await;
     }
     let (p2, id2, n2) = (p.clone(), id.clone(), name.clone());
-    let ahead = early_ask(&headers);
-    let rx = p.streams.fetch(&name, move |tx, stop| {
+    let rx = p.streams.fetch_for(&name, player.as_deref(), seq, ahead, move |tx, stop| {
         let (ext, mime) = match pm_sources::qobuz::content_type_for(format) {
             "audio/mpeg" => ("mp3", "audio/mpeg"),
             _ => ("flac", "audio/flac"),
@@ -466,7 +570,7 @@ pub(crate) async fn qobuz(
             let progress = |part: &FsPath, n: u64| {
                 let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
             };
-            let keep_on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+            let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
             write_track(&p2.streams.dir, &n2, ext, &mut reader, &progress, &keep_on)
                 .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("Qobuz: {e}")))
         });

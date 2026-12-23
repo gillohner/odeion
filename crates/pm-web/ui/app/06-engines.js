@@ -276,8 +276,15 @@
     if (on) { if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } } else nat.stop();
     state.natOn = on;
   };
-  // The page's player on a queue item: its engine, then its URL
-  const browserSrc = (it) => { const u = itemUrl(it); useNative(nativeFor(it, u)); audio.src = u; };
+  // The page's player on a queue item: its engine, then its URL. When playing through browser <audio>,
+  // tag stream requests with a tab id and sequence so fast clicks replace earlier downloads cleanly.
+  const webPlayId = Math.random().toString(36).slice(2, 10); let webPlaySeq = 0;
+  const webStreamUrl = (u) => {
+    if (state.natOn || !/^\/v1\/sources\/(?:tidal|qobuz)\/stream\//.test(u)) return u;
+    webPlaySeq += 1;
+    return `${u}${u.includes('?') ? '&' : '?'}pmp=${webPlayId}&pms=${webPlaySeq}`;
+  };
+  const browserSrc = (it) => { const u = itemUrl(it); useNative(nativeFor(it, u)); audio.src = webStreamUrl(u); };
   // The song after this one as the page will play it (repeat one: the same), handed to the app ahead
   const nativeAhead = () => {
     if (!state.natOn) return;

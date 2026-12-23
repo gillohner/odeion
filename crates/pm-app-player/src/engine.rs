@@ -129,6 +129,8 @@ struct Page {
     /// Raised by every load and stop: a load that finds it raised since it began was overtaken
     /// (another song, or a stop) and leaves the zone alone.
     generation: u64,
+    /// Cancels the currently loading URL's HTTP request when overtaken or stopped.
+    load_cancel: Option<crate::range::Cancel>,
     /// A load is opening its URL (the zone still holds the previous song).
     loading: bool,
     /// The listener/focus policy wants a pause (also holds a load still opening its URL).
@@ -424,20 +426,27 @@ impl AppPlayer {
     /// when it is something the app can't play itself (the page plays it), else why it didn't open
     /// (the node busy, the network gone; or another load or a stop overtook this one).
     pub fn load(&self, url: &str, at_ms: u64, ahead: Option<&str>) -> Result<(), LoadError> {
+        let cancel = crate::range::Cancel::new();
         let mine = {
             let mut p = self.page();
             p.focus_resume = false;
             *self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
             p.generation += 1;
+            if let Some(prev) = p.load_cancel.replace(cancel.clone()) {
+                prev.cancel();
+            }
             p.loading = true;
             p.hold = false;
             p.want_ahead = ahead.map(str::to_string);
             p.generation
         };
         // (a decoder that panics on a strange file is a failure like another)
-        let opened =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.inner.sources.open_url(url)))
-                .unwrap_or_else(|_| Err("the app's decoder stopped on this stream".to_string()));
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.inner
+                .sources
+                .open_url_with(url, Some(cancel), Some(mine))
+        }))
+        .unwrap_or_else(|_| Err("the app's decoder stopped on this stream".to_string()));
         let mut p = self.page();
         if p.generation != mine {
             return Err(LoadError::overtaken());
@@ -666,6 +675,9 @@ impl AppPlayer {
         {
             let mut p = self.page();
             p.generation += 1;
+            if let Some(prev) = p.load_cancel.take() {
+                prev.cancel();
+            }
             p.focus_resume = false;
             p.loading = false;
             p.hold = false;

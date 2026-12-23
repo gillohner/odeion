@@ -531,10 +531,21 @@ const STREAM_MAX_BYTES: usize = 1 << 30;
 /// the file is in, so the next song's early ask (`x-pm-ahead`, the app's gapless next song) gets
 /// its turn long before the current song ends. An ask is answered as the track comes (after a
 /// moment), or whole with byte ranges when it is in by then.
-pub(crate) async fn stream(
+pub(crate) async fn stream_route(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    stream_with_query(s, caller, id, raw_query.as_deref(), headers).await
+}
+
+async fn stream_with_query(
+    s: Arc<NodeState>,
+    caller: crate::accounts::Caller,
+    id: String,
+    raw_query: Option<&str>,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
     // The app's player asking for the next song while one plays: an early open (it waits for the
@@ -550,6 +561,7 @@ pub(crate) async fn stream(
     let (person, tag) = (who.own().tag(), who.tag());
     let key = format!("qobuz/{tag}/{id}/{format}");
     let (s2, id2, who2) = (s.clone(), id.clone(), who.clone());
+    let (player, seq) = crate::tidal::stream_player(&headers, raw_query);
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
@@ -557,6 +569,8 @@ pub(crate) async fn stream(
         track: &key,
         mime,
         ahead,
+        player: player.as_deref(),
+        seq,
     };
     let started = s.streams.join_or_start(
         ask,
@@ -623,8 +637,10 @@ pub(crate) async fn stream(
         // (not kept after it is sent: each play asks Qobuz for its file again, as before)
         |_, _| {},
     );
-    let Ok((fetch, rx)) = started.await else {
-        return Ok(crate::growing::come_back_later());
+    let (fetch, rx) = match started.await {
+        Ok(v) => v,
+        Err(crate::growing::StartErr::Overtaken) => return Ok(crate::growing::overtaken()),
+        Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
     };
     match crate::growing::answer(fetch, rx, &headers).await {
         crate::growing::Answer::Whole(b, mime) => {
