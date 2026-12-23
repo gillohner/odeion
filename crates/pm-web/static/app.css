@@ -1419,6 +1419,7 @@ html[data-shell="phone"] .popover:not([hidden]):not(.menu), .popover.menu.sheet:
 /* Search's result sections sit inside #scontent, not straight in .main: the same space between them as on every other page */
 #scontent > .section + :is(.section, #snomatch) { margin-top: 28px; }
 .toprow { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-3h); }
+.toprow:has([data-sopen]) { cursor: pointer; }
 .toprow .art { width: 88px; height: 88px; border-radius: var(--r-md); overflow: hidden; background: var(--surface-3); flex: none; }
 .toprow .art.round { border-radius: 50%; }
 .toprow .art img { width: 100%; height: 100%; object-fit: cover; }
@@ -1438,15 +1439,19 @@ html[data-shell="phone"] .toprow > [data-splaytop] { grid-column: 2; justify-sel
 .facets { margin: var(--sp-0h) 0 var(--sp-3h); gap: var(--sp-1h) var(--sp-3h); align-items: center; }
 .facets .facet { display: inline-flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
 .facets .facet > .small { margin-right: var(--sp-0h); }
+html[data-shell="phone"] :is(.facets, .facets .facet) { row-gap: var(--sp-2); }
 /* The filters sit right under the source chips they narrow (8 px), not a block's 28 px away while the
    results start only 14 px under them; a phone folds them behind Filters */
 html:not([data-shell="phone"]) .sbar:has(+ #sresults > #scontent:first-child > .facets:first-child) > .scopechips { margin-bottom: var(--sp-2); }
 html:not([data-shell="phone"]) .sbar + #sresults:has(> #scontent:first-child > .facets:first-child) { margin-top: var(--sp-2); }
 .chip.sm { padding: 3px 9px; font-size: var(--fs-xs); }
+[data-sallsongs] { margin-top: var(--sp-3); }
+html[data-shell="phone"] .btn.sm[data-sallsongs] { min-height: 44px; }
 .kfocus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .list-row .thumb.round { border-radius: 50%; }
 .list-row .ic.right { transform: rotate(-90deg); color: var(--muted); }
 .snotes { display: flex; flex-direction: column; gap: var(--sp-1); margin: 0 0 var(--sp-2h); }
+html[data-shell="phone"] .snotes { gap: var(--sp-2); }
 .sfilters { margin: 0 0 var(--sp-3); }
 .snote { font-size: var(--fs-xs); color: var(--muted); display: inline-flex; align-items: center; gap: var(--sp-1h); }
 .snote .src-badge.ico { width: 18px; height: 18px; }
@@ -3262,6 +3267,11 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   .icon-btn::before, .chip::before, .btn.sm::before { content: ''; position: absolute; inset: -6px; z-index: var(--z-below); }
   .icon-btn.sm::before { inset: -8px; }
   .chip::before, .btn.sm::before { inset: -8px -4px; }
+  /* Wrapped phone search facets sit 8 px apart vertically and 4 px horizontally; keep 46 px tall
+     targets without extending into neighboring rows, and drop extra vertical reach on already 44 px
+     source-note buttons so stacked Retry/Add it rows never steal taps from each other. */
+  html[data-shell="phone"] .facets .chip::before { inset: -4px -2px; }
+  html[data-shell="phone"] .snote :is(.again, .lineact)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */

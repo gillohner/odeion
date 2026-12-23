@@ -275,7 +275,7 @@
     // A source waiting for the node's contact (Pubky: the node says "the upstream contact (Settings)")
     // says so in plain words, and the node's owner gets one press to the field
     const needsContact = (err) => /upstream contact/i.test(err || '');
-    const contactWords = (err) => err.replace(/the (node's )?upstream contact( \(Settings\))?/i, isOwner() ? 'your email or website' : 'an email or website from the node’s owner');
+    const contactWords = (err) => err.replace(/(?:the )?(?:node's )?upstream contact(?: \(Settings\))?/i, isOwner() ? 'your email or website' : 'an email or website from the node’s owner');
     const notes = problems.length ? `<div class="snotes">${problems.map((src) => { const err = run.answers[src] && run.answers[src].error; const again = !err || /answered 5\d\d|timed? ?out|time-?out|took too long|reach|network|busy|later|didn.t answer|isn.t answering|sending request|refused|dns|connect(ion)? (error|reset|closed)/i.test(err); const told = (!err ? '' : needsContact(err) ? contactWords(err) : short(err, src)).replace(/[.\s·]+$/, ''); const said = again && !needsContact(err) ? told.replace(/[;,]\s*try again(?: later)?$/i, '') : told; const why = said && !said.toLowerCase().includes(srcName(src).toLowerCase()) ? `${srcName(src)}: ${said}` : said; return `<span class="snote" title="${esc(err ? (needsContact(err) ? contactWords(err) : err) : 'still waiting')}">${svcBadge(src)} ${why ? esc(why) : `${esc(srcName(src))} didn’t answer`}${needsContact(err) ? (isOwner() ? ' <button class="btn sm lineact" type="button" data-scontact>Add it</button>' : '') : again ? ` <button class="btn sm again" type="button" data-sretry="${src}">Try again</button>` : ''}</span>`; }).join('')}</div>` : '';
     const nothing = !pendingAny && !SEARCH_KINDS.some(([k]) => byKind[k].length);
     const nothingAtAll = nothing && !(tg && ((tg.mine || []).length || (tg.others || []).length));
@@ -340,7 +340,9 @@
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else if (h.page) openWeb(h.page); });
-    const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(() => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }));
+    const openTop = () => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id });
+    const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
+    const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; openTop(); };
     const tp = $('[data-splaytop]', box); if (tp) tp.onclick = async (e) => { if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, e.currentTarget); const ask = pressAsk(); try { const pg = await api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`); playSongs(pg.songs || [], 0, 'replace', pg.plays_from, e.currentTarget, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask }); } catch (er) { toast(er.message, 'error'); } };
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)
