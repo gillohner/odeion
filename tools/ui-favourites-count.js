@@ -54,6 +54,95 @@ const cases = [
         } catch (e) { failed++; console.log(`FAIL ${w} ${c.name}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }
     }
+    // From other services: Add to collection… and Remove from Bookmarks in ⋯, keeping keyboard focus
+    {
+      let otherFavs = [...OTHER];
+      let addedBody = null;
+      const { page, context, state } = await fx.create(browser, 1280, { collections: [fx.summary] });
+      try {
+        await context.route('**/v1/favourites*', async (r) => {
+          const req = r.request();
+          if (req.method() === 'DELETE') {
+            const u = new URL(req.url()).searchParams.get('uri');
+            otherFavs = otherFavs.filter((x) => x !== u);
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: otherFavs, tracks: [], albums: [], artists: [], other: otherFavs }) });
+        });
+        await context.route('**/v1/discover/describe', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(otherFavs.map((u, i) => ({ uri: u, page: u, title: `Other ${i + 1}`, site: new URL(u).hostname, also_on: [], kind: 'track' }))),
+        }));
+        await context.route('**/v1/playlists/c1/items', (r) => {
+          addedBody = JSON.parse(r.request().postData() || '{}');
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.detail) });
+        });
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-dmore]');
+        await page.focus('#favother [data-dmore]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        const labels = await page.$$eval('.popover.menu .pop-item', (bs) => bs.map((b) => b.textContent.trim()));
+        check(labels.includes('Add to collection…') && labels.includes('Remove from Bookmarks'), `1280 other ⋯ offers Add to collection… and Remove from Bookmarks (${labels.join(', ')})`);
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        await page.locator('dialog[open] [data-ppi]').first().click();
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!!addedBody && Array.isArray(addedBody.uris) && addedBody.uris[0] === OTHER[0], `1280 other ⋯ Add to collection… adds ${OTHER[0]} (${JSON.stringify(addedBody)})`);
+        const pickMenu = async (label) => {
+          const i = await page.$$eval('.popover.menu .pop-item', (bs, want) => bs.findIndex((b) => b.textContent.trim() === want), label);
+          for (let k = 0; k < i; k++) await page.keyboard.press('ArrowDown');
+          await page.keyboard.press('Enter');
+        };
+        await page.focus('#favother [data-dmore]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        await pickMenu('Remove from Bookmarks');
+        await page.waitForFunction(() => document.querySelectorAll('#favother [data-ditem]').length === 1);
+        await new Promise((r) => setTimeout(r, 150));
+        const remFocus1 = await page.evaluate(() => !!document.activeElement && document.activeElement.matches('#favother [data-dmore]'));
+        check(remFocus1, '1280 other ⋯ Remove from Bookmarks keeps keyboard focus on the remaining row');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        await pickMenu('Remove from Bookmarks');
+        await page.waitForSelector('#main .empty .btn');
+        const remFocus2 = await page.evaluate(() => !!document.activeElement && document.activeElement.matches('#main .empty .btn'));
+        check(remFocus2, '1280 other ⋯ Remove last bookmark moves focus to the empty-state button');
+        check(!state.errors.length, `1280 other actions: no page errors ${state.errors.join('; ')}`);
+      } catch (e) { failed++; console.log(`FAIL 1280 other actions: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
+    // Removing the last From other services bookmark while an album bookmark remains focuses the album tile
+    {
+      let otherFavs = [OTHER[0]];
+      const { page, context, state } = await fx.create(browser, 1280, {});
+      try {
+        await context.route('**/v1/favourites*', async (r) => {
+          if (r.request().method() === 'DELETE') {
+            otherFavs = [];
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: otherFavs, tracks: [], albums: [album], artists: [], other: otherFavs }) });
+        });
+        await context.route('**/v1/discover/describe', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(otherFavs.map((u, i) => ({ uri: u, page: u, title: `Other ${i + 1}`, site: new URL(u).hostname, also_on: [], kind: 'track' }))),
+        }));
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-dmore]');
+        await page.focus('#favother [data-dmore]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        const i = await page.$$eval('.popover.menu .pop-item', (bs) => bs.findIndex((b) => b.textContent.trim() === 'Remove from Bookmarks'));
+        for (let k = 0; k < i; k++) await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('#favothersec'));
+        const albFocus = await page.evaluate(() => !!document.activeElement && document.activeElement.matches('#favalbums [data-album]'));
+        check(albFocus, '1280 other ⋯ Remove last bookmark with album left moves focus to #favalbums [data-album]');
+        check(!state.errors.length, `1280 other + album focus: no page errors ${state.errors.join('; ')}`);
+      } catch (e) { failed++; console.log(`FAIL 1280 other + album focus: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
