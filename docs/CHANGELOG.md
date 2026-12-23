@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, rating notes' More and item Details are easier to tap.** Under My rating on an item page, More and Less keep their compact look while taking a 44 px tap, and the collapsed Details heading at the foot of the page is 44 px tall. Tests: `tools/ui-rating-hero.js`, `tools/ui-item-about.js`.
+
 ### 2026-12-23
 
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.

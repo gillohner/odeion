@@ -1093,6 +1093,9 @@ html[data-shell="phone"] .reviewrow :is(#notesbtn, #notessave, #notescancel) { m
 .notes.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .notes[hidden] { display: none; }
 .notes-more { margin-top: -6px; }
+/* Phones: More/Less under rating notes keeps its compact look while reaching 44+ px (matching #iblurbmore) */
+html[data-shell="phone"] #notesmore { position: relative; isolation: isolate; }
+html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; inset: -12px -10px; z-index: var(--z-below); }
 .notes-edit { flex-basis: 100%; max-width: 560px; }
 .notes-edit textarea { resize: vertical; font: inherit; }
 
@@ -1481,6 +1484,8 @@ details.idetails > summary::-webkit-details-marker { display: none; }
 details.idetails > summary::before { content: ''; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform var(--dur-base); flex: none; }
 details.idetails[open] > summary::before { transform: rotate(45deg); }
 details.idetails > summary h3 { margin: 0; }
+/* Phones: Details starts closed and needs a 44 px tap target */
+html[data-shell="phone"] details.idetails > summary { min-height: 44px; }
 details.idetails > .credit, details.idetails > .kv { margin-top: var(--sp-3); }
 .blurb.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: var(--sp-1); }
 #iblurbmore { display: inline-block; margin-bottom: var(--sp-2); }
