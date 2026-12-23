@@ -207,6 +207,26 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const htmlChunkMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/The node answered 502/.test(htmlChunkMsg) && !/The service|<html>/i.test(htmlChunkMsg), `${at} chunk HTML 502 shows plain status (${htmlChunkMsg})`);
 
+          // A file moved or deleted since it was chosen can't be read: said as such, not "Can’t reach the node."
+          {
+            uploadPhase = 'abort';
+            const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'upfile-')); const p = path.join(dir, 'one.flac'); fs.writeFileSync(p, Buffer.alloc(64, 1));
+            // (the first chunk is held back until the file is gone)
+            await page.evaluate(() => { const f0 = window.fetch; window.__puts = 0; window.fetch = async (u, o) => { if (o && o.method === 'PUT' && /uploads/.test(String(u))) { window.__puts++; window.fetch = f0; await new Promise((r) => { window.__go = r; }); } return f0(u, o); }; });
+            await page.setInputFiles('#upfiles', p);
+            await page.waitForFunction(() => window.__puts === 1, null, { timeout: 6000 });
+            fs.rmSync(dir, { recursive: true, force: true });
+            await page.evaluate(() => window.__go());
+            await page.waitForSelector('#upretry', { timeout: 6000 });
+            const goneMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+            check(/This file can’t be read any more\. Choose it again\./.test(goneMsg), `${at} an upload whose file is gone is said as such (${goneMsg})`);
+            // (the file again, for Retry failed below)
+            const at0 = putCount;
+            await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+            for (let i = 0; i < 80 && putCount < at0 + 1; i++) await page.waitForTimeout(50);
+            await page.waitForSelector('#upretry', { timeout: 6000 });
+          }
+
           // Retry failed uploads cleanly
           uploadPhase = 'ok';
           await page.focus('#upretry');

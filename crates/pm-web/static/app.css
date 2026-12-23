@@ -236,7 +236,9 @@ html[data-shell="phone"] .connbar.short .connbar-text { position: absolute; widt
 html[data-shell="phone"] .connbar.short:not(.tiny) .connbar-word { display: block; min-width: 0; overflow: hidden; white-space: nowrap; }
 html[data-shell="phone"] .connbar.low.short .connbar-word { flex: 1; }
 html[data-shell="phone"] .connbar.low.tiny .connbar-retry { margin-left: auto; }
-html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 144px); }
+html[data-shell="phone"] body.np-open .connbar:not(.low) { max-width: calc(100vw - 132px); }
+/* (TIDAL's player open too: its Close takes taps 6 px outside its box) */
+html[data-shell="phone"] body.np-open:has(#embedpanel:not([hidden])) .connbar:not(.low, .embed-left) { max-width: calc(100vw - 144px); }
 html[data-shell="phone"] body:not(.np-open):has(#embedpanel:not([hidden])) .connbar:not(.low),
 html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px; transform: none; max-width: calc(100vw - 92px); }
 .node-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3108,7 +3110,8 @@ body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.sign
 .logintoken #tokhint { margin: var(--sp-1h) 0 var(--sp-1); }
 .tokwhere summary { cursor: pointer; }
 .tokplaces { margin: var(--sp-1h) 0 0; padding-left: 18px; display: grid; gap: var(--sp-1); overflow-wrap: anywhere; }
-html[data-shell="phone"] :is(#loginring, #loginqrbtn, #loginpassport, #loginretry) { min-height: 44px; }
+html[data-shell="phone"] :is(#loginring, #loginqrbtn, #loginpassport, #loginretry):not(.loginmain) { min-height: 44px; }
+html[data-shell="phone"] .logincard .btn { max-width: 100%; white-space: normal; }
 html[data-shell="phone"] :is(.logintoken, .tokwhere) > summary { padding-block: var(--sp-3h); }
 html[data-shell="phone"] .logintoken[open] form { margin-top: 0; }
 html[data-shell="phone"] .tokwhere { margin-bottom: var(--sp-2); }

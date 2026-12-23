@@ -15,7 +15,13 @@ let failed = 0;
 let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
-const textZoom = (page, pct) => page.addStyleTag({ content: `html { text-size-adjust: ${pct}% !important; -webkit-text-size-adjust: ${pct}% !important; }` });
+const textZoom = async (page, pct) => {
+  const size = () => page.evaluate(() => { const b = [...document.querySelectorAll('.btn')].find((e) => e.getClientRects().length && e.textContent.trim()); return b ? parseFloat(getComputedStyle(b).fontSize) : 0; });
+  const was = await size();
+  await page.addStyleTag({ content: `html { text-size-adjust: ${pct}% !important; -webkit-text-size-adjust: ${pct}% !important; }` });
+  const now = await size();
+  check(was > 0 && now > was * 1.3, `text at ${pct} %: it did grow (a button's text ${was.toFixed(1)} → ${now.toFixed(1)} px)`);
+};
 
 const REFUSED = { status: 401, body: { error: 'missing or wrong bearer token' } };
 const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/></svg>';
@@ -54,6 +60,9 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
     }
     const b = el.getBoundingClientRect();
     const midX = b.left + b.width / 2;
+    // (a button's words stay inside its padding)
+    let textIn = true;
+    if (el.matches('.btn')) { const rg = document.createRange(); rg.selectNodeContents(el); const t = rg.getBoundingClientRect(); const cs = getComputedStyle(el); textIn = t.left >= b.left + parseFloat(cs.paddingLeft) - 0.5 && t.right <= b.right - parseFloat(cs.paddingRight) + 0.5; }
     const hitAt = (x, y) => {
       const h = document.elementFromPoint(x, y);
       return !!h && (h === el || el.contains(h));
@@ -61,6 +70,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
     results.push({
       sel,
       i,
+      textIn,
       txt: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 40),
       w: Math.round(b.width * 10) / 10,
       h: Math.round(b.height * 10) / 10,
@@ -72,7 +82,11 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
     });
   }
   return {
-    vw: window.innerWidth,
+    // (the layout's width: with a page wider than the screen, a phone's innerWidth grows with it)
+    vw: document.documentElement.clientWidth,
+    iw: window.innerWidth,
+    // (a dialog that is too wide scrolls inside itself)
+    dlg: (() => { const d = document.querySelector('dialog[open]'); return d ? d.scrollWidth - d.clientWidth : 0; })(),
     sw: document.documentElement.scrollWidth,
     results,
     overlaps,
@@ -114,7 +128,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       await page.waitForSelector('.fb-menu .fb-item');
       const menuCheck = await inspectTargets(page, ['.fb-menu .fb-item']);
       if (cfg.tag === '360') await page.screenshot({ path: path.join(SHOTS, 'help-menu-360.png') });
-      check(menuCheck.sw <= menuCheck.vw + 1, `${cfg.tag} help menu: no horizontal overflow (${menuCheck.sw} <= ${menuCheck.vw})`);
+      check(menuCheck.sw <= menuCheck.vw + 1 && menuCheck.dlg <= 0 && menuCheck.results.every((r) => r.left >= -0.5 && r.right <= menuCheck.vw + 0.5 && r.textIn) && (!cfg.mobile || menuCheck.iw === menuCheck.vw), `${cfg.tag} help menu: no horizontal overflow (${menuCheck.sw} <= ${menuCheck.vw})`);
       check(menuCheck.overlaps.length === 0, `${cfg.tag} help menu: no overlaps (${menuCheck.overlaps.join('; ') || 'none'})`);
       if (cfg.phone) {
         check(menuCheck.results.length === 2 && menuCheck.results.every((r) => r.w >= 44 && r.h >= 44 && r.left >= 0 && r.right <= menuCheck.vw && r.hits),
@@ -129,7 +143,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       await page.waitForSelector('.fb-dialog .fb-kind');
       const repCheck = await inspectTargets(page, ['.fb-dialog .fb-kind', '.fb-dialog .fb-tick', '.fb-dialog .dialog-actions .btn']);
       if (cfg.tag === '360') await page.screenshot({ path: path.join(SHOTS, 'report-dialog-360.png') });
-      check(repCheck.sw <= repCheck.vw + 1, `${cfg.tag} report dialog: no horizontal overflow (${repCheck.sw} <= ${repCheck.vw})`);
+      check(repCheck.sw <= repCheck.vw + 1 && repCheck.dlg <= 0 && repCheck.results.every((r) => r.left >= -0.5 && r.right <= repCheck.vw + 0.5 && r.textIn) && (!cfg.mobile || repCheck.iw === repCheck.vw), `${cfg.tag} report dialog: no horizontal overflow (${repCheck.sw} <= ${repCheck.vw})`);
       check(repCheck.overlaps.length === 0, `${cfg.tag} report dialog: no overlaps (${repCheck.overlaps.join('; ') || 'none'})`);
       if (cfg.phone) {
         check(repCheck.results.length === 6 && repCheck.results.every((r) => r.w >= 44 && r.h >= 44 && r.hits),
@@ -145,7 +159,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       await page.getByRole('menuitem', { name: 'My reports' }).click();
       await page.waitForSelector('.fb-dialog .fb-row');
       const mineCheck = await inspectTargets(page, ['.fb-dialog .dialog-actions .btn']);
-      check(mineCheck.sw <= mineCheck.vw + 1, `${cfg.tag} my reports dialog: no horizontal overflow`);
+      check(mineCheck.sw <= mineCheck.vw + 1 && mineCheck.dlg <= 0 && mineCheck.results.every((r) => r.left >= -0.5 && r.right <= mineCheck.vw + 0.5 && r.textIn) && (!cfg.mobile || mineCheck.iw === mineCheck.vw), `${cfg.tag} my reports dialog: no horizontal overflow`);
       if (cfg.phone) {
         check(mineCheck.results.length === 1 && mineCheck.results[0].w >= 44 && mineCheck.results[0].h >= 44 && mineCheck.results[0].hits,
           `${cfg.tag} my reports dialog: Close >= 44x44 (${mineCheck.results.map((r) => `${r.w}x${r.h}:${r.hits}`).join(', ')})`);
@@ -189,9 +203,12 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
         ? ['#loginring', '#loginqrbtn', '#loginpassport', '#logintoken > summary', '#installlogin']
         : ['#loginring', '#loginpassport', '#logintoken > summary', '#installlogin'];
       const closedCheck = await inspectTargets(page, closedSels);
-      check(closedCheck.sw <= closedCheck.vw + 1, `${cfg.tag} login: no horizontal overflow (${closedCheck.sw} <= ${closedCheck.vw})`);
+      check(closedCheck.sw <= closedCheck.vw + 1 && closedCheck.dlg <= 0 && closedCheck.results.every((r) => r.left >= -0.5 && r.right <= closedCheck.vw + 0.5 && r.textIn) && (!cfg.mobile || closedCheck.iw === closedCheck.vw), `${cfg.tag} login: no horizontal overflow (${closedCheck.sw} <= ${closedCheck.vw})`);
+      check(closedCheck.results.length === closedSels.length, `${cfg.tag} login: every closed control is there (${closedCheck.results.length} of ${closedSels.length})`);
       check(closedCheck.overlaps.length === 0, `${cfg.tag} login: no overlaps (${closedCheck.overlaps.join('; ') || 'none'})`);
       if (cfg.phone) {
+        const mains = closedCheck.results.filter((r) => /loginring|loginpassport/.test(r.sel));
+        if (cfg.mobile) check(mains.length === 2 && mains.every((r) => r.h >= 48), `${cfg.tag} login: the two main buttons keep their 48 px (${mains.map((r) => r.h).join(', ')})`);
         check(closedCheck.results.every((r) => r.w >= 44 && r.h >= 44 && r.hits),
           `${cfg.tag} login: closed controls >= 44x44 and reachable (${closedCheck.results.map((r) => `${r.sel}:${r.w}x${r.h}:${r.hits}`).join(', ')})`);
       } else {
@@ -210,13 +227,14 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
         window.scrollTo(0, 0);
         return { overflowY, canScroll, scrolled };
       });
+      if (cfg.mobile && cfg.phone) check(scrollCheck.canScroll, `${cfg.tag} login token open: it is taller than the window`);
       check(!scrollCheck.canScroll || (scrollCheck.overflowY === 'auto' && scrollCheck.scrolled > 0),
         `${cfg.tag} login token open: page scrolls when taller than viewport (${JSON.stringify(scrollCheck)})`);
       const openSels = ['#logintoken > summary', '#tok', '.tokwhere > summary', '.tokplaces a.lnk', '#tokform button[type=submit]'];
       const openCheck = await inspectTargets(page, openSels);
       if (cfg.tag === '320') await page.screenshot({ path: path.join(SHOTS, 'login-tok-320.png'), fullPage: true });
       if (cfg.tag === '360') await page.screenshot({ path: path.join(SHOTS, 'login-tok-360.png'), fullPage: true });
-      check(openCheck.sw <= openCheck.vw + 1, `${cfg.tag} login token open: no horizontal overflow (${openCheck.sw} <= ${openCheck.vw})`);
+      check(openCheck.sw <= openCheck.vw + 1 && openCheck.dlg <= 0 && openCheck.results.every((r) => r.left >= -0.5 && r.right <= openCheck.vw + 0.5 && r.textIn) && (!cfg.mobile || openCheck.iw === openCheck.vw), `${cfg.tag} login token open: no horizontal overflow (${openCheck.sw} <= ${openCheck.vw})`);
       check(openCheck.overlaps.length === 0, `${cfg.tag} login token open: no overlaps (${openCheck.overlaps.join('; ') || 'none'})`);
       if (cfg.phone) {
         check(openCheck.results.length === 5 && openCheck.results.every((r) => r.w >= 44 && r.h >= 44 && r.hits),

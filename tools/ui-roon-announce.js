@@ -103,7 +103,7 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
         const partial = sent.slice(n0);
         check(partial.length === 2 && partial.every((x) => x.dry === 'false') && !partial.some((x) => x.file === 'albums.xlsx'), `${width}: Import after a partly failed check sends only the files that checked out (${JSON.stringify(partial)})`);
-        check(/^Importing 2 files…$/.test((s[0] || {}).text || '') && /^Imported: 1 of 5 matched this library\. The file whose check failed was left out\. Check again is above the results\.$/.test(end), `${width}: it says the file whose check failed was left out (${JSON.stringify(s.map((x) => x.text))})`);
+        check(/^Importing 2 files…$/.test((s[0] || {}).text || '') && /^Imported: 1 of 5 matched this library\. The file whose check failed was left out\. Check it again is above the results\.$/.test(end), `${width}: it says the file whose check failed was left out (${JSON.stringify(s.map((x) => x.text))})`);
         const leftVis = await page.evaluate(() => (document.querySelector('#roonout [data-roonstate]') || {}).textContent || '');
         check(/^Imported\. The file whose check failed was left out\. Check it again$/.test(leftVis), `${width}: and shows it, with Check it again (${leftVis})`);
         // Check it again checks just the file left out; its Import sends just that file.
@@ -150,10 +150,12 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 8000 }).catch(() => {});
         await reset(page); net.fail = 'albums.xlsx';
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported, except 1 file\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
-        check(s.length <= 2 && /^Imported what matched \(1 of 5 matched this library\), but not every file could be imported\. The results say which\.$/.test(end), `${width}: an import with a failed file says so in one line (${s.length}: ${end})`);
+        const partVis = await page.evaluate(() => (document.querySelector('#roonout [data-roonstate]') || {}).textContent || '');
+        check(s.length <= 2 && /^Imported what matched \(1 of 5 matched this library\), but not every file could be imported\. The results say which\. Try again is above the results\.$/.test(end), `${width}: an import with a failed file says so in one line (${s.length}: ${end})`);
+        check(partVis === 'Imported, except 1 file. Try again', `${width}: and shows it, with Try again (${partVis})`);
         net.fail = null;
 
         // An import where every file fails doesn't say Imported.
@@ -164,7 +166,7 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForSelector('#roonout .joberr', { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
-        check(/^Nothing was imported\. The results say why\.$/.test(end), `${width}: an import where every file fails says nothing was imported (${end})`);
+        check(/^Nothing was imported\. The results say why\. Try again is above the results\.$/.test(end), `${width}: an import where every file fails says nothing was imported (${end})`);
         net.fail = null;
 
         // An import where nothing matched after all (the library changed since the check): "Nothing was imported".

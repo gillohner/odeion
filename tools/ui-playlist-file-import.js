@@ -77,7 +77,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           // 3. A failed import says why; the button is back and takes the same file again.
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
           // (Playlists gets a proxy's HTML 502: the message says what the node answered)
-          const WHY = pl.at === '/playlists' ? 'The node answered 502' : 'That is not a playlist file';
+          const WHY = pl.at === '/playlists' ? 'The node answered 502. Collections shows whether it is in.' : 'That is not a playlist file';
           net.status = pl.at === '/playlists' ? 502 : 400; net.body = pl.at === '/playlists' ? '<html>Bad gateway</html>' : { error: WHY }; net.wait = 300;
           await page.focus(pl.input);
           await page.locator(pl.input).setInputFiles(FILE);
@@ -89,13 +89,27 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await page.screenshot({ path: path.join(SHOTS, `failed-${pl.at.replace(/\//g, '_')}-${width}.png`) });
           const was = sent; await page.locator(pl.input).setInputFiles(FILE);
           check(await until(() => sent === was + 1, 3000), `${tag}: the same file can be chosen again right after a failure`);
-          await sleep(500);
+          await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
           // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
           net.abort = true; net.wait = 100;
           await page.locator(pl.input).setInputFiles(FILE);
-          const netMsg = await until(() => page.evaluate((at) => /Can’t reach the node/.test((at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent) || ''), pl.at), 4000);
+          const netMsg = await until(() => page.evaluate((at) => /Can’t reach the node\. Collections shows whether it is in\./.test((at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent) || ''), pl.at), 4000);
           check(netMsg, `${tag}: network drop shows "Can’t reach the node."`);
           net.abort = false;
+          // 3c. A file moved or deleted since it was chosen can't be read: said as such, and nothing is sent.
+          if (pl.at === '/library/import') {
+            await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
+            const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'plfile-')); const p = path.join(dir, 'gone.m3u'); fs.writeFileSync(p, '#EXTM3U');
+            const before = sent;
+            // (gone between the choice and the page's read of it: the page's own handler is held back until then)
+            await page.evaluate((q) => { window.__hold = new Promise((r) => { window.__go = r; }); const was = File.prototype.arrayBuffer; File.prototype.arrayBuffer = async function () { File.prototype.arrayBuffer = was; await window.__hold; return was.call(this); }; }, pl.input);
+            await page.locator(pl.input).setInputFiles(p);
+            fs.rmSync(p);
+            await page.evaluate(() => window.__go());
+            const unread = await until(() => page.evaluate(() => { const t = document.querySelector('#libplout')?.textContent || ''; return /can’t be read any more/.test(t) && t; }), 4000);
+            check(!!unread && sent === before, `${tag}: a file that can't be read any more is said as such (${unread}, ${sent - before} sent)`);
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
           // 4. Gone to another page meanwhile: stay there; the toast offers Open.
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
           net.status = 200; net.body = ANSWER; net.wait = 1200;

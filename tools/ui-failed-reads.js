@@ -66,6 +66,16 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
       check(!state.errors.length, `${at} empty queue: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
+    // ---- whose homeserver didn't answer: theirs, or the person's own ---------------------------
+    for (const [raw, want] of [['their homeserver: GET /pub/music answered 503 Service Unavailable', 'Their homeserver isn\'t answering right now; try again later.'], ['their homeserver: error sending request for url', 'Couldn\'t reach their homeserver; check the node\'s internet connection.'], ['your homeserver: error sending request for url', 'Couldn\'t reach your homeserver; check the node\'s internet connection.']]) {
+      const who = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { [`/shared/${who}/playlists`]: { status: 502, body: { error: raw } } } });
+      await fx.go(page, `/shared/${who}`);
+      const n = await until(() => notice(page));
+      check(!!n && n.text.includes(want), `${at} a shared list: "${raw.split(':')[0]}" is said as whose it is (${n ? n.text : 'no notice'})`);
+      check(!state.errors.length, `${at} a shared list: no page error (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
     // ---- Sources ------------------------------------------------------------------------------
     {
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/sources': DOWN } });

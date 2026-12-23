@@ -674,19 +674,20 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       await context.close();
     }
     // Near the overlap boundary (360×355, 360×360 with coarse touch targets): #embedclose's 48 px reach
-    // (6 px outside its 36 px box) stays clear of #connbar / #connretry's touch reach for both the
-    // default "Reconnecting…" text and a text just under max-width
-    for (const [w, h] of [[360, 355], [360, 360]]) for (const txt of ['Reconnecting…', 'Reconnecting..']) {
-      const tag = `${w}×${h} coarse touch ("${txt}") TIDAL under Now playing`;
+    // (6 px outside its 36 px box) stays clear of #connbar / #connretry's touch reach, with the default
+    // text and with the bar as wide as it may get (whatever the font). Without TIDAL's player it may be wider
+    for (const [w, h, tidal] of [[360, 355, true], [360, 360, true], [360, 640, false]]) for (const [txt, full] of tidal ? [['Reconnecting…', false], ['Wait', true]] : [['Wait', true]]) {
+      const tag = `${w}×${h} coarse touch ("${txt}"${full ? ', widest bar' : ''}) ${tidal ? 'TIDAL under' : 'no TIDAL under'} Now playing`;
       const { page, context, net } = await open(browser, w, {
         mobile: true, touch: true, tracks: [fx.track],
         init: (ctx) => ctx.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]), JSON.stringify({ index: 0, id: 1, pos: 0 })]),
       });
       await page.setViewportSize({ width: w, height: h });
-      await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
+      if (tidal) await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      if (full) await page.evaluate(() => { document.querySelector('#connbar').style.width = '100vw'; });
       const v = await until(() => page.evaluate(async (txt) => {
         const cb = document.querySelector('#connbar');
         if (!document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
@@ -701,9 +702,12 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
         const rt = document.querySelector('#connretry'); const rb = rt.getBoundingClientRect();
         const retryReach = [[rb.left - 5, rb.top + rb.height / 2], [rb.right + 5, rb.top + rb.height / 2], [rb.left + rb.width / 2, rb.top - 7], [rb.left + rb.width / 2, rb.bottom + 7]]
           .every(([x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === rt || rt.contains(at)); });
-        const r = cb.getBoundingClientRect();
-        return { l: Math.round(r.left), r: Math.round(r.right), clearOfClose: r.right <= eb.left - 6, embedLeft: cb.classList.contains('embed-left'), ecReach, ncHits: hits('#npclose'), retryReach };
+        const r = cb.getBoundingClientRect(); const short = cb.classList.contains('short');
+        if (document.querySelector('#embedpanel').hidden) return { l: Math.round(r.left), r: Math.round(r.right), short, ncHits: hits('#npclose'), retryReach };
+        return { l: Math.round(r.left), r: Math.round(r.right), short, clearOfClose: r.right <= eb.left - 6, embedLeft: cb.classList.contains('embed-left'), ecReach, ncHits: hits('#npclose'), retryReach };
       }, txt), 4000);
+      if (full) check(!!v && !v.short && v.r === w - (tidal ? 72 : 66), `${tag}: the bar is as wide as it may get (${JSON.stringify(v)})`);
+      if (!tidal) { check(!!v && v.ncHits.every(Boolean) && v.retryReach, `${tag}: Close and Retry now take taps`); await context.close(); continue; }
       check(!!v && !v.embedLeft && v.clearOfClose && v.ecReach && v.ncHits.every(Boolean) && v.retryReach, `${tag}: centered connbar leaves #embedclose 48 px reach, #npclose, and #connretry clear (${JSON.stringify(v)})`);
       await context.close();
     }

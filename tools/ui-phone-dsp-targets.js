@@ -14,6 +14,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 const zones = [
   { id: 'linn', name: 'Living Room Linn', output: 'upnp:linn', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 25, muted: false }, now_playing: null },
+  // (a group with a volume: its Ungroup goes under Previous and Play on a phone)
+  { id: 'group:two', name: 'Upstairs', output: 'group:two', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 30, muted: false }, now_playing: null },
   { id: 'group:all', name: 'Everywhere', output: 'group:all', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: null, now_playing: null },
 ];
 const dspCfg = {
@@ -37,6 +39,9 @@ async function openDsp(browser, width, opts = {}) {
     ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
     ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
   });
+  // How far anything reaches past the screen: Settings scrolls inside #main, so a wide card widens that, not the
+  // document (and a phone's innerWidth grows with a page that is too wide: the layout's width is asked)
+  await context.addInitScript(() => { window.tooWide = () => { const m = document.querySelector('#main'); const vw = document.documentElement.clientWidth; return Math.max(m.scrollWidth - m.clientWidth, document.documentElement.scrollWidth - vw, ...[...m.querySelectorAll('.card.dsp, [data-dsp], [data-zone-del], .eq-row > *')].map((e) => Math.ceil(e.getBoundingClientRect().right - vw))); }; });
   await fx.go(page, '/settings/playback');
   if (opts.height) await page.setViewportSize({ width, height: opts.height });
   if (opts.zoom) await page.addStyleTag({ content: `html { text-size-adjust: ${opts.zoom}% !important; -webkit-text-size-adjust: ${opts.zoom}% !important; }` });
@@ -55,7 +60,7 @@ async function openDsp(browser, width, opts = {}) {
         const b = e.getBoundingClientRect();
         return { text: e.textContent.trim(), w: b.width, h: b.height };
       }));
-      check(zoneBtns.length === 3 && zoneBtns.every((b) => b.w >= 44 && b.h >= 44), `${at} Zones row buttons >= 44 px (${zoneBtns.map((b) => `${b.text}:${b.w.toFixed(1)}×${b.h.toFixed(1)}`).join(', ')})`);
+      check(zoneBtns.length === 5 && zoneBtns.every((b) => b.w >= 44 && b.h >= 44), `${at} Zones row buttons >= 44 px (${zoneBtns.map((b) => `${b.text}:${b.w.toFixed(1)}×${b.h.toFixed(1)}`).join(', ')})`);
 
       await page.locator('[data-dsp="linn"]').click();
       await page.waitForSelector('#dspbox .card.dsp');
@@ -83,7 +88,7 @@ async function openDsp(browser, width, opts = {}) {
         const actions = ['#d-save', '#d-reset', '#d-close'].map((q) => document.querySelector(q).getBoundingClientRect().height);
         const h3Fs = parseFloat(getComputedStyle(card.querySelector('h3')).fontSize);
         return {
-          over: document.documentElement.scrollWidth - innerWidth,
+          over: tooWide(),
           h3Fs,
           eqCount: eqRows.length,
           eqLabels,
@@ -113,15 +118,20 @@ async function openDsp(browser, width, opts = {}) {
       if (!zoom && w === 360) {
         await fx.go(page, '/zones');
         await page.waitForSelector('[data-zone-del="group:all"]');
-        const ug = await page.evaluate(() => {
-          const e = document.querySelector('[data-zone-del="group:all"]');
-          const b = e.getBoundingClientRect();
-          const nxt = e.closest('.zc-controls')?.querySelector('[data-zt="next"]');
-          const nb = nxt && nxt.getBoundingClientRect();
-          const gapHit = nb ? document.elementFromPoint(nb.left + nb.width / 2, nb.bottom + 2) : null;
-          return { w: b.width, h: b.height, nextClear: !gapHit || !e.contains(gapHit) };
-        });
-        check(ug.w >= 44 && ug.h >= 44 && ug.nextClear, `${at} Zones page: Ungroup >= 44 px and clear of Next reach (${ug.w.toFixed(1)}×${ug.h.toFixed(1)}, nextClear ${ug.nextClear})`);
+        // Beside Next (no volume) and under Previous and Play (with one): each button takes the taps up to 5 px
+        // outside its box on the side where Ungroup is, and Ungroup all of its own box
+        for (const [id, under] of [['group:all', false], ['group:two', true]]) {
+          const ug = await page.evaluate((id) => {
+            const e = document.querySelector(`[data-zone-del="${id}"]`); e.scrollIntoView({ block: 'center' });
+            const b = e.getBoundingClientRect(); const row = e.closest('.zc-controls');
+            const on = (x, y, el) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); };
+            const near = ['previous', 'toggle', 'next'].map((k) => { const el = row.querySelector(`[data-zt="${k}"]`); const r = el.getBoundingClientRect(); return { k, under: b.top >= r.bottom && b.left < r.right && b.right > r.left, beside: b.left >= r.right && b.top < r.bottom && b.bottom > r.top, r: Math.round(b.left - r.right), below: on(r.left + r.width / 2, r.bottom + 5, el), side: on(r.right + 5, r.top + r.height / 2, el) }; });
+            const own = [[b.left + 1, b.top + b.height / 2], [b.right - 1, b.top + b.height / 2], [b.left + b.width / 2, b.top + 1], [b.left + b.width / 2, b.bottom - 1]].every(([x, y]) => on(x, y, e));
+            return { w: b.width, h: b.height, own, near };
+          }, id);
+          const met = ug.near.filter((n) => (under ? n.under : n.beside && n.k === 'next'));
+          check(ug.w >= 44 && ug.h >= 44 && ug.own && met.length >= 1 && met.every((n) => (under ? n.below : n.side)), `${at} Zones page: Ungroup ${under ? 'under the transport' : 'beside Next'} is >= 44 px and leaves the buttons their reach (${ug.w.toFixed(1)}×${ug.h.toFixed(1)}, own ${ug.own}, ${JSON.stringify(met)})`);
+        }
       }
       check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       await context.close();
@@ -143,7 +153,7 @@ async function openDsp(browser, width, opts = {}) {
         const delEl = row.querySelector('.eq-del');
         const del = delEl.getBoundingClientRect();
         const at = document.elementFromPoint(del.left + del.width / 2, del.top + del.height / 2);
-        return { shell: document.documentElement.dataset.shell, w: del.width, h: del.height, clear: del.left >= chk.right + 4, inside: del.right <= card.right + 0.5, hit: !!at && (at === delEl || delEl.contains(at)), over: document.documentElement.scrollWidth - innerWidth };
+        return { shell: document.documentElement.dataset.shell, w: del.width, h: del.height, clear: del.left >= chk.right + 4, inside: del.right <= card.right + 0.5, hit: !!at && (at === delEl || delEl.contains(at)), over: tooWide() };
       });
       check(wide.shell === 'phone' && wide.w >= 44 && wide.h >= 44 && wide.clear && wide.inside && wide.hit && wide.over <= 0, `${w} Layout › Phone: 44×44 Remove band fits inside card, clickable, and clear of "on" (${JSON.stringify(wide)})`);
       check(!state.errors.length, `${w} Layout › Phone: no page errors (${state.errors.join(' | ')})`);
@@ -164,7 +174,7 @@ async function openDsp(browser, width, opts = {}) {
         const del = document.querySelector('.eq-del').getBoundingClientRect();
         const row = document.querySelector('.eq-row');
         const labels = [...row.querySelectorAll('label > span')].map((s) => s.textContent.trim()).join(',');
-        return { addH: add.height, delW: del.width, delH: del.height, labels, over: document.documentElement.scrollWidth - innerWidth };
+        return { addH: add.height, delW: del.width, delH: del.height, labels, over: tooWide() };
       });
       check(d < 44 && m.addH < 44 && m.delW < 44 && m.delH < 44, `1280: desktop keeps compact button sizes (DSP ${d.toFixed(1)}, Add ${m.addH.toFixed(1)}, Del ${m.delW.toFixed(1)}×${m.delH.toFixed(1)})`);
       check(m.labels === 'Type,Hz,dB,Q' && m.over <= 0, `1280: EQ labels shown without overflow (${m.labels}, over ${m.over})`);
