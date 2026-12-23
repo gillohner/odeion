@@ -331,6 +331,74 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
       } finally { await r.context.close(); }
     }
   }
+  // ---- Stream pmp/pms (#1307): each browser start raises pms, while a retry of the same address keeps it ----
+  {
+    const WAV = (() => { const rate = 16000, n = rate * 10, b = Buffer.alloc(44 + n * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); return b; })();
+    const serveWav = (route) => {
+      const m = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range || '');
+      const a = m ? Number(m[1]) : 0; const z = m && m[2] ? Math.min(Number(m[2]), WAV.length - 1) : WAV.length - 1;
+      return route.fulfill({ status: m ? 206 : 200, contentType: 'audio/wav', headers: { 'accept-ranges': 'bytes', 'content-length': String(z - a + 1), ...(m ? { 'content-range': `bytes ${a}-${z}/${WAV.length}` } : {}) }, body: WAV.subarray(a, z + 1) });
+    };
+    const r = await fx.create(browser, 1280, { realAudio: true });
+    const streamReqs = [];
+    await r.context.addInitScript(() => {
+      const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+      window.__streamSrcs = [];
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', { configurable: true, get() { return d.get.call(this); }, set(v) { window.__streamSrcs.push(String(v)); d.set.call(this, v); } });
+    });
+    await r.context.route((u) => u.origin === fx.ORIGIN && u.pathname.startsWith('/v1/'), async (route) => {
+      const u = new URL(route.request().url()); const v = u.pathname.slice(3);
+      if (v === '/info') return route.fulfill({ json: NODE_INFO });
+      if (v === '/me') return route.fulfill({ json: { role: 'owner', key: 'k-fixture', zones: [] } });
+      if (v === '/zones' || v === '/sources' || v === '/playlists' || v === '/sources/downloads' || v === '/jobs' || v === '/health') return route.fulfill({ json: [] });
+      if (v === '/play-order') return route.fulfill({ json: { order: [], services: [] } });
+      if (v === '/library/tracks') return route.fulfill({ json: { tracks: [], next: null } });
+      if (v === '/library/home') return route.fulfill({ json: { played: [], added: [], forgotten: [] } });
+      if (v.startsWith('/sources/tidal/library/')) {
+        const kind = v.split('/').pop();
+        return route.fulfill({ json: { source: 'tidal', kind, items: PAGES[kind] || [], total: (PAGES[kind] || []).length } });
+      }
+      if (v.startsWith('/sources/tidal/stream/')) {
+        streamReqs.push({ pmp: u.searchParams.get('pmp'), pms: Number(u.searchParams.get('pms')) });
+        return serveWav(route);
+      }
+      return route.fallback();
+    });
+    try {
+      await fx.go(r.page, '/library');
+      await r.page.waitForSelector('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]', { timeout: 5000 });
+      await r.page.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]');
+      for (let k = 0; k < 100; k++) {
+        const t = await r.page.evaluate(() => document.querySelector('#browser').currentTime);
+        if (t > 0.2) break;
+        await sleep(50);
+      }
+      const srcs1 = await r.page.evaluate(() => window.__streamSrcs.slice());
+      const u1 = new URL(srcs1[0], fx.ORIGIN);
+      const pmp1 = u1.searchParams.get('pmp'); const pms1 = Number(u1.searchParams.get('pms'));
+      // Break off mid-song: retry of the same address keeps pmp and pms
+      await r.page.evaluate(() => document.querySelector('#browser').dispatchEvent(new Event('error')));
+      for (let k = 0; k < 60; k++) {
+        const n = await r.page.evaluate(() => window.__streamSrcs.length);
+        if (n >= 2) break;
+        await sleep(100);
+      }
+      const srcs2 = await r.page.evaluate(() => window.__streamSrcs.slice());
+      const u2 = new URL(srcs2[1], fx.ORIGIN);
+      check(!!pmp1 && u2.searchParams.get('pmp') === pmp1 && Number(u2.searchParams.get('pms')) === pms1, `stream retry keeps pmp and pms (${srcs1[0]} -> ${srcs2[1]})`);
+      // Starting the song again raises pms with the same pmp
+      await r.page.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]');
+      for (let k = 0; k < 60; k++) {
+        const n = await r.page.evaluate(() => window.__streamSrcs.length);
+        if (n >= 3) break;
+        await sleep(50);
+      }
+      const srcs3 = await r.page.evaluate(() => window.__streamSrcs.slice());
+      const u3 = new URL(srcs3[2], fx.ORIGIN);
+      check(u3.searchParams.get('pmp') === pmp1 && Number(u3.searchParams.get('pms')) > pms1, `new start raises pms (${pms1} -> ${u3.searchParams.get('pms')}, same pmp=${pmp1})`);
+      check(!r.state.errors.length, `stream pmp/pms: no page errors (${r.state.errors.join(' | ')})`);
+    } finally { await r.context.close(); }
+  }
   await browser.close();
   if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }
   console.log('your TIDAL and Qobuz music in Library: live, playable, hidden when not connected');

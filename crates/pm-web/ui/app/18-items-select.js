@@ -159,7 +159,7 @@
       const q = $('#ppq', d).value.trim();
       const rows = $$('[data-ppi]', d); const newBtn = $('[data-ppnew]', d);
       if (unread() && !q) { const r = $('[data-ppretry]', d); if (r) r.focus(); return; }
-      if (rows.length === 1 && q) { rows[0].click(); return; }
+      if (rows.length === 1 && q && ($('.name', rows[0])?.textContent || '').trim().toLowerCase() === q.toLowerCase()) { rows[0].click(); return; }
       if (!rows.length && newBtn) { newBtn.click(); return; }
       const to = rows[0] || newBtn; if (to) to.focus();
     };

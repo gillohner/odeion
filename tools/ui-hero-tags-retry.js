@@ -82,10 +82,11 @@ async function setup(browser, width, kind, id, tagsStatus, opts = {}) {
   await ctx.context.addInitScript(LISTENERS);
   // GET /v1/item/<kind>/<id> (the page's own read): counted in ctx.items; read n waits for
   // ctx.holds[n] when there is one (a promise)
-  ctx.items = 0; ctx.holds = {};
+  ctx.items = 0; ctx.holds = {}; ctx.itemStatus = 200;
   await ctx.context.route(/\/v1\/item\/(song|album|artist)\/[^/?]+(\?|$)/, async (r) => {
     if (r.request().method() !== 'GET') return r.fallback();
     const n = ++ctx.items; if (ctx.holds[n]) await ctx.holds[n];
+    if (ctx.itemStatus !== 200) return r.fulfill({ status: ctx.itemStatus, contentType: 'application/json', body: JSON.stringify({ error: 'node busy' }) });
     return r.fallback();
   });
   if (opts.reviews) await ctx.context.route(/\/v1\/reviews/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(r.request().method() === 'GET' ? { reviews: [] } : {}) }));
@@ -138,9 +139,18 @@ async function run(browser, width, kind, id) {
   if (!s || !s.retry) { check(false, `${where}: nothing to press, the rest is not tested`); await ctx.context.close(); return; }
 
   // Failing again: the focus goes to the new Try again, and stays when Pubky's answer redraws
-  let before = ctx.asks;
-  await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
+  // (holding Enter down on Try again does not count repeats as acting elsewhere and only tries once)
+  let before = ctx.asks; const itemsBefore = ctx.items;
+  await page.focus(`${GROUP} [data-htag-retry]`);
+  const hold = gate(); ctx.holds[ctx.items + 1] = hold.p;
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  hold.go();
   check(await focusOn(page, '[data-htag-retry="song"]:not([aria-busy])'), `${where}: failed again: the focus is on the new Try again (${(await groupState(page))?.focus})`);
+  await page.keyboard.down('Enter');
+  await page.waitForTimeout(100);
+  await page.keyboard.up('Enter');
+  check(ctx.asks === before + 1 && ctx.items === itemsBefore + 1, `${where}: holding Enter on Try again asks once (${ctx.asks - before} tags, ${ctx.items - itemsBefore} page)`);
   check(ctx.asks > before, `${where}: Try again asks the node for your tags again (${ctx.asks - before} asks)`);
   await markGroup(page);
   check(await redrawn(page), `${where}: failed again: Pubky's late answer draws the tags again`);
@@ -160,6 +170,22 @@ async function run(browser, width, kind, id) {
   check(!!s && s.plus, `${where}: read now: the group has its + (${s && s.text})`);
   check(!!s && /data-htag-plus/.test(s.focus), `${where}: the focus stays on the + after Pubky's answer (${s && s.focus})`);
   await page.screenshot({ path: path.join(SHOTS, `read-${kind}-${width}.png`) });
+  // If the item read itself fails while Enter is still held on Try again (#htags goes away, so only
+  // place() can restore focus), key repeats must not cancel place() onto the page's Try again
+  if (kind === 'song' && width === 1280) {
+    ctx.tagsStatus = 500;
+    await fx.go(page, `/${kind}/${id}`);
+    await page.waitForSelector(`${GROUP} [data-htag-retry]`);
+    const failHold = gate(); ctx.holds[ctx.items + 1] = failHold.p; ctx.itemStatus = 502;
+    await page.focus(`${GROUP} [data-htag-retry]`);
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    failHold.go();
+    await page.keyboard.up('Enter');
+    check(await focusOn(page, '[data-failed] [data-retry]'), `${where}: held Enter during failing item redraw moves focus to [data-failed] [data-retry]`);
+    ctx.itemStatus = 200;
+  }
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
 }

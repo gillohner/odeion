@@ -286,7 +286,7 @@
       b.dataset.n = String(n); b.textContent = countOf(n, 'replies', 'reply');
     };
     const repliesNow = (li) => { const b = $(':scope > .toolbar [data-creplies]', li); return b ? Number(b.dataset.n) || 0 : 0; };
-    const replies = async (li, post, preserveReply = false) => {
+    const replies = async (li, post, preserveReply = false, added = 0) => {
       if (!li || !li.isConnected) return;
       let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
       const sub = $(':scope > .comment-sub', li); if (!sub || !sub.isConnected) return;
@@ -299,7 +299,7 @@
         if (kept.val.trim()) fill(nf, kept.val); else if (kept.val) nf.elements.content.value = kept.val;
         if (kept.focused) { const ta = nf.elements.content; ta.focus({ preventScroll: true }); try { ta.setSelectionRange(...kept.at); } catch { /* */ } }
       } else setReplyExpanded(li, false);
-      if (t.indexed !== false) { const was = repliesNow(li); setReplies(li, was < 20 ? t.comments.length : Math.max(was, t.comments.length)); }
+      if (t.indexed !== false) { const was = repliesNow(li); setReplies(li, was < 20 ? t.comments.length : Math.max(was + added, t.comments.length)); }
     };
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
@@ -328,7 +328,7 @@
         $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key && x.elements.content.value.trim() === content).forEach((x) => { x.elements.content.value = ''; x.querySelector('button').disabled = true; });
         toast(replyTo ? 'Reply posted' : 'Comment posted');
         const open = li && $(':scope > .comment-sub > form.comment-form', li); const more = open ? open.elements.content.value.trim() : '';
-        if (replyTo) await replies(li, replyTo, !!more && more !== content); else await show();
+        if (replyTo) await replies(li, replyTo, !!more && more !== content, 1); else await show();
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
