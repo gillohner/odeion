@@ -312,7 +312,7 @@
   // Another action running from the bar (Play, Add to queue, Add to collection…, Tag…): carried
   // over to a bar drawn anew by a library change or filter while it is under way, so its button
   // stays busy and cannot send the same action twice
-  let selBusy = null;
+  const selBusy = new Map(); // (by action: Add to queue still running while Tag… is pressed too)
   // A playlist change that goes by a song's place (a row's Remove, Move up or down, a pin, the
   // bar's Remove) holds that playlist's songs from the press until a draw that read the list after
   // the change has drawn them: a second press on the list still on screen would go by an old place
@@ -401,7 +401,7 @@
     root.style.setProperty('--selbar-bottom', `${Math.max(ceiling > 8 ? 8 : 16, Math.min(want, window.innerHeight - selBar.offsetHeight - ceiling))}px`);
   };
   onConnbarPlace = placeSelbar;
-  const endSelect = (keepBusy = false) => { if (!keepBusy) selBusy = null; const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
+  const endSelect = (keepBusy = false) => { if (!keepBusy) selBusy.clear(); const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
@@ -429,16 +429,16 @@
         const raw = (async () => {
           try { return await fn(job); }
           finally {
-            const still = selBusy === job;
-            if (still) selBusy = null;
+            const still = selBusy.get(what) === job;
+            if (still) selBusy.delete(what);
             if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect();
           }
         })();
         job.p = raw.catch(() => {});
-        selBusy = job;
+        selBusy.set(what, job);
         return raw;
       };
-      const closeSame = (job) => { if (selBusy === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(); };
+      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(); };
       $$('[data-sel]', selBar).forEach((b) => b.onclick = async (e) => {
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect();
@@ -472,9 +472,10 @@
         if (what === 'remove') { const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a)); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; if (!(opts.held && opts.held())) job.held.forEach((x) => { x.inert = false; }); if (selOn() && selNow.sel === sel) endSelect(); } }
       });
       if ((selRemoving && selRemoving.sel === sel) || (opts.held && opts.held())) $$('button', selBar).forEach((b) => { b.disabled = true; });
-      if (selBusy && selNow && selBusy.page === selNow.page && selBusy.where === selNow.where) {
-        const nb = $(`[data-sel="${CSS.escape(selBusy.what)}"]`, selBar);
-        if (nb && !nb.disabled && !BUSY.has(nb)) busy(nb, () => selBusy.p, selBusy.ev);
+      for (const job of selBusy.values()) {
+        if (!selNow || job.page !== selNow.page || job.where !== selNow.where) continue;
+        const nb = $(`[data-sel="${job.what}"]`, selBar);
+        if (nb && !nb.disabled && !BUSY.has(nb)) busy(nb, () => job.p, job.ev);
       }
       if (refocus) { const b = $(`[data-sel="${CSS.escape(refocus)}"]`, selBar); if (b && !b.disabled) b.focus({ preventScroll: true }); }
     };

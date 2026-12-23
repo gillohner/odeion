@@ -996,7 +996,7 @@
           }
           if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
           if (!Array.isArray(cur.rules)) cur.rules = [];
-          let prevGen = 0; let busyEdit = false;
+          let prevGen = 0; let busyEdit = false; const nav = navGen;
           const draw = (focusSel = null) => {
             main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
               + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night techno"></label>
@@ -1024,13 +1024,20 @@
             main.onchange = (e) => { if (state.view !== 'smart-edit') { main.onchange = null; return; } if (e.target.dataset && e.target.dataset.k === 'field') { sync(); const i = Number(e.target.closest('[data-smrule]').dataset.smrule); cur.rules[i] = { field: e.target.value, op: SMART_FIELDS[e.target.value].ops[0][0], value: '' }; draw(`[data-smrule="${i}"] [data-k="field"]`); } preview(); };
             $('#smadd').onclick = () => { sync(); cur.rules.push({ field: 'genre', op: 'contains', value: '' }); draw(`[data-smrule="${cur.rules.length - 1}"] [data-k="field"]`); };
             $$('[data-smrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smrm); sync(); cur.rules.splice(i, 1); draw(cur.rules.length ? `[data-smrule="${Math.min(i, cur.rules.length - 1)}"] [data-smrm]` : '#smadd'); });
+            // (a held Enter or Space acts once: the focus handed on to the next Remove doesn't go on removing)
+            $('.smartedit', main).onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-smrm], [data-smseedrm], #smadd')) e.preventDefault(); };
+            // Save and Delete wait for each other; a rule changed meanwhile draws them waiting still
+            const editor = () => nav === navGen && state.view === 'smart-edit' && state.viewArg === sid; // (this form, not one opened later)
+            const lockEdit = (lock) => { busyEdit = lock; if (editor()) ['#smsave', '#smdel'].forEach((s) => { const b = $(s, main); if (b) b.disabled = lock; }); };
+            if (busyEdit) lockEdit(true);
+            // (a change that failed: the pressed button has the focus again)
+            const failEdit = (e, sel, had) => { toast(e.message, 'error'); lockEdit(false); const b = editor() && had && lostFocus() && $(sel, main); if (b) b.focus({ preventScroll: true }); };
             $('#smsave').onclick = async () => {
               if (busyEdit) return;
               sync(); if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
-              busyEdit = true; const sb = $('#smsave'); const db = $('#smdel');
-              if (sb) sb.disabled = true; if (db) db.disabled = true;
-              try { const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body()); toast(`Saved “${saved.name}”`); setView('smart', saved.id); }
-              catch (e) { toast(e.message, 'error'); busyEdit = false; if (sb && sb.isConnected) sb.disabled = false; if (db && db.isConnected) db.disabled = false; }
+              const had = document.activeElement === $('#smsave'); lockEdit(true);
+              try { const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body()); toast(`Saved “${saved.name}”`); if (editor()) setView('smart', saved.id); }
+              catch (e) { failEdit(e, '#smsave', had); }
             };
             const del = $('#smdel');
             if (del) {
@@ -1038,9 +1045,9 @@
               del.onclick = async () => {
                 if (busyEdit) return;
                 if (!del.dataset.armed) { del.dataset.armed = '1'; del.innerHTML = `${icon('trash')} Really delete?`; return; }
-                busyEdit = true; const sb = $('#smsave'); del.disabled = true; if (sb) sb.disabled = true;
-                try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); setView('playlists'); }
-                catch (e) { toast(e.message, 'error'); busyEdit = false; if (del.isConnected) del.disabled = false; if (sb && sb.isConnected) sb.disabled = false; }
+                const had = document.activeElement === del; lockEdit(true);
+                try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+                catch (e) { failEdit(e, '#smdel', had); }
               };
             }
             preview();

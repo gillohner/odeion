@@ -146,13 +146,15 @@ const menuLabels = async (page) => page.$$eval('.popover.menu:not([hidden]) .pop
         await page.locator(`.idrow[data-track="101"] input[value="${rec(2)}"]`).check();
         const find = page.locator('.idrow[data-track="102"] form[data-find]');
         let candMode = 'empty';
-        await page.route('**/v1/library/tracks/102/candidates*', (route) => {
+        let heldCand = null;
+        await page.route('**/v1/library/tracks/102/candidates*', async (route) => {
           const u = new URL(route.request().url());
-          if (candMode === 'empty') {
+          const mode = candMode === 'held' ? await heldCand : candMode;
+          if (mode === 'empty') {
             state.hits.push({ v: '/library/tracks/102/candidates', q: u.search });
             return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ track: track(102, 2), suggestions: [], needs_contact: false, found: [] }) });
           }
-          if (candMode === 'dup') {
+          if (mode === 'dup') {
             state.hits.push({ v: '/library/tracks/102/candidates', q: u.search });
             return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ track: track(102, 2), suggestions: [], needs_contact: false, found: [{ recording: rec(11), release: REL, title: 'Current Song', artist: 'Band', release_title: 'Album', score: 0.99, source: 'search' }, { recording: rec(13), release: REL, title: 'The Right Song', artist: 'Band', release_title: 'Album', score: 0.97, source: 'search' }] }) });
           }
@@ -161,9 +163,35 @@ const menuLabels = async (page) => page.$$eval('.popover.menu:not([hidden]) .pop
         await find.locator('input').fill('no match typo');
         await find.locator('button').click();
         await until(async () => state.hits.some((h) => h.v === '/library/tracks/102/candidates' && h.q === '?q=no%20match%20typo'));
-        await sleep(100);
+        await until(async () => (await page.locator('.idrow[data-track="102"] form[data-find] button').isDisabled()) === false);
         const keptEmpty = await page.evaluate(() => ({ val: document.querySelector('.idrow[data-track="102"] form[data-find] input')?.value, focused: document.activeElement?.matches('.idrow[data-track="102"] form[data-find] input') }));
         check(keptEmpty.val === 'no match typo' && keptEmpty.focused, `${at}: empty MusicBrainz search keeps query and focus (${JSON.stringify(keptEmpty)})`);
+        // Typing for another song when an answer comes: the words, the focus and the caret stay there
+        const other = page.locator('.idrow[data-track="101"] form[data-find] input');
+        const whileOther = async (mode, move) => {
+          candMode = 'held'; let go; heldCand = new Promise((res) => { go = () => res(mode); });
+          await page.evaluate(() => { document.querySelector('.idrow[data-track="102"]').dataset.before = ''; });
+          await find.locator('button').click();
+          await move();
+          go();
+          // (nothing found: Search can be pressed again; recordings found: the page is drawn again with them)
+          return until(async () => (mode === 'empty' ? !(await find.locator('button').isDisabled()) : (await page.locator(`.idrow[data-track="102"]:not([data-before]) input[value="${rec(13)}"]`).count()) === 1));
+        };
+        for (const mode of ['empty', 'dup']) {
+          const came = await whileOther(mode, async () => { await other.fill('other words'); await other.focus(); await other.evaluate((el) => el.setSelectionRange(5, 5)); });
+          const o = await page.evaluate(() => { const el = document.querySelector('.idrow[data-track="101"] form[data-find] input'); return { val: el.value, on: document.activeElement === el, at: el.selectionStart }; });
+          check(came && o.val === 'other words' && o.on && o.at === 5, `${at}: a search that ${mode === 'empty' ? 'finds nothing' : 'finds recordings'} leaves another song's words and focus alone (${came}, ${JSON.stringify(o)})`);
+        }
+        // (nor does it take the focus from outside the page, as from the player)
+        await page.evaluate(() => { const b = document.createElement('button'); b.id = 'outside'; b.textContent = 'x'; document.querySelector('.player').append(b); });
+        const drawn = await whileOther('dup', () => page.focus('#outside'));
+        const out = await page.evaluate(() => document.activeElement?.id);
+        check(drawn && out === 'outside', `${at}: a search that finds recordings leaves the focus on the player (${drawn}, ${out})`);
+        await page.evaluate(() => document.querySelector('#outside').remove());
+        await other.fill('');
+        await page.goBack(); await page.waitForSelector('#imore'); await page.goForward(); // (the page anew: nothing found before)
+        await page.waitForSelector('.idrow[data-track="102"]');
+        await page.locator(`.idrow[data-track="101"] input[value="${rec(2)}"]`).check();
         candMode = 'dup';
         await find.locator('input').fill('right song band');
         await find.locator('button').click();

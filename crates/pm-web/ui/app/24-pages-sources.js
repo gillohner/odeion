@@ -511,9 +511,6 @@
           break;
         }
         case 'radio': {
-          const again = redrawing('radio');
-          const rf = again ? state.radioFocus : null; state.radioFocus = null;
-          const place = again ? keepPlace() : null;
           const wantedR = state.viewArg && state.viewArg.q;
           if (wantedR && (!state.radioResults || state.radioResults.q !== wantedR)) {
             try { const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(wantedR)); state.radioResults = { q: wantedR, stations: r.stations, nav: navGen }; } catch (e) { toast(e.message, 'error'); state.radioResults = { q: wantedR, stations: [], nav: navGen }; }
@@ -521,40 +518,57 @@
           }
           const saved = (await api('GET', '/radio/stations')).stations;
           if (state.view !== 'radio') return;
+          // (read once its answers are in: where they scrolled or tabbed to meanwhile is kept)
+          const again = redrawing('radio');
+          const rf = again ? state.radioFocus : null; state.radioFocus = null;
+          const place = again ? keepPlace() : null;
           const oldRq = again ? $('#rq', main) : null;
           const typedRq = oldRq ? { val: oldRq.value, focused: document.activeElement === oldRq, s: oldRq.selectionStart, e: oldRq.selectionEnd, dir: oldRq.selectionDirection } : null;
           const row = (st, isSaved) => `<div class="list-row clickable" data-st-row="${esc(st.id)}"${isSaved ? ' data-st-saved' : ''}><button class="icon-btn" data-st-play="${esc(st.id)}" title="Play" aria-label="Play ${esc(st.name || 'this station')}">${icon('play')}</button><div class="avatar" style="background:hsl(${hue(st.name)} 35% 28%);overflow:hidden">${st.favicon ? `<img src="${esc(st.favicon)}" alt="" style="width:100%;height:100%;object-fit:cover" data-err="remove">` : esc(initials(st.name))}</div><div class="grow"><div class="name">${esc(st.name)}</div><div class="sub">${esc([st.country, st.codec ? st.codec + (st.bitrate ? ' ' + st.bitrate + ' kbps' : '') : '', (st.tags || []).slice(0, 4).join(', ')].filter(Boolean).join(' · '))}</div></div>${isSaved ? `<button class="btn sm ghost" data-st-del="${esc(st.id)}">Remove</button>` : saved.some((x) => x.url === st.url) ? '<span class="pill ok">saved</span>' : `<button class="btn sm" data-st-save="${esc(st.id)}">Save</button>`}${webUrl(st.homepage) ? `<a class="icon-btn" href="${esc(webUrl(st.homepage))}" target="_blank" rel="noopener" title="Homepage">${icon('external')}</a>` : ''}</div>`;
           const results = state.radioResults || { q: '', stations: [] };
           const savedSec = saved.length ? `<section class="section" id="rsaved"><div class="section-head"><h3>Saved stations</h3></div><div class="list">${saved.map((st) => row(st, true)).join('')}</div></section>` : '';
           const resultsSec = results.q ? `<section class="section" id="rresults"><div class="section-head"><h3>Results for “${esc(results.q)}”</h3></div>${results.stations.length ? `<div class="list">${results.stations.map((st) => row(st, false)).join('')}</div>` : '<p class="muted">No stations matched.</p>'}</section>` : '';
+          const noStations = emptyState('radio', 'No stations yet', 'Search the directory above and save the ones you like.');
           main.innerHTML = pageHead('Radio', 'internet radio via radio-browser.info')
             + `<div class="toolbar"><input class="input" id="rq" type="search" aria-label="Station search" placeholder="Search stations by name (jazz, FIP, BBC 6…)" value="${esc(results.q)}"><button class="btn primary" id="rsearch">${icon('search')} Search</button><span class="muted small">Streams play on any zone; lossy codecs show as Lossy in the signal path.</span></div>`
             // (a search's results come first, so a phone shows them without scrolling past the saved stations;
             // on a later visit the saved ones are first again, with that search's results below)
-            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec : savedSec + resultsSec) : (savedSec || emptyState('radio', 'No stations yet', 'Search the directory above and save the ones you like.')));
+            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec : savedSec + resultsSec) : (savedSec || noStations));
           // (each row's own station: a saved one the directory now lists with a new address is in both lists)
           const stationOf = (el) => { const r = el.closest('[data-st-row]'); return (r.hasAttribute('data-st-saved') ? saved : results.stations).find((x) => x.id === r.dataset.stRow); };
+          // (one search at a time: a newer one, or the box emptied, ends the one still running, so its
+          // answer stays away and Search can be pressed again. The results go from the page as it
+          // stands: the box being typed in stays the same one)
           const clearResults = () => {
+            if (state.radioAsk) state.radioAsk.abort();
             if (!state.radioResults) return;
             state.radioResults = null;
             if (state.viewArg && state.viewArg.q) { state.viewArg = undefined; try { history.replaceState({ ...(history.state || {}), arg: null }, '', '/radio'); } catch { /* sandboxed */ } }
-            if ($('#rresults', main)) render();
+            const r = $('#rresults', main); if (!r) return;
+            if (saved.length) r.remove(); else r.outerHTML = noStations;
           };
           const doSearch = async () => {
             const q = $('#rq').value.trim();
             if (!q) { clearResults(); return; }
+            if (state.radioAsk) state.radioAsk.abort();
+            const ask = state.radioAsk = new AbortController(); ask.q = q;
             try {
-              const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q));
+              const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q), undefined, { signal: ask.signal });
+              if (ask.signal.aborted) return;
               state.radioResults = { q, stations: r.stations, nav: navGen };
               if (state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
               if (state.view === 'radio') render();
-            } catch (e) { toast(e.message, 'error'); }
+            } catch (e) { if (!ask.signal.aborted) toast(e.message, 'error'); }
           };
           const rqEl = $('#rq');
           if (typedRq && typedRq.val !== results.q) rqEl.value = typedRq.val;
           $('#rsearch').onclick = doSearch;
           rqEl.onkeydown = (e) => {
-            if (e.key === 'Enter') $('#rsearch').click();
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) {
+              // (other words than the search still running: that one ends, which frees the button a moment later)
+              if (state.radioAsk && state.radioAsk.q !== rqEl.value.trim()) state.radioAsk.abort();
+              setTimeout(() => { const b = $('#rsearch'); if (b) b.click(); });
+            }
             else if (e.key === 'Escape' && rqEl.value) { e.preventDefault(); rqEl.value = ''; rqEl.dispatchEvent(new Event('input', { bubbles: true })); }
           };
           needsText(rqEl, $('#rsearch'));
@@ -562,6 +576,9 @@
           $$('[data-st-play]', main).forEach((b) => b.onclick = () => playStation(stationOf(b)));
           // The whole row plays the station, not only the small play button (fresh-eyes review)
           $$('[data-st-row]', main).forEach((r) => r.onclick = (e) => { if (e.target.closest('button, a, input')) return; state.startAnchor = null; playStation(stationOf(r)); });
+          // A held Enter or Space acts once: the focus handed on to the next station's Remove, or to the
+          // saved one's Play, doesn't go on removing stations or start one (as a collection's rows)
+          $$('#rsaved, #rresults', main).forEach((box) => box.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-st-del], [data-st-save], [data-st-play]')) e.preventDefault(); });
           $$('[data-st-save]', main).forEach((b) => b.onclick = async () => {
             const had = document.activeElement === b; const id = b.dataset.stSave;
             try {

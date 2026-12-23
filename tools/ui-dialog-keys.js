@@ -107,8 +107,13 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
       check(await page.evaluate(() => document.activeElement?.matches('dialog[open] [data-field]')), `${at}: typing on Rename collection heading moves focus to the field`);
     }
     await page.locator('dialog[open] [data-field]').fill('Renamed Mix');
+    // (the Enter that ends an input method's word, as some WebKit versions send it, saves nothing)
+    await page.evaluate(() => { const e = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }); document.activeElement.dispatchEvent(e); });
+    await sleep(100);
+    check(await page.locator('dialog[open] [data-field]').count() === 1 && !renamePuts.length, `${at}: an input method's Enter leaves the dialog open`);
     await page.keyboard.press('Enter');
     await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+    for (let i = 0; i < 80 && !renamePuts.length; i++) await sleep(25); // (the dialog closes before its change is sent)
     check(renamePuts.length === 1 && renamePuts[0].name === 'Renamed Mix', `${at}: Enter in Rename collection saves (${JSON.stringify(renamePuts)})`);
 
     if (width >= 600) {
@@ -122,7 +127,9 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
       await page.locator('dialog[open] [data-k="title"]').fill('Updated Title');
       await page.keyboard.press('Enter');
       await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
-      const tagsPut = state.hits.slice(hitsBeforeTags).find((h) => h.v === '/library/tracks/1/edit' && h.m === 'PUT');
+      const tagsPutNow = () => state.hits.slice(hitsBeforeTags).find((h) => h.v === '/library/tracks/1/edit' && h.m === 'PUT');
+      for (let i = 0; i < 80 && !tagsPutNow(); i++) await sleep(25);
+      const tagsPut = tagsPutNow();
       check(!!tagsPut && JSON.parse(tagsPut.body).title === 'Updated Title', `${at}: Enter in Edit tags saves`);
 
       await fx.go(page, '/library');

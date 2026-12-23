@@ -293,26 +293,27 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
   // 5. Large text scaling (170% via Chromium text-size-adjust at 360 px) across all four areas
   const zoomed = await chromium.launch({ args: ZOOM_ARGS });
   try {
-    for (const [route, sel, fixtures] of [
-      ['/', '.setup-card a.lnk', setupFixtures(true)],
-      ['/library', '.libstatus #stsave', libFixtures('error', true)],
-      ['/library/node', '#acidrow .set-help a', libFixtures('saved', false, 'refused')],
-      ['/sources/tidal', 'a[href*="/docs/guides/"]', libFixtures('saved', false, 'missing', true)],
-      ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', libFixtures('saved')],
-      ['/sources/youtube', 'a[href*="console.cloud.google.com"]', libFixtures('saved')],
-      ['/settings/accounts', 'a.sg-ext', libFixtures('saved')],
+    for (const [route, sel, fixtures, want] of [
+      ['/', '.setup-card a.lnk', setupFixtures(true), 3],
+      ['/library', '.libstatus #stsave', libFixtures('error', true), 1],
+      ['/library/node', '#acidrow .set-help a', libFixtures('saved', false, 'refused'), 1],
+      ['/sources/tidal', 'a[href*="/docs/guides/"]', libFixtures('saved', false, 'missing', true), 2],
+      ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', libFixtures('saved'), 1],
+      ['/sources/youtube', 'a[href*="console.cloud.google.com"]', libFixtures('saved'), 1],
+      ['/settings/accounts', 'a.sg-ext', libFixtures('saved'), 2],
     ]) {
       const { page, context, state } = await fx.create(zoomed, 360, { mobile: true, touch: true, tracks: [], fixtures });
       try {
         await page.setViewportSize({ width: 360, height: 640 });
         await fx.go(page, route);
-        await page.waitForSelector(sel);
+        // (each link is drawn with its own card's read: all of them first)
+        await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length >= n, [sel, want], { timeout: 6000 }).catch(() => {});
         const before = await measureAll(page, sel);
         await textZoom(page, 170);
         await page.waitForTimeout(150);
         const m = await measureAll(page, sel);
-        const grew = m.items.length >= 1 && m.items.every((it, i) => before.items[i] && it.fontSize >= before.items[i].fontSize * 1.4);
-        check(grew, `360-170% ${route}: computed fontSize grew (${before.items.map((x) => x.fontSize)} -> ${m.items.map((x) => x.fontSize)})`);
+        const grew = before.items.length === want && m.items.length === want && m.items.every((it, i) => before.items[i] && it.fontSize >= before.items[i].fontSize * 1.4);
+        check(grew, `360-170% ${route}: ${want} link(s), computed fontSize grew (${before.items.map((x) => x.fontSize)} -> ${m.items.map((x) => x.fontSize)})`);
         check(m.items.every((it) => it.fitsCard && it.reachW >= 44 && it.reachH >= 44), `360-170% ${route}: links fit inside card with >= 44 px reach (${JSON.stringify(m.items)})`);
         check(!m.stolen.length && m.overflow <= 0, `360-170% ${route}: no stolen taps or overflow (stolen: ${m.stolen.join('; ')}, overflow: ${m.overflow})`);
         check(!state.errors.length, `360-170% ${route}: no page errors (${state.errors.join('; ')})`);

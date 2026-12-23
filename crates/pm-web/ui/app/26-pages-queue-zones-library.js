@@ -351,7 +351,8 @@
             if (state.view !== 'library' || (state.viewArg && state.viewArg !== 'mine')) return;
             const again = redrawing('library:mine');
             const place = again ? keepPlace() : null;
-            const typed = (again ? ['imppath', 'bulklabel', 'copyrate'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
+            const typed = (again ? ['imppath', 'bulklabel', 'copyrate'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f && f.value !== f.defaultValue).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
+            const oldRate = $('#copyrate', main); if (oldRate) oldRate.onchange = oldRate.onblur = null; // (taken off the page half typed, a browser calls that a change)
             const advOpen = again ? $$('details.set-adv', main).map((d) => d.open) : [];
             const hs = (st && st.homeserver) || { mode: 'none' };
             const sv = st && st.saving;
@@ -385,7 +386,7 @@
             bindResign(main);
             if ((sv && sv.state === 'saving') || (pk && pk.sync && pk.sync.running)) { clearTimeout(state.savePoll); state.savePoll = setTimeout(() => { if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); }, 3000); }
             $$('[data-goto-accounts]', main).forEach((b) => b.onclick = () => setView('settings', 'accounts'));
-            const cr = $('#copyrate'); if (cr) cr.onchange = async () => { const kb = Math.max(0, Math.round(Number(cr.value) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); } };
+            const cr = $('#copyrate'); if (cr) cr.onchange = async () => { cr.onblur = null; const kb = Math.max(0, Math.round(Number(cr.value) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); cr.defaultValue = cr.value; toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); const box = $('#copyrate'); if (box) box.value = box.defaultValue; } };
         const bt = $('#bulktag'); if (bt) bt.onclick = async () => {
           const label = $('#bulklabel').value.trim(); if (!label) return; bt.disabled = true;
           try { const r = await api('POST', '/tags/bulk', { label }); $('#bulkout').textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`; }
@@ -410,6 +411,9 @@
               drawUploads();
             }
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f && f.value !== t.val) f.value = t.val; });
+            // (a speed limit still being typed when the page was drawn again: its new box saves it when it
+            // is left, as the browser says nothing about text the page itself put back)
+            if (cr && typed.some((t) => t.id === 'copyrate' && t.focused) && cr.value !== cr.defaultValue) cr.onblur = () => cr.dispatchEvent(new Event('change', { bubbles: true }));
             if (advOpen.length) $$('details.set-adv', main).forEach((d, k) => { if (advOpen[k]) d.open = true; });
             state.drawnPage = 'library:mine';
             if (place) place();
@@ -443,6 +447,7 @@
             const place = again ? keepPlace() : null;
             // (what is typed in Add a folder and as an AcoustID key, with its caret)
             const typed = (again ? ['folderadd', 'acidkey'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f && f.value).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
+            const acidSaid = again ? acidSays($('#acidout', main)) : null;
             const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
             const oldFix = again ? $('#fixout', main) : null;
             main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
@@ -451,7 +456,7 @@
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));
             if (scanErrsOpen) { const se = $('#scanerrs', main); if (se) se.open = true; }
             if (oldFix && oldFix.childNodes.length) { const nf = $('#fixout', main); if (nf) nf.replaceWith(oldFix); }
-            bindNodeLibrary(idSt, typed.find((t) => t.id === 'acidkey') || null);
+            bindNodeLibrary(idSt, { key: typed.find((t) => t.id === 'acidkey') || null, said: acidSaid });
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f) { f.value = t.val; f.dispatchEvent(new Event('input', { bubbles: true })); } });
             // The line's unreadable files: one press opens their list (in Music folders, often a screen
             // down) and goes to it, instead of saying the same count twice with no way between them
@@ -462,8 +467,8 @@
             state.drawnPage = 'library:node';
             if (place) place();
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (t.focused && f && document.activeElement === f) { try { f.setSelectionRange(t.s, t.e, t.dir || 'none'); } catch { /* no caret */ } } });
-            // (the redraw carries any typed AcoustID key over: wait only while Check runs, so "Scanning…" ends with the scan)
-            const poll = () => { if (state.view !== 'library' || state.viewArg !== 'node') return; const ch = $('#acidcheck', main); if (ch && ch.disabled) { state.libPoll = setTimeout(poll, 1500); return; } render(); };
+            // (the redraw carries a typed AcoustID key over: it waits only while Check runs or a key is being typed, so "Scanning…" ends with the scan)
+            const poll = () => { if (state.view !== 'library' || state.viewArg !== 'node') return; if (acidBusy()) { state.libPoll = setTimeout(poll, 1500); return; } render(); };
             if (info.scanning) { clearTimeout(state.libPoll); state.libPoll = setTimeout(poll, 3000); }
           } else {
             main.innerHTML = head + libPanel(tab, importHtml());

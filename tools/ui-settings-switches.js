@@ -124,10 +124,18 @@ const SWITCHES = [
       await p.focus('#loccity');
       await p.keyboard.press('Enter');
       await p.waitForFunction(() => /Zürich/.test(document.querySelector('#loccur')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      const oldAnswer = p.waitForResponse((r) => /\/v1\/home\/location/.test(r.url()) && r.request().method() === 'GET', { timeout: 4000 }).then(() => true, () => false);
       if (releaseGetLoc) releaseGetLoc();
+      const staleCame = await oldAnswer;
       await sleep(100);
       const locAfter = await p.evaluate(() => ({ cur: document.querySelector('#loccur')?.textContent || '', val: document.querySelector('#loccity')?.value, dis: document.querySelector('#locsave')?.disabled, focus: document.activeElement?.id }));
-      check(locAfter.cur === 'Now: Zürich' && locAfter.val === '' && locAfter.dis && locAfter.focus === 'loccity', `${tag} Settings › Discover: Enter saves city, clears box, disables Save, updates status, ignores stale GET, and keeps focus (${JSON.stringify(locAfter)})`);
+      check(staleCame && locAfter.cur === 'Now: Zürich' && locAfter.val === '' && locAfter.dis && locAfter.focus === 'loccity', `${tag} Settings › Discover: Enter saves city, clears box, disables Save, updates status, ignores stale GET, and keeps focus (${JSON.stringify(locAfter)})`);
+      // Save tapped: the city is saved and no keyboard comes up (the box doesn't take the focus)
+      await p.fill('#loccity', 'Zurich'); await p.focus('#locsave');
+      await p.evaluate(() => { document.querySelector('#loccur').textContent = ''; document.querySelector('#locsave').dispatchEvent(new PointerEvent('click', { bubbles: true, cancelable: true, pointerType: 'touch' })); });
+      await p.waitForFunction(() => /Zürich/.test(document.querySelector('#loccur')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      const tapped = await p.evaluate(() => ({ cur: document.querySelector('#loccur')?.textContent, on: document.activeElement?.id }));
+      check(tapped.cur === 'Now: Zürich' && tapped.on !== 'loccity', `${tag} Settings › Discover: a tap on Save doesn't open the keyboard (${JSON.stringify(tapped)})`);
       await p.unroute('**/v1/home/location');
       // Home's Concerts near you card: Save disables while empty and Enter saves
       let savedCity = null;
@@ -146,6 +154,22 @@ const SWITCHES = [
       await p.waitForFunction(() => /No concerts near Zurich\./.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
       const homeAfter = await p.evaluate(() => ({ note: document.querySelector('#h-concerts .hbody')?.textContent.trim() || '', cityInput: document.querySelectorAll('[data-city]').length }));
       check(savedCity === 'Zurich' && homeAfter.note === 'No concerts near Zurich.' && homeAfter.cityInput === 0, `${tag} Home Concerts card: Enter saves city and refreshes Home (${savedCity}, ${JSON.stringify(homeAfter)})`);
+      // Home opened while Settings still looks the city up: its card has the new city once that is done
+      savedCity = null; let letCity; let cityAsked = false;
+      await p.unroute('**/v1/home/location');
+      await p.route('**/v1/home/location', async (r) => {
+        if (r.request().method() === 'PUT') { cityAsked = true; await new Promise((res) => { letCity = res; }); savedCity = 'Bern'; }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Bern', lat: 46.9, lon: 7.4 }) });
+      });
+      await fx.go(p, '/settings/discover'); await p.waitForSelector('#loccity');
+      await p.fill('#loccity', 'Bern'); await p.press('#loccity', 'Enter');
+      for (let i = 0; i < 80 && !cityAsked; i++) await sleep(25);
+      await p.evaluate(() => { history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.waitForSelector('[data-city-save]', { timeout: 5000 });
+      letCity();
+      await p.waitForFunction(() => /No concerts near Bern/.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+      const homeNote = await p.evaluate(() => document.querySelector('#h-concerts .hbody')?.textContent.trim() || '');
+      check(homeNote === 'No concerts near Bern.', `${tag} Home shows the city Settings was still looking up (${homeNote.slice(0, 60)})`);
       await p.unroute('**/v1/home/concerts*'); await p.unroute('**/v1/home/location');
     }
     // No plain checkbox at a Settings row's end on any tab (every panel is in the page)

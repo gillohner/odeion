@@ -85,6 +85,11 @@
         return;
       }
       const prevFinds = Object.fromEntries($$('[data-find]', main).map((el) => [el.dataset.find, el.q.value]));
+      // Working on another song when an answer comes: the focus stays there, in its search box with the caret
+      // (outside the page, as in the search box or on the player, it stays by itself)
+      const on = focusSel && !lostFocus() && !document.activeElement.closest(fallbackSel) ? document.activeElement : null;
+      const spot = (el) => { const f = el.closest('[data-find]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
+      const elsewhere = on ? { sel: spot(on), s: on.selectionStart, e: on.selectionEnd } : null;
       const say = `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
       // (on a phone it folds under the title, as Confirm matches' does, so the first choice is on the first screen)
       const opened = !!$('#main details.idhow[open]'); // (a search redraws the page: an opened fold stays open)
@@ -107,12 +112,13 @@
           extra.set(id, [...(extra.get(id) || []), ...found]);
           if (!found.length) {
             toast('MusicBrainz found nothing strong for that');
+            const mine = lostFocus() || f.contains(document.activeElement);
             b.disabled = false;
-            f.q.focus();
+            if (mine) f.q.focus();
             return;
           }
           const targetVal = firstNew ? recOf(firstNew) : (g && g.current && recOf(found[0]) === g.current.recording_mbid ? 'keep' : recOf(found[0]));
-          draw(`.idrow[data-track="${id}"] input[value="${CSS.escape(targetVal)}"]`, `[data-find="${id}"] input`);
+          draw(`.idrow[data-track="${id}"] input[value="${CSS.escape(targetVal)}"]`, `[data-find="${id}"]`);
         } catch (err) { toast(err.message, 'error'); b.disabled = false; }
       });
       $$('[data-fixsave]', main).forEach((btn) => btn.onclick = async () => {
@@ -132,7 +138,10 @@
         if (failed) { await renderFixMatches(ids); return; }
         await renderFixMatches(ids);
       });
-      if (focusSel || fallbackSel) { const to = (focusSel && $(focusSel, main)) || (fallbackSel && $(fallbackSel, main)); if (to) to.focus({ preventScroll: true }); }
+      if (elsewhere) {
+        const to = elsewhere.sel && $(elsewhere.sel, main);
+        if (to) { to.focus({ preventScroll: true }); if (to.matches('[data-find] input')) to.setSelectionRange(elsewhere.s, elsewhere.e); }
+      } else if (focusSel) { const to = $(focusSel, main) || $(`${fallbackSel} input`, main); if (to) to.focus({ preventScroll: true }); }
     };
     draw();
   };

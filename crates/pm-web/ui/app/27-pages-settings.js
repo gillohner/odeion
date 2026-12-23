@@ -295,9 +295,11 @@
           api('GET', '/home/location').then((l) => { if (locDirty || sDraw !== settingsDraw) return; const c = $('#loccur'); if (c) c.textContent = locLine(l); }).catch(() => {});
           const lc = $('#loccity'); const ls = $('#locsave');
           needsText(lc, ls);
-          if (lc) lc.onkeydown = (e) => { if (e.key === 'Enter' && lc.value.trim()) ls.click(); };
-          ls.onclick = async () => { const city = lc.value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); locDirty = true; homeCache.clear(); toast(`Concerts near ${l.label}`); const wasBtn = document.activeElement === ls; if (lc.value.trim() === city) { lc.value = ''; lc.dispatchEvent(new Event('input')); } if (wasBtn) lc.focus({ preventScroll: true }); const cur = $('#loccur'); if (cur) cur.textContent = locLine(l); } catch (e) { toast(e.message, 'error'); } };
-          $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); locDirty = true; homeCache.clear(); toast('City cleared'); const cur = $('#loccur'); if (cur) cur.textContent = locLine(null); } catch (e) { toast(e.message, 'error'); } };
+          if (lc) lc.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && lc.value.trim()) ls.click(); };
+          // (Home opened while the city is looked up: drawn again with its concerts)
+          const homeAgain = () => { homeCache.clear(); if (state.view === 'home' || state.view === 'home-section') render(); };
+          ls.onclick = async (ev) => { const city = lc.value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); locDirty = true; homeAgain(); toast(`Concerts near ${l.label}`); const wasBtn = document.activeElement === ls && ev.pointerType !== 'touch'; /* (a tap: no keyboard comes up) */ if (lc.value.trim() === city) { lc.value = ''; lc.dispatchEvent(new Event('input')); } if (wasBtn) lc.focus({ preventScroll: true }); const cur = $('#loccur'); if (cur) cur.textContent = locLine(l); } catch (e) { toast(e.message, 'error'); } };
+          $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); locDirty = true; homeAgain(); toast('City cleared'); const cur = $('#loccur'); if (cur) cur.textContent = locLine(null); } catch (e) { toast(e.message, 'error'); } };
           $('#rescan').onclick = async () => { try { await api('POST', '/outputs/rescan'); toast('Outputs rescanned'); render(); } catch (e) { toast(e.message, 'error'); } };
           const showSaved = async () => { try { const r = await api('GET', '/outputs/discovery?quick=1'); const box = $('#rendsaved'); if (!box) return; box.innerHTML = r.saved_addresses.length ? 'Added by address: ' + r.saved_addresses.map((a) => `<span class="rendrow"><code>${esc(a)}</code> <button class="link" data-rendrm="${esc(a)}" aria-label="Forget ${esc(a)}">forget</button></span>`).join('<span class="rendsep"> · </span>') : ''; $$('[data-rendrm]', box).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/outputs/upnp/${encodeURIComponent(b.dataset.rendrm)}`); toast('Address forgotten (its zone stays until restart)'); showSaved(); } catch (e) { toast(e.message, 'error'); } }); } catch { /* older node */ } };
           showSaved();
@@ -452,7 +454,7 @@
           const askText = (opts) => {
             const asked = choiceDialog(opts);
             const f = $$('dialog.dialog [data-field]').pop();
-            if (f) { f.focus(); f.select(); f.onkeydown = (e) => { if (e.key !== 'Enter') return; e.preventDefault(); const go = $('.choice', f.closest('dialog')); if (go) go.click(); }; }
+            if (f) { f.focus(); f.select(); f.onkeydown = (e) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat) return; e.preventDefault(); const go = $('.choice', f.closest('dialog')); if (go) go.click(); }; }
             return asked;
           };
           // What Add someone last answered with (the invite, or what to send them): it stays over a redraw

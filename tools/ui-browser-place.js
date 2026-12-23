@@ -641,6 +641,30 @@ async function backOnSong3(page, width, index, label, shot) {
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    // 17. The song before it taken out of the queue while the start's failure is still being asked:
+    // the song on is still the one on, so its retry runs and the message comes
+    await check('1280: a song taken out before the one that is starting does not silence its failed start', async () => {
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures, realAudio: true });
+      await context.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(saved), JSON.stringify({ index: 1, id: 2, pos: 0 })]);
+      let asks = 0; let release = null;
+      await page.route(/\/v1\/library\/tracks\/\d+\/file/, async (r) => {
+        if (/bytes=0-1$/.test(r.request().headers().range || '') && ++asks === 1) await new Promise((res) => { release = res; });
+        return r.fulfill({ status: 503, contentType: 'text/plain', body: 'busy' }).catch(() => {});
+      });
+      try {
+        await fx.go(page, '/queue');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 1 && !!document.querySelector('#browser').error), 'Song 2 restored and failed');
+        await said(page);
+        await page.click('#toggle');
+        await until(() => release, 'the first question is out');
+        await page.click('[data-qrm="0"]');
+        await until(() => page.evaluate(() => pmPlayer.now().index === 0), 'Song 2 is first now');
+        release();
+        await until(async () => (await said(page)).some((x) => /Song 2.*did not start.*Trying again/.test(x)), 'the retry is said', 4000);
+        await until(async () => (await said(page)).some((x) => /Song 2.*can't play here/.test(x)), "and then that it can't play here", 9000);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
     // 16. Play pressed while the failed-start probe is still asking stops the question and starts
     // again; and a replaced song's late "can't play here" probe does not toast over the new song
     await check('1280: Play during a stalled start probe aborts it and starts again; replaced song stays quiet', async () => {
@@ -677,9 +701,9 @@ async function backOnSong3(page, width, index, label, shot) {
         await page.evaluate(() => { pmPlayer.play([{ id: 1, uri: 'track:1', track_id: 1, title: 'Song 1', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }]); });
         await until(() => probeCount === 1, 'Song 1 probe started');
         probePhase = 'ok';
-        await page.evaluate(() => { pmPlayer.play([{ id: 3, uri: 'track:3', track_id: 3, title: 'Song 3', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }]); });
+        await page.evaluate(() => { window.saidLog = []; pmPlayer.play([{ id: 3, uri: 'track:3', track_id: 3, title: 'Song 3', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }]); });
         await until(async () => { const v = await now(page); return !v.paused && /\/3\/file/.test(v.src); }, 'Song 3 plays');
-        await page.evaluate(() => { window.saidLog = []; document.querySelector('#toast').textContent = ''; });
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         releaseStalled();
         await sleep(300);
         const lateToasts = await said(page);

@@ -57,7 +57,7 @@
     if (cs) {
       const ci = $('[data-city]', el);
       needsText(ci, cs);
-      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && ci.value.trim()) cs.click(); };
+      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
       cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
   };

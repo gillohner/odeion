@@ -367,6 +367,37 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.waitForFunction(() => !document.querySelector('[data-st-row="st1"][data-st-saved] [data-st-del="st1"]'));
         const afterDel = await page.evaluate(() => document.activeElement?.getAttribute('data-st-del'));
         check(afterDel === 'st2', `1024 /radio: Remove moves focus to next saved station's Remove (${afterDel})`);
+        // A held Enter on Remove takes one station out, not the next ones; on Save it saves, and starts nothing
+        saved = Array.from({ length: 4 }, (_, i) => ({ id: `h${i}`, name: `Held ${i}`, url: `https://h${i}.example.com/s`, tags: [], country: 'US', bitrate: 128 }));
+        await page.click('#rsearch');
+        await page.waitForSelector('[data-st-del="h3"]');
+        const hold = async (sel, gone) => { await page.focus(sel); await page.keyboard.down('Enter'); await page.waitForFunction((s) => !document.querySelector(s), gone, { timeout: 4000 }).catch(() => {}); for (let i = 0; i < 8; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(40); } await page.keyboard.up('Enter'); await page.waitForTimeout(150); };
+        await hold('[data-st-del="h0"]', '[data-st-del="h0"]');
+        check(saved.length === 3 && (await page.locator('[data-st-del]').count()) === 3, `1024 /radio: a held Enter on Remove takes one station out (4 -> ${saved.length})`);
+        const src = () => page.evaluate(() => pmPlayer.now().src);
+        await page.evaluate(() => { document.querySelector('#browser').src = 'data:,'; });
+        const before = await src();
+        await hold('#rresults [data-st-save="st3"]', '#rresults [data-st-save="st3"]');
+        const onPlay = await page.evaluate(() => document.activeElement?.dataset.stPlay);
+        check(saved.some((x) => x.id === 'st3') && onPlay === 'st3' && (await src()) === before, `1024 /radio: a held Enter on Save saves the station and starts nothing (${saved.length} saved, on ${onPlay}'s Play, playing ${(await src()) || 'nothing'})`);
+        // The box emptied: the results go, the box stays the same one, and a search still running ends:
+        // the next one runs at once and the old answer stays away
+        await page.evaluate(() => { document.querySelector('#rq').dataset.before = ''; });
+        await page.fill('#rq', '');
+        await page.waitForFunction(() => !document.querySelector('#rresults'), null, { timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(150);
+        check(await page.evaluate(() => !document.querySelector('#rresults') && document.querySelector('#rq').hasAttribute('data-before')), '1024 /radio: emptying the box takes the results away and leaves the box in place');
+        let letFound; let asked = 0;
+        await context.route(/\/v1\/radio\/search/, async (r) => { if (++asked === 1) await new Promise((res) => { letFound = res; }); return r.fulfill({ json: { stations: found } }).catch(() => {}); });
+        await page.fill('#rq', 'late'); await page.press('#rq', 'Enter');
+        for (let i = 0; i < 80 && !asked; i++) await page.waitForTimeout(25);
+        await page.fill('#rq', 'jazz'); await page.press('#rq', 'Enter');
+        const head = () => page.locator('#rresults h3').allTextContents().then((x) => x.join());
+        for (let i = 0; i < 80 && !(await head()); i++) await page.waitForTimeout(25);
+        const first = await head(); letFound(); await page.waitForTimeout(300);
+        check(asked === 2 && /jazz/.test(first) && (await head()) === first, `1024 /radio: a search corrected while the first one runs is the one shown (${asked} asked, ${first} -> ${await head()})`);
+        await context.unroute(/\/v1\/radio\/search/);
+        await page.fill('#rq', 'jazz'); await page.click('#rsearch'); await page.waitForSelector('#rresults');
         await page.focus('#rq');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => ![...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')));

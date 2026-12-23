@@ -51,8 +51,9 @@
       // instead of the file (owner, 2026-10-22: a library FLAC during a big copy)
       // (a service gets up to 30 s to start sending, and its own words then say why: the answer has a
       // little more than that, its text 4 s once it has begun)
-      // (only while this song is still the one on: another queue started meanwhile keeps its song)
-      const still = () => state.browserIndex === i && state.browserQueue[i] === it;
+      // (only while this song is still the one on: another queue started meanwhile keeps its song; songs
+      // taken out or moved before it in the queue meanwhile don't matter)
+      const still = () => !!it && state.browserQueue[state.browserIndex] === it;
       const retry = state.browserRetry;
       const probe = new AbortController(); let probeEnd = setTimeout(() => probe.abort(), 35000);
       const mine = { ac: probe, at: startAt, stopped: false };
@@ -68,12 +69,12 @@
         } else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
       } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
       if (mine.stopped || !still()) return;
-      if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, mine.at); } }, 2000); return; }
+      if (state.browserRetry.n < 1) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(state.browserIndex, mine.at); } }, 2000); return; }
       // (the place a later Play tries it from again: browserResume; a Play while the reason is
       // still being asked stops the question and starts again)
-      if (still()) state.browserRetry.gaveUp = { at: mine.at };
-      if (still()) barSays(`Can’t play here: ${why}`);
-      if (still()) toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null || /^Too many songs are open at once/i.test(why) ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
+      state.browserRetry.gaveUp = { at: mine.at };
+      barSays(`Can’t play here: ${why}`);
+      toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null || /^Too many songs are open at once/i.test(why) ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
     });
     // A song moved in from a zone was counted there already
     if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});

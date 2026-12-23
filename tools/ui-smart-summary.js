@@ -47,17 +47,17 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
     // ---- smart-edit: loading/error state, duplicate save/delete guards, and focus preservation ---
     for (const width of [1280, 768]) {
       const at = `${width}px smart-edit`;
-      let putCount = 0; let delCount = 0;
+      let putCount = 0; let delCount = 0; let refuse = false; let hold = null;
       const editFixtures = {
         ...FIXTURES,
-        '/smart/missing/tracks': { status: 500, body: { error: 'smart store unavailable' } },
       };
       const { context, page, state } = await fx.create(browser, width, { tracks: [fx.track, fx.track2], fixtures: editFixtures });
       await page.route('**/v1/smart/s2', async (route) => {
         const m = route.request().method();
         if (m === 'PUT') {
           putCount++;
-          await new Promise((r) => setTimeout(r, 250));
+          if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The store is full' }) });
+          if (hold) await hold;
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(RULED) });
         }
         if (m === 'DELETE') {
@@ -100,10 +100,30 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       check(await page.evaluate(() => document.activeElement?.matches('[data-smrule="0"] [data-smrm]')), `${at}: removing second rule focuses remaining rule remove button`);
       await page.click('[data-smrule="0"] [data-smrm]');
       check(await page.evaluate(() => document.activeElement?.id === 'smadd'), `${at}: removing last rule moves focus to Add a rule`);
-      // Save disables while in flight so double-click sends only once
+      // A held Enter on Remove takes one rule out, not the ones the focus is handed on to
+      for (let i = 0; i < 3; i++) await page.click('#smadd');
+      await page.focus('[data-smrule="0"] [data-smrm]');
+      await page.keyboard.down('Enter'); for (let i = 0; i < 6; i++) await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+      const heldRules = await page.locator('[data-smrule]').count();
+      check(heldRules === 2, `${at}: a held Enter on Remove takes one rule out (3 -> ${heldRules})`);
+      while (await page.locator('[data-smrm]').count()) await page.locator('[data-smrm]').first().click();
+      // A Save the node refuses: the focus is on Save again, not on the page (Space would play music)
+      refuse = true; putCount = 0;
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.focus('#smsave'); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && !document.querySelector('#smsave').disabled, null, { timeout: 5000 }).catch(() => {});
+      const afterFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, save: document.querySelector('#smsave')?.disabled, del: document.querySelector('#smdel')?.disabled }));
+      check(putCount === 1 && /store is full/.test(afterFail.said) && afterFail.on === 'smsave' && afterFail.save === false && afterFail.del === false, `${at}: a refused Save keeps the focus on Save, both buttons free again (${JSON.stringify(afterFail)})`);
+      refuse = false; putCount = 0;
+      // Save disables while in flight so double-click sends only once; a rule added meanwhile leaves both waiting
+      let letGo; hold = new Promise((res) => { letGo = res; });
       await page.locator('#smsave').dblclick();
       const saveBusy = await page.evaluate(() => ({ save: !!document.querySelector('#smsave')?.disabled, del: !!document.querySelector('#smdel')?.disabled }));
       check(saveBusy.save && saveBusy.del, `${at}: Save and Delete disable while saving (${JSON.stringify(saveBusy)})`);
+      await page.click('#smadd');
+      const stillBusy = await page.evaluate(() => ({ save: !!document.querySelector('#smsave')?.disabled, del: !!document.querySelector('#smdel')?.disabled }));
+      check(stillBusy.save && stillBusy.del, `${at}: a rule added while saving leaves Save and Delete waiting (${JSON.stringify(stillBusy)})`);
+      letGo(); hold = null;
       await page.waitForSelector('#smplay', { timeout: 5000 }).catch(() => {});
       check(putCount === 1, `${at}: double-clicking Save sends PUT once (${putCount})`);
       // Delete: held Enter/Space keydown is suppressed (defaultPrevented), and double-click after arming sends DELETE once
@@ -124,6 +144,21 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       await page.locator('#smdel').dblclick();
       await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
       check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);
+      // A save answered after they went on to another page doesn't pull them back
+      await fx.go(page, '/smart/s2');
+      await page.click('#smedit');
+      await page.waitForSelector('#smname');
+      let letSave; hold = new Promise((res) => { letSave = res; }); putCount = 0;
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('#smsave');
+      for (let i = 0; i < 80 && !putCount; i++) await page.waitForTimeout(25);
+      await page.evaluate(() => { history.pushState(null, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.waitForSelector('#main .track');
+      letSave(); hold = null;
+      await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(200);
+      const staysAt = await page.evaluate(() => ({ at: location.pathname, said: document.querySelector('#toast').textContent }));
+      check(putCount === 1 && /Saved/.test(staysAt.said) && staysAt.at === '/tracks', `${at}: a save answered on another page leaves them there (${putCount}, ${JSON.stringify(staysAt)})`);
       // Failed load shows failedHtml with Try again instead of empty form with Delete
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');

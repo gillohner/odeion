@@ -317,7 +317,8 @@ function checkPlace(m, tag) {
     await openPanel(page);
     await page.setViewportSize({ width: 360, height: 295 }); await sleep(350);
     await page.evaluate(() => { document.querySelector('#embedpanel').style.setProperty('--embed-vh', '255px'); }); // 295 px minus 40 px combined top/bottom insets
-    await sleep(150);
+    // (the panel's place follows its height a frame later: read once that is so)
+    await page.waitForFunction(() => { const ep = document.querySelector('#embedpanel'); return Math.abs(parseFloat(document.documentElement.style.getPropertyValue('--embed-h')) - ep.offsetHeight) < 1.5; }, null, { timeout: 4000 }).catch(() => {});
     const r = await page.evaluate(() => {
       const ep = document.querySelector('#embedpanel');
       const frame = document.querySelector('#embedframe').getBoundingClientRect();
