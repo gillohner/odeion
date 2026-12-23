@@ -1634,6 +1634,9 @@ html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:ha
 /* (4 px between the 40 px buttons: each still takes a 44 px tap, and the title beside them keeps 150 px at 360) */
 html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) { gap: var(--sp-1); }
 html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn { width: 40px; height: 40px; }
+/* (keep the 44+ px touch layer steady on press so a tap near the edge doesn't fall onto .row-actions) */
+html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:active { transform: none; }
+html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:active > .ic { transform: scale(0.95); }
 @media (pointer: coarse) {
   .list-row > .row-actions:not(.q-actions) { gap: var(--sp-2); }
   .list-row > .row-actions:not(.q-actions) .icon-btn { width: 40px; height: 40px; flex: none; }
@@ -1914,6 +1917,8 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 .set-panel > .src-failed { margin: 0 0 var(--sp-3h); overflow-wrap: anywhere; }
 .set-rows #pkfiles .list { margin-top: var(--sp-1h); }
 .nowrap { white-space: nowrap; }
+.page-head h2 { min-width: 0; max-width: 100%; }
+.page-head h2 .nowrap { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; vertical-align: middle; }
 .pkey code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -3277,6 +3282,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      baseline is its bottom edge: it goes down the same 13 px). Buttons next to it keep their own
      taps (they are positioned, so they sit above it) */
   .list-row > .row-actions:not(.q-actions) .icon-btn::before { inset: -4px; }
+  /* (on phones the buttons sit 4 px apart so .grow keeps 150 px at 360 px; share the 4 px gap half and half so More never steals Play's right half) */
+  html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:first-child:not(:last-child)::before { inset: -4px -2px -4px -4px; }
+  html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:last-child:not(:first-child)::before { inset: -4px -4px -4px -2px; }
   html[data-shell="phone"] .srow .q-actions .icon-btn::before { inset: -4px; }
 }
 /* On a phone a slider (volume, seek) is a 44 px tall touch instead of an 18 px strip, on both
