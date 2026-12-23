@@ -172,6 +172,10 @@
       refreshQueue(false);
       if (!overlay.hidden) renderNowPlaying();
       if (state.view === 'zones') render();
+      if (!wasUp) {
+        if (state.mineSt) state.mineSt.next = null;
+        if (state.view === 'library' && (!state.viewArg || state.viewArg === 'mine')) render();
+      }
       if (libChanged) libraryChangedNow();
       if (downFor > 5000) toast(restarted ? 'Reconnected: the node restarted' : 'Reconnected');
     }

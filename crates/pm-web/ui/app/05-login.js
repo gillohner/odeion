@@ -45,7 +45,7 @@
   // and its last queue save must not write the old account's queue back
   let accountForgotten = false;
   const forgetAccount = () => {
-    const mine = state.token; state.token = ''; accountForgotten = true;
+    const mine = state.token; state.token = ''; accountForgotten = true; stopJobs();
     if (window.PM_FEEDBACK) PM_FEEDBACK.reset(); // a draft or open report goes with the sign-in
     if (window.PM_USAGE) PM_USAGE.end(); // and anything usage insights still had (never sent after)
     try {
@@ -214,6 +214,7 @@
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;
     document.body.classList.add('signedout');
+    stopJobs();
     endSelect();
     for (const d of document.querySelectorAll('dialog[open]')) d.close();
     $('#loginpage').hidden = false;

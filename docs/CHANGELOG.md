@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **My music and Copy to your homeserver recover cleanly after a connection drop, failed start, or sign-out.** When the connection to the node comes back, an unanswered My music load or search starts again instead of holding the list, and a search that keeps failing keeps its words. In Copy to your homeserver, a failed copy start after switching what to copy no longer enables Copy before the new selection is counted, and cancelling while the start is on its way closes the dialog cleanly once. Signing out while a copy runs stops the progress checks on the Log in screen, and the follow-up check after Pause, Resume, Cancel or Dismiss also stops waiting after 15 seconds. Test: `tools/ui-copy-jobs-retry.js`.
+
 ### 2026-12-23
 
 - **Smart collections start from tags.** The editor opens on *Songs tagged* and *Tagged by* (*me*, *people I follow*, *friends* or *everyone*); the detailed rules are folded below. A tag page offers *Make a collection*. The songs come from your library, your tagged and bookmarked streaming songs and your TIDAL and Qobuz favourites (up to 500 per service), one row per song, and play from the service you put first; two files in your library stay two songs. The favourites are read once in the background: a slow service doesn't hold the collection up, and its songs join when you look again. Songs a rule can't be checked on are left out and counted. A collection never sends your favourites or bookmarks to Pinakes. Test: `tools/ui-collections-from-tags.js`.
