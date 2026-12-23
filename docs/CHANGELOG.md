@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-23
+
+- **In the Android app, moving ahead in a TIDAL song plays from there, not from 0:00.** Some TIDAL songs don't say how long they are. The app's player took that as a length of zero, so moving ahead, or going on with a song mid-way after reopening the app, started it from the beginning. And while such a song was still loading, a move jumped back to where it was. Both now play from the place you picked; in a song still loading, once that part has arrived, and pause, stop and next work while you wait. Moving past the end goes to the next song.
+
 ### 2026-12-22
 
 - **Bookmarks has a filter, and you can select several bookmarked songs at once.** With more than a dozen bookmarks there is a "Filter bookmarks" box ("Filter" on a phone). It looks through albums, artists, songs and other services, says how many show, and Escape empties it. With text in it, Play songs, Shuffle and a tapped song play only the songs shown. Songs now has Select: play the ticked ones, add them to the queue or a collection, tag them, or remove them from Bookmarks. Tests: `tools/ui-bookmarks-scale.js`.
