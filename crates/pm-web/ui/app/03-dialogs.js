@@ -101,7 +101,8 @@
   };
   const editAlbumTags = async (albumId, title, artist) => {
     const v = await choiceDialog({ title: 'Rename the album', text: 'Kept on this node; the files stay as they are.', field: { label: 'Album title', value: title || '' }, choices: [{ label: 'Save', value: 'save', primary: true }] });
-    if (!v || !v.text) return;
+    if (!v) return;
+    if (!v.text) { toast('Give the album a name', 'error'); return; }
     try { await api('PUT', `/library/albums/${albumId}/edit`, { title: v.text, ...(artist != null ? { album_artist: artist } : {}) }); toast('Album renamed on this node'); libraryChangedNow(); render(); } catch (e) { toast(e.message, 'error'); }
   };
   // "Add music": one button, three ways in

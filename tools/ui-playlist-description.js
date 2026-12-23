@@ -83,6 +83,16 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
           r = await read(page);
           check(puts.length === 1 && puts[0].description === WORDS, `${at}: saving sends the words (${JSON.stringify(puts)})`);
           check(r.heads.includes('Description') && r.words === WORDS && r.desc && r.desc.text === 'Edit', `${at}: the Description section shows the words with Edit (${JSON.stringify(r)})`);
+          // Rename with an empty name explains why nothing was saved instead of closing silently
+          await page.click('#plmore');
+          await page.waitForSelector('.menu');
+          await page.locator('.menu').getByText('Rename…').click();
+          await page.waitForSelector('dialog.dialog[open] [data-field]');
+          await page.locator('dialog.dialog[open] [data-field]').fill('   ');
+          await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
+          await page.waitForSelector('#toast.show', { timeout: 3000 }).catch(() => {});
+          const msg = await page.evaluate(() => (document.querySelector('#toast') || {}).textContent || '');
+          check(puts.length === 1 && /Give the collection a name/.test(msg), `${at}: blank Rename warns ("${msg}") and sends nothing (${puts.length})`);
           check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
         } finally { await context.close(); }
       }
