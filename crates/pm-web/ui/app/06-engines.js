@@ -73,6 +73,19 @@
     // to the song handed ahead; want: play pressed, the app not there yet; ahead: last handed
     let st = null; let stAt = 0; let src = ''; let at = 0; let live = false; let adopt = false; let want = false; let done = false; let vol = 1; let ahead = null; let held = false; let seq = 0; let fresh = false; let opening = false;
     let nativeCommand = 0; let external = null;
+    // The length of src for the lock screen, which moves only in a song that has one: the page's own
+    // where the stream doesn't say it (TIDAL). Said with each new src, so that no song has the length
+    // of the one before
+    let shownLength = 0;
+    // A seek that didn't work stops nothing: said once
+    const sayMissed = (was) => { if (was && was.url === src && st && st.url === src && st.missed_seeks > was.missed_seeks) toast('Couldn’t move to that place in the song.', 'error'); };
+    const sayLength = () => {
+      const it = src && state.browserQueue[state.browserIndex]; const own = src && st && st.url === src && st.duration_ms;
+      const secs = (own || (it && it.duration_ms) || 0) / 1000;
+      if (secs === shownLength) return;
+      shownLength = secs;
+      try { navigator.mediaSession.setPositionState(secs > 0 ? { duration: secs } : undefined); } catch { /* no Media Session here */ }
+    };
     window.addEventListener('pmdesktop:native-command', (e) => {
       const d = e.detail || {}; if (!(d.id > nativeCommand)) return;
       // A seek or queue notice cancels an older direct-command error, but the pending local
@@ -98,6 +111,7 @@
       // The song opens again (the same one tapped while it played): the old copy's updates and
       // its end wait
       if (opening && (st.url === src || (was && was.url === src))) return;
+      sayMissed(was);
       // (an end of the song before this one, still playing while this one opens, is not this one's)
       const ended = was && st.ended > was.ended && was.url === src;
       if (ended) {
@@ -108,6 +122,7 @@
         fire('ended'); return;
       }
       if (st.url !== src) return;
+      sayLength();
       if (st.refused) { live = false; want = false; fire('nativerefused', st.refused); return; }
       // A refused resume can stay paused (for example, its DAC went away). This is a
       // completed play request, not a stream failure to retry on another output.
@@ -150,11 +165,11 @@
       set src(v) {
         external = null; const u = abs(v);
         if (adopt && st && u === st.url) {
-          adopt = false; src = u; live = true; done = false;
+          adopt = false; src = u; live = true; done = false; sayLength();
           if (st.transport === 'playing') setTimeout(() => { if (src === u) { fire('play'); fire('playing'); } }, 0);
           return;
         }
-        adopt = false; src = u; at = 0; live = false; want = false; done = false;
+        adopt = false; src = u; at = 0; live = false; want = false; done = false; sayLength();
         // As <audio> does once it knows the song: the page may seek it now (restore)
         setTimeout(() => { if (src === u) fire('loadedmetadata'); }, 0);
       },
@@ -182,7 +197,7 @@
           if (tok !== seq) return;
           // (a load this play overtook won't end `opening`: this answer does)
           if (opening) {
-            opening = false;
+            opening = false; sayMissed(prior);
             if (src && st && st.url === src && st.transport === 'playing' && !held) { fresh = false; want = false; done = false; fire('play'); fire('playing'); }
             else if (st !== prior && mine() && st.transport === 'paused' && st.error && !st.broke) { want = false; fire('pause'); }
             // (the output didn't open: said, as for a failed start)
@@ -220,7 +235,7 @@
         if (held && src === u) call('native_pause').catch(() => {});
       },
       pause() { external = null; want = false; held = true; if (live) call('native_pause').catch(() => {}); },
-      stop() { external = null; want = false; adopt = false; done = false; opening = false; if (live || src) call('native_stop').catch(() => {}); live = false; src = ''; at = 0; ahead = null; },
+      stop() { external = null; want = false; adopt = false; done = false; opening = false; if (live || src) call('native_stop').catch(() => {}); live = false; src = ''; at = 0; ahead = null; sayLength(); },
       // What follows what plays now (the page's next song), for a gapless join
       ahead(u) { const a = u ? abs(u) : null; if (a === ahead) return; ahead = a; if (live) call('native_ahead', { url: a }).catch(() => {}); },
       status: () => (mine() ? st : null),

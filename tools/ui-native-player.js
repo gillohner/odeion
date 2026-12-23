@@ -34,17 +34,17 @@ const ownZone = { id: 'pixel-8-net', name: 'Pixel 8 · Speaker or headphones', o
 
 // The app's side, in the page: invoke() as Tauri's, a player that plays like the app's (each song
 // `len` ms, faster than life), its status sent as the app sends it
-const FAKE_APP = ({ nativePlayer, len, slow }) => {
+const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
   window.pmDesktop = { version: '0.2.2', platform: 'android', ...(nativePlayer ? { nativePlayer: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
   const calls = window.__calls = []; window.__audioPlays = [];
   const play0 = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this); };
   const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
-  const s = window.__app = { url: null, transport: 'stopped', position_ms: 0, duration_ms: null, ended: 0, advanced: 0, error: null, refused: null, taken: false, broke: false, now_playing: null, output: 'cpal:Speaker or headphones', device: null, ahead: null };
+  const s = window.__app = { url: null, transport: 'stopped', position_ms: 0, duration_ms: null, ended: 0, advanced: 0, error: null, missed_seeks: 0, refused: null, taken: false, broke: false, now_playing: null, output: 'cpal:Speaker or headphones', device: null, ahead: null };
   const send = () => { const { ahead, ...st } = s; window.dispatchEvent(new CustomEvent('pmdesktop:native', { detail: JSON.parse(JSON.stringify(st)) })); };
   window.__send = send;
   const path = { stages: [{ name: 'decode', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }, { name: 'output', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }] };
-  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } }); send(); };
+  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: nolen ? null : len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } }); send(); };
   setInterval(() => {
     if (s.transport !== 'playing') return;
     s.position_ms += 100;
@@ -71,7 +71,8 @@ const FAKE_APP = ({ nativePlayer, len, slow }) => {
     if (cmd === 'native_ahead') { s.ahead = args.url || null; return null; }
     if (cmd === 'native_play') { if (s.loading) return null; if (window.__failPlay) throw { refused: false, overtaken: false, message: 'HTTP 503' }; if (s.transport !== 'playing') { s.transport = 'playing'; s.taken = false; s.broke = false; s.error = null; send(); } return null; }
     if (cmd === 'native_pause') { if (s.transport === 'playing') { s.transport = 'paused'; send(); } return null; }
-    if (cmd === 'native_seek') { s.position_ms = args.ms; send(); return null; }
+    // (__missSeek: the server refuses it; the song goes on from where it was)
+    if (cmd === 'native_seek') { if (window.__missSeek) s.missed_seeks += 1; else s.position_ms = args.ms; send(); return null; }
     if (cmd === 'native_stop') { Object.assign(s, { url: null, transport: 'stopped', position_ms: 0, now_playing: null, ahead: null }); send(); return null; }
     throw `no command ${cmd}`;
   };
@@ -120,6 +121,8 @@ const watchToasts = (page) => page.evaluate(() => {
   window.__toastObs = new MutationObserver(() => { const x = t.textContent; const last = window.__toastsSeen[window.__toastsSeen.length - 1]; if (x && (!last || last.text !== x)) window.__toastsSeen.push({ text: x, paused: window.pmPlayer.now().paused }); });
   window.__toastObs.observe(t, { childList: true, characterData: true, subtree: true });
 });
+// The last toast's words are gone (the same ones again would be no change to see)
+const noToast = (page) => page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
 // Until a toast since watchToasts said `re` with the page's player paused as it came, at most `ms`;
 // the player must still be paused then (polled: the page's CSP rules out waitForFunction)
 const saidAndPaused = async (page, re, ms = 8000) => {
@@ -237,6 +240,53 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       check((await calls(p, 'native_load')).length === beforeMidRetry && (await now(p)).paused, `${at}: system Pause or noisy interruption cancels an already scheduled mid-song retry`);
       check(!r.state.errors.length, `${at}: combined media/native bridge has no page errors (${r.state.errors.join(' | ')})`);
       await p.screenshot({ path: path.join(SHOTS, `native-media-${w}.png`) });
+      await r.context.close();
+    }
+    {
+      // A stream that doesn't say its length (TIDAL's): the lock screen gets the page's own, so it can
+      // move in the song; a radio station has none. A seek that didn't work is said once, the song
+      // plays on, and a pause later shows no reason
+      const r = await open(browser, w, { nativePlayer: true, len: 60000, nolen: true, mirror: w < 600 ? 'webview' : true });
+      const p = r.page;
+      const mirrored = () => p.evaluate(() => window.__media.filter((m) => m.t === 'session').at(-1));
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(1));
+      const got = await waitFor(async () => { const m = await mirrored(); return !!m && m.native && m.dur === 240; }, 3000);
+      check(got, `${at}: a song whose stream says no length has the page's on the lock screen (${JSON.stringify(await mirrored())})`);
+      await watchToasts(p);
+      await p.evaluate(() => { window.__missSeek = true; window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'seekto', seekTime: 100 } })); });
+      await sleep(900);
+      const toasts = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      const n1 = await now(p);
+      check((await calls(p, 'native_seek')).length === 1 && toasts.length === 1 && /Couldn’t move to that place/.test(toasts[0]), `${at}: a seek that didn't work is said once (${JSON.stringify(toasts)})`);
+      check(!n1.paused && n1.time < 30, `${at}: and the song plays on from where it was (${JSON.stringify(n1)})`);
+      await p.click('#toggle'); await sleep(300);
+      const words = await p.evaluate(() => document.querySelector('#np').innerText);
+      check((await now(p)).paused && !/seek|move/i.test(words), `${at}: a pause after it shows no reason (${JSON.stringify(words)})`);
+      // One that is refused only once Play is pressed, before the app answers that
+      await sleep(300); await noToast(p); await watchToasts(p);
+      await p.evaluate(() => { const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd === 'native_play') { window.__app.missed_seeks += 1; window.__send(); await new Promise((f) => setTimeout(f, 100)); } return invoke(cmd, args); }; });
+      await p.click('#toggle'); await sleep(700);
+      const refused = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      check(refused.length === 1 && /Couldn’t move to that place/.test(refused[0]) && !(await now(p)).paused, `${at}: a seek refused as Play is pressed is said too (${JSON.stringify(refused)})`);
+      // (from here on a song says where it stands for a while before its load is answered, as a slow one does)
+      await p.evaluate(() => { const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd === 'native_load') { Object.assign(window.__app, { url: args.url, transport: 'playing' }); for (let i = 0; i < 3; i++) { window.__send(); await new Promise((f) => setTimeout(f, 100)); } } return invoke(cmd, args); }; });
+      await p.evaluate(() => window.pmPlayer.play([{ uri: 'http://odeion-fixture.test/v1/sources/x/stream/radio', title: 'A station' }]));
+      await waitFor(async () => { const m = await mirrored(); return !!m && !!m.meta && m.meta.title === 'A station' && m.state === 'playing'; }, 3000);
+      // (from its first word on: not the song's for a moment)
+      const station = await p.evaluate(() => window.__media.filter((m) => m.t === 'session' && m.meta && m.meta.title === 'A station').map((m) => m.dur));
+      check(station.length > 0 && station.every((d) => d === 0), `${at}: a station has no length there (${JSON.stringify(station)})`);
+      // The song tapped again while a seek in it is still on its way: the old copy's miss isn't said
+      await p.evaluate((q) => { window.__missSeek = false; return window.pmPlayer.play(q); }, queue(1)); await sleep(900);
+      await noToast(p); await watchToasts(p);
+      await p.evaluate((q) => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { if (cmd === 'native_load') { Object.assign(window.__app, { url: args.url, transport: 'playing' }); window.__send(); window.__app.missed_seeks += 1; window.__send(); await new Promise((f) => setTimeout(f, 200)); } return invoke(cmd, args); };
+        return window.pmPlayer.play(q);
+      }, queue(1));
+      await sleep(900);
+      const late = await p.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      check(late.length === 0 && !(await now(p)).paused, `${at}: a miss of the copy before it isn't said for a song opened again (${JSON.stringify(late)})`);
+      check(!r.state.errors.length, `${at}: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
     }
     // The app with its player; each song lasts 1.5 s here
