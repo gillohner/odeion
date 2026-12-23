@@ -53,7 +53,13 @@
     $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; openWeb(it.page || it.uri); });
     $$('[data-tag-open]', el).forEach((b) => b.onclick = () => setView('tag', b.dataset.tagOpen));
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
-    const cs = $('[data-city-save]', el); if (cs) cs.onclick = async () => { const city = $('[data-city]', el).value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+    const cs = $('[data-city-save]', el);
+    if (cs) {
+      const ci = $('[data-city]', el);
+      needsText(ci, cs);
+      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
+      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+    }
   };
   const homeCache = new Map(); // section|window → { at, sec }
   const loadHomeSection = async (name, window, limit) => {
@@ -218,10 +224,11 @@
       // A row that names its song (data-uri; Favourites' other services) is found by that song, so
       // a favourite gone or added above it doesn't move the focus onto another one. When that song
       // itself went, the one now in its place takes it, or the last one when it was the last
-      // (a library song's row names it by its number, data-tid)
-      const row = a.id ? null : a.closest('[data-uri]') || a.closest('.track[data-tid]'); const byUri = !!row && row.hasAttribute('data-uri');
-      if (row && main.contains(row) && (byUri || /^\d+$/.test(row.dataset.tid))) {
-        const key = byUri ? 'data-uri' : 'data-tid';
+      // (a library song's row names it by its number, data-tid; a song row by data-tid or data-suri)
+      const row = a.id ? null : a.closest('[data-uri], .track[data-tid], .srow[data-tid], .srow[data-suri]');
+      const key = !row ? null : row.hasAttribute('data-uri') ? 'data-uri' : row.hasAttribute('data-tid') ? 'data-tid' : 'data-suri';
+      const byUri = key === 'data-uri';
+      if (row && main.contains(row) && (key !== 'data-tid' || /^\d+$/.test(row.dataset.tid))) {
         const rbox = row.parentElement && row.parentElement.closest('[id]');
         const rin = rbox && rbox !== main && main.contains(rbox) ? `#${CSS.escape(rbox.id)} ` : '';
         // (within the row: its kind of control, not its place in the list: data-dplay, not data-dplay="2";
@@ -230,7 +237,7 @@
         alt = { sel, i, last: `${rin}[${key}]${part}` }; sel = `${rin}[${key}="${CSS.escape(row.getAttribute(key))}"]${part}`; i = at(sel).indexOf(a);
         // (a library song still listed whose control went, its Match once it is matched: its name takes
         // the focus, not the next song's Match. A tick box is only drawn a moment later)
-        if (!byUri && !a.closest('.selbox')) alt.name = `${rin}[data-tid="${CSS.escape(row.dataset.tid)}"] [data-act="song"]`;
+        if (!byUri && !a.closest('.selbox')) alt.name = `${rin}[${key}="${CSS.escape(row.getAttribute(key))}"] ${row.matches('.srow') ? '[data-ssong]' : '[data-act="song"]'}`;
         // (wholly in sight before: still in sight after, when the song moved far down or up the list;
         // one half off the edge stays where it is)
         alt.seen = inSight(a);

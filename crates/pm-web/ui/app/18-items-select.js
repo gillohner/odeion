@@ -309,6 +309,10 @@
   // take no presses (a row's own Remove or Move, a second Remove) until it is done, so no index
   // goes stale under it
   let selRemoving = null;
+  // Another action running from the bar (Play, Add to queue, Add to collection…, Tag…): carried
+  // over to a bar drawn anew by a library change or filter while it is under way, so its button
+  // stays busy and cannot send the same action twice
+  const selBusy = new Map(); // (by action: Add to queue still running while Tag… is pressed too)
   // A playlist change that goes by a song's place (a row's Remove, Move up or down, a pin, the
   // bar's Remove) holds that playlist's songs from the press until a draw that read the list after
   // the change has drawn them: a second press on the list still on screen would go by an old place
@@ -397,7 +401,7 @@
     root.style.setProperty('--selbar-bottom', `${Math.max(ceiling > 8 ? 8 : 16, Math.min(want, window.innerHeight - selBar.offsetHeight - ceiling))}px`);
   };
   onConnbarPlace = placeSelbar;
-  const endSelect = () => { const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
+  const endSelect = (keepBusy = false) => { if (!keepBusy) selBusy.clear(); const had = !!selBar; if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); } $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); }); if (had) placeConnbar(); };
   const enableSelect = (section, songs, opts = {}) => {
     if (!section || !songs.length) return;
     const head = $('.section-head', section); if (!head || $('[data-selstart]', head)) return;
@@ -410,7 +414,7 @@
     const shown = () => { const hid = new Set($$('.list-row.filtered[data-srow], .track.filtered[data-i]', section).map((r) => Number(r.dataset.srow ?? r.dataset.i))); return songs.map((_, k) => k).filter((k) => !hid.has(k)); };
     head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
-    const draw = () => {
+    const draw = (refocusBar = null) => {
       if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); selBar.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-sel="all"]')) e.preventDefault(); }; document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
       const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
       // (the actions in a group of their own: on a phone they make the bar's second row, under the count,
@@ -418,37 +422,61 @@
       // the whole label)
       const act = (what, cls, ic, label, short) => `<button class="btn sm${cls}" data-sel="${what}" ${short ? `aria-label="${label}"` : ''} ${sel.size ? '' : 'disabled'}>${icon(ic)}${short ? `<span class="sel-long">${label}</span><span class="sel-short">${short}</span>` : `<span>${label}</span>`}</button>`;
       const visCount = shown().length;
-      const refocus = selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null;
+      const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
       selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${act('tag', '', 'tag', 'Tag…')}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
-      $$('[data-sel]', selBar).forEach((b) => b.onclick = async () => {
+      const runSel = (what, ev, fn, closeOnDone = true) => {
+        const job = { page: selNow.page, where: selNow.where, what, ev, p: null };
+        const raw = (async () => {
+          try { return await fn(job); }
+          finally {
+            const still = selBusy.get(what) === job;
+            if (still) selBusy.delete(what);
+            if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect();
+          }
+        })();
+        job.p = raw.catch(() => {});
+        selBusy.set(what, job);
+        return raw;
+      };
+      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(); };
+      $$('[data-sel]', selBar).forEach((b) => b.onclick = async (e) => {
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect();
         if (what === 'all') { if (sel.size === shown().length) sel.clear(); else shown().forEach((k) => sel.add(k)); $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); }); return draw(); }
         // Picked cards (web pages, posts) don't play: the songs among the picked ones do
         const songsPicked = picked.filter((t) => !t.card);
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
-        if (what === 'play') { await playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback); return endSelect(); }
-        if (what === 'queue') { await playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback); return endSelect(); }
+        if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
+        if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
         if (what === 'playlist') {
-          await readPlaylists();
-          if (signedOut() || accountForgotten) return;
-          const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
-          const add = async (pl) => { try { if (ids.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { track_ids: ids }); if (uris.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); endSelect(); } catch (e) { toast(e.message, 'error'); } };
-          return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); endSelect(); } catch (e) { toast(e.message, 'error'); } });
+          return runSel('playlist', e, async (job) => {
+            await readPlaylists();
+            if (signedOut() || accountForgotten) return;
+            const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
+            const add = async (pl) => { try { if (ids.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { track_ids: ids }); if (uris.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
+            return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
+          }, false);
         }
         if (what === 'tag') {
-          const r = await choiceDialog({ title: `Tag ${countOf(picked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
-          if (!r || !r.text) return;
-          let n = 0; for (const t of picked) { const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.id) ? { uri: t.page || uriOf('song', t.id) } : null; if (!ref) continue; try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch { /* skip that one */ } }
-          toast(`Tagged ${countOf(n, 'songs')} #${r.text.toLowerCase()}`); return endSelect();
+          return runSel('tag', e, async (job) => {
+            const r = await choiceDialog({ title: `Tag ${countOf(picked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
+            if (!r || !r.text) return;
+            let n = 0; for (const t of picked) { const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.id) ? { uri: t.page || uriOf('song', t.id) } : null; if (!ref) continue; try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch { /* skip that one */ } }
+            toast(`Tagged ${countOf(n, 'songs')} #${r.text.toLowerCase()}`); closeSame(job);
+          }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather
         // than handing its ticks to the half-changed list)
         // (a failure part way ends Select: the ticks no longer point at the same songs; the list is
         // drawn again by opts.remove)
-        if (what === 'remove') { const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a)); } catch (e) { toast(e.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; if (!(opts.held && opts.held())) job.held.forEach((x) => { x.inert = false; }); if (selOn() && selNow.sel === sel) endSelect(); } }
+        if (what === 'remove') { const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a)); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; if (!(opts.held && opts.held())) job.held.forEach((x) => { x.inert = false; }); if (selOn() && selNow.sel === sel) endSelect(); } }
       });
       if ((selRemoving && selRemoving.sel === sel) || (opts.held && opts.held())) $$('button', selBar).forEach((b) => { b.disabled = true; });
+      for (const job of selBusy.values()) {
+        if (!selNow || job.page !== selNow.page || job.where !== selNow.where) continue;
+        const nb = $(`[data-sel="${job.what}"]`, selBar);
+        if (nb && !nb.disabled && !BUSY.has(nb)) busy(nb, () => job.p, job.ev);
+      }
       if (refocus) { const b = $(`[data-sel="${CSS.escape(refocus)}"]`, selBar); if (b && !b.disabled) b.focus({ preventScroll: true }); }
     };
     // (a song's key: opts.keys, else its library id, page or address, so the same list drawn again
@@ -456,12 +484,12 @@
     const keys = songs.map((t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title);
     let lastVis = new Set(shown());
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
-    const start = (btn, ticks) => {
-      endSelect(); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
+    const start = (btn, ticks, refocusBar = null, keepBusy = false) => {
+      endSelect(keepBusy); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
       $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
-      draw();
+      draw(refocusBar);
     };
     section.addEventListener('sel-filter', () => {
       const b = $('[data-selstart]', head); if (!b) return;
@@ -480,12 +508,13 @@
     // a song ticked is the 2nd copy now). A song whose copies came or went has its tick dropped,
     // as which copy was ticked isn't sure; the bar counts what's left
     const was = selOn();
-    const busy = selRemoving && selRemoving.page === selPage() && selRemoving.where === selWhere(section);
-    if (busy) { section.inert = true; selRemoving.held.push(section); } else if (was && !was.section.isConnected && was.page === selPage() && was.where === selWhere(section)) {
+    const removing = selRemoving && selRemoving.page === selPage() && selRemoving.where === selWhere(section);
+    if (removing) { section.inert = true; selRemoving.held.push(section); } else if (was && !was.section.isConnected && was.page === selPage() && was.where === selWhere(section)) {
+      const refocusBar = selBar && selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null;
       const copies = (list) => { const m = new Map(); list.forEach((x, j) => { if (!m.has(x)) m.set(x, []); m.get(x).push(j); }); return m; };
       const then = copies(was.keys); const now = copies(keys); const ticks = new Set();
       was.sel.forEach((k) => { const x = was.keys[k]; const a = then.get(x); const b = now.get(x); if (b && b.length === a.length) ticks.add(b[a.indexOf(k)]); });
-      start($('[data-selstart]', head), ticks);
+      start($('[data-selstart]', head), ticks, refocusBar, true);
     }
   };
   let escOverLayer = false;
@@ -504,7 +533,7 @@
   };
   // (the click before this one: clickWas, by rowSpot, above bindTrackRows)
   const bindSongRows = (box, all, ctx = {}) => {
-    $$('[data-srow]', box).forEach((r) => { const t = all[Number(r.dataset.srow)]; if (t && t.track_id != null) r.dataset.tid = t.track_id; else if (t && (t.uri || t.page)) r.dataset.suri = t.uri || t.page; });
+    $$('[data-srow]', box).forEach((r) => { const t = all[Number(r.dataset.srow)]; if (t && t.track_id != null) r.dataset.tid = t.track_id; else if (t && (t.uri || t.page || t.id)) r.dataset.suri = t.uri || t.page || t.id; });
     markDownloads(box);
     // Cards (web pages, posts) and unmatched lines don't play: play the songs only, from the one
     // clicked; a click on one that doesn't play does nothing

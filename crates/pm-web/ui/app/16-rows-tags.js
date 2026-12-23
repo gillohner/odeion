@@ -76,7 +76,7 @@
         : `${now}${opts.map((o, k) => optRow(t, o, k)).join('')}<div class="idopt idpick"><input type="radio" id="fx-${t.id}-none" name="fx-${t.id}" value="none" ${chosen.get(t.id) === 'none' ? 'checked' : ''}><label class="grow small" for="fx-${t.id}-none">Not matched <span class="muted">(none of these: the song stays without a match)</span></label></div><div class="idopt idpick idlater"><input type="radio" id="fx-${t.id}-same" name="fx-${t.id}" value="" ${!chosen.get(t.id) ? 'checked' : ''}><label class="grow small muted" for="fx-${t.id}-same">No change</label></div><form class="toolbar" data-find="${t.id}"><input class="input" name="q" placeholder="Title and artist on MusicBrainz" aria-label="${esc(`Search MusicBrainz for ${songTitle(t)}`)}" autocomplete="off"><button class="btn sm" type="submit">Search</button></form>`;
       return `<div class="idrow" data-track="${t.id}" data-status="${esc(g.status)}"><div class="idfile"><div class="name">${t.track_no ? `<span class="muted">${t.track_no}.</span> ` : ''}${esc(songTitle(t))}</div><div class="sub">${esc([artists(t), fmt(t.duration_ms), (t.file.path || '').split('/').pop()].filter(Boolean).join(' · '))}</div>${cur ? '' : '<p class="small muted">No match now.</p>'}</div><div class="idopts" role="radiogroup" aria-label="${esc(songTitle(t))}">${body}</div></div>`;
     };
-    const draw = () => {
+    const draw = (focusSel = null, fallbackSel = null) => {
       // None of the songs is in the library now (Back or a reload brings the page back for songs
       // removed since; the node leaves missing songs out): say so, and the way on, not a bare intro
       if (!page.albums.length) {
@@ -84,12 +84,19 @@
         $('#fxsongs', main).onclick = () => setView('tracks');
         return;
       }
+      const prevFinds = Object.fromEntries($$('[data-find]', main).map((el) => [el.dataset.find, el.q.value]));
+      // Working on another song when an answer comes: the focus stays there, in its search box with the caret
+      // (outside the page, as in the search box or on the player, it stays by itself)
+      const on = focusSel && !lostFocus() && !document.activeElement.closest(fallbackSel) ? document.activeElement : null;
+      const spot = (el) => { const f = el.closest('[data-find]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
+      const elsewhere = on ? { sel: spot(on), s: on.selectionStart, e: on.selectionEnd } : null;
       const say = `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
       // (on a phone it folds under the title, as Confirm matches' does, so the first choice is on the first screen)
       const opened = !!$('#main details.idhow[open]'); // (a search redraws the page: an opened fold stays open)
       const intro = shellMode() === 'phone' ? `<details class="idhow small"${opened ? ' open' : ''}><summary class="muted">How fixing a match works</summary><p class="muted idintro">${say}</p></details>` : `<p class="muted small idintro">${say}</p>`;
       const albumHtml = (a, ai) => `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${esc(a.album || a.key.split('/').filter(Boolean).slice(-1)[0] || 'Library')}${a.artist ? ` <span class="muted small">${esc(a.artist)}</span>` : ''}</h3><span class="muted small">${countOf(a.songs.length, 'songs')}</span></div><div class="list">${a.songs.map(songHtml).join('')}</div><div class="actions idconfirm"><button class="btn primary" type="button" data-fixsave="${ai}">Save</button><span class="small muted" role="status" data-fixout="${ai}"></span></div></section>`;
       main.innerHTML = pageHead('Wrong match?', page.songs) + intro + page.albums.map(albumHtml).join('');
+      $$('[data-find]', main).forEach((el) => { if (prevFinds[el.dataset.find]) el.q.value = prevFinds[el.dataset.find]; });
       $$('.idrow input[type=radio]', main).forEach((r) => r.onchange = () => chosen.set(Number(r.name.slice(3)), r.value));
       $$('[data-find]', main).forEach((f) => f.onsubmit = async (e) => {
         e.preventDefault(); const id = Number(f.dataset.find); const q = f.q.value.trim(); const b = $('button', f); b.disabled = true;
@@ -97,9 +104,21 @@
           const c = await api('GET', `/library/tracks/${id}/candidates${q ? `?q=${encodeURIComponent(q)}` : ''}`);
           if (!live()) return;
           if (c.needs_contact) { b.disabled = false; focusUndo(toast('MusicBrainz needs your email or website first', 'error', { label: 'Add it', run: openContact })); return; }
-          extra.set(id, [...(extra.get(id) || []), ...(c.found || [])]);
-          if (!(c.found || []).length) toast('MusicBrainz found nothing strong for that');
-          draw();
+          const found = c.found || [];
+          let g = null;
+          for (const a of page.albums) { g = a.songs.find((x) => x.track.id === id); if (g) break; }
+          const seenBefore = new Set([...(g && g.current ? [g.current.recording_mbid] : []), ...((g && g.options) || []).map(recOf), ...(extra.get(id) || []).map(recOf)]);
+          const firstNew = found.find((o) => !seenBefore.has(recOf(o)));
+          extra.set(id, [...(extra.get(id) || []), ...found]);
+          if (!found.length) {
+            toast('MusicBrainz found nothing strong for that');
+            const mine = lostFocus() || f.contains(document.activeElement);
+            b.disabled = false;
+            if (mine) f.q.focus();
+            return;
+          }
+          const targetVal = firstNew ? recOf(firstNew) : (g && g.current && recOf(found[0]) === g.current.recording_mbid ? 'keep' : recOf(found[0]));
+          draw(`.idrow[data-track="${id}"] input[value="${CSS.escape(targetVal)}"]`, `[data-find="${id}"]`);
         } catch (err) { toast(err.message, 'error'); b.disabled = false; }
       });
       $$('[data-fixsave]', main).forEach((btn) => btn.onclick = async () => {
@@ -119,6 +138,10 @@
         if (failed) { await renderFixMatches(ids); return; }
         await renderFixMatches(ids);
       });
+      if (elsewhere) {
+        const to = elsewhere.sel && $(elsewhere.sel, main);
+        if (to) { to.focus({ preventScroll: true }); if (to.matches('[data-find] input')) to.setSelectionRange(elsewhere.s, elsewhere.e); }
+      } else if (focusSel) { const to = $(focusSel, main) || $(`${fallbackSel} input`, main); if (to) to.focus({ preventScroll: true }); }
     };
     draw();
   };
@@ -396,7 +419,7 @@
         done(false, sh);
       } catch (e) { b.disabled = false; $('#wdmsg', d).textContent = e.message; }
     };
-    showFieldDialog(d, $('#wdurl', d));
+    showFieldDialog(d, $('#wdurl', d), { submit: () => { const b = $('#wdadd', d); if (b && !b.disabled) b.click(); } });
   });
   // ---- An item page's tags, in its top card (TASK-tags-in-hero-pubky-design) ----
   // Each identity the page has is a group of its own: the item, whatever source plays it, and this

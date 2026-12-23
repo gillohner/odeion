@@ -92,6 +92,61 @@ async function run(browser, width) {
       check(await text(page, '#main h1') === 'Journey' && (await rows(page)).length === 2, `${at} album with non-empty albums renders its songs without crashing`);
     }
 
+    // A source change answered while a song page loads must still leave the song page with its play order
+    {
+      let holdOrder = false;
+      let releaseOrder = null;
+      let releasePut = null;
+      const orderUrl = '**/v1/play-order';
+      const putUrl = '**/v1/sources/tidal/enabled';
+      const sourcesUrl = '**/v1/sources';
+      const songUrl = '**/v1/item/song/lib-88';
+      await page.route(orderUrl, (r) => {
+        const send = () => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['qobuz', 'tidal', 'library'], services: [{ id: 'qobuz', connected: true }, { id: 'tidal', connected: true }] }) });
+        if (!holdOrder) return send();
+        holdOrder = false;
+        return new Promise((res) => { releaseOrder = () => res(send()); });
+      });
+      await page.route(putUrl, (r) => new Promise((res) => {
+        releasePut = () => res(r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) }));
+      }));
+      await page.route(sourcesUrl, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'tidal', name: 'TIDAL', enabled: true, status: 'ready' }, { id: 'qobuz', name: 'Qobuz', enabled: true, status: 'ready' }]) }));
+      await page.route(songUrl, async (r) => {
+        const pg1 = await ask('/v1/item/song/lib-1');
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ...pg1.body,
+            id: 'lib-88',
+            also_on: [
+              { source: 'tidal', label: 'TIDAL', url: 'https://tidal.com/track/1', page: 'tidal-1' },
+              { source: 'qobuz', label: 'Qobuz', url: 'https://open.qobuz.com/track/2', page: 'qobuz-2' },
+            ],
+          }),
+        });
+      });
+      await fx.go(page, '/sources/tidal');
+      await page.waitForSelector('#src-tidal [data-src-on="tidal"]');
+      holdOrder = true;
+      await page.click('#src-tidal [data-src-on="tidal"]');
+      for (let i = 0; i < 60 && !releasePut; i++) await page.waitForTimeout(30);
+      await page.evaluate(() => { history.pushState(null, '', '/song/lib-88'); dispatchEvent(new PopStateEvent('popstate')); });
+      for (let i = 0; i < 60 && !releaseOrder; i++) await page.waitForTimeout(30);
+      // Answer the source switch while loadSvcRank() is in flight -> bumps svcRankGen and nulls state.svcRank
+      const putDone = page.waitForResponse(putUrl);
+      releasePut();
+      await putDone;
+      releaseOrder();
+      await page.locator('#ialso .src').first().waitFor({ timeout: 5000 });
+      const alsoOrder = await page.locator('#ialso .src:not(.own) button.lnk').evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
+      check(JSON.stringify(alsoOrder) === JSON.stringify(['Qobuz', 'TIDAL']), `${at} song page keeps loadSvcRank() play order across concurrent source change (${JSON.stringify(alsoOrder)})`);
+      await page.unroute(orderUrl);
+      await page.unroute(putUrl);
+      await page.unroute(sourcesUrl);
+      await page.unroute(songUrl);
+    }
+
     check(state.hits.some((h) => h.v === '/item/artist/lib-22/extras'), `${at} the artist page asked for its extras (Similar, Concerts)`);
     check(state.errors.length === 0, `${at} no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }

@@ -11,8 +11,8 @@
           const refresh = state.viewArg.refresh ? '?refresh=1' : ''; delete state.viewArg.refresh;
           const pageKey = `item:${kind}:${id}`; const again = !refresh && redrawing(pageKey);
           if (!again) loading();
-          let pg;
-          try { [pg] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
+          let pg; let rk;
+          try { [pg, rk] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
           catch (e) {
             if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
             // A library item the node doesn't have (removed or merged by a rescan, an old link or
@@ -110,9 +110,9 @@
           // The source line (STEWARD-UX-PLAYER-SOURCES §1): a quiet line under the title. This page's
           // own source first; then the same recording on services that are on and working, in the
           // owner's play order; the rest behind "more". Services switched off are left out.
-          const rk = state.svcRank && !state.svcRank.failed ? state.svcRank : null;
+          rk = rk && !rk.failed ? rk : (state.svcRank && !state.svcRank.failed ? state.svcRank : null);
           const alsoSvc = (v) => srcSvc(v.source);
-          const alsoAll = rankSvc(pg.also_on.map((v, k) => ({ v, k })).filter(({ v }) => !(rk && rk.off.has(alsoSvc(v)))), ({ v }) => alsoSvc(v));
+          const alsoAll = rankSvc(pg.also_on.map((v, k) => ({ v, k })).filter(({ v }) => !(rk && rk.off.has(alsoSvc(v)))), ({ v }) => alsoSvc(v), rk);
           const alsoFirst = rk ? alsoAll.filter(({ v }) => rk.healthy.has(alsoSvc(v))) : alsoAll;
           const alsoMore = rk ? alsoAll.filter(({ v }) => !rk.healthy.has(alsoSvc(v))) : [];
           const alsoItem = ({ v, k }) => `<span class="src">${svcBadge(alsoSvc(v))}${v.page ? `<button type="button" class="lnk" data-also="${k}" title="${esc(v.label)}">${esc(instName(v))}</button>` : `<span>${esc(instName(v))}</span>`}${v.uri || v.source === 'library' || /^(tidal|deezer)$/.test(v.source) || ytOf(v.url) ? `<button class="chiplink" data-aplay="${k}" title="Play from ${esc(instName(v))}" aria-label="Play from ${esc(instName(v))}">${icon('play')}</button>` : ''}${webUrl(v.url) ? `<a class="chiplink" href="${esc(webUrl(v.url))}" target="_blank" rel="noopener" title="Open in ${esc(instName(v))} (new tab)" aria-label="Open in ${esc(instName(v))} (new tab)">${icon('external')}</a>` : ''}</span>`;

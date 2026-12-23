@@ -203,12 +203,21 @@
   // starts a row (.lsline), so a wrapped line never starts with "·" and a part moves down whole
   const lsPart = (html, attrs = '') => `<span class="lspart"${attrs}><span class="lsep" aria-hidden="true">· </span><span>${html}</span></span>`;
   const unsureSlot = (k) => k ? lsPart(`<button class="lnk" type="button" id="libreview">Review ${k.toLocaleString()} unsure</button>`, ` id="libunsure" data-n="${k}"`) : `<span id="libunsure" data-n="0"></span>`;
+  // The AcoustID card's redraws carry over the key typed and what Check said (acidSays), and wait
+  // while Check runs and for 2 s after a key press in the box (acidBusy): a new box under the caret
+  // would end a phone keyboard's word
+  let acidTypedAt = 0;
+  let acidChecking = false; let acidHad = false; // (Check runs: disabled, on a page drawn again too; it had the focus when it was pressed)
+  const acidBusy = () => acidChecking || (Date.now() - acidTypedAt < 2000 && !!document.activeElement && document.activeElement.id === 'acidkey');
+  const acidSays = (o) => (o && o.textContent && !acidChecking ? { text: o.textContent, warn: o.classList.contains('warn-text') } : null);
   // `pre`: the answer the page asked for with its other parts ({ st } or { err }), used unless a
-  // card was drawn since it was asked
-  const renderIdentify = async (pre) => {
+  // card was drawn since it was asked; `acid`: the key typed and Check's answer on the page before
+  const renderIdentify = async (pre, acid = {}) => {
     const box = $('#idbox'); if (!box) return;
     if (pre && pre.gen !== idRenderGen) pre = null;
     const g = ++idRenderGen;
+    const ak0 = $('#acidkey', box);
+    const preAk = ak0 && ak0.value ? { val: ak0.value, focused: document.activeElement === ak0, s: ak0.selectionStart, e: ak0.selectionEnd, dir: ak0.selectionDirection } : acid.key || null;
     const setUnsure = (k) => {
       // Changed only when the count does, and a new count goes into the same button, so a redraw of
       // the card keeps the focus
@@ -219,7 +228,12 @@
       const lb = $('#libreview'); if (lb) lb.onclick = () => setView('identify');
     };
     let st;
-    try { if (pre && pre.err) throw pre.err; st = pre ? pre.st : await api('GET', '/library/identify'); } catch (e) { if (g === idRenderGen) { box.textContent = e.message; setUnsure(0); } return; }
+    try { if (pre && pre.err) throw pre.err; st = pre ? pre.st : await api('GET', '/library/identify'); } catch (e) {
+      // (with a key typed the card is read again: it stays meanwhile, or, on a page drawn again, comes back with the key)
+      const typed = $('#acidkey', box) ? $('#acidkey', box).value : preAk;
+      if (g === idRenderGen && typed) { clearTimeout(idTimer); const retry = () => { if (acidBusy()) idTimer = setTimeout(retry, 1500); else renderIdentify(null, { key: preAk, said: acid.said }); }; idTimer = setTimeout(retry, 3000); } else if (g === idRenderGen) { box.textContent = e.message; setUnsure(0); }
+      return;
+    }
     if (g !== idRenderGen || !box.isConnected) return;
     const c = st.counts; const p = st.progress;
     // One line says where identification stands (st.phase), before the numbers
@@ -241,8 +255,11 @@
     const unsure = ph === 'needs_review' && c.suggested ? `<p class="small muted idsub" id="idunsure">${n(c.suggested)} ${c.suggested === 1 ? 'song' : 'songs'} unsure (optional): songs play and show as usual, identified or not.</p>` : '';
     // Unsure songs whose files the node can't find now (a share offline, a folder moved): not counted above, as on Confirm matches
     const offline = c.suggested_missing ? `<p class="small muted" id="idmissing">${n(c.suggested_missing)} more unsure ${c.suggested_missing === 1 ? 'song’s file is' : 'songs’ files are'} out of reach now (a share offline or a folder moved); they wait until the files are back.</p>` : '';
-    // A switch with the keyboard on it keeps it through the redraw (its own change, or the 1.5 s one during a run)
-    const keepSw = ['idauto', 'idwrite'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
+    // A switch or an AcoustID control with the keyboard on it keeps it through the redraw (its own change, or the 1.5 s one during a run)
+    const keepSw = ['idauto', 'idwrite', 'acidkey', 'acidcheck', 'acidsave', 'acidclear'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
+    const ak1 = $('#acidkey', box);
+    const keepAk = ak1 && ak1.value ? { val: ak1.value, focused: document.activeElement === ak1, s: ak1.selectionStart, e: ak1.selectionEnd, dir: ak1.selectionDirection } : ak1 ? null : preAk;
+    const said = $('#acidcheck', box) ? acidSays($('#acidout', box)) : acid.said;
     box.innerHTML = `<p class="idphase ${ph === 'failed' || ph === 'interrupted' ? 'warn-text' : ''}" id="idphase" data-phase="${esc(ph)}" role="status">${ph === 'running' ? '<span class="spin"></span> ' : ''}${head}</p>${unsure}${offline}
       ${(() => {
         // One bar, one segment per state (owner, 2026-11-04: half purple, half dark read as "half
@@ -260,7 +277,7 @@
       ${(() => {
         // The AcoustID key lives here, with its state and a Check (owner, 2026-10-31): Settings
         // keeps no copy. Matching by how songs sound needs it; without it, title and artist only
-        const ks = st.acoustid_state || (st.acoustid ? 'ok' : 'missing'); const where = '<a href="https://acoustid.org/new-application" target="_blank" rel="noopener">acoustid.org/new-application</a>';
+        const ks = st.acoustid_state || (st.acoustid ? 'ok' : 'missing'); const where = '<a class="lnk" href="https://acoustid.org/new-application" target="_blank" rel="noopener">acoustid.org/new-application</a>';
         const pill = ks === 'ok' ? '<span class="pill ok">OK</span>' : ks === 'refused' ? '<span class="pill bad">Key refused</span>' : '<span class="pill">Key missing</span>';
         const words = ks === 'ok' ? `Matching by how songs sound uses ${st.acoustid_own ? 'your' : 'the node’s'} AcoustID key.`
           : ks === 'refused' ? `AcoustID refused the key (${esc(st.acoustid_detail || p.acoustid_refused || '')}), so songs are matched by title and artist only. Get a free one at ${where} and paste it here.`
@@ -275,17 +292,33 @@
           + sw('idwrite', 'Write IDs into my files', 'MusicBrainz recording and release IDs; each file’s tags are backed up first. A song matched automatically counts at once for albums, Pubky tags and Pinakes, but its IDs go into the file only after you confirm it: Wrong match? on the song.', st.write_ids);
       })()}
       <div class="actions">${reviewFirst ? `<button class="btn primary" data-view="identify" id="idreview">Review ${matches(c.suggested)}</button>` : ''}<button class="btn ${reviewFirst ? '' : 'primary'}" id="idrun" ${p.running || ph === 'empty' ? 'disabled' : ''}>${c.unchecked ? 'Identify' : 'Identify again'}</button>${c.suggested && !reviewFirst ? `<button class="btn" data-view="identify">Review ${n(c.suggested)} unsure</button>${p.running ? '' : '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is: it plays and shows as usual, and Identify again leaves it alone">Skip all unsure</button>'}` : ''}${c.skipped ? `<button class="btn ghost" id="idunskip" ${idUnskip.sending ? 'disabled' : ''}>${idUnskip.armedUntil > Date.now() ? `Bring back all ${n(c.skipped)}? Press again` : `Bring back ${n(c.skipped)} skipped`}</button>` : ''}${st.write_ids ? '<button class="btn" id="idwritenow" title="Write the IDs found so far into the files">Write now</button>' : ''}</div>`;
-    if (keepSw) $(`#${keepSw}`).focus({ preventScroll: true });
     $$('[data-view="identify"]', box).forEach((b) => b.onclick = () => setView('identify'));
     const acf = $('#acidform'); if (acf) {
-      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
+      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); const f = $('#acidkey'); if (key && f && f.value.trim() === key) f.value = ''; const o = $('#acidout'); if (o) o.textContent = ''; toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
       needsText($('#acidkey'), $('#acidsave'));
+      if (keepAk && keepAk.val) {
+        const nak = $('#acidkey', box);
+        if (nak) {
+          nak.value = keepAk.val;
+          nak.dispatchEvent(new Event('input', { bubbles: true }));
+          if (keepAk.focused && (lostFocus() || document.activeElement === nak)) {
+            if (document.activeElement !== nak) nak.focus({ preventScroll: true });
+            try { nak.setSelectionRange(keepAk.s, keepAk.e, keepAk.dir || 'none'); } catch { /* no caret */ }
+          }
+        }
+      }
+      $('#acidkey').addEventListener('input', (e) => { if (e.isTrusted) acidTypedAt = Date.now(); });
       acf.onsubmit = (e) => { e.preventDefault(); const k = $('#acidkey').value.trim(); return k ? saveKey(k) : undefined; };
       // Check: the key typed, else the one in use; nothing is saved
-      const chk = $('#acidcheck'); const out = $('#acidout');
-      chk.onclick = async () => { chk.disabled = true; out.textContent = 'Checking…'; out.classList.remove('warn-text'); const k = $('#acidkey').value.trim(); try { const r = await api('POST', '/library/identify/key/check', k ? { acoustid_key: k } : {}); out.textContent = r.detail; out.classList.toggle('warn-text', !r.ok); } catch (e) { out.textContent = e.message; out.classList.add('warn-text'); } chk.disabled = false; };
+      // (a card drawn meanwhile, its read on its way when Check was pressed, waits and shows the answer)
+      const chk = $('#acidcheck');
+      const say = (text, warn, wait) => { const o = $('#acidout'); const b = $('#acidcheck'); if (!o || !b) return; o.textContent = text; o.classList.toggle('warn-text', warn); b.disabled = wait; if (!wait && acidHad && lostFocus()) b.focus({ preventScroll: true }); };
+      if (acidChecking) say('Checking…', false, true); else if (said) say(said.text, said.warn, false);
+      chk.onclick = async () => { acidChecking = true; acidHad = document.activeElement === chk; const k = $('#acidkey').value.trim(); say('Checking…', false, true); let r; try { r = await api('POST', '/library/identify/key/check', k ? { acoustid_key: k } : {}); } catch (e) { r = { detail: e.message, ok: false }; } acidChecking = false; say(r.detail, !r.ok, false); acidHad = false; };
       const clr = $('#acidclear'); if (clr) clr.onclick = () => saveKey('');
     }
+    // (Save key waits for a key again once it is saved, Remove goes with the key: Check has the focus then)
+    if (keepSw && lostFocus()) { const b = $(`#${keepSw}`, box); const to = b && !b.disabled ? b : $('#acidcheck', box); if (to) to.focus({ preventScroll: true }); }
     const au = $('#idauto'); if (au) au.onchange = async () => { try { await api('PUT', '/library/identify/settings', { auto_match: au.checked }); toast(au.checked ? 'New songs are matched after each scan, and clear unsure ones settled' : 'Songs are matched only when you press Identify, and every unsure one waits for you'); renderIdentify(); } catch (e) { toast(e.message, 'error'); au.checked = !au.checked; } };
     const wr = $('#idwrite'); if (wr) wr.onchange = async () => { try { await api('PUT', '/library/identify/settings', { write_ids: wr.checked }); toast(wr.checked ? 'IDs will be written into your files' : 'Your files stay as they are'); renderIdentify(); } catch (e) { toast(e.message, 'error'); wr.checked = !wr.checked; } };
     const wn = $('#idwritenow'); if (wn) wn.onclick = async () => { wn.disabled = true; try { const r = await api('POST', '/library/identify/write'); toast(`${fmtCount(r.written)} file${r.written === 1 ? '' : 's'} updated${r.skipped.length ? `, ${fmtCount(r.skipped.length)} left as they were (${r.skipped[0].reason})` : ''}`); } catch (e) { toast(e.message, 'error'); } wn.disabled = false; };
@@ -322,8 +355,8 @@
       };
     }
     clearTimeout(idTimer);
-    // While a run goes on the card is drawn again; not while a Check waits or a key is being typed
-    const idAgain = () => { const k = $('#acidkey'); const ch = $('#acidcheck'); if ((k && k.value) || (ch && ch.disabled)) { idTimer = setTimeout(idAgain, 1500); return; } renderIdentify(); };
+    // While a run goes on the card is drawn again (not while acidBusy)
+    const idAgain = () => { if (acidBusy()) { idTimer = setTimeout(idAgain, 1500); return; } renderIdentify(); };
     if (p.running) idTimer = setTimeout(idAgain, 1500);
   };
   const watchScan = (info) => {

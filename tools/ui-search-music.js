@@ -52,6 +52,10 @@ const ANSWERS = {
     { source: 'library', status: 'ok', ms: 2, hits: [] },
     { source: 'pubky', status: 'ok', ms: 70, counts: [['concert', 3], ['artist', 1]], hits: [hit('concert', 'Noah Kahan @ Hallenstadion', '2026-12-01', 2, 'Songkick'), hit('concert', 'Noah Kahan @ Volkshaus', '2026-12-03', 3, 'Songkick'), hit('artist', 'Noah Kahan', 'Spotify', 3, 'Spotify')] },
   ],
+  'many songs': [
+    { source: 'library', status: 'ok', ms: 2, hits: [] },
+    { source: 'pubky', status: 'ok', ms: 40, hits: Array.from({ length: 55 }, (_, i) => hit('song', `Many Song ${i + 1}`, 'Various', 100 + i, 'Spotify')) },
+  ],
 };
 
 const open = async (browser, w, q, tags = { mine: [], others: [] }) => {
@@ -172,6 +176,24 @@ const openFilters = async (page) => { if (await page.$('[data-sfilters][aria-exp
       check(r.kinds.includes('concert') && rows.length === 2 && /Hallenstadion/.test(rows[0]) && /2026-12-01/.test(rows[0]), `${w} concerts: the Concerts section lists them with their dates (${rows.join(' | ')})`);
       check(r.wide <= 0, `${w} concerts: nothing wider than the screen (${r.wide})`);
       await page.screenshot({ path: path.join(SHOTS, `concerts-${w}.png`) });
+      await context.close();
+    }
+    // ---- See all N songs: shows every song (>50 too) and moves keyboard focus to the first revealed song ----
+    {
+      const { page, context, state } = await open(browser, w, 'many songs');
+      const before = await page.evaluate(() => ({ rows: document.querySelectorAll('[data-skind="song"] .srow').length, btn: document.querySelector('[data-sallsongs]')?.textContent.trim() || '' }));
+      check(before.rows === 6 && /See all 55 songs/.test(before.btn), `${w} many songs: starts with 6 rows and "${before.btn}"`);
+      await page.focus('[data-sallsongs]');
+      await page.keyboard.press('Enter');
+      await sleep(150);
+      const after = await page.evaluate(() => {
+        const a = document.activeElement;
+        const row = a && a.closest && a.closest('[data-skind="song"] .srow');
+        return { rows: document.querySelectorAll('[data-skind="song"] .srow').length, more: !!document.querySelector('[data-sallsongs]'), srow: row ? row.dataset.srow : null, tag: a ? a.tagName : null };
+      });
+      check(after.rows === 55 && !after.more, `${w} many songs: See all shows all 55 songs with no dead button left (${after.rows} rows, button ${after.more})`);
+      check(after.srow === '6', `${w} many songs: keyboard focus moves to the 7th song row instead of body (srow=${after.srow}, ${after.tag})`);
+      check(!state.errors.length, `${w} many songs: no page errors`);
       await context.close();
     }
   }

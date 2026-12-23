@@ -223,6 +223,60 @@ const closeOthers = async (context, page) => { for (const p of context.pages()) 
         check(r.got === want && r.same && r.wasOpen, `${at}: ${how === 'ctrl' ? 'Ctrl+click' : 'a middle click'} on Now playing's ${name} opens ${want} in a new tab, Now playing stays open (tab: ${r.got}, now ${where(page)}, Now playing ${await npOpen(page) ? 'open' : 'closed'})`);
       }
       await mark(page);
+      // Now playing: Add a tag guards against double Enter and keeps focus in #nptagadd after save
+      {
+        const tags = []; let putTags = 0; let releaseTag;
+        await context.route(/\/v1\/tags(\?|$)/, async (r) => {
+          if (r.request().method() === 'GET') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags }) });
+          if (r.request().method() === 'PUT') {
+            putTags++;
+            const b = JSON.parse(r.request().postData() || '{}');
+            await new Promise((res) => { releaseTag = res; });
+            tags.push({ label: b.label.toLowerCase(), pending: false });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+          }
+          return r.fallback();
+        });
+        await page.click('#nowplaying .np-sheet-tabs [data-npsheet="tags"]');
+        await page.waitForSelector('#nptagadd', { timeout: 4000 });
+        await page.focus('#nptagadd');
+        await page.fill('#nptagadd', 'ambient');
+        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })));
+        await page.waitForTimeout(50);
+        check(putTags === 0, `${at}: IME composing Enter in Now playing's Add a tag does not submit (${putTags})`);
+        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })));
+        await page.waitForTimeout(50);
+        check(putTags === 0, `${at}: a held Enter in Now playing's Add a tag does not submit (${putTags})`);
+        await page.evaluate(() => { window.saidTags = []; const el = document.querySelector('#toast'); el.textContent = ''; new MutationObserver(() => { const m = /Tagged #\w+/.exec(el.textContent); if (m) window.saidTags.push(m[0]); }).observe(el, { childList: true, characterData: true, subtree: true }); });
+        const tagRelease = async () => { for (let i = 0; i < 80 && !releaseTag; i++) await page.waitForTimeout(25); const go = releaseTag; releaseTag = null; if (go) go(); };
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(100);
+        const saving = await page.evaluate(() => { const b = document.getElementById('nptagadd'); return { ro: b.readOnly, busy: b.getAttribute('aria-busy') }; });
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(100);
+        check(putTags === 1 && saving.ro && saving.busy === 'true', `${at}: while a tag is saved its box is busy and a second Enter sends nothing (${putTags}, ${JSON.stringify(saving)})`);
+        await tagRelease();
+        await page.waitForSelector('#nppubky [data-np-tag="ambient"]', { timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(150);
+        const tagState = await page.evaluate(() => ({ chip: !!document.querySelector('#nppubky [data-np-tag="ambient"]'), val: document.querySelector('#nptagadd')?.value, focus: document.activeElement?.id }));
+        check(tagState.chip && tagState.val === '' && tagState.focus === 'nptagadd', `${at}: adding a tag draws the chip, clears the box and keeps focus in #nptagadd (${JSON.stringify(tagState)})`);
+        const saidOnce = await page.evaluate(() => window.saidTags.join(','));
+        check(saidOnce === 'Tagged #ambient', `${at}: the tag is said once (${saidOnce})`);
+        // Now playing drawn again while a tag is saved (another tab and back): said, drawn, and out of the box
+        await page.fill('#nptagadd', 'dusk');
+        await page.keyboard.press('Enter');
+        for (let i = 0; i < 80 && putTags < 2; i++) await page.waitForTimeout(25);
+        await page.evaluate(() => { document.getElementById('nptagadd').dataset.before = ''; });
+        await page.locator('#nowplaying .np-sheet-tabs [data-npsheet]:not([data-npsheet="tags"])').first().click();
+        await page.locator('#nowplaying .np-sheet-tabs [data-npsheet="tags"]').click();
+        const redrawn = await page.waitForSelector('#nptagadd:not([data-before])', { timeout: 4000 }).then(() => true, () => false);
+        const between = await page.evaluate(() => document.getElementById('nptagadd').value);
+        await tagRelease();
+        await page.waitForSelector('#nppubky [data-np-tag="dusk"]', { timeout: 4000 }).catch(() => {});
+        const later = await page.evaluate(() => ({ chip: !!document.querySelector('#nppubky [data-np-tag="dusk"]'), val: document.querySelector('#nptagadd')?.value, said: window.saidTags.join(',') }));
+        check(redrawn && between === 'dusk' && later.chip && later.val === '' && later.said === 'Tagged #ambient,Tagged #dusk', `${at}: a tag saved while Now playing is drawn again is said, shown and out of the box (${JSON.stringify({ redrawn, between, ...later })})`);
+        await context.unroute(/\/v1\/tags(\?|$)/);
+      }
       if (await linkThere(page, '#nowplaying [data-np-album]', `${at}: a click on Now playing's album name`) && await press(page, '#nowplaying [data-np-album]', 'click', { position: NEAR_START }, `${at}: a click on Now playing's album name`)) {
         await page.waitForFunction((p) => location.pathname === p, ALBUM_PATH, { timeout: 3000 }).catch(() => {});
         await page.waitForTimeout(300);

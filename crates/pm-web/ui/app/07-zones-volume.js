@@ -37,7 +37,7 @@
   // squeezelite, the app's players on hw: DACs) a node group, of outputs that share a sample
   // rate. Kinds don't mix, and other outputs (which the API would only group loosely) aren't offered.
   const GROUP_KINDS = [['sonos', 'Sonos'], ['heos', 'HEOS (Denon, Marantz)'], ['bluos', 'BluOS (Bluesound, NAD)'], ['node', 'Squeezelite players'], ['net', 'The app\u2019s players on a DAC']];
-  const groupKind = (o) => o.group_by || (o.caps.groupable ? (/^net:/.test(o.id) ? 'net' : 'node') : null);
+  const groupKind = (o) => o.group_by || (o.caps && o.caps.groupable ? (/^net:/.test(o.id) ? 'net' : 'node') : null);
   const groupSync = (picked) => {
     if (picked.length < 2) return '';
     const k = groupKind(picked[0]);

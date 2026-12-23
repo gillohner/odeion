@@ -239,6 +239,13 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.locator('#rq').fill('jazz');
         await page.locator('#rsearch').tap();
         await page.waitForFunction(() => [...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')));
+        // Emptying #rq clears the search results
+        await page.locator('#rq').fill('');
+        await page.waitForFunction(() => ![...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')), null, { timeout: 3000 }).catch(() => {});
+        check(!(await page.evaluate(() => [...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')))) && (await page.locator('[data-st-row][data-st-saved]').count()) === 2, `${at} /radio: emptying #rq clears search results`);
+        await page.locator('#rq').fill('jazz');
+        await page.locator('#rsearch').tap();
+        await page.waitForFunction(() => [...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')));
         const after = await page.evaluate(() => {
           const hs = [...document.querySelectorAll('#main .section-head h3')];
           const resH = hs.find((h) => h.textContent.includes('Results for'));
@@ -317,6 +324,85 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.waitForSelector('#rq');
         const rqW = await page.locator('#rq').evaluate((el) => el.getBoundingClientRect().width);
         check(Math.abs(rqW - 360) <= 1, `1024 px desktop keeps Radio search box at 360 px (${rqW.toFixed(0)} px)`);
+      } finally { await context.close(); }
+    }
+    // Radio keyboard focus across Search, Save, Remove and Escape clear
+    {
+      let saved = [
+        { id: 'st1', name: 'Saved One', url: 'https://one.example.com/s', tags: [], country: 'US', bitrate: 128 },
+        { id: 'st2', name: 'Saved Two', url: 'https://two.example.com/s', tags: [], country: 'US', bitrate: 128 },
+      ];
+      const found = [
+        { id: 'st3', name: 'Found Jazz', url: 'https://jazz.example.com/s', tags: [], country: 'US', bitrate: 128 },
+      ];
+      const { page, context, state } = await fx.create(browser, 1024, { fixtures: { '/radio/search': { body: { stations: found } } } });
+      await context.route(/\/v1\/radio\/stations(\/|$)/, (r) => {
+        if (r.request().method() === 'PUT') {
+          const st = r.request().postDataJSON();
+          if (!saved.some((x) => x.id === st.id)) saved = [...saved, st];
+          return r.fulfill({ json: { ok: true } });
+        }
+        if (r.request().method() === 'DELETE') {
+          const id = r.request().url().split('/').pop();
+          saved = saved.filter((x) => x.id !== id);
+          return r.fulfill({ json: { ok: true } });
+        }
+        return r.fulfill({ json: { stations: saved } });
+      });
+      try {
+        await fx.go(page, '/radio');
+        await page.waitForSelector('#rq');
+        await page.focus('#rq');
+        await page.keyboard.type('jazz');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('[data-st-row="st3"]:not([data-st-saved]) [data-st-save="st3"]');
+        check((await page.evaluate(() => document.activeElement?.id)) === 'rq', '1024 /radio: Enter in #rq keeps focus on #rq');
+        await page.focus('[data-st-row="st3"]:not([data-st-saved]) [data-st-save="st3"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('[data-st-row="st3"]:not([data-st-saved]) [data-st-save="st3"]'));
+        const afterSave = await page.evaluate(() => document.activeElement?.closest('[data-st-row]:not([data-st-saved])')?.dataset.stRow + ':' + document.activeElement?.getAttribute('data-st-play'));
+        check(afterSave === 'st3:st3', `1024 /radio: Save moves focus to that result row's Play (${afterSave})`);
+        await page.focus('[data-st-row="st1"][data-st-saved] [data-st-del="st1"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('[data-st-row="st1"][data-st-saved] [data-st-del="st1"]'));
+        const afterDel = await page.evaluate(() => document.activeElement?.getAttribute('data-st-del'));
+        check(afterDel === 'st2', `1024 /radio: Remove moves focus to next saved station's Remove (${afterDel})`);
+        // A held Enter on Remove takes one station out, not the next ones; on Save it saves, and starts nothing
+        saved = Array.from({ length: 4 }, (_, i) => ({ id: `h${i}`, name: `Held ${i}`, url: `https://h${i}.example.com/s`, tags: [], country: 'US', bitrate: 128 }));
+        await page.click('#rsearch');
+        await page.waitForSelector('[data-st-del="h3"]');
+        const hold = async (sel, gone) => { await page.focus(sel); await page.keyboard.down('Enter'); await page.waitForFunction((s) => !document.querySelector(s), gone, { timeout: 4000 }).catch(() => {}); for (let i = 0; i < 8; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(40); } await page.keyboard.up('Enter'); await page.waitForTimeout(150); };
+        await hold('[data-st-del="h0"]', '[data-st-del="h0"]');
+        check(saved.length === 3 && (await page.locator('[data-st-del]').count()) === 3, `1024 /radio: a held Enter on Remove takes one station out (4 -> ${saved.length})`);
+        const src = () => page.evaluate(() => pmPlayer.now().src);
+        await page.evaluate(() => { document.querySelector('#browser').src = 'data:,'; });
+        const before = await src();
+        await hold('#rresults [data-st-save="st3"]', '#rresults [data-st-save="st3"]');
+        const onPlay = await page.evaluate(() => document.activeElement?.dataset.stPlay);
+        check(saved.some((x) => x.id === 'st3') && onPlay === 'st3' && (await src()) === before, `1024 /radio: a held Enter on Save saves the station and starts nothing (${saved.length} saved, on ${onPlay}'s Play, playing ${(await src()) || 'nothing'})`);
+        // The box emptied: the results go, the box stays the same one, and a search still running ends:
+        // the next one runs at once and the old answer stays away
+        await page.evaluate(() => { document.querySelector('#rq').dataset.before = ''; });
+        await page.fill('#rq', '');
+        await page.waitForFunction(() => !document.querySelector('#rresults'), null, { timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(150);
+        check(await page.evaluate(() => !document.querySelector('#rresults') && document.querySelector('#rq').hasAttribute('data-before')), '1024 /radio: emptying the box takes the results away and leaves the box in place');
+        let letFound; let asked = 0;
+        await context.route(/\/v1\/radio\/search/, async (r) => { if (++asked === 1) await new Promise((res) => { letFound = res; }); return r.fulfill({ json: { stations: found } }).catch(() => {}); });
+        await page.fill('#rq', 'late'); await page.press('#rq', 'Enter');
+        for (let i = 0; i < 80 && !asked; i++) await page.waitForTimeout(25);
+        await page.fill('#rq', 'jazz'); await page.press('#rq', 'Enter');
+        const head = () => page.locator('#rresults h3').allTextContents().then((x) => x.join());
+        for (let i = 0; i < 80 && !(await head()); i++) await page.waitForTimeout(25);
+        const first = await head(); letFound(); await page.waitForTimeout(300);
+        check(asked === 2 && /jazz/.test(first) && (await head()) === first, `1024 /radio: a search corrected while the first one runs is the one shown (${asked} asked, ${first} -> ${await head()})`);
+        await context.unroute(/\/v1\/radio\/search/);
+        await page.fill('#rq', 'jazz'); await page.click('#rsearch'); await page.waitForSelector('#rresults');
+        await page.focus('#rq');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => ![...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')));
+        check((await page.inputValue('#rq')) === '' && !(await page.evaluate(() => [...document.querySelectorAll('#main .section-head h3')].some((h) => h.textContent.includes('Results for')))) && (await page.evaluate(() => document.activeElement?.id)) === 'rq', '1024 /radio: Escape in #rq clears results and keeps focus on #rq');
+        check(!state.errors.length, `1024 /radio keyboard: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
     // The desktop layout keeps its compact buttons.

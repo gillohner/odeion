@@ -24,6 +24,7 @@
     browserSrc(it);
     // (a retry opens the song where it was)
     if (startAt > 0) audio.currentTime = startAt;
+    if (state.browserRetry && state.browserRetry.asking) { state.browserRetry.asking.stopped = true; state.browserRetry.asking.ac.abort(); state.browserRetry.asking = null; }
     // (counted per song: another song at the same place in a new queue gets its own retry)
     state.browserRetry = state.browserRetry && state.browserRetry.it === it ? state.browserRetry : { it, n: 0 };
     state.browserRetry.gaveUp = null;
@@ -50,7 +51,13 @@
       // instead of the file (owner, 2026-10-22: a library FLAC during a big copy)
       // (a service gets up to 30 s to start sending, and its own words then say why: the answer has a
       // little more than that, its text 4 s once it has begun)
+      // (only while this song is still the one on: another queue started meanwhile keeps its song; songs
+      // taken out or moved before it in the queue meanwhile don't matter)
+      const still = () => !!it && state.browserQueue[state.browserIndex] === it;
+      const retry = state.browserRetry;
       const probe = new AbortController(); let probeEnd = setTimeout(() => probe.abort(), 35000);
+      const mine = { ac: probe, at: startAt, stopped: false };
+      if (retry && retry.it === it && still()) retry.asking = mine;
       try {
         const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' }, signal: probe.signal });
         clearTimeout(probeEnd); probeEnd = setTimeout(() => probe.abort(), 4000);
@@ -60,14 +67,13 @@
           if (/json/i.test(ct)) { try { const j = await r.json(); if (j && typeof j.error === 'string') msg = j.error.trim().replace(/\.$/, ''); } catch { /* ignore */ } }
           why = msg || `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`;
         } else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
-      } catch { why = 'the node did not answer'; } finally { clearTimeout(probeEnd); }
-      // (only while this song is still the one on: another queue started meanwhile keeps its song)
-      const still = () => state.browserIndex === i && state.browserQueue[i] === it;
-      if (state.browserRetry.n < 1 && still()) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(i, startAt); } }, 2000); return; }
+      } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
+      if (mine.stopped || !still()) return;
+      if (state.browserRetry.n < 1) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(state.browserIndex, mine.at); } }, 2000); return; }
       // (the place a later Play tries it from again: browserResume; a Play while the reason is
-      // still being asked does nothing, as while the retry is due)
-      if (still()) state.browserRetry.gaveUp = { at: startAt };
-      if (still()) barSays(`Can’t play here: ${why}`);
+      // still being asked stops the question and starts again)
+      state.browserRetry.gaveUp = { at: mine.at };
+      barSays(`Can’t play here: ${why}`);
       toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null || /^Too many songs are open at once/i.test(why) ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
     });
     // A song moved in from a zone was counted there already
@@ -126,7 +132,7 @@
   const browserPause = () => { if (cancelPickUp()) state.midRetry = null; audio.pause(); };
   // (a song brought back that hasn't opened, or one that couldn't play here: a seek moves the
   // place Play starts it from)
-  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.gaveUp && g.it === state.browserQueue[state.browserIndex]) g.gaveUp.at = t; const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) audio.src = m.src; audio.currentTime = t; if (up) audio.play().catch(() => {}); };
+  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) audio.src = m.src; audio.currentTime = t; if (up) audio.play().catch(() => {}); };
   // Play on a song whose stream broke off opens it again where it was: at once when its pick-up is
   // still due (before, Play went on and the pick-up opened it a second time 1.5 s later), and when
   // the pick-up is off or used (a Pause or a failed Move in the wait: before, Play went on with the
@@ -147,9 +153,10 @@
       audio.play().catch((e) => { const h = state.restoredAt; if (e.name !== 'NotSupportedError' || !h || h.it !== it || state.browserQueue[state.browserIndex] !== it) return; it.moved = true; browserPlay(state.browserIndex, h.pos, press); });
       return;
     }
-    // A song that couldn't play here, its retry used too: Play tries it once more from where that
-    // start was, and says so if it fails again (before, Play did nothing and said nothing)
+    // A song whose failed start is still asking why, or that couldn't play here, its retry used
+    // too: Play stops the question (or tries again) from where that start was
     const g = state.browserRetry;
+    if (it && g && g.it === it && g.asking) { const at = g.asking.at; g.asking.stopped = true; g.asking.ac.abort(); g.asking = null; it.moved = true; browserPlay(i, at, press); return; }
     if (it && g && g.it === it && g.gaveUp && audio.error && audio.error.code === 4) { const at = g.gaveUp.at; g.gaveUp = null; it.moved = true; browserPlay(i, at, press); return; }
     const at = m && m.it === it ? m.at : audio.error && audio.error.code !== 4 ? audio.currentTime : null;
     if (it && at != null) { it.moved = true; browserPlay(i, at, press); return; }

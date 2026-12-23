@@ -139,7 +139,7 @@
           const panel = (k, html) => tabs.panel(k, html);
           state.devOutputs = !!ns.dev_outputs;
           const shownOuts = outs.filter((o) => state.devOutputs || !devOutput(o.id));
-          const outList = shownOuts.length ? `<div class="set-list">${shownOuts.map((o) => `<div class="set-item"><div class="grow"><div class="name">${esc(o.name)}</div><div class="sub">${esc(o.id)}</div></div><span class="muted small caps">${o.caps.max_pcm_bits}-bit · ${o.caps.pcm_rates.map((r) => (r / 1000).toFixed(1).replace('.0', '') + 'k').join(' ')}${o.caps.dsd ? ' · DSD' : ''}</span></div>`).join('')}</div>` : '<p class="muted small">No outputs found.</p>';
+          const outList = shownOuts.length ? `<div class="set-list">${shownOuts.map((o) => `<div class="set-item"><div class="grow"><div class="name">${esc(o.name)}</div><div class="sub">${esc(o.id)}</div></div><span class="muted small caps">${o.caps ? `${o.caps.max_pcm_bits}-bit · ${(o.caps.pcm_rates || []).map((r) => (r / 1000).toFixed(1).replace('.0', '') + 'k').join(' ')}${o.caps.dsd ? ' · DSD' : ''}` : ''}</span></div>`).join('')}</div>` : '<p class="muted small">No outputs found.</p>';
           const zoneRows = zoneList().map((z) => row(esc(z.name), esc(z.id === BROWSER ? deviceWords(z) : z.output || ''), `${zoneStatePill(z)}${z.id !== BROWSER ? `<button class="btn sm ${state.dspOpen === z.id ? 'primary' : 'ghost'}" data-dsp="${esc(z.id)}">DSP</button>` : ''}${String(z.id).startsWith('group:') ? `<button class="btn sm ghost" data-zone-del="${esc(z.id)}">Remove</button>` : ''}`)).join('');
           // The tab's title already says Play from: no group heading repeats it (as Privacy, Usage insights)
           const personalPlayFrom = group('', block('Where songs play from', 'Your personal source order applies to every collection. A pinned song keeps its source.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
@@ -270,10 +270,10 @@
             const byId = Object.fromEntries(shownOuts.map((o) => [o.id, o]));
             const update = () => {
               const picked = order.map((id) => byId[id]);
-              const rates = picked.length ? picked.reduce((r, o) => r.filter((x) => o.caps.pcm_rates.includes(x)), picked[0].caps.pcm_rates) : null;
+              const rates = picked.length ? picked.reduce((r, o) => r.filter((x) => ((o.caps && o.caps.pcm_rates) || []).includes(x)), (picked[0].caps && picked[0].caps.pcm_rates) || []) : null;
               const kind = picked.length ? groupKind(picked[0]) : null;
               const noRate = []; // of the picked kind but no sample rate in common: said under the speakers, not only in a title a touch screen never shows
-              $$('input', groupBox).forEach((i) => { const o = byId[i.value]; const other = !i.checked && !!kind && groupKind(o) !== kind; const off = other || (!i.checked && (kind === 'node' || kind === 'net') && !o.caps.pcm_rates.some((x) => rates.includes(x))); if (off && !other) noRate.push(o.name); i.disabled = off; i.closest('label').title = other ? 'Another kind: speakers group with their own kind' : off ? 'Shares no sample rate with all of the ones picked' : ''; });
+              $$('input', groupBox).forEach((i) => { const o = byId[i.value]; const other = !i.checked && !!kind && groupKind(o) !== kind; const off = other || (!i.checked && (kind === 'node' || kind === 'net') && !((o.caps && o.caps.pcm_rates) || []).some((x) => rates.includes(x))); if (off && !other) noRate.push(o.name); i.disabled = off; i.closest('label').title = other ? 'Another kind: speakers group with their own kind' : off ? 'Shares no sample rate with all of the ones picked' : ''; });
               const many = noRate.length > 1;
               const why = noRate.length ? `${listWords(noRate)} ${many ? 'share' : 'shares'} no sample rate with ${picked.length === 1 ? picked[0].name : 'all of the ones picked'}, so ${many ? 'they' : 'it'} can’t join.` : '';
               $('#groupsync').textContent = [groupSync(picked), why].filter(Boolean).join(' ');
@@ -290,9 +290,16 @@
             // newer redraw drew the page, so the focus still goes to the field but the message is left out)
             rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); if (mine !== settingsDraw) return; const why = $('#contactwhy'); if (why) toast(`Still couldn’t read Discover: ${why.textContent}`, 'error'); }, () => {}); return p; };
           } } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
-          api('GET', '/home/location').then((l) => { const c = $('#loccur'); if (c) c.textContent = l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set'; }).catch(() => {});
-          $('#locsave').onclick = async () => { const city = $('#loccity').value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
-          $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); toast('City cleared'); render(); } catch (e) { toast(e.message, 'error'); } };
+          const locLine = (l) => (l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set');
+          let locDirty = false;
+          api('GET', '/home/location').then((l) => { if (locDirty || sDraw !== settingsDraw) return; const c = $('#loccur'); if (c) c.textContent = locLine(l); }).catch(() => {});
+          const lc = $('#loccity'); const ls = $('#locsave');
+          needsText(lc, ls);
+          if (lc) lc.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && lc.value.trim()) ls.click(); };
+          // (Home opened while the city is looked up: drawn again with its concerts)
+          const homeAgain = () => { homeCache.clear(); if (state.view === 'home' || state.view === 'home-section') render(); };
+          ls.onclick = async (ev) => { const city = lc.value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); locDirty = true; homeAgain(); toast(`Concerts near ${l.label}`); const wasBtn = document.activeElement === ls && ev.pointerType !== 'touch'; /* (a tap: no keyboard comes up) */ if (lc.value.trim() === city) { lc.value = ''; lc.dispatchEvent(new Event('input')); } if (wasBtn) lc.focus({ preventScroll: true }); const cur = $('#loccur'); if (cur) cur.textContent = locLine(l); } catch (e) { toast(e.message, 'error'); } };
+          $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); locDirty = true; homeAgain(); toast('City cleared'); const cur = $('#loccur'); if (cur) cur.textContent = locLine(null); } catch (e) { toast(e.message, 'error'); } };
           $('#rescan').onclick = async () => { try { await api('POST', '/outputs/rescan'); toast('Outputs rescanned'); render(); } catch (e) { toast(e.message, 'error'); } };
           const showSaved = async () => { try { const r = await api('GET', '/outputs/discovery?quick=1'); const box = $('#rendsaved'); if (!box) return; box.innerHTML = r.saved_addresses.length ? 'Added by address: ' + r.saved_addresses.map((a) => `<span class="rendrow"><code>${esc(a)}</code> <button class="link" data-rendrm="${esc(a)}" aria-label="Forget ${esc(a)}">forget</button></span>`).join('<span class="rendsep"> · </span>') : ''; $$('[data-rendrm]', box).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/outputs/upnp/${encodeURIComponent(b.dataset.rendrm)}`); toast('Address forgotten (its zone stays until restart)'); showSaved(); } catch (e) { toast(e.message, 'error'); } }); } catch { /* older node */ } };
           showSaved();
@@ -339,7 +346,7 @@
               return;
             }
             if (!lb.connected) {
-              box.innerHTML = `<p class="muted small">Send what you play to ListenBrainz, bring your listens here, and get its recommendations. Your user token is on <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">listenbrainz.org/settings</a>; it stays on this node.</p><form class="row" id="lbform"><input class="input" name="token" type="password" placeholder="User token" autocomplete="off" style="flex:1;min-width:200px" required><button class="btn primary" id="lbconnect" type="submit">Connect</button></form>`;
+              box.innerHTML = `<p class="muted small">Send what you play to ListenBrainz, bring your listens here, and get its recommendations. Your user token is on <a class="lnk sg-ext" href="https://listenbrainz.org/settings/" target="_blank" rel="noopener">listenbrainz.org/settings</a>; it stays on this node.</p><form class="row" id="lbform"><input class="input" name="token" type="password" placeholder="User token" autocomplete="off" style="flex:1;min-width:200px" required><button class="btn primary" id="lbconnect" type="submit">Connect</button></form>`;
               // (Connect, Bring my listens here and Disconnect draw the box again: the focus goes on in
               // the box, not to the page with the button that went; see holdFocus)
               const f = box.querySelector('#lbform'); f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('#lbconnect'); const place = holdFocus(box); b.disabled = true; try { await api('PUT', '/listenbrainz', { token: new FormData(f).get('token') }); toast('ListenBrainz connected'); } catch (er) { toast(er.message, 'error'); b.disabled = false; place('#lbconnect'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
@@ -447,7 +454,7 @@
           const askText = (opts) => {
             const asked = choiceDialog(opts);
             const f = $$('dialog.dialog [data-field]').pop();
-            if (f) { f.focus(); f.select(); f.onkeydown = (e) => { if (e.key !== 'Enter') return; e.preventDefault(); const go = $('.choice', f.closest('dialog')); if (go) go.click(); }; }
+            if (f) { f.focus(); f.select(); f.onkeydown = (e) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat) return; e.preventDefault(); const go = $('.choice', f.closest('dialog')); if (go) go.click(); }; }
             return asked;
           };
           // What Add someone last answered with (the invite, or what to send them): it stays over a redraw

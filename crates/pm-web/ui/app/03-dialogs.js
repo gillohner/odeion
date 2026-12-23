@@ -37,13 +37,14 @@
   // keyboard. Keys pressed on that heading stay in the dialog (Space, the arrows and N don't reach
   // the app's shortcuts behind it); a character typed or pasted there goes to `field`. Desktop and tablet
   // focus `field`. (The heading is focusable before showModal, so the field never has the focus.)
-  const showFieldDialog = (d, field) => {
+  const showFieldDialog = (d, field, { described = false, submit = null } = {}) => {
     const h = shellMode() === 'phone' && $('h2', d);
     if (h) {
       h.tabIndex = -1;
       h.onkeydown = (e) => { e.stopPropagation(); if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) field.focus(); };
     }
-    nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    if (submit) $$('input:not([type="hidden"])', d).forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); submit(); } }; });
+    nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
     (h || field).focus();
   };
   // Edit a song's tags on the node (the file is not touched)
@@ -64,7 +65,7 @@
     $('[data-undo]', d).onclick = () => done({ undo: true });
     $('[data-save]', d).onclick = () => done(Object.fromEntries($$('[data-k]', d).map((i) => [i.dataset.k, i.value.trim()])));
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
-    showFieldDialog(d, $('[data-k]', d));
+    showFieldDialog(d, $('[data-k]', d), { submit: () => $('[data-save]', d).click() });
   });
   const editTrackTags = async (id) => {
     let cur; try { cur = await api('GET', `/library/tracks/${id}/edit`); } catch (e) { return toast(e.message, 'error'); }
@@ -180,7 +181,11 @@
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
     // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
     d.addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); });
-    nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
+    if (field) {
+      showFieldDialog(d, $('[data-field]', d), { described: true, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
+    } else {
+      nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
+    }
   });
   // Comments (TASK-pinakes-social-ux.md B1): social v1 notes whose parent is the item's link, read
   // from Nexus by parent; reply to one, delete your own. One handler per section, by delegation.

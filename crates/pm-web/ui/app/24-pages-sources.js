@@ -32,8 +32,8 @@
           // Settings › Play from aren't pages there
           const hasLib = !phoneMode();
           // Working services first, in the owner's play order (STEWARD-UX-PLAYER-SOURCES §1)
-          await loadSvcRank(); if (staleSrc()) return staleExit();
-          const on = rankSvc(srcs.filter((x) => x.enabled), (x) => x.id); const off = srcs.filter((x) => !x.enabled);
+          const rk = await loadSvcRank(); if (staleSrc()) return staleExit();
+          const on = rankSvc(srcs.filter((x) => x.enabled), (x) => x.id, rk || undefined); const off = srcs.filter((x) => !x.enabled);
           const known = (k) => (k === 'library' ? hasLib : srcs.some((x) => x.id === k));
           // A service this node doesn't have (an old link or bookmark): the address is plain /sources, as
           // the page shown is, so a reload or a copied link doesn't name it (kept when the list didn't load)
@@ -517,24 +517,99 @@
             if (state.view !== 'radio') return;
           }
           const saved = (await api('GET', '/radio/stations')).stations;
+          if (state.view !== 'radio') return;
+          // (read once its answers are in: where they scrolled or tabbed to meanwhile is kept)
+          const again = redrawing('radio');
+          const rf = again ? state.radioFocus : null; state.radioFocus = null;
+          const place = again ? keepPlace() : null;
+          const oldRq = again ? $('#rq', main) : null;
+          const typedRq = oldRq ? { val: oldRq.value, focused: document.activeElement === oldRq, s: oldRq.selectionStart, e: oldRq.selectionEnd, dir: oldRq.selectionDirection } : null;
           const row = (st, isSaved) => `<div class="list-row clickable" data-st-row="${esc(st.id)}"${isSaved ? ' data-st-saved' : ''}><button class="icon-btn" data-st-play="${esc(st.id)}" title="Play" aria-label="Play ${esc(st.name || 'this station')}">${icon('play')}</button><div class="avatar" style="background:hsl(${hue(st.name)} 35% 28%);overflow:hidden">${st.favicon ? `<img src="${esc(st.favicon)}" alt="" style="width:100%;height:100%;object-fit:cover" data-err="remove">` : esc(initials(st.name))}</div><div class="grow"><div class="name">${esc(st.name)}</div><div class="sub">${esc([st.country, st.codec ? st.codec + (st.bitrate ? ' ' + st.bitrate + ' kbps' : '') : '', (st.tags || []).slice(0, 4).join(', ')].filter(Boolean).join(' · '))}</div></div>${isSaved ? `<button class="btn sm ghost" data-st-del="${esc(st.id)}">Remove</button>` : saved.some((x) => x.url === st.url) ? '<span class="pill ok">saved</span>' : `<button class="btn sm" data-st-save="${esc(st.id)}">Save</button>`}${webUrl(st.homepage) ? `<a class="icon-btn" href="${esc(webUrl(st.homepage))}" target="_blank" rel="noopener" title="Homepage">${icon('external')}</a>` : ''}</div>`;
           const results = state.radioResults || { q: '', stations: [] };
-          const savedSec = saved.length ? `<section class="section"><div class="section-head"><h3>Saved stations</h3></div><div class="list">${saved.map((st) => row(st, true)).join('')}</div></section>` : '';
-          const resultsSec = results.q ? `<section class="section"><div class="section-head"><h3>Results for “${esc(results.q)}”</h3></div>${results.stations.length ? `<div class="list">${results.stations.map((st) => row(st, false)).join('')}</div>` : '<p class="muted">No stations matched.</p>'}</section>` : '';
+          const savedSec = saved.length ? `<section class="section" id="rsaved"><div class="section-head"><h3>Saved stations</h3></div><div class="list">${saved.map((st) => row(st, true)).join('')}</div></section>` : '';
+          const resultsSec = results.q ? `<section class="section" id="rresults"><div class="section-head"><h3>Results for “${esc(results.q)}”</h3></div>${results.stations.length ? `<div class="list">${results.stations.map((st) => row(st, false)).join('')}</div>` : '<p class="muted">No stations matched.</p>'}</section>` : '';
+          const noStations = emptyState('radio', 'No stations yet', 'Search the directory above and save the ones you like.');
           main.innerHTML = pageHead('Radio', 'internet radio via radio-browser.info')
-            + `<div class="toolbar"><input class="input" id="rq" aria-label="Station search" placeholder="Search stations by name (jazz, FIP, BBC 6…)" value="${esc(results.q)}"><button class="btn primary" id="rsearch">${icon('search')} Search</button><span class="muted small">Streams play on any zone; lossy codecs show as Lossy in the signal path.</span></div>`
+            + `<div class="toolbar"><input class="input" id="rq" type="search" aria-label="Station search" placeholder="Search stations by name (jazz, FIP, BBC 6…)" value="${esc(results.q)}"><button class="btn primary" id="rsearch">${icon('search')} Search</button><span class="muted small">Streams play on any zone; lossy codecs show as Lossy in the signal path.</span></div>`
             // (a search's results come first, so a phone shows them without scrolling past the saved stations;
             // on a later visit the saved ones are first again, with that search's results below)
-            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec : savedSec + resultsSec) : (savedSec || emptyState('radio', 'No stations yet', 'Search the directory above and save the ones you like.')));
+            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec : savedSec + resultsSec) : (savedSec || noStations));
           // (each row's own station: a saved one the directory now lists with a new address is in both lists)
           const stationOf = (el) => { const r = el.closest('[data-st-row]'); return (r.hasAttribute('data-st-saved') ? saved : results.stations).find((x) => x.id === r.dataset.stRow); };
-          const doSearch = async () => { const q = $('#rq').value.trim(); if (!q) return; $('#rsearch').disabled = true; try { const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q)); state.radioResults = { q, stations: r.stations, nav: navGen }; if (state.view === 'radio') render(); } catch (e) { toast(e.message, 'error'); const b = $('#rsearch'); if (b) b.disabled = false; } };
-          $('#rsearch').onclick = doSearch; $('#rq').onkeydown = (e) => { if (e.key === 'Enter') $('#rsearch').click(); }; needsText($('#rq'), $('#rsearch'));
+          // (one search at a time: a newer one, or the box emptied, ends the one still running, so its
+          // answer stays away and Search can be pressed again. The results go from the page as it
+          // stands: the box being typed in stays the same one)
+          const clearResults = () => {
+            if (state.radioAsk) state.radioAsk.abort();
+            if (!state.radioResults) return;
+            state.radioResults = null;
+            if (state.viewArg && state.viewArg.q) { state.viewArg = undefined; try { history.replaceState({ ...(history.state || {}), arg: null }, '', '/radio'); } catch { /* sandboxed */ } }
+            const r = $('#rresults', main); if (!r) return;
+            if (saved.length) r.remove(); else r.outerHTML = noStations;
+          };
+          const doSearch = async () => {
+            const q = $('#rq').value.trim();
+            if (!q) { clearResults(); return; }
+            if (state.radioAsk) state.radioAsk.abort();
+            const ask = state.radioAsk = new AbortController(); ask.q = q;
+            try {
+              const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q), undefined, { signal: ask.signal });
+              if (ask.signal.aborted) return;
+              state.radioResults = { q, stations: r.stations, nav: navGen };
+              if (state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
+              if (state.view === 'radio') render();
+            } catch (e) { if (!ask.signal.aborted) toast(e.message, 'error'); }
+          };
+          const rqEl = $('#rq');
+          if (typedRq && typedRq.val !== results.q) rqEl.value = typedRq.val;
+          $('#rsearch').onclick = doSearch;
+          rqEl.onkeydown = (e) => {
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) {
+              // (other words than the search still running: that one ends, which frees the button a moment later)
+              if (state.radioAsk && state.radioAsk.q !== rqEl.value.trim()) state.radioAsk.abort();
+              setTimeout(() => { const b = $('#rsearch'); if (b) b.click(); });
+            }
+            else if (e.key === 'Escape' && rqEl.value) { e.preventDefault(); rqEl.value = ''; rqEl.dispatchEvent(new Event('input', { bubbles: true })); }
+          };
+          needsText(rqEl, $('#rsearch'));
+          rqEl.addEventListener('input', () => { if (!rqEl.value.trim()) clearResults(); });
           $$('[data-st-play]', main).forEach((b) => b.onclick = () => playStation(stationOf(b)));
           // The whole row plays the station, not only the small play button (fresh-eyes review)
           $$('[data-st-row]', main).forEach((r) => r.onclick = (e) => { if (e.target.closest('button, a, input')) return; state.startAnchor = null; playStation(stationOf(r)); });
-          $$('[data-st-save]', main).forEach((b) => b.onclick = async () => { try { await api('PUT', '/radio/stations', stationOf(b)); toast('Station saved'); render(); } catch (e) { toast(e.message, 'error'); } });
-          $$('[data-st-del]', main).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/radio/stations/${encodeURIComponent(b.dataset.stDel)}`); render(); } catch (e) { toast(e.message, 'error'); } });
+          // A held Enter or Space acts once: the focus handed on to the next station's Remove, or to the
+          // saved one's Play, doesn't go on removing stations or start one (as a collection's rows)
+          $$('#rsaved, #rresults', main).forEach((box) => box.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-st-del], [data-st-save], [data-st-play]')) e.preventDefault(); });
+          $$('[data-st-save]', main).forEach((b) => b.onclick = async () => {
+            const had = document.activeElement === b; const id = b.dataset.stSave;
+            try {
+              await api('PUT', '/radio/stations', stationOf(b));
+              if (had && (document.activeElement === b || lostFocus())) state.radioFocus = { save: id };
+              toast('Station saved'); render();
+            } catch (e) { toast(e.message, 'error'); }
+          });
+          $$('[data-st-del]', main).forEach((b) => b.onclick = async () => {
+            const had = document.activeElement === b;
+            const idx = $$('#rsaved [data-st-row]', main).indexOf(b.closest('[data-st-row]'));
+            try {
+              await api('DELETE', `/radio/stations/${encodeURIComponent(b.dataset.stDel)}`);
+              if (had && (document.activeElement === b || lostFocus())) state.radioFocus = { delIdx: idx };
+              render();
+            } catch (e) { toast(e.message, 'error'); }
+          });
+          state.drawnPage = 'radio';
+          if (place) place();
+          if (rf && lostFocus()) {
+            let to = null;
+            if (rf.save) to = $(`#rresults [data-st-row="${CSS.escape(rf.save)}"] [data-st-play]`, main);
+            else if (rf.delIdx != null) {
+              const dels = $$('#rsaved [data-st-del]', main);
+              to = dels[Math.min(rf.delIdx, dels.length - 1)] || $('#rresults [data-st-play]', main) || rqEl;
+            }
+            if (to) to.focus({ preventScroll: true });
+          }
+          if (typedRq && typedRq.focused && document.activeElement === rqEl) {
+            try { rqEl.setSelectionRange(typedRq.s, typedRq.e, typedRq.dir || 'none'); } catch { /* no caret */ }
+          }
           break;
         }
         case 'releases': {

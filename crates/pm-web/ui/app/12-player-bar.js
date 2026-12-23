@@ -575,8 +575,11 @@
   let npGen = 0;
   // Now Playing's heart painted again from the known favourites (a heart pressed elsewhere)
   let npHeartPaint = () => {};
+  // (which song its Tags box is for: a tag saved while Now playing was drawn again shows there still)
+  let npTagSong = null;
   const fillNpPubky = async (it, gen = npGen) => {
     const live = () => gen === npGen;
+    const song = `${it.id}|${it.track_id}|${it.uri}`; npTagSong = song;
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
     const songPage = npPageId(it.uri);
     const pageUri = songPage && !/^lib-/.test(songPage) ? uriOf('song', songPage) : null;
@@ -603,6 +606,9 @@
     let tags = [];
     if (target) { try { tags = (await api('GET', `/tags?${new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)]))}`)).tags || []; } catch { tags = []; } }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
+    const curTa = $('#nptagadd', box);
+    const hadTag = !!curTa && document.activeElement === curTa;
+    const tagSel = hadTag ? [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] : null;
     box.innerHTML = pageRow + (target
       ? `<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"></div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
@@ -615,7 +621,28 @@
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { id: it.id, value: ta.value }; };
       npRestore();
-      ta.onkeydown = async (e) => { if (e.key !== 'Enter' || !ta.value.trim()) return; try { await api('PUT', '/tags', { ...target, label: ta.value.trim() }); toast(`Tagged #${ta.value.trim().toLowerCase()}`); state.npTagDraft = null; fillNpPubky(it); } catch (er) { toast(er.message, 'error'); } };
+      if (hadTag && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
+        ta.focus({ preventScroll: true });
+        if (tagSel && ta.value) { try { ta.setSelectionRange(...tagSel); } catch { /* no caret */ } }
+      }
+      let tagSaving = false;
+      ta.onkeydown = async (e) => {
+        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat || tagSaving || !ta.value.trim()) return;
+        e.preventDefault();
+        const label = ta.value.trim();
+        tagSaving = true; ta.readOnly = true; ta.setAttribute('aria-busy', 'true');
+        try {
+          await api('PUT', '/tags', { ...target, label });
+          toast(`Tagged #${label.toLowerCase()}`);
+          const dr = state.npTagDraft; if (dr && dr.id === it.id && dr.value.trim() === label) state.npTagDraft = null;
+          // (Now playing drawn again meanwhile, as when the connection comes back: the same song's box
+          // is filled again, another song's stays)
+          if (npTagSong === song) fillNpPubky(it);
+        } catch (er) {
+          toast(er.message, 'error');
+          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); }
+        }
+      };
     }
   };
   const np2Stream = (it) => !!(it && it.album === 'Internet radio');

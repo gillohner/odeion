@@ -49,8 +49,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           return r.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ homeserver: { mode: 'bundled', quota_mb: 10000, used_bytes: 0 }, saving }),
+            body: JSON.stringify({ homeserver: { mode: 'remote', quota_mb: 10000, used_bytes: 0 }, saving }),
           });
+        });
+        let copyRate = 0; const ratePuts = [];
+        await context.route('**/v1/node/settings', (r) => {
+          if (r.request().method() === 'PUT') { const b = JSON.parse(r.request().postData() || '{}'); if (b.copy_rate != null) { copyRate = b.copy_rate; ratePuts.push(copyRate); } }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ copy_rate: copyRate }) });
         });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
           if (r.request().method() === 'POST') {
@@ -91,11 +96,65 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           });
           check(dropGap >= 6, `${at} dropzone buttons have spacing (${dropGap}px)`);
 
-          // Wait across a 3s background savePoll redraw: #libupload must stay open
+          // Wait across a 3s background savePoll redraw: #libupload must stay open and #updrop keep focus
           const beforeSaves = storageGets;
           await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
           await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); // (drawn again)
+          const keptDropFocus = await page.evaluate(() => document.activeElement === document.querySelector('#updrop'));
           check(storageGets > beforeSaves && !(await page.evaluate(() => document.querySelector('#libupload').hidden)), `${at} Upload card stays open across savePoll redraw (${storageGets} storage reads)`);
+          check(keptDropFocus, `${at} My music savePoll redraw keeps focus on #updrop`);
+
+          // Also keep scroll position, typed #imppath/#bulklabel/#copyrate, focus/caret, and open details.set-adv
+          await page.evaluate(() => {
+            document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; });
+            document.querySelector('#imppath').value = '/mnt/usb/Jazz';
+            document.querySelector('#copyrate').value = '500';
+            const b = document.querySelector('#bulklabel');
+            b.value = 'my-jazz';
+            const m = document.querySelector('#main');
+            m.scrollTop = 120;
+            b.focus({ preventScroll: true });
+            b.setSelectionRange(2, 4);
+            document.querySelector('#libupload').dataset.before = '';
+          });
+          const beforeY = await page.evaluate(() => document.querySelector('#main').scrollTop);
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 });
+          const mineState = await page.evaluate(() => {
+            const b = document.querySelector('#bulklabel');
+            return {
+              imp: document.querySelector('#imppath')?.value,
+              rate: document.querySelector('#copyrate')?.value,
+              bulk: b?.value,
+              focused: document.activeElement === b,
+              sel: [b?.selectionStart, b?.selectionEnd],
+              adv: [...document.querySelectorAll('details.set-adv')].map((d) => d.open),
+              y: document.querySelector('#main').scrollTop,
+            };
+          });
+          check(
+            mineState.imp === '/mnt/usb/Jazz' && mineState.rate === '500' && mineState.bulk === 'my-jazz'
+              && mineState.focused && mineState.sel[0] === 2 && mineState.sel[1] === 4
+              && mineState.adv.length === 2 && mineState.adv.every(Boolean)
+              && beforeY >= 50 && Math.abs(mineState.y - beforeY) <= 5,
+            `${at} My music savePoll redraw keeps scroll (${beforeY} -> ${mineState.y}), fields, caret, and open Advanced (${JSON.stringify(mineState)})`
+          );
+          // A copy speed limit still being typed at a redraw is saved when the box is left; one saved shows
+          // the node's own value again, also when it is changed elsewhere
+          await page.evaluate(() => { document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; }); const r = document.querySelector('#copyrate'); r.value = ''; r.focus(); });
+          await page.keyboard.type('700');
+          const again = async () => { await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; }); await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); };
+          await again();
+          const typing = await page.evaluate(() => ({ v: document.querySelector('#copyrate').value, on: document.activeElement?.id }));
+          const putsEarly = ratePuts.length;
+          await page.focus('#bulklabel');
+          for (let i = 0; i < 80 && !ratePuts.length; i++) await page.waitForTimeout(25);
+          await page.waitForTimeout(150);
+          check(typing.v === '700' && typing.on === 'copyrate' && putsEarly === 0 && ratePuts.join() === '700000', `${at} a copy speed limit typed across a redraw is saved once, when the box is left (${JSON.stringify(typing)}, early ${putsEarly}, saved ${ratePuts.join()})`);
+          copyRate = 300000;
+          await again();
+          const elsewhere = await page.inputValue('#copyrate');
+          check(elsewhere === '300', `${at} a limit changed elsewhere shows (${elsewhere})`);
+          await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
 
           // (saved: no redraws every 3 s under the checks of the focus below)
           saving = { state: 'saved', pending: 0 };
@@ -154,13 +213,30 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       // 2. Node library 3s scan poll preserves #folderadd, #scanerrs, #fixout & #fixgo
       {
         let infoReads = 0;
+        let scanningNow = true;
         let fixWrites = 0;
+        let checkHold = null; let idRunning = false; let idFails = 0;
+        let idSettings = { auto_match: true, write_ids: false, acoustid_own: false };
         const fixtures = {
           '/library/folders': { body: [['/mnt/nas/Music', true]] },
-          '/library/identify': { body: { phase: 'ready', write_ids: false, acoustid_configured: true, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: false, done: 10, total: 10 } } },
           '/library/tag-fixes': { body: { total: 1, cannot: 0, files: [{ title: 'Song 1', changes: [{ key: 'ARTISTS', now: ['A, B'], then: ['A', 'B'] }] }] } },
         };
         const { page, context, state } = await fx.create(browser, width, { mobile: phone, fixtures });
+        await context.route('**/v1/library/identify', (r) => (idFails > 0 && idFails-- ? r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy"}' }) : r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ phase: idRunning ? 'running' : 'ready', write_ids: idSettings.write_ids, auto_match: idSettings.auto_match, acoustid_configured: true, acoustid_own: idSettings.acoustid_own, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: idRunning, done: 10, total: 10 } }),
+        })));
+        await context.route('**/v1/library/identify/settings', async (r) => {
+          const b = JSON.parse(r.request().postData() || '{}');
+          if (typeof b.auto_match === 'boolean') idSettings.auto_match = b.auto_match;
+          if (typeof b.acoustid_key === 'string') idSettings.acoustid_own = !!b.acoustid_key;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        });
+        await context.route('**/v1/library/identify/key/check', async (r) => {
+          if (checkHold) await checkHold;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, detail: 'Key is valid' }) });
+        });
         await context.route('**/v1/info', (r) => {
           infoReads++;
           return r.fulfill({
@@ -169,7 +245,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             body: JSON.stringify({
               name: 'Fixture node',
               offline: false,
-              scanning: true,
+              scanning: scanningNow,
               library: { tracks: 10 + infoReads, albums: 1, artists: 1, files: 10, missing_files: 0 },
               last_scan: { finished_at: Math.floor(Date.now() / 1000) - 60, error_count: 2, errors: [['/mnt/nas/Music/bad.mp3', 'corrupt']] },
             }),
@@ -226,13 +302,21 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const isOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent || document.activeElement.tagName);
           check(wasOn === 'Music/b.flac' && isOn === wasOn, `${at} Bring back keeps the focus on its song (${wasOn} -> ${isOn}; ${await shownPaths()})`);
 
-          // A half-typed AcoustID key is not emptied by the scan poll
+          // While Check runs with #acidkey empty, the scan poll waits (does not wipe #acidout)
           await page.waitForSelector('#acidkey', { timeout: 6000 });
-          await page.evaluate(() => { document.querySelector('#acidkey').dataset.before = ''; });
-          await page.fill('#acidkey', 'half-a-key');
-          await page.waitForTimeout(4200);
-          const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id }));
-          check(acid.v === 'half-a-key' && acid.on === 'acidkey', `${at} a half-typed AcoustID key stays over the scan poll (${JSON.stringify(acid)})`);
+          let releaseCheck; checkHold = new Promise((res) => { releaseCheck = res; });
+          await page.click('#acidcheck');
+          await page.waitForTimeout(3300);
+          const duringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, val: document.querySelector('#acidkey')?.value }));
+          check(duringCheck.val === '' && duringCheck.dis && duringCheck.out === 'Checking…', `${at} scan poll waits while AcoustID Check runs (${JSON.stringify(duringCheck)})`);
+          releaseCheck(); checkHold = null;
+          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+          // Its answer and the focus stay over the next redraw
+          await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
+          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 9000 });
+          const answered = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, on: document.activeElement?.id }));
+          check(answered.out === 'Key is valid' && answered.on === 'acidcheck', `${at} Check's answer and the focus stay over the scan's redraw (${JSON.stringify(answered)})`);
+
           // (nor by a redraw whose reads were already on their way when the typing began)
           await page.fill('#acidkey', '');
           const reads = () => state.hits.filter((h) => h.v === '/library/webdav').length;
@@ -245,10 +329,67 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const late = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
           check(late.v === 'typed-late' && late.on === 'acidkey' && late.save, `${at} a key typed while the page is read again stays (${JSON.stringify(late)})`);
           state.delay = 0;
-          await page.fill('#acidkey', '');
+          // (nor taken away by one failed read of the card at a redraw: it comes back with the next)
+          idFails = 1;
+          const failedThere = await page.waitForFunction(() => document.querySelector('#idbox') && !document.querySelector('#acidkey'), null, { timeout: 9000, polling: 50 }).then(() => true, () => false);
+          const back = await page.waitForFunction(() => document.querySelector('#acidkey')?.value === 'typed-late', null, { timeout: 9000 }).then(() => true, () => false);
+          check(failedThere && back, `${at} a typed key comes back after a failed read at a redraw (${failedThere}, ${back})`);
 
-          // Adding a folder across a 3s scan poll still clears the live #folderadd after success
-          await page.fill('#folderadd', '/mnt/media/Added');
+          // Scan finishing still redraws when a key is typed in #acidkey, keeping the key and focus
+          await page.fill('#acidkey', 'half-a-key');
+          await page.focus('#acidkey');
+          scanningNow = false;
+          await page.waitForFunction(() => {
+            const st = document.querySelector('#main .libstatus')?.textContent || '';
+            return !/Scanning/.test(st) && /in the library/.test(st);
+          }, null, { timeout: 6000 });
+          const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
+          check(acid.v === 'half-a-key' && acid.on === 'acidkey' && acid.save, `${at} scan ends with half-typed AcoustID key kept and Save enabled (${JSON.stringify(acid)})`);
+
+          // Own-read renderIdentify (e.g. toggling #idauto) also preserves typed AcoustID key, while Save key clears it
+          await page.click('#idauto');
+          await page.waitForTimeout(200);
+          const afterToggle = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, save: !document.querySelector('#acidsave')?.disabled }));
+          check(afterToggle.v === 'half-a-key' && afterToggle.save, `${at} renderIdentify own read keeps typed AcoustID key (${JSON.stringify(afterToggle)})`);
+
+          await page.click('#acidsave');
+          await page.waitForFunction(() => document.querySelector('#acidkey')?.value === '' && document.querySelector('#acidclear'), null, { timeout: 4000 });
+          check((await page.inputValue('#acidkey')) === '', `${at} Save key clears #acidkey after saving`);
+
+          // An Identify run draws the card again every 1.5 s: the box being typed in stays the same one, the
+          // focus stays on Save key, and Check's answer stays
+          idRunning = true;
+          await page.click('#idauto');
+          await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 4000 });
+          const cardAgain = async () => { await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; }); await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }); };
+          await cardAgain();
+          await page.focus('#acidkey');
+          await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; });
+          await page.keyboard.type('abcdefgh', { delay: 300 });
+          const typedIn = await page.evaluate(() => ({ same: !!document.querySelector('#acidrow[data-before]'), v: document.querySelector('#acidkey').value }));
+          check(typedIn.same && typedIn.v === 'abcdefgh', `${at} the AcoustID box isn't replaced under someone typing (${JSON.stringify(typedIn)})`);
+          await page.focus('#acidsave');
+          await cardAgain();
+          const onSave = await page.evaluate(() => ({ on: document.activeElement?.id, v: document.querySelector('#acidkey').value }));
+          check(onSave.on === 'acidsave' && onSave.v === 'abcdefgh', `${at} the focus stays on Save key over a run's redraw (${JSON.stringify(onSave)})`);
+          await page.click('#acidcheck');
+          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+          await cardAgain();
+          const runSaid = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, on: document.activeElement?.id }));
+          check(runSaid.out === 'Key is valid' && runSaid.on === 'acidcheck', `${at} Check's answer and the focus stay over a run's redraw (${JSON.stringify(runSaid)})`);
+          // One read of a run that fails doesn't take the typed key away: the card is read again
+          idFails = 1;
+          for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(50);
+          await page.waitForTimeout(200);
+          const afterFail = await page.evaluate(() => { const r = document.querySelector('#acidrow'); if (r) r.dataset.before = ''; return document.querySelector('#acidkey')?.value ?? document.querySelector('#idbox')?.textContent; });
+          const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }).then(() => true, () => false);
+          check(!idFails && afterFail === 'abcdefgh' && readAgain, `${at} a failed read of an Identify run keeps the typed key and is tried again (${afterFail}, ${readAgain})`);
+          idRunning = false;
+          await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 9000 });
+
+          // Restart scan poll for Add folder check
+          scanningNow = true;
+          await page.evaluate(() => { document.querySelector('#folderadd').value = '/mnt/media/Added'; });
           await page.click('#folderbtn');
           await page.waitForFunction(() => document.querySelector('#folderadd')?.value === '', null, { timeout: 7000 }).then(() => true, () => false);
           const clearedVal = await page.evaluate(() => document.querySelector('#folderadd')?.value);

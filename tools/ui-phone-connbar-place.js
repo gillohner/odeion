@@ -70,6 +70,15 @@ async function open(browser, width, opts = {}) {
   net.back = () => { net.up = true; };
   await fx.go(page, opts.path || '/album/lib-7');
   await until(() => net.sock);
+  const close = context.close.bind(context);
+  context.close = async () => {
+    // Stop reconnect timers and settle in-flight HTTP/WebSocket route callbacks before closing the
+    // context, avoiding unhandled TargetClosedError rejections when close() interrupts a retry.
+    await context.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+    await page.goto('about:blank').catch(() => {});
+    await sleep(20);
+    await close();
+  };
   return { page, context, state, net };
 }
 const barShown = (page) => until(() => page.evaluate(() => { const b = document.querySelector('#connbar'); return !!b && !b.hidden && getComputedStyle(b).opacity === '1'; }), 15000);
