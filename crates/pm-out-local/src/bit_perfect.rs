@@ -261,7 +261,7 @@ fn media_start(b: &dyn TrackBackend, dac: &Dac) -> Result<(), OpenError> {
         }
         Err(MediaRefused::Level) => {
             return Err(OpenError::NoStartLevel(format!(
-                "Android won't set the media volume for {} (it is fixed, or this phone ignores it), so the first sound can't be made quiet and nothing plays. Allow Exclusive USB in Settings › This phone: the app then sets the DAC's own volume",
+                "Android won't set the media volume for {} (it is fixed, or this phone ignores it), so the first sound can't be made quiet and nothing plays. Allow Exclusive USB in Settings › This device: the app then sets the DAC's own volume",
                 dac.device.name
             )))
         }

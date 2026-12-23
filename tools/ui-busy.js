@@ -123,7 +123,7 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
     // A switch turned off, on and off again while each change is on its way: three changes, each sent
     // (only the same change asked again while it is the latest one is shared)
     let found = false;
-    for (const tab of ['nodehome', 'home', 'playback', 'about']) { await fx.go(p, `/settings/${tab}`); if (await p.waitForSelector('#firststeps', { timeout: 2500 }).then(() => true, () => false)) { found = true; break; } }
+    for (const tab of ['node', 'playback']) { await fx.go(p, `/settings/${tab}`); if (await p.waitForSelector('#firststeps', { timeout: 2500 }).then(() => true, () => false)) { found = true; break; } }
     check(found, 'Settings has the First steps switch');
     if (found) {
       const n0 = state.hits.length; const shown = await p.isChecked('#firststeps');
@@ -138,12 +138,14 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
   }
   // ---- navigation ----
   const nav = (v) => `.sidebar .nav-item[data-view="${v}"]`;
+  const lib = (v) => `#main .libnav [data-libnav="${v}"]`;
   {
+    await p.click(nav('library')); await p.waitForSelector(nav('playlists'));
     slow['/playlists'] = 2600;
     const t0 = Date.now(); await p.click(nav('playlists'));
     const at = await p.evaluate(() => ({ bar: !!document.querySelector('#navprog:not([hidden])'), on: document.querySelector('.sidebar .nav-item[data-view="playlists"]').classList.contains('on') }));
     check(at.bar, `the bar along the top shows at once (${Date.now() - t0} ms)`);
-    check(at.on, 'the place pressed is marked at once');
+    check(at.on, 'Collections is marked at once');
     await sleep(250);
     check(await p.locator('#main .navskel').isVisible(), 'the page shows its skeleton before its answer');
     check(await p.evaluate(() => { const s = document.querySelector('#navstatus'); return !!s && s.getAttribute('role') === 'status' && s.textContent === 'Loading…' && !document.querySelector('#main').contains(s); }), 'and says "Loading…" in a status region outside the page');
@@ -160,11 +162,11 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
   }
   {
     // A → B pressed in quick succession ends on B, and nothing of A is drawn after B was pressed:
-    // Playlists then Genres, and an album then Artists
+    // Collections -> Zones, and an album -> Zones
     const seen = (re) => p.evaluate((src) => { window.__sawA = false; const r = new RegExp(src); new MutationObserver(() => { if (r.test(document.querySelector('#main').textContent)) window.__sawA = true; }).observe(document.querySelector('#main'), { childList: true, subtree: true, characterData: true }); }, re);
-    FIXTURES['/playlists'] = { body: [fx.summary] }; FIXTURES['/library/genres'] = { body: [{ name: 'Rock', tracks: 3 }] };
-    for (const [first, then, from, to, aWords, bView] of [[nav('playlists'), nav('genres'), '/playlists', '/library/genres', 'Music and notes', 'genres'], ['[data-album="7"]', nav('artists'), '/item/album/lib-7', '/library/artists', 'Album Seven', 'artists']]) {
-      await p.click(nav('albums')); await p.waitForSelector('[data-album="7"]'); await sleep(300);
+    FIXTURES['/playlists'] = { body: [fx.summary] }; FIXTURES['/zones'] = { body: [] };
+    for (const [first, then, from, to, aWords, bView] of [[nav('playlists'), nav('zones'), '/playlists', '/zones', 'Music and notes', 'zones'], ['[data-album="7"]', nav('zones'), '/item/album/lib-7', '/zones', 'Album Seven', 'zones']]) {
+      await fx.go(p, '/albums'); await p.waitForSelector('[data-album="7"]'); await sleep(300);
       slow[from] = 1500; slow[to] = 300; await seen(aWords);
       const n0 = state.hits.filter((h) => h.v === from).length;
       await p.click(first); await sleep(60); await p.click(then);
@@ -175,7 +177,7 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
       check((await p.evaluate(() => document.querySelectorAll('.nav-item[aria-busy="true"], #main [aria-busy="true"]').length)) === 0, 'nothing is left busy');
       delete slow[from]; delete slow[to];
     }
-    delete FIXTURES['/playlists']; delete FIXTURES['/library/genres'];
+    delete FIXTURES['/playlists']; delete FIXTURES['/zones'];
   }
   {
     // The same page with another argument, which the page's own checks (state.view) don't tell apart:
@@ -201,12 +203,12 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
   {
     // Back to a scrolled page, then another place before it is drawn: the new place starts at the top
     state.tracks = Array.from({ length: 80 }, (_, i) => ({ ...fx.track, id: 1000 + i, title: `Song ${i}` }));
-    await p.click(nav('tracks')); await p.waitForSelector('.track:nth-child(60)', { state: 'attached' }); await sleep(300);
+    await p.click(nav('library')); await p.waitForSelector(lib('tracks')); await p.click(lib('tracks')); await p.waitForSelector('.track:nth-child(60)', { state: 'attached' }); await sleep(300);
     await p.evaluate(() => { document.querySelector('#main').scrollTop = 800; }); await sleep(100);
-    await p.click(nav('genres')); await sleep(500);
+    await p.click(lib('genres')); await sleep(500);
     slow['/library/tracks'] = 1200; FIXTURES['/library/genres'] = { body: Array.from({ length: 300 }, (_, i) => ({ name: `Genre ${i}`, tracks: 3 })) };
     await p.click(nav('playlists')); await sleep(500);
-    await p.evaluate(() => history.back()); await sleep(300); await p.evaluate(() => history.back()); await sleep(60); await p.click(nav('genres'), { force: true });
+    await p.evaluate(() => history.back()); await sleep(300); await p.evaluate(() => history.back()); await sleep(60); await p.click(lib('genres'), { force: true });
     await sleep(1800);
     const top = await p.evaluate(() => ({ s: document.querySelector('#main').scrollTop, h: document.querySelector('#main').scrollHeight - document.querySelector('#main').clientHeight, path: location.pathname }));
     check(top.h > 800 && top.path.includes('genres') && top.s === 0, `Back then another place at once: it opens at the top (${top.path}, scrolled ${top.s} of ${top.h})`);
@@ -215,7 +217,7 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
   {
     // A page whose answer fails: the error, and Try again asks again
     FIXTURES['/playlists'] = { body: { error: 'the node answered 503 Service Unavailable' }, status: 503 }; state.fixtures = FIXTURES;
-    await p.click(nav('genres')); await sleep(200); await p.click(nav('playlists')); await p.waitForSelector('#navretry').catch(() => {});
+    await p.click(lib('genres')); await sleep(200); await p.click(nav('playlists')); await p.waitForSelector('#navretry').catch(() => {});
     check(/try again later|isn.t answering/i.test(await p.textContent('#main .notice')), 'a page that fails says so');
     await p.screenshot({ path: path.join(SHOTS, 'error.png') });
     const n0 = state.hits.filter((h) => h.v === '/playlists').length;

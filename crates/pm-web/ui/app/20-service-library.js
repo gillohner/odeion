@@ -262,30 +262,52 @@
   const PHONE_HOME_PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'new'];
   const drawPhoneHome = (main) => {
     const pubky = (name) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(HOME_TITLES[name] || name)}</h3></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, 160)}px"></div></div></section>`;
-    // With nothing to show (no service signed in here yet), one line says how to fill it, never
-    // an empty page
-    const none = '<div class="empty" id="h-none" hidden>' + icon('disc') + '<h3>Your music shows here</h3><p>Sign in to TIDAL or Qobuz in Settings to see your music and what people play.</p><button class="btn primary" id="h-none-go">Settings</button></div>';
+    // No music yet: one focused "Connect your music" card (TIDAL, Qobuz) with no node copy.
+    const none = '<section class="section fadein" id="h-none" hidden><div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">Sign in to a streaming service to start listening here.</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button></div></div></section>';
     main.innerHTML = pageHead('Home', null, shuffleMineBtn()) + none + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
-    const go = $('#h-none-go', main); if (go) go.onclick = () => setView('settings');
+    $$('[data-connect-svc]', main).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
     bindShuffleMine(main);
-    const anyShown = () => !!$('main section.section:not([hidden])', document);
-    const settle = () => { const n = $('#h-none', main); if (n && state.view === 'home') n.hidden = anyShown(); };
-    loadSvcHome(main, 'home', undefined, settle);
+    const anySvcShown = () => SVC_HOME_ROWS.some(([k]) => { const el = document.getElementById('h-' + k); return el && !el.hidden; });
+    const sourcesDone = state.sources ? Promise.resolve(state.sources) : api('GET', '/sources').then((l) => { if (!state.sources) state.sources = l; return state.sources; }).catch(() => []);
+    const infoTracks = !!(state.info && state.info.library && state.info.library.tracks > 0);
+    const songsDone = (infoTracks || !offers('songs')) ? Promise.resolve(infoTracks) : api('GET', '/offline').then((d) => !!(d && Array.isArray(d.tracks) && d.tracks.length)).catch(() => false);
+    let hasPhoneSongs = infoTracks;
+    let svcDone = false;
+    let pubkyDone = false;
+    let songsChecked = infoTracks || !offers('songs');
+    let emptyDecided = null;
+    const evaluateHome = () => {
+      const n = $('#h-none', main);
+      if (!n || state.view !== 'home' || !svcDone || !pubkyDone || !songsChecked) return;
+      const hasSrc = (state.sources || []).some((x) => (x.id === 'tidal' || x.id === 'qobuz' || x.id === 'spotify') && srcHealthy(x));
+      const hasPubky = PHONE_HOME_PUBKY.some((k) => { const el = document.getElementById('h-' + k); return el && el.dataset.pubkyReady === '1'; });
+      emptyDecided = !hasPhoneSongs && !hasSrc && !anySvcShown() && !hasPubky;
+      n.hidden = !emptyDecided;
+      PHONE_HOME_PUBKY.forEach((k) => {
+        const el = document.getElementById('h-' + k);
+        if (!el) return;
+        if (emptyDecided) el.hidden = true;
+        else if (el.dataset.pubkyReady === '1') el.hidden = false;
+      });
+    };
+    const svcReady = new Promise((resolve) => loadSvcHome(main, 'home', undefined, resolve));
+    songsDone.then((has) => { hasPhoneSongs = has; songsChecked = true; evaluateHome(); });
+    Promise.all([sourcesDone, svcReady]).then(() => { svcDone = true; evaluateHome(); });
     const rows = PHONE_HOME_PUBKY.map((name) =>
       loadHomeSection(name, name.startsWith('trending') ? '7d' : null).then((sc) => {
         if (state.view !== 'home') return;
         const el = $(`#h-${name}`, main);
         if (!el) return;
-        // A row that didn't answer, or has nothing playable here, is not shown
-        const ok = !sc.error && sc.items && sc.items.length;
+        const ok = !!(sc && !sc.error && sc.items && sc.items.length);
         homeCount('f:' + name, ok ? 0 : 1);
-        el.hidden = !ok;
-        if (!ok) return;
+        if (!ok) { el.dataset.pubkyReady = '0'; el.hidden = true; return; }
         $('.hbody', el).innerHTML = homeBody(sc, name, false);
         homeCount('h:' + name, $('.hbody', el).offsetHeight);
         bindHome(el, sc);
+        el.dataset.pubkyReady = '1';
+        el.hidden = !(svcDone && pubkyDone && songsChecked) || emptyDecided === true;
       }));
-    Promise.all(rows).then(settle);
+    Promise.all(rows).then(() => { pubkyDone = true; evaluateHome(); });
   };
   // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
   const playItemPage = async (it, anchor, o = {}) => {

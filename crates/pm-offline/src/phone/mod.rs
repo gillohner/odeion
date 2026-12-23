@@ -281,7 +281,7 @@ impl Phone {
         Some(format!(
             "{what} on this phone couldn't be read. The file was kept as {} in the app's \
              storage, and you are signed out of {them} on this phone only: your other devices \
-             keep {them}. Sign in again in Settings › Streaming services.{off}",
+             keep {them}. Sign in again in Settings › Music services.{off}",
             kept.join(", ")
         ))
     }
@@ -378,7 +378,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/me", get(me))
         .route("/v1/zones", get(|| async { Json(json!([])) }))
-        .route("/v1/play-order", get(play_order))
+        .route("/v1/play-order", get(play_order).put(put_play_order))
         .route("/v1/sources", get(sources))
         .route("/v1/search", get(search::search))
         .route(
@@ -554,15 +554,76 @@ async fn me(State(p): State<Arc<Phone>>) -> Json<Value> {
     Json(json!({ "role": "owner", "zones": [], "pubky": p.pubky }))
 }
 
+const PLAY_ORDER_KEY: &str = "phone.play_order";
+const DEFAULT_PLAY_ORDER: [&str; 2] = ["tidal", "qobuz"];
+
+pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(raw) = pm_sources::SessionStore::get(store, PLAY_ORDER_KEY) {
+        if let Ok(saved) = serde_json::from_str::<Vec<String>>(&raw) {
+            for id in saved {
+                if DEFAULT_PLAY_ORDER.contains(&id.as_str()) && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    for id in DEFAULT_PLAY_ORDER {
+        if !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+fn play_order_json(p: &Phone, order: Vec<String>) -> Value {
+    let services: Vec<Value> = order
+        .iter()
+        .map(|id| match id.as_str() {
+            "tidal" => json!({"id": "tidal", "name": "TIDAL", "connected": tidal::streams(p)}),
+            "qobuz" => json!({"id": "qobuz", "name": "Qobuz", "connected": qobuz::streams(p)}),
+            _ => json!({"id": id, "name": id, "connected": false}),
+        })
+        .collect();
+    json!({ "order": order, "services": services })
+}
+
+#[derive(serde::Deserialize)]
+struct SetPlayOrder {
+    order: Vec<String>,
+}
+
 /// `GET /v1/play-order`: the services songs play from, in order.
 async fn play_order(State(p): State<Arc<Phone>>) -> Json<Value> {
-    Json(json!({
-        "order": ["tidal", "qobuz"],
-        "services": [
-            {"id": "tidal", "name": "TIDAL", "connected": tidal::streams(&p)},
-            {"id": "qobuz", "name": "Qobuz", "connected": qobuz::streams(&p)},
-        ],
-    }))
+    let order = stored_play_order(p.store.as_ref());
+    Json(play_order_json(&p, order))
+}
+
+/// `PUT /v1/play-order {order}`: persist the phone's play order in its local store.
+async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrder>) -> Response {
+    let mut order = Vec::new();
+    for id in body.order {
+        if !DEFAULT_PLAY_ORDER.contains(&id.as_str()) {
+            return err(StatusCode::BAD_REQUEST, "phone mode has TIDAL and Qobuz");
+        }
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    for id in DEFAULT_PLAY_ORDER {
+        if !order.iter().any(|x| x == id) {
+            order.push(id.to_string());
+        }
+    }
+    let json_val = match serde_json::to_string(&order) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if let Err(e) = p.store.put(PLAY_ORDER_KEY, Some(&json_val)) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    home::clear_cache();
+    Json(play_order_json(&p, order)).into_response()
 }
 
 /// `GET /v1/sources`: TIDAL and Qobuz, in the node's shape. (The web UI keeps this list too, as
@@ -919,5 +980,42 @@ mod tests {
         assert!(has_key(&h, None, &key));
         h.insert(header::AUTHORIZATION, "Bearer nope".parse().unwrap());
         assert!(!has_key(&h, None, &key));
+    }
+
+    #[tokio::test]
+    async fn play_order_persists_and_rejects_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = || Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        };
+        let phone = Phone::open(cfg()).unwrap();
+        let initial = play_order(State(Arc::clone(&phone))).await.0;
+        assert_eq!(initial["order"], json!(["tidal", "qobuz"]));
+        let resp = put_play_order(
+            State(Arc::clone(&phone)),
+            Json(SetPlayOrder {
+                order: vec!["qobuz".into(), "tidal".into()],
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        phone.close();
+        drop(phone);
+        let reloaded = Phone::open(cfg()).unwrap();
+        let after = play_order(State(Arc::clone(&reloaded))).await.0;
+        assert_eq!(after["order"], json!(["qobuz", "tidal"]));
+        let bad = put_play_order(
+            State(Arc::clone(&reloaded)),
+            Json(SetPlayOrder {
+                order: vec!["unknown".into()],
+            }),
+        )
+        .await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        reloaded.close();
     }
 }

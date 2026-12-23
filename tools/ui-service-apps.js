@@ -21,7 +21,7 @@ const get = async () => (await fetch(`${BASE}/v1/node/apps`, { headers: { author
       const page = await ctx.newPage();
       const errors = []; page.on('pageerror', (e) => errors.push(e.message));
       await page.goto(BASE + '/settings/apps');
-      const panel = page.locator('#set-apps');
+      const panel = page.locator('#set-services .set-adv[data-adv="services"]');
       const tidal = panel.locator('.set-row', { has: page.locator('.set-name', { hasText: /^TIDAL$/ }) });
       await tidal.waitFor();
       assert.match(await tidal.textContent(), /30-second previews/, 'TIDAL says what it limits');
@@ -31,7 +31,7 @@ const get = async () => (await fetch(`${BASE}/v1/node/apps`, { headers: { author
       for (const a of await panel.locator('a[href*="developer"], a[href*="console."]').all()) {
         assert.ok(await a.evaluate((el) => !!el.closest('details.app-adv')), `${await a.getAttribute('href')} sits under Use your own app`);
       }
-      assert.ok(!/Advanced/.test(await panel.textContent()), 'no "Advanced" wording');
+      assert.ok(!/Advanced/.test(await panel.locator('.set-group').first().textContent()), 'no "Advanced" wording inside Service apps');
       // Nothing to do, nothing listed: an app with no form and none in use, Qobuz's app (Qobuz hands none out)
       const listed = await panel.locator('.set-row .set-name').allTextContents();
       for (const a of await get()) {

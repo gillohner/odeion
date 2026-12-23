@@ -24,7 +24,7 @@ const settle = async (page) => { let was = null; let same = 0; for (let i = 0; i
 const A = [{ id: 11, name: 'Sefa' }];
 const fmt = { container: 'flac', format: { kind: 'pcm', bits: 16, rate_hz: 44100, channels: 2 } };
 const tracks = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, title: `Journey part ${i + 1}`, artists: A, album: { id: 7, title: 'Journey' }, duration_ms: 200000 + i * 1000, track_no: i + 1, file: fmt }));
-const collections = Array.from({ length: 30 }, (_, i) => ({ id: `p${i + 1}`, name: `Mix number ${i + 1}`, items: 3, covers: [], visibility: 'private', synced: false, layout: 'list' }));
+const albums = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, title: `Journey album ${i + 1}`, album_artist: 'Sefa', year: 2024, tracks: 10 }));
 const stats = { tracks: 4, albums: 0, artists: 0, files: 4, missing_files: 0, total_duration_ms: 0 };
 const idSt = { phase: 'new', progress: { running: false, total: 0, done: 0, identified: 0, suggested: 0, unknown: 0, errors: 0 }, counts: { total: 4, identified: 0, suggested: 0, suggested_missing: 0, unknown: 0, unchecked: 4, skipped: 0, outdated: 0, by: { tags: 0, album: 0, fingerprint: 0, you: 0, title_artist: 0, auto: 0 } }, acoustid: false, acoustid_own: false, acoustid_state: 'missing', write_ids: false, auto_match: true };
 const nodeLib = {
@@ -53,9 +53,9 @@ const where = () => {
   const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {});
   try {
     for (const width of [360, 412]) {
-      for (const p of [{ name: 'Songs', url: '/tracks', rows: '#main .track', n: tracks.length }, { name: 'Collections', url: '/playlists', rows: '#main .list-row', n: collections.length }]) {
+      for (const p of [{ name: 'Songs', url: '/tracks', rows: '#main .track', n: tracks.length }, { name: 'Albums', url: '/albums', rows: '#albumgrid .tile', n: albums.length }]) {
         const at = `${width} ${p.name}`;
-        const { context, page, state } = await fx.create(browser, width, { tracks, collections });
+        const { context, page, state } = await fx.create(browser, width, { tracks, fixtures: { '/library/albums': { body: albums } } });
         try {
           await fx.go(page, p.url);
           const drawn = await page.locator(p.rows).nth(p.n - 1).waitFor().then(() => true, () => false);

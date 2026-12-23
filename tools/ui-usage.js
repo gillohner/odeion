@@ -98,7 +98,7 @@ const noOverlap = (page) => page.evaluate(() => {
       const u = newU({ on: false });
       const { page, context } = await open(browser, 1280, u);
       await fx.go(page, '/library'); await page.waitForSelector('.nav-item[data-view]'); await sleep(500);
-      await page.click('.nav-item[data-view="albums"]'); await sleep(300); await hide(page); await sleep(400);
+      await page.click('#main .libnav [data-libnav="albums"]'); await sleep(300); await hide(page); await sleep(400);
       check(usageReq(u, '/usage/me').length === 1 && u.log.length === 1, `off: GET /v1/usage/me only (${u.log.map((x) => x.m + ' ' + x.p).join(', ')})`);
       check(!(await page.$('.usage-notice')), 'off: no notice');
       await context.close();
@@ -123,15 +123,15 @@ const noOverlap = (page) => page.evaluate(() => {
         check(await until(() => usageReq(u, '/usage/me/notice').length === 1), 'OK marks the notice seen on the node');
         check(!(await page.$('.usage-notice')), 'and the notice goes');
         await page.click('#search'); await page.keyboard.type(`${CANARY} typed`); await page.keyboard.press('Escape');
-        await page.click('.nav-item[data-view="albums"]'); await sleep(400);
-        await page.click('.nav-item[data-view="tracks"]').catch(() => page.click('.nav-item[data-view="library"]')); await sleep(400);
+        await page.click('#main .libnav [data-libnav="albums"]'); await sleep(400);
+        await page.click('#main .libnav [data-libnav="tracks"]'); await sleep(400);
         await hide(page);
         check(await until(() => u.events.length > 0), `on: events reach the node (${u.events.length})`);
         const actions = u.events.filter((e) => e.kind === 'action').length;
         // Nobody there: a page's own el.click() and a library change (the page redraws) are not use
         await sleep(10500); await hide(page); await sleep(500);
         const before = u.events.length;
-        await page.evaluate(() => { document.querySelector('.nav-item[data-view="albums"]').click(); }); await sleep(600);
+        await page.evaluate(() => { document.querySelector('#main .libnav [data-libnav="albums"]').click(); }); await sleep(600);
         run.ws.send(JSON.stringify({ type: 'library_changed', seq: 1 })); await sleep(800);
         await hide(page); await sleep(500);
         check(actions > 0 && u.events.length === before, `a page's own el.click() and a socket redraw record nothing, no page, load or request; real presses did (${actions} presses; ${before} → ${u.events.length}: ${u.events.slice(before).map((e) => e.kind).join(',')})`);
@@ -162,12 +162,12 @@ const noOverlap = (page) => page.evaluate(() => {
         check(await page.locator('.popover.menu >> text=Usage insights on').count() > 0, 'the account menu says "Usage insights on"');
         await page.keyboard.press('Escape');
         // Leaving the page: keepalive with the header, never sendBeacon
-        await page.click('.nav-item[data-view="albums"]'); await sleep(200);
+        await page.click('#main .libnav [data-libnav="artists"]'); await sleep(200);
         await page.evaluate(() => { window.__fetches = []; window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); });
         await sleep(400);
         const left = await page.evaluate(() => ({ f: window.__fetches.filter((x) => /\/v1\/usage\/events/.test(x.url)), b: window.__beacons }));
         check(left.f.length === 1 && left.f[0].keepalive && left.f[0].auth && !/token=/.test(left.f[0].url) && left.b === 0, `leaving sends once with keepalive and the header, no sendBeacon (${JSON.stringify(left)})`);
-        // Settings › You › Privacy: Stop and Clear are separate; Stop drops what waits, nothing after
+        // Settings › Account › Advanced › Privacy: Stop and Clear are separate; Stop drops what waits, nothing after
         await fx.go(page, '/settings/privacy'); await page.waitForSelector('[data-usage="stop"]');
         check(await page.locator('[data-usage="clear"]').count() === 1, 'Privacy has Stop for me and Clear mine, two buttons');
         await page.screenshot({ path: path.join(SHOTS, 'privacy-1280.png') });
@@ -176,18 +176,20 @@ const noOverlap = (page) => page.evaluate(() => {
         await dlg.first().click().catch(() => {});
         check(await until(() => u.cleared === 1), 'Clear mine asks, then clears');
         check(u.sharing === true && usageReq(u, '/usage/me').filter((x) => x.m === 'PUT').length === 0, 'Clear mine does not stop');
-        await page.click('.nav-item[data-view="albums"]'); await sleep(200); // waits in the queue
+        await page.click('.nav-item[data-view="library"]'); await sleep(200); // waits in the queue
         await fx.go(page, '/settings/privacy').catch(() => {}); await page.waitForSelector('[data-usage="stop"]');
         const sent = u.events.length; const batches = u.batches.length;
         // The node is slow to answer the Stop: the page holds it at once all the same
         u.delayPut = 1500;
         await page.click('[data-usage="stop"]');
-        for (const v of ['albums', 'artists']) { await page.click(`.nav-item[data-view="${v}"]`); await sleep(150); }
+        await page.click('.nav-item[data-view="library"]'); await sleep(150);
+        await page.click('#main .libnav [data-libnav="albums"]'); await sleep(150);
         await hide(page);
         check(await until(() => u.sharing === false), 'Stop for me tells the node');
         u.delayPut = 0;
         await fx.go(page, '/settings/privacy'); await page.waitForSelector('[data-usage="share"]');
-        for (const v of ['albums', 'artists']) { await page.click(`.nav-item[data-view="${v}"]`); await sleep(200); }
+        await page.click('.nav-item[data-view="library"]'); await sleep(200);
+        await page.click('#main .libnav [data-libnav="albums"]'); await sleep(200);
         await hide(page); await sleep(500);
         check(u.batches.length === batches && u.events.length === sent, `after Stop nothing more is sent, also before the node answered (${batches} → ${u.batches.length} batches)`);
         check(state.errors.length === 0, `no page errors (${state.errors.join(' | ')})`);
@@ -200,19 +202,19 @@ const noOverlap = (page) => page.evaluate(() => {
       const { page, context } = await open(browser, 1280, u);
       await fx.go(page, '/library'); await page.waitForSelector('.nav-item[data-view]'); await sleep(400);
       u.force = { '/usage/events': { status: 410, error: 'that alias has ended', once: true } };
-      await page.click('.nav-item[data-view="albums"]'); await sleep(200); await hide(page);
+      await page.click('#main .libnav [data-libnav="albums"]'); await sleep(200); await hide(page);
       check(await until(() => u.force['/usage/events'].used), '410: the batch is refused');
       await sleep(400);
       const aliases = u.aliases;
       await page.evaluate(() => window.PM_USAGE.nav('artists', 'push')); await hide(page); await sleep(500);
       check(u.aliases === aliases, `after 410 a page's own navigation opens no new alias (${u.aliases})`);
-      await page.click('.nav-item[data-view="artists"]'); await sleep(200); await hide(page);
+      await page.click('#main .libnav [data-libnav="artists"]'); await sleep(200); await hide(page);
       check(await until(() => u.aliases === aliases + 1 && u.events.length > 0), `the next own press opens a new alias and sends (${u.aliases}, ${u.events.length})`);
       // 409 off: nothing more
       u.on = false; u.force = { '/usage/events': { status: 409, error: 'usage insights are off on this node' } };
-      await page.click('.nav-item[data-view="albums"]'); await sleep(200); await hide(page); await sleep(600);
+      await page.click('#main .libnav [data-libnav="albums"]'); await sleep(200); await hide(page); await sleep(600);
       const n = u.log.length;
-      for (const v of ['artists', 'albums']) { await page.click(`.nav-item[data-view="${v}"]`); await sleep(200); }
+      for (const v of ['artists', 'albums']) { await page.click(`#main .libnav [data-libnav="${v}"]`); await sleep(200); }
       await hide(page); await sleep(600);
       check(u.log.filter((x, i) => i >= n && x.p !== '/usage/me').length === 0, `409 off: nothing more is sent (${u.log.slice(n).map((x) => x.p).join(',')})`);
       await context.close();
@@ -222,9 +224,9 @@ const noOverlap = (page) => page.evaluate(() => {
       const { page, context } = await open(browser, 1280, u);
       await fx.go(page, '/library'); await page.waitForSelector('.nav-item[data-view]'); await sleep(400);
       u.force = { '/usage/events': { status: 401, error: 'sign in' } };
-      await page.click('.nav-item[data-view="albums"]'); await sleep(200); await hide(page); await sleep(600);
+      await page.click('#main .libnav [data-libnav="albums"]'); await sleep(200); await hide(page); await sleep(600);
       const n = u.log.length;
-      for (const v of ['artists', 'albums']) { await page.click(`.nav-item[data-view="${v}"]`); await sleep(200); }
+      for (const v of ['artists', 'albums']) { await page.click(`#main .libnav [data-libnav="${v}"]`); await sleep(200); }
       await hide(page); await sleep(600);
       check(u.log.length === n, `401: the recorder ends, nothing more (${u.log.slice(n).map((x) => x.p).join(',')})`);
       await context.close();
@@ -234,7 +236,7 @@ const noOverlap = (page) => page.evaluate(() => {
       const u = newU({ noticeSeen: 1 });
       const { page, context } = await open(browser, 1280, u);
       await fx.go(page, '/library'); await page.waitForSelector('.nav-item[data-view]'); await sleep(400);
-      await page.click('.nav-item[data-view="albums"]'); await sleep(200);
+      await page.click('#main .libnav [data-libnav="albums"]'); await sleep(200);
       await page.evaluate(() => { for (let i = 0; i < 400; i++) window.PM_USAGE.nav(i % 2 ? 'albums' : 'artists', 'push'); });
       for (let i = 0; i < 4; i++) { await hide(page); await sleep(400); }
       const dropped = u.batches.reduce((s, b) => s + (b.dropped || 0), 0);
@@ -254,7 +256,7 @@ const noOverlap = (page) => page.evaluate(() => {
     {
       const u = newU({ role: 'listener', noticeSeen: 1 });
       const { page, context } = await open(browser, 390, u);
-      await fx.go(page, '/settings'); await page.waitForSelector('#usageme [data-usage="stop"]', { timeout: 6000 }).catch(() => {});
+      await fx.go(page, '/settings/privacy'); await page.waitForSelector('#usageme [data-usage="stop"]', { timeout: 6000 }).catch(() => {});
       check(await page.locator('#usageme [data-usage="stop"]').count() === 1 && await page.locator('#usageme [data-usage="clear"]').count() === 1, 'a listener has Stop for me and Clear mine in Settings');
       check(usageReq(u, '/node/usage').length === 0 && !(await page.$('#usagenode')), 'a listener never sees or reads the node switch');
       await page.focus('#usageme [data-usage="stop"]'); await page.keyboard.press('Enter');

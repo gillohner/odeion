@@ -31,9 +31,9 @@ const stepDone = (p, n) => p.evaluate((i) => { const s = document.querySelectorA
 
   await p.goto(BASE + '/');
   const card = await p.waitForSelector('#h-setup .setup-card', { timeout: 20000 }).catch(() => null);
-  check(!!card, 'Home shows "Get started" on a new install');
+  check(!!card, 'Home shows "Connect your music" on a new install');
   if (!card) { await browser.close(); process.exit(1); }
-  check(/0 of \d+ done/.test(await p.textContent('#h-setup')), 'nothing is ticked yet');
+  check(/Connect your music/.test(await p.textContent('#h-setup')), 'no music yet starts with Connect your music');
   await p.waitForTimeout(2500);
   const main = await p.textContent('main');
   check(!/upstream contact/i.test(main), 'Home does not ask for an "upstream contact"');
@@ -44,16 +44,16 @@ const stepDone = (p, n) => p.evaluate((i) => { const s = document.querySelectorA
   check(!!sug, 'the Music folder is suggested');
   if (sug) await sug.click();
   else { await p.fill('#setupfolder', process.env.PM_MUSIC_DIR || process.env.HOME + '/Music'); await p.click('#setupadd'); }
-  await waitFor(p, () => { const s = document.querySelector('#h-setup .setup-step'); return s && s.classList.contains('done'); }, null, 60000).catch(() => null);
-  check(await stepDone(p, 1), 'step 1 is ticked once the files are read');
-  check(/\d+ songs?/.test(await p.textContent('#h-setup')), 'the card says how many songs came in');
+  const stepPlay = await p.waitForSelector('#h-setup [data-step="play"] #setupplay', { timeout: 60000 }).catch(() => null);
+  check(!!stepPlay, 'next step becomes Play something once the files are read');
+  check(/1 of \d+ done/.test(await p.textContent('#h-setup')), 'step 1 counts as done once music is in');
 
   // 2. Play: in this browser
   await p.click('#setupplay');
   const playing = await waitFor(p, () => { const a = document.querySelector('audio'); return a && a.src && !a.paused && a.currentTime > 0; }, null, 20000).then(() => true).catch(() => false);
   check(playing, 'music plays in this browser');
-  await waitFor(p, () => { const s = document.querySelectorAll('#h-setup .setup-step')[1]; return s && s.classList.contains('done'); }, null, 15000).catch(() => null);
-  check(await stepDone(p, 2), 'step 2 is ticked after playing');
+  const stepContact = await p.waitForSelector('#h-setup [data-step="contact"] #setupcontact', { timeout: 15000 }).catch(() => null);
+  check(!!stepContact, 'next step becomes contact once music plays');
 
   // Phone width: the card fits
   const phone = await browser.newContext({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
@@ -63,12 +63,14 @@ const stepDone = (p, n) => p.evaluate((i) => { const s = document.querySelectorA
   check(overflow <= 1, `no sideways scroll at 375 px (${overflow} px)`);
   await phone.close();
 
-  // Sign in: opens the Pubky Ring sign-in on Settings
-  await p.click('#setupsignin');
+  // Sign in: opens the Pubky Ring sign-in on Settings › Account
+  await p.goto(BASE + '/settings/accounts');
+  await p.waitForSelector('#pklogin', { timeout: 20000 });
+  await p.click('#pklogin');
   await waitFor(p, () => location.pathname.startsWith('/settings') && document.querySelector('#pkurl') && document.querySelector('#pkurl').textContent.trim().length > 0, null, 20000).catch(() => null);
-  check(new URL(p.url()).pathname.startsWith('/settings'), 'sign-in goes to Settings');
-  check(!!(await p.evaluate(() => { const u = document.querySelector('#pkurl'); return u && /Pubky Ring/.test(u.textContent); })), 'the Pubky Ring sign-in (QR and link) is open');
-  check(new URL(p.url()).pathname === '/settings/accounts', 'sign-in opens the Accounts tab');
+  check(new URL(p.url()).pathname.startsWith('/settings'), 'sign-in is on Settings');
+  check(!!(await p.evaluate(() => { const u = document.querySelector('#pkurl'); return u && /Pubky Ring/.test(u.textContent); })), 'the Pubky Ring sign-in (QR and link) opens');
+  check(new URL(p.url()).pathname === '/settings/accounts', 'sign-in is on the Account tab');
   await p.goto(BASE + '/library/node'); await p.waitForSelector('#folderadd', { timeout: 15000 }).catch(() => null);
   check(/Music folders/.test(await p.textContent('#main')), 'Your library › Node library has the music folders');
 

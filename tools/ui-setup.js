@@ -68,6 +68,20 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
   // A context closes with its routes dropped first: a request still in a route handler (one that goes on to the
   // node, or waits) would otherwise reject after the close, unhandled, and end the run after its checks passed.
   const shut = async (cx) => { for (const pg of cx.pages()) await pg.unrouteAll({ behavior: 'ignoreErrors' }); await cx.unrouteAll({ behavior: 'ignoreErrors' }); await cx.close(); };
+  const openQueueFromNp = async (page) => {
+    await page.keyboard.press('Escape').catch(() => {});
+    if (await page.locator('#nowplaying[hidden]').count()) {
+      const art = page.locator('#npart');
+      await page.click((await art.isVisible().catch(() => false)) ? '#npart' : '#np');
+    }
+    await page.waitForSelector('#npq, #npqfull, #nptab-queue', { timeout: 10000 });
+    for (const sel of ['#npq', '#npqfull']) {
+      if (await page.locator(sel).isVisible().catch(() => false)) { await page.click(sel); return; }
+    }
+    await page.click('#nptab-queue');
+    await page.waitForSelector('#npqfull', { timeout: 10000 });
+    await page.click('#npqfull');
+  };
   const before = await api('GET', '/node/settings');
   try {
     // ---- Get started ----
@@ -77,7 +91,8 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     if (real.show) {
       check(await visible(p, '#h-setup .setup-card'), 'Home shows Get started');
       const shown = await p.$$eval('#h-setup [data-step]', (els) => els.map((e) => e.dataset.step));
-      check(JSON.stringify(shown) === JSON.stringify(real.steps.map((x) => x.id)), `the steps the node names (${shown.join(', ')})`);
+      const next = real.steps.find((x) => !x.done);
+      check(JSON.stringify(shown) === JSON.stringify(next ? [next.id] : []), `Get started shows only the next step (${shown.join(', ')})`);
       check(!shown.includes('music'), 'no "Add your music": the config has a folder');
       await p.click('#setuphide');
       check(await gone(p, '#h-setup .setup-card'), 'Hide these steps hides them');
@@ -85,7 +100,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
       await shut(c); c = await ctx(); p = await c.newPage();
       await p.goto(BASE + '/'); await p.waitForSelector('#h-setup', { state: 'attached' }); await p.waitForTimeout(1500);
       check(!(await p.$('#h-setup .setup-card')), 'still hidden in another browser');
-      await p.goto(BASE + '/settings/nodehome');
+      await p.goto(BASE + '/settings/node');
       await p.check('#firststeps');
       await p.waitForTimeout(500);
       check((await api('GET', '/node/settings')).first_steps_hidden === false, 'Settings › Home for everyone shows them again');
@@ -139,23 +154,26 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     check(await box('slim:00:04:20:00:00:01').isDisabled(), 'squeezelite players are not offered with them');
     await shut(c);
 
-    // ---- People & access: Log out and the password for apps (the API token); About points there ----
+    // ---- Account & This node: Log out lives in Account; the password for apps (API token) in This node ----
     c = await ctx(); p = await c.newPage();
-    await p.goto(BASE + '/settings/people');
-    await p.waitForSelector('#peoplebox #logout');
-    check((await p.textContent('#logout')).trim() === 'Log out', 'this browser has Log out');
-    check(await p.locator('#set-about #logout, #set-about #tokennew').count() === 0 && await p.locator('#set-about [data-settab="people"]').count() === 1, 'About has one row that opens People & access');
+    await p.goto(BASE + '/settings/accounts');
+    await p.waitForSelector('#logout');
+    check((await p.textContent('#logout')).trim() === 'Log out', 'this browser has Log out on Account');
+    await p.goto(BASE + '/settings/node');
+    await p.waitForSelector('#peoplebox');
+    check(await p.locator('#peoplebox #logout, #set-node #logout').count() === 0 && await p.locator('#peoplebox [data-settab="accounts"]').count() >= 1, 'This node points to Account for Log out');
     check(!(await p.$('#tokennew')) && /Set in the node’s config/.test(await p.textContent('#peoplebox')) && await p.locator('#main a[href*="troubleshooting.md"]').count() === 1, 'a config token: changed in the config, with the guide');
     // (the node here keeps its own token: what the page asks with the made-up new one goes on with the
     // real one, as it would on a node that had made it; the page reads its lists again after the change)
     await p.route(/\/v1\//, (r) => { const h = r.request().headers(); return h.authorization === `Bearer ${'f'.repeat(64)}` ? r.continue({ headers: { ...h, authorization: `Bearer ${TOKEN}` } }) : r.fallback(); });
     await p.route(/\/v1\/node\/settings$/, async (r) => { if (r.request().method() !== 'GET') return r.continue(); const res = await r.fetch(); const j = await res.json(); return r.fulfill({ json: { ...j, token_replaceable: true } }); });
     let rotated = 0; await p.route(/\/v1\/node\/token$/, (r) => { rotated++; return r.fulfill({ json: { token: 'f'.repeat(64) } }); });
-    await p.goto(BASE + '/settings/people');
+    await p.goto(BASE + '/settings/node');
+    await p.waitForSelector('#peoplebox #tokennew');
     await p.click('#peoplebox #tokennew');
     await p.click('dialog .choice');
     check(await visible(p, '#tokenout code'), 'the new token is shown');
-    check(await visible(p, '#tokendone') && await visible(p, '#peoplebox #logout'), 'the screen stays, with its lists read again');
+    check(await visible(p, '#tokendone') && await visible(p, '#peoplebox'), 'the screen stays, with its lists read again');
     check(rotated === 1 && (await p.textContent('#tokenout code')) === 'f'.repeat(64), 'once, as the node made it');
     check(await p.evaluate(() => localStorage.getItem('pm.token')) === 'f'.repeat(64), 'this browser uses it');
     await Promise.all([p.waitForNavigation({ timeout: 10000 }).catch(() => null), p.click('#tokendone')]);
@@ -167,15 +185,17 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     // Library chips; Queue through Now playing and Settings through the account button on phones),
     // plus search and volume
     {
-      const PLACES = ['home', 'library', 'favourites', 'albums', 'artists', 'genres', 'tracks', 'playlists', 'radio', 'sources', 'queue', 'zones', 'settings'];
+      const PLACES = ['home', 'search', 'library', 'favourites', 'albums', 'artists', 'genres', 'tracks', 'playlists', 'radio', 'queue', 'zones', 'settings'];
       const pathOf = (d) => (d === 'home' ? '/' : '/' + d);
       const shown = (sel) => p.locator(sel).first().isVisible().catch(() => false);
       const reach = async (d) => {
         for (const sel of [`.nav-item[data-view="${d}"]`, `[data-bnav="${d}"]`]) if (await shown(sel)) { await p.click(sel); return 1; }
         if (await shown(`[data-libnav="${d}"]`)) { await p.click(`[data-libnav="${d}"]`); return 1; }
-        if (d === 'queue' && await shown('#np')) { await p.click('#np'); if (await visible(p, '#npq', 5000)) { await p.click('#npq'); return 2; } }
+        if (d === 'queue' && await shown('#np')) { await p.click((await shown('#npart')) ? '#npart' : '#np'); if (await visible(p, '#npq', 5000)) { await p.click('#npq'); return 2; } }
         if (d === 'settings' && await shown('#me')) { await p.click('#me'); const it = p.locator('.popover.menu .pop-item', { hasText: 'Settings' }); if (await it.isVisible().catch(() => false)) await it.click(); return 2; }
-        if (await shown('[data-bnav="library"]')) { await p.click('[data-bnav="library"]'); if (await visible(p, `[data-libnav="${d}"]`, 5000)) { await p.click(`[data-libnav="${d}"]`); return 2; } }
+        for (const libSel of ['[data-bnav="library"]', '.nav-item[data-view="library"]']) {
+          if (await shown(libSel)) { await p.click(libSel); if (await visible(p, `[data-libnav="${d}"]`, 5000)) { await p.click(`[data-libnav="${d}"]`); return 2; } }
+        }
         return 0;
       };
       for (const [w, h, layout] of [[768, 1024], [1024, 768], [834, 1194], [1194, 834], [1024, 1366], [1366, 1024], [820, 1180], [1180, 820], [1080, 800], [1345, 900, 'phone'], [600, 450], [390, 844]]) {
@@ -215,16 +235,16 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
           check(!!box && box.y >= 0 && box.y + box.height <= h, `${w}×${h}: the sidebar's last place (Settings) is on screen, scrolled to if need be`);
         }
         if (w === 834) {
-          await p.goto(BASE + '/'); await p.waitForSelector('.nav-item[data-view="sources"]');
-          await p.click('.nav-item[data-view="sources"]'); await p.waitForTimeout(500); await p.click('.nav-item[data-view="library"]'); await p.waitForTimeout(800);
-          check(new URL(p.url()).pathname === '/library' && await p.$eval('.nav-item[data-view="library"]', (b) => b.classList.contains('on')) && !(await p.$eval('.nav-item[data-view="sources"]', (b) => b.classList.contains('on'))), `${w}×${h}: after Sources, Your library opens the library, marked`);
+          await p.goto(BASE + '/'); await p.waitForSelector('.nav-item[data-view="playlists"]');
+          await p.click('.nav-item[data-view="playlists"]'); await p.waitForTimeout(500); await p.click('.nav-item[data-view="library"]'); await p.waitForTimeout(800);
+          check(new URL(p.url()).pathname === '/library' && await p.$eval('.nav-item[data-view="library"]', (b) => b.classList.contains('on')) && !(await p.$eval('.nav-item[data-view="playlists"]', (b) => b.classList.contains('on'))), `${w}×${h}: after Collections, Your library opens the library, marked`);
         }
         if (w === 1080) check(await shown('#volbtn') && !(await shown('#vol')), `${w}×${h}: a narrow desktop has the volume button`);
         if (w === 390) {
           // A phone turned into a tablet's width: the desktop layout, its sidebar marking where you are
-          await p.goto(BASE + '/sources'); await p.waitForTimeout(800);
-          await p.setViewportSize({ width: 834, height: 1194 }); await p.waitForSelector('.nav-item[data-view="sources"]', { state: 'visible', timeout: 5000 }).catch(() => {});
-          check(await p.evaluate(() => document.documentElement.dataset.shell) === 'desktop' && await p.$eval('.nav-item[data-view="sources"]', (b) => b.classList.contains('on')), 'phone then tablet: the desktop layout, Sources marked in the sidebar');
+          await p.goto(BASE + '/playlists'); await p.waitForTimeout(800);
+          await p.setViewportSize({ width: 834, height: 1194 }); await p.waitForSelector('.nav-item[data-view="playlists"]', { state: 'visible', timeout: 5000 }).catch(() => {});
+          check(await p.evaluate(() => document.documentElement.dataset.shell) === 'desktop' && await p.$eval('.nav-item[data-view="playlists"]', (b) => b.classList.contains('on')), 'phone then tablet: the desktop layout, Collections marked in the sidebar');
           await p.click('.nav-item[data-view="library"]'); await p.waitForTimeout(800);
           check(new URL(p.url()).pathname === '/library', `phone then tablet: Your library opens the library (${new URL(p.url()).pathname})`);
         }
@@ -369,8 +389,9 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
       check(/not opened that zone to listeners/.test((await p.textContent('#zonepop .pop-err')) || ''), 'in the node’s words');
       await p.unroute(/\/v1\/zones\/[^/]+\/load$/);
       // The Queue page's Move to
+      await p.click('#scrim').catch(() => {});
       await p.goto(BASE + '/queue'); await p.waitForSelector('#main .list, #main .empty', { state: 'attached' }).catch(() => {});
-      await p.waitForTimeout(1500); await p.click('.nav-item[data-view="queue"]'); // the developer zone shows once the settings arrived
+      await p.waitForTimeout(1500); await openQueueFromNp(p); // the developer zone shows once the settings arrived
       await p.waitForSelector('#qtransfer');
       check((await p.textContent('#qtransfer')).trim() === 'Move to…', 'the Queue page offers Move to… for This browser too');
       await shut(c);
@@ -529,17 +550,17 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
       await p.click('#scrim');
       // Move to… from the Queue page: a song this browser can't play is not moved into it
       await p.route(/\/v1\/zones\/[^/?]+$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { id: nz.id, name: nz.name, output: nz.output, queue: [{ id: 1, uri: 'spotify:track:abc', title: 'Spot' }], queue_index: 0, now_playing: { index: 0, item: { id: 1, uri: 'spotify:track:abc', title: 'Spot' }, position_ms: 0 }, transport: 'paused' } }) : r.continue()));
-      await p.click('.nav-item[data-view="queue"]'); await p.waitForSelector('#qtransfer');
+      await openQueueFromNp(p); await p.waitForSelector('#qtransfer');
       await p.click('#qtransfer'); await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
       await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'This browser' }).click();
       check(await visible(p, '.toast.error', 4000) && /plays on the node’s zones only/.test(await p.textContent('#toast')), 'a song this browser can’t play is not moved into it (the zone keeps it)');
       await p.unroute(/\/v1\/zones\/[^/?]+$/);
       // and out of This browser, Move to… says “Moving to …” at once
       await p.click('#zonebtn'); await p.waitForSelector('#zonepop:not([hidden]) [data-zone="browser"]'); await p.click('#zonepop [data-zone="browser"]');
-      await p.click('.nav-item[data-view="tracks"]'); await p.waitForSelector('.track'); await p.hover('.track'); await p.click('.track [data-act="play"]'); await p.waitForTimeout(800);
+      await p.click('.nav-item[data-view="library"]'); await p.waitForSelector('#main .libnav [data-libnav="tracks"]'); await p.click('#main .libnav [data-libnav="tracks"]'); await p.waitForSelector('.track'); await p.hover('.track'); await p.click('.track [data-act="play"]'); await p.waitForTimeout(800);
       await p.evaluate(() => document.querySelector('audio').pause());
       await p.route(/\/v1\/zones\/[^/]+\/load$/, async (r) => { await new Promise((res) => setTimeout(res, 1500)); return r.fulfill({ status: 409, json: { error: 'not now' } }); });
-      await p.click('.nav-item[data-view="queue"]'); await p.waitForSelector('#qtransfer');
+      await openQueueFromNp(p); await p.waitForSelector('#qtransfer');
       await p.click('#qtransfer'); await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
       await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: nz.name }).first().click();
       await p.waitForTimeout(150);
@@ -645,8 +666,8 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     idState = { acoustid_state: 'ok', acoustid: true, acoustid_own: true };
     await p.goto(BASE + '/library/node'); await p.waitForSelector('#acidrow', { timeout: 20000 });
     check(/OK/.test(await p.textContent('#acidrow .set-name .pill')) && await p.isVisible('#acidclear'), 'a working key: OK, with Remove');
-    await p.goto(BASE + '/settings/apps'); await p.waitForSelector('#set-apps .set-row', { timeout: 20000 });
-    const acRow = p.locator('#set-apps .set-row', { has: p.locator('.set-name', { hasText: /^AcoustID$/ }) });
+    await p.goto(BASE + '/settings/apps'); await p.waitForSelector('#set-services .set-adv[data-adv="services"] .set-row', { timeout: 20000 });
+    const acRow = p.locator('#set-services .set-adv[data-adv="services"] .set-row', { has: p.locator('.set-name', { hasText: /^AcoustID$/ }) });
     check(await acRow.locator('form').count() === 0 && await acRow.locator('[data-applib]').count() === 1, 'Settings › Service apps keeps no AcoustID form, only the way to Node library');
     await acRow.locator('[data-applib]').click();
     check(await (async () => { const end = Date.now() + 5000; for (;;) { if (new URL(p.url()).pathname === '/library/node') return true; if (Date.now() > end) return false; await p.waitForTimeout(100); } })(), 'which opens Node library');
@@ -688,8 +709,8 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
       await cc.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event('playing')); }; }, TOKEN);
       const pp = await cc.newPage(); const errs = []; pp.on('pageerror', (e) => errs.push(e.message));
       if (w < 600) {
-        await pp.goto(BASE + '/sources'); await pp.waitForSelector('#main [data-srctab]', { timeout: 20000 }).catch(() => {});
-        check(await pp.$$eval('#main [data-srctab]', (x) => x.length) > 3 && !(await pp.evaluate(() => /Cannot read properties/.test(document.querySelector('#main').textContent))), `${w}: Sources lists the sources (no crash with none chosen)`);
+        await pp.goto(BASE + '/sources'); await pp.waitForSelector('#servicesbox details[data-svc]', { timeout: 20000 }).catch(() => {});
+        check(await pp.$$eval('#servicesbox details[data-svc]', (x) => x.length) > 3 && !(await pp.evaluate(() => /Cannot read properties/.test(document.querySelector('#main').textContent))), `${w}: Music services lists the services (no crash with none chosen)`);
         await pp.goto(BASE + '/'); await pp.waitForSelector('#np', { timeout: 20000 });
         check(await pp.evaluate(() => getComputedStyle(document.querySelector('#quality')).display === 'none'), `${w}: nothing playing, no sound pill: the bar says Nothing playing`);
       }

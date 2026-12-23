@@ -72,7 +72,7 @@ const settle = (page, want) => page.evaluate(() => { window.__libnavSettle = nul
             wide: document.documentElement.scrollWidth - innerWidth, mainWide: m.scrollWidth - m.clientWidth };
         });
         // (the case is real: the row is wider than the screen, so it is a scroll box that cuts what is outside it)
-        check(row.shell === 'phone' && row.n >= 8 && row.scrolls, `${at}: a phone's Library chips scroll sideways (${JSON.stringify(row)})`);
+        check(row.shell === 'phone' && row.n >= 7 && row.scrolls, `${at}: a phone's Library chips scroll sideways (${JSON.stringify(row)})`);
         check(row.first === 0 && row.below === 0, `${at}: the first chip starts where the page's content does (${row.first} px, the next part ${row.below} px)`);
         check(row.wide <= 0 && row.mainWide <= 0, `${at}: nothing is wider than the screen (page +${row.wide}, main +${row.mainWide})`);
 

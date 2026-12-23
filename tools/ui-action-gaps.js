@@ -33,9 +33,9 @@ const gapOf = (page, a, b) => page.evaluate(([a, b]) => {
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 const cases = [
-  { name: 'home-speakers', path: '/', opts: { fixtures: { '/me/first-steps': { body: steps(['play', 'speakers', 'pubky']) }, '/homeserver/bundled': { body: noHs } } },
+  { name: 'home-speakers', path: '/', opts: { fixtures: { '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'play', done: true, optional: false }, { id: 'speakers', done: false, optional: true }, { id: 'pubky', done: false, optional: true }] } }, '/homeserver/bundled': { body: noHs } } },
     ready: '#setupspeakers', a: '#setupspeakers', b: '[data-step="speakers"] a.lnk', what: 'Look for speakers | Which speakers work' },
-  { name: 'home-pubky-here', path: '/', opts: { fixtures: { '/me/first-steps': { body: steps(['play', 'pubky']) }, '/homeserver/bundled': { body: hsHere } } },
+  { name: 'home-pubky-here', path: '/', opts: { fixtures: { '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'play', done: true, optional: false }, { id: 'pubky', done: false, optional: true }] } }, '/homeserver/bundled': { body: hsHere } } },
     ready: '#setupcreate', a: '#setupcreate', b: '#setupsignin', what: 'Create account here | Use an existing homeserver' },
   { name: 'mymusic-signin', path: '/library', opts: {},
     ready: '[data-goto-accounts]', a: '.card:has(> [data-goto-accounts]) > p', b: '[data-goto-accounts]', what: 'My music: the sentence, then Sign in' },

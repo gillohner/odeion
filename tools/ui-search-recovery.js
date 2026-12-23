@@ -123,7 +123,7 @@ async function healthyAndCancelled(browser) {
     assert.match(await page.locator('#sresults').innerText(), /Journey Through Time/, 'case-only edits render the cached search');
     await page.fill('#search', 'Slow again');
     await page.press('#search', 'Enter');
-    await page.locator('#sidebar [data-view="tracks"]').click();
+    await page.locator('#sidebar [data-view="library"]').click();
     await sleep(600);
     assert.equal(await page.locator('#sprog').isVisible(), false, 'leaving search clears its progress');
     console.log('PASS healthy empty results, final line without newline, superseded search, case-only edits');
@@ -186,7 +186,7 @@ async function delayedSources(browser, action) {
     assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0);
     if (action === 'retry') await page.locator('#sfailure button[data-sretry]').click();
     else if (action === 'query') { await page.fill('#search', 'New query'); await page.press('#search', 'Enter'); }
-    else { await page.locator('#sidebar [data-view="tracks"]').click(); await page.locator('#tracklist').waitFor(); }
+    else { await page.locator('#sidebar [data-view="library"]').click(); await page.locator('#main .libnav [data-libnav="tracks"]').click(); await page.locator('#tracklist').waitFor(); }
     if (action !== 'leave') await page.locator('#sresults .srow').first().waitFor();
     releaseSources();
     if (action === 'leave') {
@@ -246,9 +246,9 @@ async function clickedControlKeys(browser, width) {
   const { page, context, state } = await withPlayer(browser, width);
   try {
     await fx.go(page, '/library/import');
-    await page.locator('#sidebar [data-view="tracks"]').click();
-    await page.locator('#tracklist').waitFor();
-    assert.equal(await page.locator('#sidebar [data-view="tracks"]').evaluate((e) => e === document.activeElement), true, 'the clicked button keeps focus');
+    await page.locator('#sidebar [data-view="library"]').click();
+    await page.locator('#libpanel').waitFor();
+    assert.equal(await page.locator('#sidebar [data-view="library"]').evaluate((e) => e === document.activeElement), true, 'the clicked button keeps focus');
     await page.keyboard.press('Space');
     await sleep(150);
     await page.keyboard.press('ArrowRight');
@@ -256,7 +256,7 @@ async function clickedControlKeys(browser, width) {
     await page.keyboard.press('ArrowLeft');
     await sleep(150);
     assert.deepEqual(transports(state), ['play', 'next', 'previous'], 'playback keys after a click');
-    assert.equal(await page.locator('#tracklist').count(), 1, 'Space did not press the clicked button again');
+    assert.equal(await page.locator('#libpanel').count(), 1, 'Space did not press the clicked button again');
     assert.deepEqual(state.errors, []);
     console.log(`PASS ${width} Space and arrows control playback after a click on a button`);
   } finally { await context.close(); }
@@ -266,9 +266,9 @@ async function navigationShortcut(browser, width, key) {
   const { page, context, state } = await withPlayer(browser, width);
   try {
     await fx.go(page, '/library/import');
-    await page.locator('#sidebar [data-view="tracks"]').click();
-    await page.locator('#tracklist').waitFor();
-    assert.equal(await page.locator('#sidebar [data-view="tracks"]').evaluate((e) => e === document.activeElement), true, 'navigation leaves its button focused');
+    await page.locator('#sidebar [data-view="library"]').click();
+    await page.locator('#libpanel').waitFor();
+    assert.equal(await page.locator('#sidebar [data-view="library"]').evaluate((e) => e === document.activeElement), true, 'navigation leaves its button focused');
     await page.keyboard.press(key);
     await page.screenshot({ path: path.join(shots, `navigation-${key === '/' ? 'search' : 'help'}-${width}.png`) });
     if (key === '/') assert.equal(await page.locator('#search').evaluate((e) => e === document.activeElement), true, '/ still opens Search from navigation');

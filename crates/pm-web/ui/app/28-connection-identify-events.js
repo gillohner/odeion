@@ -423,7 +423,7 @@
         // The app's own backend, no node: what it lists only (PHONE_CAPS); no zones, no events
         for (const c of PHONE_CAPS) document.body.classList.toggle(`no-${c}`, !offers(c));
         // The on-device list is the phone's own songs here
-        $$('.nav-offline span').forEach((x) => { x.textContent = 'My songs'; });
+        $$('.nav-offline').forEach((b) => { const s = b.querySelector('span'); if (s) s.textContent = 'My songs'; b.title = 'My songs'; b.setAttribute('aria-label', 'My songs'); });
         setConn(true, state.info.name || 'This phone');
         search.placeholder = 'Search your music services'; search.setAttribute('aria-label', search.placeholder);
         try { state.me = await api('GET', '/me'); } catch { state.me = { role: 'owner' }; }
@@ -448,7 +448,7 @@
       document.body.classList.toggle('listener', isListener());
       drawMe().catch(() => {});
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
-      if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', isListener() ? undefined : 'privacy'), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
+      if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
       if (isOwner()) {
         loadFavourites().catch(() => {});
         api('GET', '/sources').then((l) => { state.sources = l; applySourcesOff(); }).catch(() => {});
@@ -472,7 +472,7 @@
         } else if (r) setView(r.v, r.arg, 'replace');
         else { const m = missedRoute(); setView(m ? m.v : state.view, undefined, 'replace'); if (m) toast(`No page at ${m.said}`); }
       }
-      if (signinBack) { const b = signinBack; signinBack = null; state.signinFailed = b.why ? { svc: b.svc, why: b.why } : null; toast(b.text, b.kind); if (isListener()) setView('settings'); else setView('sources', { source: b.svc }); }
+      if (signinBack) { const b = signinBack; signinBack = null; state.signinFailed = b.why ? { svc: b.svc, why: b.why } : null; toast(b.text, b.kind); setView('settings', { tab: 'services', source: b.svc }); }
       link.loaded = true;
       openEvents();
     } catch (e) {

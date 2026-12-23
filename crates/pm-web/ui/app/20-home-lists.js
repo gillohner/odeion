@@ -150,7 +150,7 @@
         options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
       }
       if (rw) rw.drop();
-      if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');
+      if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Settings › Music services', 'error');
       return false;
     } finally {
       if (rw) rw.drop();
@@ -249,13 +249,23 @@
     const dp = $('#densepick', main);
     if (dp) dp.onchange = () => { try { if (dp.checked) localStorage.setItem('pm.dense', '1'); else localStorage.removeItem('pm.dense'); } catch { /* no storage */ } applyShell(); };
   };
-  // The library's sections as a row of chips above the page title; shown on phones (the desktop has the sidebar)
-  const LIB_TOP = [['library', 'Your library'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['playlists', 'Collections'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['sources', 'Sources']];
+  // The library's sections as a row of chips above the page title
+  const LIB_TOP = [['library', 'My music'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
   const libNav = () => {
-    if (!LIB_TOP.some(([k]) => k === state.view)) return '';
+    if (isOffline() || !LIB_TOP.some(([k]) => k === state.view)) return '';
     const off = new Set((state.sources || []).filter((x) => x.enabled === false).map((x) => x.id));
-    const items = LIB_TOP.filter(([k]) => !(isListener() && LISTENER_VIEWS_OFF.has(k)) && !off.has(k));
-    return `<nav class="libnav chips" aria-label="Library">${items.map(([k, l]) => `<button class="chip ${k === state.view ? 'on' : ''}" data-libnav="${k}" ${k === state.view ? 'aria-current="page"' : ''}>${l}</button>`).join('')}</nav>`;
+    const items = LIB_TOP.filter(([k]) => {
+      if (isListener() && LISTENER_VIEWS_OFF.has(k)) return false;
+      if (off.has(k)) return false;
+      if (phoneMode()) {
+        if (k === 'library' || k === 'radio') return false;
+        if (k === 'downloads') return offers('songs');
+        return phoneView(k);
+      }
+      if (k === 'downloads') return appDl() || isOffline();
+      return true;
+    });
+    return `<nav class="libnav chips" aria-label="Library">${items.map(([k, l]) => `<button class="chip ${k === state.view ? 'on' : ''}" data-libnav="${k}" ${k === state.view ? 'aria-current="page"' : ''}>${k === 'downloads' && phoneMode() ? 'My songs' : l}</button>`).join('')}</nav>`;
   };
   // A count of 0 is not shown: the page's empty state says there is nothing ("Genres 0" above
   // "No genres yet" said it twice). A text count ("0 of 12", a zone's name) is shown as it is.
@@ -265,7 +275,7 @@
   // A name cut with … shows whole on hover, measured then (the window may have changed); a name that fits has no tooltip.
   // Back's name, and the item page's own name at the end of its breadcrumb (cut at 32ch).
   document.addEventListener('pointerover', (e) => { const b = e.target.closest && e.target.closest('.back, .crumbs li[aria-current]'); const l = b && (b.matches('.back') ? b.querySelector('.back-l') : b); if (!l) return; if (l.scrollWidth > l.clientWidth) b.title = l.textContent; else b.removeAttribute('title'); });
-  const loading = () => { if (state.placeHold) state.placeHold(); main.innerHTML = `<div class="skeleton" style="height:28px;width:220px"></div><div class="sk-grid">${'<div class="skeleton"></div>'.repeat(8)}</div>`; };
+  const loading = () => { if (state.placeHold) state.placeHold(); main.innerHTML = libNav() + `<div class="skeleton" style="height:28px;width:220px"></div><div class="sk-grid">${'<div class="skeleton"></div>'.repeat(8)}</div>`; };
   // A page drawn again where it stands (its songs still coming, a heart, other sources found) stays
   // on screen until it is drawn anew: no skeleton, so it doesn't jump to the top, and the control
   // that had focus has it again. Opening a page (a link, Back) or Retry draws it from the start.

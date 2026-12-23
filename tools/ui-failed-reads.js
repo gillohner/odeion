@@ -76,19 +76,17 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
       check(!state.errors.length, `${at} a shared list: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
-    // ---- Sources ------------------------------------------------------------------------------
+    // ---- Sources (Settings › Music services) --------------------------------------------------
     {
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/sources': DOWN } });
-      await fx.go(page, '/sources');
-      const n = await until(() => notice(page));
+      await fx.go(page, '/settings/services');
+      const n = await until(() => page.evaluate(() => { const f = document.querySelector('#servicesbox [data-failed]'); const t = document.querySelector('#set-services .set-title'); return f ? { text: f.textContent.trim(), alert: f.getAttribute('role') === 'alert', retry: (f.querySelector('[data-retry]') || {}).textContent?.trim(), head: !!t } : null; }));
       check(!!n && /Couldn.t read the services/.test(n.text) && n.alert && n.retry === 'Try again' && n.head, `${at} Sources: no list is said, under the page's head, with Try again (${n ? n.text : 'no notice'})`);
-      const tabs0 = await page.evaluate(() => [...document.querySelectorAll('#main [data-srctab]')].map((b) => b.dataset.srctab));
-      check(tabs0.join() === 'library', `${at} Sources: Your library is still there, and no service is drawn from a list that was not read (${tabs0.join() || 'no tabs'})`);
       await page.screenshot({ path: path.join(SHOTS, `sources-failed-${width}.png`) });
       state.fixtures['/sources'] = { body: [{ id: 'tidal', name: 'TIDAL', description: '', status: 'needs_login', enabled: true }] };
-      await page.click('#main [data-failed] [data-retry]', { timeout: 1500 }).catch(() => {});
-      const tabs = await until(() => page.evaluate(() => !!document.querySelector('#main [data-srctab="tidal"]') && !document.querySelector('#main [data-failed]')));
-      check(tabs, `${at} Sources: Try again shows the services`);
+      await page.click('#servicesbox [data-failed] [data-retry]', { timeout: 1500 }).catch(() => {});
+      const svcs = await until(() => page.evaluate(() => !!document.querySelector('#servicesbox details[data-svc="tidal"]') && !document.querySelector('#servicesbox [data-failed]')));
+      check(svcs, `${at} Sources: Try again shows the services`);
       check(!state.errors.length, `${at} Sources: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }

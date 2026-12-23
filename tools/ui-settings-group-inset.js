@@ -22,14 +22,11 @@ const read = (page) => page.evaluate(() => {
   const nav = document.querySelector('.set-nav');
   if (!nav) return null;
   const nb = nav.getBoundingClientRect(); const ncs = getComputedStyle(nav);
-  const heads = [...nav.querySelectorAll(':scope > .set-group-h')].map((h) => {
-    const t = h.querySelector('.set-group-t').getBoundingClientRect();
-    const prev = h.previousElementSibling;
-    // the line above: the card's top edge (inside its border) or the bottom of the row above
-    const above = prev ? prev.getBoundingClientRect().bottom : nb.top + parseFloat(ncs.borderTopWidth);
-    return { name: h.querySelector('.set-group-t').textContent, gap: t.top - above, pad: getComputedStyle(h).paddingTop };
+  const tabs = [...nav.querySelectorAll(':scope > .set-tab')].map((t) => {
+    const r = t.getBoundingClientRect();
+    return { name: t.textContent.trim(), pad: parseFloat(getComputedStyle(t).paddingTop), top: r.top - (nb.top + parseFloat(ncs.borderTopWidth)), height: r.height };
   });
-  return { heads, edge: parseFloat(ncs.borderTopWidth), over: document.documentElement.scrollWidth - innerWidth };
+  return { tabs, edge: parseFloat(ncs.borderTopWidth), over: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
@@ -41,18 +38,15 @@ const read = (page) => page.evaluate(() => {
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
         await fx.go(page, '/settings');
-        await page.waitForSelector('.set-nav .set-group-h');
+        await page.waitForSelector('.set-nav .set-tab');
         await page.waitForTimeout(300);
         const r = await read(page);
-        check(r && r.heads.length >= 2, `${at}: Settings lists its tabs under group headings (${r && r.heads.map((h) => h.name).join(', ')})`);
-        if (!r || r.heads.length < 2) continue;
-        const [first, ...rest] = r.heads;
+        check(r && r.tabs.length === 5, `${at}: Settings lists its 5 tabs (${r && r.tabs.map((h) => h.name).join(', ')})`);
+        if (!r || r.tabs.length < 2) continue;
+        check(r.tabs.every((t) => t.pad >= 9), `${at}: tabs keep top padding (${r.tabs.map((t) => t.pad).join(', ')})`);
         if (w <= 720) {
-          check(r.edge >= 1, `${at}: the tabs are one bordered card (border ${r.edge} px)`);
-          check(first.gap >= 12, `${at}: "${first.name}" starts ${first.gap.toFixed(1)} px under the card's edge (at least 12)`);
-          for (const h of rest) check(Math.abs(first.gap - h.gap) <= 1, `${at}: "${first.name}" has the room "${h.name}" has above it (${first.gap.toFixed(1)} vs ${h.gap.toFixed(1)} px)`);
-        } else {
-          check(first.pad === '2px', `${at}: the sidebar's first heading keeps its 2 px (${first.pad})`);
+          check(r.edge >= 1 && r.tabs[0].top >= 0, `${at}: the tabs sit cleanly in one bordered card (border ${r.edge} px, first top ${r.tabs[0].top.toFixed(1)})`);
+          check(r.tabs.every((t) => t.height >= 44), `${at}: mobile Settings tabs reach >= 44 px (${r.tabs.map((t) => t.height.toFixed(0)).join(', ')})`);
         }
         check(r.over <= 0, `${at}: no sideways scroll (${r.over})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);

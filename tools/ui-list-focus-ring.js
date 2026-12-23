@@ -98,8 +98,8 @@ async function expectRing(page, sel, what, shot) {
     await fx.go(page, '/artists');
     await page.waitForSelector('#artistlist .list-row');
     // the side menu: the page's own item (marked) and another
-    await expectRing(page, '.nav-item[data-view="artists"]', `${w} side menu, the open page`, `nav-on-${w}`);
-    await expectRing(page, '.nav-item[data-view="tracks"]', `${w} side menu, another page`, `nav-${w}`);
+    await expectRing(page, '.nav-item[data-view="library"]', `${w} side menu, the open page`, `nav-on-${w}`);
+    await expectRing(page, '.nav-item[data-view="home"]', `${w} side menu, another page`, `nav-${w}`);
     // Artists: the first row (round top corners), a middle row and the last row
     await expectRing(page, '#artistlist .list-row:first-child', `${w} Artists, first row`, `artists-first-${w}`);
     await expectRing(page, '#artistlist .list-row:nth-child(2)', `${w} Artists, a middle row`, `artists-mid-${w}`);

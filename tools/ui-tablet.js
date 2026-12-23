@@ -114,14 +114,19 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
       check(await page.evaluate(() => document.documentElement.dataset.shell) === 'desktop', `${tag}: the desktop layout`);
       check(!(await visible(page, '.bottomnav')), `${tag}: no bottom tabs`);
       const nav = await page.evaluate(() => [...document.querySelectorAll('#sidebar .nav-item:not(.nav-offline)')].map((b) => { b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); return { v: b.dataset.view, ok: r.width > 0 && r.height >= 32 && r.top >= 0 && r.bottom <= innerHeight && getComputedStyle(b).display !== 'none' }; }));
-      check(nav.length === 13 && nav.every((n) => n.ok), `${tag}: the sidebar has every desktop place, each reachable (${nav.filter((n) => !n.ok).map((n) => n.v).join(', ') || nav.length})`);
+      check(nav.length === 6 && nav.every((n) => n.ok), `${tag}: the sidebar has every unified desktop place, each reachable (${nav.filter((n) => !n.ok).map((n) => n.v).join(', ') || nav.length})`);
       // The player bar
       const bar = await page.evaluate(barReport);
       check(!bar.overlaps.length, `${tag}: nothing in the player bar overlaps${bar.overlaps.length ? ': ' + bar.overlaps.slice(0, 4).join('; ') : ''}`);
       check(!bar.outside.length, `${tag}: everything stays in the player bar${bar.outside.length ? ': ' + bar.outside.join(', ') : ''}`);
       check(bar.title >= 8 && bar.sub >= 8 && bar.zone >= 8, `${tag}: title, artist and zone keep 8+ characters (${bar.title}, ${bar.sub}, ${bar.zone})`);
-      // Every desktop feature, reachable
-      check(await visible(page, '#sidebar .nav-item[data-view="queue"]'), `${tag}: the queue is in the sidebar`);
+      // Every desktop feature, reachable (including Queue from Now playing)
+      check(await visible(page, '#sidebar .nav-item[data-view="library"]'), `${tag}: library is in the sidebar`);
+      check(await visible(page, '#sidebar .nav-item[data-view="zones"]'), `${tag}: zones is in the sidebar`);
+      await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden])');
+      const qReach = await page.evaluate(() => [...document.querySelectorAll('#nowplaying #npq, #nowplaying #npqfull, #nowplaying [data-npsheet="queue"]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).display !== 'none'; }));
+      check(qReach, `${tag}: Queue is reachable from Now playing`);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(150);
       check(bar.quality, `${tag}: the sound pill shows the quality whole (its badge, or the whole line)`);
       const volIn = (await visible(page, '.player .volume')) ? 'bar' : (await visible(page, '#volbtn')) ? 'button' : null;
       await page.click('#quality'); await page.waitForTimeout(200);
@@ -204,7 +209,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await page.evaluate(() => { document.querySelector('#jobchip').hidden = true; });
     if (w !== 390 || touch) { await context.close(); continue; }
     const p = await page.evaluate(() => ({ shell: document.documentElement.dataset.shell, tabs: [...document.querySelectorAll('.bottomnav .bnav')].filter((b) => b.getBoundingClientRect().width > 0).map((b) => b.dataset.bnav).join(',') }));
-    check(p.shell === 'phone' && p.tabs === 'home,search,library,zones', `390: the phone, with its four tabs (${p.shell}: ${p.tabs})`);
+    check(p.shell === 'phone' && p.tabs === 'home,search,playlists,library,zones', `390: the phone, with its five tabs (${p.shell}: ${p.tabs})`);
     check(!(await visible(page, '#sidebar')), '390: no sidebar');
     await page.screenshot({ path: path.join(SHOTS, 'album-390x844-light.png') });
     await context.close();

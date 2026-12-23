@@ -83,7 +83,7 @@ const DEFAULT = /^Your library · 24\/96 FLAC · 41\.2 MB · plays by default$/;
   {
     const { page, state, context } = await open(browser, 1440, 900);
     await page.click('#isongs .vmark'); await page.locator('.popover.menu .pop-item', { hasText: 'Your homeserver' }).click(); await sleep(800);
-    await page.click('.sidebar .nav-item[data-view="queue"]'); await sleep(800);
+    await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); }); await sleep(800);
     const q = await page.evaluate(() => document.querySelector('#main').innerText);
     const i1 = q.indexOf(TITLES[202]); const i2 = q.indexOf(TITLES[103]);
     check(i1 >= 0 && i2 > i1 && !q.includes(TITLES[101]), `the queue is the picked copy, then the song after it (${i1}, ${i2})`);

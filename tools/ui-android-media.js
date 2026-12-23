@@ -123,8 +123,8 @@ const pick = async (page, id) => { await page.$eval('#zonebtn', (b) => b.click()
       run.nodeEvent({ type: 'zone', state: { ...phoneZone, volume } });
       run.nodeEvent({ type: 'outputs_changed', output: OUT }); await sleep(700);
     };
-    const thisPhone = async () => { await fx.go(page, '/settings/dac'); await page.evaluate(appOutput([OUT])); await page.waitForSelector('#set-dac'); await sleep(400); return page.evaluate(() => document.querySelector('#set-dac').innerText); };
-    const choices = () => page.evaluate(() => ({ mode: !!document.querySelector('#dvmode'), vol: !!document.querySelector('#dvvol'), selects: document.querySelectorAll('#set-dac select').length }));
+    const thisPhone = async () => { await fx.go(page, '/settings/dac'); await page.evaluate(appOutput([OUT])); await page.waitForSelector('#set-device'); await sleep(400); return page.evaluate(() => document.querySelector('#set-device').innerText); };
+    const choices = () => page.evaluate(() => ({ mode: !!document.querySelector('#dvmode'), vol: !!document.querySelector('#dvvol'), selects: document.querySelectorAll('#set-device select').length }));
     await toPhone({ ...KA17, own_volume: true, usb_permission: true, confirmed: true, settings: { mode: 'exclusive', dac_volume: true } }, unit, { db: -40, muted: false });
     await pick(page, 'pixel-8-net');
     const ds = await slider(page);
@@ -141,8 +141,8 @@ const pick = async (page, id) => { await page.$eval('#zonebtn', (b) => b.click()
     // no slider for the phone's zone, the volume set on the DAC; no warning, no question
     const NOVOL = 'This DAC has no volume of its own: set the volume on the DAC or amplifier.';
     await toPhone({ ...KA17, own_volume: false, usb_permission: true, mode: 'bit_perfect', confirmed: true, note: NOVOL, media_volume: 40, settings: { mode: 'bit_perfect', dac_volume: true, full_level_ok: true } }, null, null);
-    await page.waitForFunction(() => /Volume: set it on the DAC/.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
-    t = await page.evaluate(() => document.querySelector('#set-dac').innerText);
+    await page.waitForFunction(() => /Volume: set it on the DAC/.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
+    t = await page.evaluate(() => document.querySelector('#set-device').innerText);
     check(/Volume: set it on the DAC/.test(t) && t.includes(NOVOL), `no volume of its own: "Volume: set it on the DAC", said plainly (${(t.match(/Volume:[^\n]*/) || [''])[0]})`);
     check(!/full level|does not apply/.test(t), 'no full-level warning, also for an earlier app\'s agreement');
     ch = await choices();

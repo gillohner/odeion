@@ -697,7 +697,8 @@ async function shuffleAfterSharedOvertaken(browser, width, by = 'song') {
     const pressed = Date.now();
     const waiting = await page.waitForFunction(() => /Starting on/.test(document.querySelector('.player')?.textContent || '') && !document.querySelector('audio')?.getAttribute('src'), null, { timeout: 2500 }).then(() => true, () => false);
     assert.ok(waiting, `${width}: the collection's songs are still read (the bar says it is starting)`);
-    await page.click('.sidebar .nav-item[data-view="tracks"]');
+    await page.click('.sidebar .nav-item[data-view="library"]');
+    await page.click('#main .libnav [data-libnav="tracks"]');
     await page.waitForSelector('#tracklist .track');
     let playing;
     if (by === 'album') {
@@ -842,7 +843,8 @@ async function shuffleThenSongSameTick(browser, width) {
     await page.click('#setupplay');
     assert.ok((await barWait(page)).wait, `${width}: the shuffle's wait shows`);
     go1();
-    await page.click('.sidebar .nav-item[data-view="tracks"]');
+    await page.click('.sidebar .nav-item[data-view="library"]');
+    await page.click('#main .libnav [data-libnav="tracks"]');
     await page.waitForSelector('#tracklist .track');
     assert.ok((await barWait(page)).wait, `${width}: the shuffle still waits as song 3 is pressed`);
     await row(2).hover(); await row(2).locator('[data-act="play"]').click();

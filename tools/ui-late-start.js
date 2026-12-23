@@ -48,8 +48,16 @@ const kitchenFixtures = { '/zones': { body: [kitchen] }, '/outputs': { body: [{ 
 const kitchenEvents = (context) => context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
 const queue = (page) => page.evaluate(() => { try { return (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).map((it) => it.track_id ?? it.id); } catch { return []; } });
 const queuedIs = (page, n, timeout = 3000) => page.waitForFunction((n) => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === n, n, { timeout }).then(() => true, () => false);
-// (in the app: the page's own Bookmarks in the side bar, so what was pressed before goes on)
-const toBookmarks = async (page) => { await page.evaluate(() => document.querySelector('.nav-item[data-view="favourites"]').click()); await page.locator('#favplay').waitFor({ timeout: 3000 }); };
+// (from another page, click Library then Bookmarks in .libnav, or #main .libnav [data-libnav="favourites"] when in Library)
+const toLibView = async (page, lv) => {
+  const chip = `#main .libnav [data-libnav="${lv}"]`;
+  if (!(await page.locator(chip).count())) {
+    await page.click('.sidebar .nav-item[data-view="library"], [data-bnav="library"]');
+    await page.locator(chip).waitFor({ timeout: 3000 });
+  }
+  await page.evaluate((s) => document.querySelector(s).click(), chip);
+};
+const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await page.locator('#favplay').waitFor({ timeout: 3000 }); };
 
 (async () => {
   const browser = await chromium.launch();
@@ -123,7 +131,7 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           check(served === 1, `${at}: the library's second thousand was answered (${served})`);
           // (Songs again, in the app: Play all can be pressed again once its load has played or been
           // turned down, so what it did is in by then)
-          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="tracks"]').click());
           const again = await page.waitForFunction(() => { const b = document.querySelector('#shuffle'); return b && !b.disabled; }, null, { timeout: 5000 }).then(() => true, () => false);
           check(again && !(await page.locator('.toast.show', { hasText: 'Loading' }).count()), `${at}: Play all works again, no "Loading" left`);
           await page.waitForTimeout(2500); // (This browser saves its queue every 2 s)
@@ -182,7 +190,7 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           hold();
           for (let k = 0; k < 100 && !served; k++) await page.waitForTimeout(50);
           check(served === 1, `${at}: the library's second thousand was answered (${served})`);
-          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="tracks"]').click());
           const again = await page.waitForFunction((sel) => { const b = document.querySelector(sel); return b && !b.disabled; }, press, { timeout: 5000 }).then(() => true, () => false);
           check(again && !(await page.locator('.toast.show', { hasText: 'Loading' }).count()), `${at}: ${name} works again, no "Loading" left`);
           await page.waitForTimeout(2500); // (This browser saves its queue every 2 s)
@@ -218,7 +226,7 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           const t0 = Date.now();
           let pfIn = false; page.on('requestfinished', (r) => { if (new URL(r.url()).pathname === '/v1/playlists/c1/play-from') pfIn = true; });
           await page.locator('[data-plplay]').first().click();
-          await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+          await toLibView(page, 'tracks');
           await page.locator('#shuffle').waitFor({ timeout: 3000 });
           await page.click('#shuffle');
           const ms = Date.now() - t0; // (Play all takes its number in the click)

@@ -376,7 +376,7 @@ async fn serve(
             );
             if c.api_token_found {
                 tracing::warn!(
-                    "the API token itself was in a saved queue link: make a new token (Settings › Access); Home and Settings say so until then"
+                    "the API token itself was in a saved queue link: make a new token (Settings › This node); Home and Settings say so until then"
                 );
             }
         }

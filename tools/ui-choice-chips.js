@@ -60,9 +60,9 @@ async function searchSources(browser, width) {
     // A source that could not answer says so in words, not only a red "!"
     assert.match(await page.locator('#scopechips').ariaSnapshot(), /Qobuz.*couldn.t search/, `search ${width}: a failed source is named as failed`);
     // Choosing a source moves the pressed state with it (one press, as before)
-    await page.getByRole('button', { name: /^Library/ }).click();
+    await page.locator('#scopechips').getByRole('button', { name: /^Library/ }).click();
     await page.waitForFunction(() => window.pmLastSearch?.scope === 'library');
-    await page.getByRole('button', { name: /^Library/, pressed: true }).waitFor();
+    await page.locator('#scopechips').getByRole('button', { name: /^Library/, pressed: true }).waitFor();
     oneChosen(await chipRow(page, '#scopechips'), `search ${width} after Library`, 'Search in', /^Library/);
     assert.deepEqual(searched, ['everywhere', 'library'], `search ${width}: one search per choice`);
     await fx.cleanCopy(page);

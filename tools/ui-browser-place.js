@@ -261,7 +261,8 @@ async function backOnSong3(page, width, index, label, shot) {
         await page.click('[data-qrm="0"]');
         await until(async () => JSON.stringify(await queueIds(page)) === '[2,3]', 'Song 1 is removed');
         await page.evaluate(() => { window.oldPage = true; });
-        await page.click('.nav-item[data-view="tracks"]');
+        await page.click('.nav-item[data-view="library"]');
+        await page.click('#main .libnav [data-libnav="tracks"]');
         // (the page reloads on the 401; read the storage from the new page, before its own first save)
         await until(() => page.evaluate(() => !window.oldPage && document.readyState !== 'loading').catch(() => false), 'the page reloads');
         const ids = await savedIds(page);

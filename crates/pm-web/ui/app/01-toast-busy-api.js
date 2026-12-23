@@ -334,7 +334,7 @@
     const own = /\b(?:your|the) (homeserver)\b/i.exec(text); const theirs = /\btheir homeserver\b/i.test(text);
     const svcKey = ((/^\/sources\/([a-z]+)/.exec(path) || /^([a-z]+): /.exec(text) || (!theirs && own) || [])[1] || '').toLowerCase();
     const who = SVC_WORDS[svcKey] || (svcKey ? svcKey[0].toUpperCase() + svcKey.slice(1) : theirs ? 'Their homeserver' : 'The service');
-    const where = svcKey && SVC_WORDS[svcKey] && svcKey !== 'pubky' && svcKey !== 'homeserver' && svcKey !== 'pinakes' ? ' · Sources' : '';
+    const where = svcKey && SVC_WORDS[svcKey] && svcKey !== 'pubky' && svcKey !== 'homeserver' && svcKey !== 'pinakes' ? ' · Settings › Music services' : '';
     if (/deserializ|missing field|invalid type|unknown variant|at line \d+ column/i.test(text)) return "The node didn't understand that request. Reload the page and try again.";
     if (/premium/i.test(text)) return `${who} needs a Premium plan for this${where}.`;
     if (/answered 401|unauthori[sz]ed|invalid[_ ]token|token (has )?expired/i.test(text)) return `${who} wants you to sign in again${where}.`;

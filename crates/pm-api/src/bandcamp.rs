@@ -193,7 +193,7 @@ fn ready(s: &NodeState) -> Result<(), ApiError> {
     } else {
         Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Bandcamp is off: switch it on under Sources › Bandcamp",
+            "Bandcamp is off: switch it on under Settings › Music services",
         ))
     }
 }
@@ -204,13 +204,13 @@ fn signed_in(s: &NodeState) -> Result<(String, Fan), ApiError> {
     let cookie = cookie_of(&lib).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Enter your Bandcamp sign-in first (Sources › Bandcamp)",
+            "Enter your Bandcamp sign-in first (Settings › Music services)",
         )
     })?;
     let fan = load(&lib).fan.ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Enter your Bandcamp sign-in again (Sources › Bandcamp)",
+            "Enter your Bandcamp sign-in again (Settings › Music services)",
         )
     })?;
     Ok((cookie, fan))
@@ -439,7 +439,7 @@ impl StreamingService for Bandcamp {
         let status = if let Some(h) = st.health.as_ref().filter(|h| !h.ok && !st.enabled) {
             format!("error: {}", h.detail)
         } else if !st.enabled {
-            "off: switch Bandcamp (unofficial) on under Sources › Bandcamp".to_string()
+            "off: switch Bandcamp (unofficial) on under Settings › Music services".to_string()
         } else if cookie_of(&lib).is_some() && st.fan.is_some() {
             "signed in".to_string()
         } else {
@@ -564,7 +564,7 @@ pub(crate) fn open_track_blocking(
     };
     let (band, kind, slug, n) = parse_track_key(key).ok_or_else(|| fail("bad Bandcamp track".into()))?;
     if !library.lock().is_ok_and(|l| load(&l).enabled) {
-        return Err(fail("Bandcamp is off (Sources › Bandcamp)".into()));
+        return Err(fail("Bandcamp is off (Settings › Music services)".into()));
     }
     let r = tralbum_blocking(&band, &kind, &slug).and_then(|d| pick_track(&d, n));
     record(library, None, &r);

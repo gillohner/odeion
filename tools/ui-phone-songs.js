@@ -196,7 +196,7 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
       check(r.reqs.some((x) => x.startsWith('DELETE /favourites')), `${at}: and pressing it again removes it (${r.reqs.filter((x) => /favourites/.test(x)).join(', ')})`);
     }
     // Settings: keep added songs on the homeserver, a switch that says what it does
-    await fx.go(p, '/settings');
+    await fx.go(p, '/settings/accounts');
     await p.waitForSelector('#psfiles', { timeout: 5000 }).catch(() => {});
     check(!!(await p.$('#psfiles')), `${at}: Settings has "Keep added songs on my homeserver"`);
     check(!(await p.isChecked('#psfiles').catch(() => true)), `${at}: off by default where the homeserver isn't the node's own`);
@@ -205,7 +205,7 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     check(await p.isChecked('#psfiles').catch(() => false), `${at}: and it shows on`);
     // What the phone copied can't be read there: said, never counted as songs still to copy
     r.unreadable = true;
-    await fx.go(p, '/queue'); await sleep(200); await fx.go(p, '/settings');
+    await fx.go(p, '/queue'); await sleep(200); await fx.go(p, '/settings/accounts');
     await p.waitForSelector('#psfiles', { timeout: 5000 }).catch(() => {});
     const said = await p.$eval('#phonestore', (e) => e.textContent).catch(() => '');
     check(said.includes('can’t be read here') && !said.includes('still to copy'), `${at}: a record of copies that can't be read is said, not counted (${said})`);

@@ -65,13 +65,13 @@ pub(crate) fn ready(p: &Phone) -> Result<(App, Session), SourceError> {
     if !st.enabled {
         return Err(SourceError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Qobuz is off: switch it on in Settings › Streaming services",
+            "Qobuz is off: switch it on in Settings › Music services",
         ));
     }
     let sess = st.session.ok_or_else(|| {
         SourceError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Sign in to Qobuz first (Settings › Streaming services)",
+            "Sign in to Qobuz first (Settings › Music services)",
         )
     })?;
     Ok((app, sess))
@@ -113,7 +113,7 @@ pub(crate) fn source_row(p: &Phone) -> Value {
     } else if st.session.is_none() {
         "needs sign-in".to_string()
     } else if !st.enabled {
-        "off: switch Qobuz on in Settings › Streaming services".to_string()
+        "off: switch Qobuz on in Settings › Music services".to_string()
     } else {
         "signed in".to_string()
     };

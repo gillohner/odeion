@@ -55,10 +55,10 @@ const settled = (page) => page.evaluate(() => new Promise((r) => requestAnimatio
     check(f3.heading && /^Albums/.test(f3.text), `${at}: Back puts the focus on the page's heading (${f3.tag} "${f3.text}")`);
 
     // A place in the navigation: the focus stays on it, and the page's name is said
-    const nav = width < 600 ? '#bottomnav [data-bnav="zones"]' : '.sidebar .nav-item[data-view="artists"]';
+    const nav = width < 600 ? '#bottomnav [data-bnav="zones"]' : '.sidebar .nav-item[data-view="zones"]';
     const place = await page.$(nav);
     if (place) {
-      const want = width < 600 ? 'zones' : 'artists';
+      const want = 'zones';
       await place.focus(); await page.keyboard.press('Enter');
       await page.waitForFunction(() => { const h = document.querySelector('#main h1, #main .page-head h2'); return !!h && !/^Albums/.test(h.textContent) && !document.querySelector('#albumgrid'); }, null, { timeout: 5000 }).catch(() => {});
       await settled(page);

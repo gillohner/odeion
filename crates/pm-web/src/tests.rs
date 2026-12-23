@@ -71,6 +71,7 @@ async fn every_page_path_serves_the_page() {
         "/tag/rock",
         "/discover",
         "/discover/a/b",
+        "/collections",
         "/search",
     ] {
         paths.push(p.to_string());

@@ -525,7 +525,7 @@
             : pageHead('Downloads', d.tracks.length || null) + `<p class="muted small dl-note" role="status">Offline: playing what this device keeps. ${esc(facts)}</p>`;
           const bindAdd = () => { const b = $('#phoneadd', main); const inp = $('#phoneaddin', main); if (b && inp) { b.onclick = () => inp.click(); b.onkeydown = (ev) => { if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ')) ev.preventDefault(); }; inp.onchange = () => { if (inp.files && inp.files.length) addUploads(inp.files); inp.value = ''; }; } drawUploads(); };
           const nothing = phoneSongs
-            ? '<div class="empty">' + icon('disc') + '<h3>No songs on this phone yet</h3><p>Add songs from your phone’s files: they are copied into Odeion and play here, with no node.</p></div>'
+            ? '<div class="empty">' + icon('disc') + '<h3>No songs on this phone yet</h3><p>Add songs from your phone’s files: they are copied into Odeion and play here.</p></div>'
             : '<div class="empty">' + icon('download') + '<h3>Nothing on this device yet</h3><p>When your node is back, keep albums and collections here to play them without it.</p></div>';
           // (your music on TIDAL and Qobuz under the head; "nothing yet" only when there is really nothing)
           if (!d.tracks.length) { main.innerHTML = head + svcDlBox() + svcLibHtml() + `<div id="dlnothing" ${svcLibAny() ? 'hidden' : ''}>${nothing}</div>`; bindAdd(); showSvcLib(main, 'downloads', (any) => { const n = $('#dlnothing', main); if (n) n.hidden = any; }); showSvcDl(main); break; }

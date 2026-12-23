@@ -381,6 +381,12 @@ pub enum Control {
     SettingsAbout,
     SettingsHomeserver,
     SettingsPlayfrom,
+    /// Settings › Music services.
+    SettingsServices,
+    /// Settings › This device.
+    SettingsDevice,
+    /// Settings › This node.
+    SettingsNode,
     /// The app's own output with a USB DAC on it ("This phone").
     SettingsDac,
     /// You › Privacy: usage insights for yourself.

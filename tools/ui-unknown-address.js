@@ -25,13 +25,14 @@ const cases = [
   ['/settings/zones', 'settings', '/settings', 'No page at /settings/zones'],
   ['/library/foo', 'library', '/library', 'No page at /library/foo'],
   ['/album/not-an-id', 'home', '/', 'No page at /album/not-an-id'],
+  ['/sources/%ZZ', 'home', '/', 'No page at /sources/%ZZ'],
   ['/nope', 'home', '/', 'No page at /nope'],
   ['/Settings/about', 'settings', '/settings', 'No page at /Settings/about'],
   [LONG, 'home', '/', 'No page at /album/notareal'],
-  ['/x#settings/about', 'settings', '/settings/about', null],
+  ['/x#settings/about', 'settings', '/settings/node', null],
   ['/', 'home', '/', null],
   ['/app', 'home', '/', null],
-  ['/settings/about', 'settings', '/settings/about', null],
+  ['/settings/about', 'settings', '/settings/node', null],
   ['/library/import', 'library', '/library/import', null],
 ];
 

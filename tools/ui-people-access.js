@@ -225,8 +225,8 @@ const atLoopback = async (context) => {
         await person(ANA).waitFor();
 
         // The tab is named for all of it, and each section is there under its own heading
-        if (!phone) assert.equal((await page.locator('#settab-people').innerText()).trim(), 'People & access');
-        assert.equal(await page.locator('#set-people .set-title').innerText(), 'People & access');
+        if (!phone) assert.equal((await page.locator('#settab-node').innerText()).trim(), 'This node');
+        assert.equal(await page.locator('#set-node .set-title').innerText(), 'This node');
         const heads = await box.locator('h3.set-h').allInnerTexts();
         assert.deepEqual(heads.map((h) => h.toLowerCase()), ['who can use this node', 'add someone', 'what people you add can do', 'zones they can play on', 'whose music services they play with', 'browsers and apps signed in as you', 'apps with their own password', 'password for apps (api token)', 'party', 'also in settings'], 'the sections, in order');
         if (phone) {
@@ -559,17 +559,19 @@ const atLoopback = async (context) => {
         await box.locator('[data-srcpolicy="node"]').click();
         await until(async () => (await says(FAY)) === 'Plays music here, on every zone, with this node’s music services.', 'the sentence under “This node’s”');
         assert.doesNotMatch(await box.locator('#pcando').innerText(), /Sign in to their own/, 'not listed while the node plays everyone through its own');
-        assert.equal(await page.locator('#set-apps [data-srcpolicy]').count(), 0, 'the choice is no longer on Service apps');
-        assert.equal(await page.locator('#set-apps [data-settab="people"]').count(), 1, 'Service apps points here');
+        assert.equal(await page.locator('#set-services [data-srcpolicy]').count(), 0, 'the choice is no longer on Music services');
+        assert.equal(await page.locator('#servicesbox [data-settab="node"]').count(), 1, 'Music services points here');
 
-        // 6. Browsers and apps signed in as you: this one first with Log out, then the others
+        // 6. Browsers and apps signed in as you: in Account (this one first with Log out, then the others)
         await openSec('mine');
-        const mine = box.locator('#pmine');
+        assert.equal(await box.locator('[data-settab="accounts"]').count() >= 1, true, 'People & access points to Account');
+        if (phone) await box.locator('[data-settab="accounts"]').first().click();
+        else await page.click('#settab-accounts');
+        const mine = page.locator('#set-accounts #pmine');
         const here = mine.locator('[data-si-here]');
         assert.match(await here.innerText(), /This browser[\s\S]*Chromium on Linux · since/);
         assert.equal((await here.locator('#logout').innerText()).trim(), 'Log out');
-        assert.equal(await page.locator('#set-about #logout, #set-about #tokennew').count(), 0, 'Log out and the password are no longer on About');
-        assert.equal(await page.locator('#set-about [data-settab="people"]').count(), 1, 'About points here');
+        assert.equal(await page.locator('#set-node #logout').count(), 0, 'Log out is in Account, not This node');
         const m2 = await mine.locator('[data-si="m2"]').innerText();
         assert.match(m2, /Odeion app 0\.2\.4/); assert.ok(m2.includes('since 11/19/2026 · signed in away from home'), m2);
         assert.match(await mine.locator('[data-si="m3"]').innerText(), /A browser/);
@@ -588,6 +590,7 @@ const atLoopback = async (context) => {
         assert.equal(await mine.locator('[data-si-all]').count(), 0, 'nothing to sign out when there are no others');
 
         // 7a. Apps with their own password: listed, one removed after asking, a new one shown once
+        if (phone) { await page.locator('#set-accounts [data-tabs-back]').click(); await page.click('[data-stab="node"]'); await person(ANA).waitFor(); } else await page.click('#settab-node');
         await openSec('apps');
         const apps = box.locator('#papps');
         await apps.locator('[data-ap="ha"]').waitFor();
@@ -635,7 +638,7 @@ const atLoopback = async (context) => {
         assert.equal(await box.locator('[data-party]').count(), 0, 'the party that was ended is gone');
 
         // 9. The two ways on: the node's own identity, here; remote access only where it can be set up
-        assert.equal(await box.locator('[data-settab="accounts"]').count(), 1);
+        assert.equal(await box.locator('[data-settab="accounts"]').count(), 2);
         assert.equal(await box.locator('[data-settab="remote"]').count(), 0, 'no row for a tab this node doesn’t have');
 
         // The words: no jargon in what a person reads, Bookmarks and Collections
@@ -686,26 +689,29 @@ const atLoopback = async (context) => {
         await err.waitFor();
         assert.match(await err.innerText(), /Couldn’t read who else can use this node: the people list can’t be read/);
         assert.equal(await box.locator('[data-person], #pinvgo').count(), 0, 'no people and no form on an answer that failed');
-        if (phone) for (const id of ['mine', 'password']) await box.locator(`details[data-fold="${id}"]`).evaluate((d) => { d.open = true; });
-        assert.equal(await box.locator('#pmine [data-si-loading]').count(), 1, 'the sign-ins say they are loading');
-        assert.equal(await box.locator('#pmine #logout').isVisible(), true, 'Log out is there meanwhile');
-        // Its own sign-ins fail too: said, with Retry
-        n.fail['GET /me/sign-ins'] = 'the sign-ins could not be read';
-        release(); delete n.gate['GET /me/sign-ins'];
-        const siErr = box.locator('#pmine [data-si-error]');
-        await siErr.waitFor();
-        assert.match(await siErr.innerText(), /Couldn’t read the other sign-ins: the sign-ins could not be read/);
-        delete n.fail['GET /me/sign-ins'];
-        await siErr.locator('[data-si-retry]').click();
-        await box.locator('#pmine [data-si="m2"]').waitFor();
-        // A password set in the config is changed there; one that leaked says so
-        assert.equal(await box.locator('#tokennew').count(), 0);
         const pass = await box.locator(phone ? 'details[data-fold="password"]' : '.set-group:has(#tokenout), .set-group:has(a[href*="troubleshooting.md"])').innerText();
         assert.match(pass, /Set in the node’s config/);
         assert.match(pass, /This password was in a saved queue’s links/);
         assert.equal(await page.locator('#main a[href*="troubleshooting.md"]').count(), 1);
+        // Switch to Account to verify own sign-ins loading / error / retry state
+        if (phone) { await page.locator('#set-node [data-tabs-back]').click(); await page.click('[data-stab="accounts"]'); }
+        else await page.click('#settab-accounts');
+        const acc = page.locator('#set-accounts');
+        await acc.locator('#pmine [data-si-loading]').waitFor();
+        assert.equal(await acc.locator('#pmine #logout').isVisible(), true, 'Log out is there meanwhile');
+        n.fail['GET /me/sign-ins'] = 'the sign-ins could not be read';
+        release(); delete n.gate['GET /me/sign-ins'];
+        const siErr = acc.locator('#pmine [data-si-error]');
+        await siErr.waitFor();
+        assert.match(await siErr.innerText(), /Couldn’t read the other sign-ins: the sign-ins could not be read/);
+        delete n.fail['GET /me/sign-ins'];
+        await siErr.locator('[data-si-retry]').click();
+        await acc.locator('#pmine [data-si="m2"]').waitFor();
         await cleanCopy(page);
         // Retry reads the people again
+        if (phone) { await page.locator('#set-accounts [data-tabs-back]').click(); await page.click('[data-stab="node"]'); }
+        else await page.click('#settab-node');
+        await err.waitFor();
         delete n.fail['GET /people'];
         await err.locator('[data-pa-retry]').click();
         await box.locator(`[data-person="${ANA}"]`).waitFor();
@@ -809,14 +815,15 @@ const atLoopback = async (context) => {
         assert.deepEqual(state.errors, [], 'no page errors');
         await context.close();
       }
-      // About's row opens this screen (on a computer in place, with the focus on its tab)
+      // This node's row opens Account in place, with the focus on its tab
       if (!phone) {
         const n = node();
-        const { context, page, state } = await owner(browser, width, n, { at: '/settings/about' });
-        await page.locator('#set-about [data-settab="people"]').click();
+        const { context, page, state } = await owner(browser, width, n, { at: '/settings/node' });
         await page.locator(`#peoplebox [data-person="${ANA}"]`).waitFor();
-        assert.equal(await page.locator('#set-people').isVisible(), true);
-        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'settab-people');
+        await page.locator('#set-node [data-settab="accounts"]').first().click();
+        await page.locator('#set-accounts #pmine').waitFor();
+        assert.equal(await page.locator('#set-accounts').isVisible(), true);
+        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'settab-accounts');
         assert.deepEqual(state.errors, [], 'no page errors');
         await context.close();
       }
@@ -840,6 +847,8 @@ const atLoopback = async (context) => {
         await keepSaid(context);
         await serve(context, n);
         await go(page, '/settings');
+        if (phone) await page.click('[data-stab="accounts"]');
+        await page.locator('#set-accounts details.set-adv > summary').click();
         const cando = page.locator('#lcando');
         await cando.waitFor();
         assert.equal(await page.locator('.set-group', { has: cando }).locator('.set-h').innerText().then((t) => t.toLowerCase()), 'what you can do here');
@@ -862,7 +871,7 @@ const atLoopback = async (context) => {
         assert.match(await mine.locator('[data-si="l2"]').innerText(), /Odeion app 0\.2\.4[\s\S]*signed in away from home/);
         assert.equal(await mine.locator('[data-si-all]').count(), 1, 'Sign out all others');
         // None of the owner's controls
-        assert.equal(await page.locator('#peoplebox, #tokennew, #logout, #pzsave, #ptgo, #pinvgo, [data-srcpolicy], [data-premove], [data-pmusic], .set-tab').count(), 0, 'no owner control');
+        assert.equal(await page.locator('#peoplebox, #tokennew, #logout, #pzsave, #ptgo, #pinvgo, [data-srcpolicy], [data-premove], [data-pmusic], [data-stab="node"]').count(), 0, 'no owner control');
         await cleanCopy(page);
         if (ownSignIn && zones.length) await shot(page, width, `listener-${width}.png`);
         if (phone) {
@@ -910,7 +919,7 @@ const atLoopback = async (context) => {
           await serve(context, node());
           await go(page, '/settings/people');
           await page.locator(`#peoplebox [data-person="${ANA}"]`).waitFor();
-          assert.equal(await page.locator('#peoplebox #logout').count(), 1);
+          assert.equal(await page.locator('#set-accounts #logout').count(), 1);
           assert.deepEqual(state.errors, [], 'no page errors');
           await context.close();
         }

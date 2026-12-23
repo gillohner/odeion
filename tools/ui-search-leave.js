@@ -70,7 +70,7 @@ async function run(browser, width) {
 
     // Two Escapes before the first lands: one page back (Albums), not two (Songs)
     await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
-    await page.click('.nav-item[data-view="albums"]');
+    await page.click('#main .libnav [data-libnav="albums"]');
     await until(() => where(page) === '/albums');
     await page.click('#search'); await page.keyboard.type('Golf');
     await until(() => where(page) === '/search');
@@ -85,8 +85,8 @@ async function run(browser, width) {
     // Back from a result's page comes back to Search; Escape there goes to the page before Search
     await page.click('#search'); await page.keyboard.type('Hotel');
     await until(() => where(page) === '/search');
-    await page.click('.nav-item[data-view="artists"]');
-    await until(() => where(page) === '/artists');
+    await page.click('.nav-item[data-view="library"]');
+    await until(() => where(page) === '/library');
     await page.goBack();
     await until(() => where(page) === '/search');
     await page.focus('#search'); await page.keyboard.press('Escape');

@@ -55,49 +55,52 @@ const SIZES = [[1280, {}, '1280'], [768, {}, '768'], [412, { mobile: true }, '41
         await fx.go(page, '/settings');
         await page.waitForSelector('#main .set-tab');
         const tabs = await page.$$eval('#main .set-tab', (ts) => ts.map((t) => t.dataset.stab));
-        check(['privacy', 'usage', 'playfrom'].every((t) => tabs.includes(t)), `${name}: Settings has Privacy, Usage insights and Play from (${tabs.join(' ')})`);
+        check(JSON.stringify(tabs) === JSON.stringify(['accounts', 'services', 'playback', 'device', 'node']), `${name}: Settings has the 5 owner pages (${tabs.join(' ')})`);
         for (const t of tabs) {
           await fx.go(page, `/settings/${t}`);
           const sel = `#main .set-panel[data-panel="${t}"]`;
           await page.waitForSelector(`${sel}:not([hidden]) .set-title`);
-          // Usage insights draws its rows once the node answers (usage.js; a Loading… row before)
-          if (t === 'privacy') await page.waitForSelector('#usageme [data-usage="stop"]');
-          if (t === 'usage') await page.waitForSelector('#usagenode [data-usage-node]');
-          // Play from draws its order once the node answers; People & access its groups
-          const drawn = { playfrom: '#gorder .porder-row', people: '#peoplebox .set-group' }[t];
+          // Expand Advanced so headings inside Advanced are checked too
+          await page.$$eval(`${sel} details.set-adv`, (ds) => ds.forEach((d) => { d.open = true; }));
+          if (t === 'accounts') await page.waitForSelector('#usageme [data-usage="stop"]');
+          if (t === 'node') await page.waitForSelector('#usagenode [data-usage-node]');
+          const drawn = { playback: '#gorder .porder-row', node: '#peoplebox .set-group' }[t];
           if (drawn) check(await page.waitForSelector(drawn, { timeout: 8000 }).then(() => true, () => false), `${name} ${t}: its rows are drawn (${drawn})`);
           const title = await page.$eval(`${sel} .set-title`, (e) => e.textContent.trim());
           const groups = await groupsOf(page, sel);
           const bad = repeats(title, groups);
           const what = `${name} ${t} "${title}": no group heading repeats the title or its first row (${JSON.stringify(groups.map((g) => [g.h, g.names.slice(0, 2)]))})`;
           check(!bad.length, what);
-          // A phone folds People & access into groups whose heading is in the summary: those are read too
-          if (t === 'people' && opts.mobile) check(groups.some((g) => g.fold && g.h), `${name} people: its folding groups' headings are read (${JSON.stringify(groups.filter((g) => g.fold).map((g) => g.h))})`);
-          if (t === 'privacy' || t === 'usage' || t === 'playfrom') {
+          if (t === 'playback') {
             const g = await page.evaluate((s) => {
               const p = document.querySelector(s); const head = p.querySelector('.set-title').getBoundingClientRect(); const card = p.querySelector('.set-rows').getBoundingClientRect();
-              return { hs: p.querySelectorAll('.set-h').length, gap: Math.round(card.top - head.bottom), row: (p.querySelector('.set-rows .set-name') || {}).textContent, rows: p.querySelectorAll('.set-rows .set-name').length, order: !!p.querySelector('.set-rows #gorder .porder-row') };
+              const firstGroup = p.querySelector('.set-group');
+              const firstH = firstGroup && firstGroup.querySelector(':scope > .set-h');
+              return { firstH: firstH ? firstH.textContent.trim() : '', gap: Math.round(card.top - head.bottom), row: (p.querySelector('.set-rows .set-name') || {}).textContent, order: !!p.querySelector('.set-rows #gorder .porder-row') };
             }, sel);
-            if (t === 'playfrom') check(g.hs === 0 && g.row === 'Where songs play from' && g.order, `${name} ${t}: the source order right under the title, no "Play from" heading between (${JSON.stringify(g)})`);
-            else check(g.hs === 0 && g.row === 'Usage insights' && g.rows >= 2, `${name} ${t}: the Usage insights rows right under the title, no heading between (${JSON.stringify(g)})`);
-            check(g.gap >= 4 && g.gap <= 32, `${name} ${t}: the row sits a heading's gap under the title, not glued to it or a heading's room away (${g.gap} px)`);
-            await page.screenshot({ path: path.join(shots, `after-settings-${t}-${w}.png`) });
+            check(!g.firstH && g.row === 'Where songs play from' && g.order, `${name} ${t}: source order sits right under the title without a redundant heading (${JSON.stringify(g)})`);
+            check(g.gap >= 4 && g.gap <= 32, `${name} ${t}: top card sits a heading gap under the title (${g.gap} px)`);
           }
+          if (t === 'node' && opts.mobile) check(groups.some((g) => g.fold && g.h), `${name} node: its folding groups' headings are read (${JSON.stringify(groups.filter((g) => g.fold).map((g) => g.h))})`);
           check(await fits(page), `${name} ${t}: nothing wider than the window`);
         }
         await fx.cleanCopy(page);
         check(!state.errors.length, `${name}: no page errors ${state.errors.join('; ')}`);
       } catch (e) { failed++; console.log(`FAIL ${name}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
-    // A listener: one page of groups; Usage insights sits in "Privacy", as on the owner's tab
+    // A listener: 4 pages (no This node); Usage insights sits in Account > Advanced > Privacy
     for (const [w, opts, name] of [[1280, {}, 'listener 1280'], [412, { mobile: true }, 'listener 412 phone']]) {
       const { page, context, state } = await fx.create(browser, w, { ...opts, role: 'listener', token: 'pml_fixture-listener' });
       try {
         await usageRoutes(context, 'listener');
-        await fx.go(page, '/settings');
+        await fx.go(page, '/settings/accounts');
+        await page.waitForSelector('#main details.set-adv', { state: 'attached' });
+        await page.$$eval('#main details.set-adv', (ds) => ds.forEach((d) => { d.open = true; }));
         await page.waitForSelector('#main #usageme [data-usage="stop"]');
-        const groups = await groupsOf(page, '#main');
-        const bad = repeats('', groups);
+        const ltabs = await page.$$eval('#main .set-tab', (ts) => ts.map((t) => t.dataset.stab));
+        check(JSON.stringify(ltabs) === JSON.stringify(['accounts', 'services', 'playback', 'device']), `${name}: listener sees the 4 non-node pages (${ltabs.join(' ')})`);
+        const groups = await groupsOf(page, '#main .set-panel[data-panel="accounts"]');
+        const bad = repeats('Account', groups);
         check(!bad.length, `${name}: no group heading repeats its first row (${JSON.stringify(bad)})`);
         const usage = await page.$eval('#usageme', (e) => (e.closest('.set-group').querySelector('.set-h') || {}).textContent);
         check(usage === 'Privacy', `${name}: Usage insights is in the Privacy group ("${usage}")`);

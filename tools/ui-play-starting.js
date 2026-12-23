@@ -185,6 +185,14 @@ async function runPhoneTagSlow(browser) {
 }
 
 async function runNodeZoneStaleAndSwitch(browser) {
+  const openLib = async (page, view) => {
+    const chip = page.locator(`#main .libnav [data-libnav="${view}"]`);
+    if (!(await chip.isVisible().catch(() => false))) {
+      await page.locator('.nav-item[data-view="library"]').first().click();
+      await chip.waitFor({ state: 'visible', timeout: 15000 });
+    }
+    await chip.click();
+  };
   // Two slow tiles on a node zone: the slower first tile must not replace the newer second tile
   const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
   const kitchenEvents = (context) => context.routeWebSocket(/\/v1\/events/, (ws) => {
@@ -289,7 +297,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
       await b.click();
       for (let k = 0; k < 60 && !devices; k++) await page.waitForTimeout(50);
       check(devices === 1, '1280 Kitchen, Spotify Connect: its devices are asked for');
-      await page.locator('.nav-item[data-view="albums"]').first().click();
+      await openLib(page, 'albums');
       await page.locator('.tile[data-album="7"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
       await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
       const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').length;
@@ -336,7 +344,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
       const sp = () => state.hits.filter((h) => h.v === '/sources/spotify/play').length;
       const answer1 = async () => { const read = page.waitForResponse((r) => /\/item\/album\/sp-1/.test(r.url())); page1.go(); await (await read).finished(); };
       if (how === 'play') {
-        await page.locator('.nav-item[data-view="albums"]').first().click();
+        await openLib(page, 'albums');
         await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
         await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
         await answer1(); await page.waitForTimeout(300); album.go();
@@ -345,7 +353,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
         await page.waitForTimeout(300);
         check(sent() === 1 && sp() === 0, `${at}: the album plays there, Spotify starts nothing (${sent()} sent to Bedroom, ${sp()} to Spotify)`);
       } else {
-        await page.locator('.nav-item[data-view="tracks"]').first().click();
+        await openLib(page, 'tracks');
         const row = page.locator('#tracklist .track').first(); await row.waitFor({ timeout: 15000 }); await row.hover();
         await row.locator('[data-act="more"]').click();
         await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();

@@ -232,7 +232,9 @@ const noOwnerReads = run => {
       try {
         await fx.go(page, '/search?q=Review&in=tidal');
         await settled(page, 'tidal'); await selected(page, 'tidal');
-        await page.locator('[data-view="sources"]').click();
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        await page.locator('#servicesbox details[data-svc="tidal"] summary').click();
         await page.locator('[data-src-on="tidal"]').uncheck();
         await page.locator('.toast').filter({ hasText: 'is off' }).waitFor();
         await page.locator('[data-src-on="tidal"]:not(:checked)').waitFor();

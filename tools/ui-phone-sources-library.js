@@ -32,13 +32,14 @@ const PHONE = { ...shared, '/info': { body: PHONE_INFO }, '/me': { body: { role:
 
 const read = (p) => p.evaluate(() => ({
   phone: document.body.classList.contains('phone'),
-  tabs: [...document.querySelectorAll('#main [data-srctab]')].map((t) => t.dataset.srctab),
-  current: (document.querySelector('#main [data-srctab][aria-current="page"]') || {}).dataset?.srctab || null,
-  title: (document.querySelector('#main .set-title') || {}).textContent || null,
-  libButtons: [...document.querySelectorAll('#main [data-view-go="library"], #main [data-goto-settings="playfrom"]')].length,
+  tabs: [...document.querySelectorAll('#main [data-stab]')].map((t) => t.dataset.stab),
+  svcs: [...document.querySelectorAll('#servicesbox details[data-svc]')].map((d) => d.dataset.svc),
+  current: (document.querySelector('#main [data-stab].on') || {}).dataset?.stab || null,
+  title: (([...document.querySelectorAll('#main .set-panel')].find((x) => !x.hidden) || {}).querySelector('.set-title') || {}).textContent || null,
+  libButtons: [...document.querySelectorAll('#main [data-view-go="library"]')].length,
   path: location.pathname,
 }));
-const settle = (p) => p.waitForFunction(() => document.querySelector('#main .src-nav'), null, { timeout: 6000 }).catch(() => {});
+const settle = (p) => p.waitForFunction(() => document.querySelector('#servicesbox details[data-svc]'), null, { timeout: 6000 }).catch(() => {});
 
 (async () => {
   const browser = await chromium.launch();
@@ -49,37 +50,31 @@ const settle = (p) => p.waitForFunction(() => document.querySelector('#main .src
     await fx.go(p, '/sources'); await settle(p); await p.waitForTimeout(300);
     let r = await read(p);
     check(r.phone, `${at}: phone mode: body.phone is set`);
-    check(r.tabs.length === 2 && !r.tabs.includes('library'), `${at}: phone mode: the tabs are the phone's services only (${r.tabs.join(', ')})`);
-    check(r.libButtons === 0, `${at}: phone mode: no Node library or Play from button`);
-    if (w >= 600) check(r.current === 'tidal' && r.title === 'TIDAL', `${at}: phone mode: the page opens on the first service (${r.current}, ${r.title})`);
+    check(JSON.stringify(r.tabs) === JSON.stringify(['accounts', 'services', 'playback', 'device']), `${at}: phone mode: Settings has 4 tabs (${r.tabs.join(', ')})`);
+    check(r.svcs.length === 2 && !r.svcs.includes('library'), `${at}: phone mode: Music services lists only the phone's services (${r.svcs.join(', ')})`);
+    check(r.libButtons === 0, `${at}: phone mode: no Node library button`);
+    check(r.title === 'Music services', `${at}: phone mode: opens on Music services (${r.title})`);
     await p.screenshot({ path: path.join(SHOTS, `phone-${w}.png`) });
-    // An old link to the Your library tab: plain /sources, no Your library panel
+    // An old link to the Your library tab: opens Music services, no Node library button
     await fx.go(p, '/sources/library'); await settle(p); await p.waitForTimeout(300);
     r = await read(p);
-    check(r.path === '/sources' && !r.tabs.includes('library') && r.title !== 'Your library' && r.libButtons === 0, `${at}: phone mode: /sources/library opens plain /sources (${r.path}, ${r.title})`);
+    check(r.path === '/settings/services' && r.title === 'Music services' && r.libButtons === 0, `${at}: phone mode: /sources/library opens Music services (${r.path}, ${r.title})`);
     check(!run.state.errors.length, `${at}: phone mode: no page errors (${run.state.errors.join(' | ')})`);
     await run.context.close();
 
-    // ---- A node: unchanged ----
+    // ---- A node: Music services lists services and Advanced keeps Node library button ----
     const node = await fx.create(browser, w, { mobile: w < 600, fixtures: shared }); const n = node.page;
     await fx.go(n, '/sources'); await settle(n); await n.waitForTimeout(300);
     r = await read(n);
-    check(!r.phone && r.tabs[0] === 'library', `${at}: node: Your library is the first tab (${r.tabs.join(', ')})`);
-    if (w >= 600) check(r.current === 'library' && r.libButtons === 2, `${at}: node: the page opens on Your library with both buttons (${r.current}, ${r.libButtons})`);
-    else {
-      await n.click('[data-srctab="library"]'); await n.waitForFunction(() => document.querySelector('#main .set-title'), null, { timeout: 5000 }).catch(() => {});
-      r = await read(n);
-      check(r.title === 'Your library' && r.libButtons === 2, `${at}: node: Your library opens with both buttons (${r.title}, ${r.libButtons})`);
-    }
+    check(!r.phone && r.tabs.includes('node') && r.title === 'Music services', `${at}: node: Settings › Music services opens (${r.tabs.join(', ')}, ${r.title})`);
     await n.screenshot({ path: path.join(SHOTS, `node-${w}.png`) });
-    // A link to the Your library tab still opens it on a node
-    await fx.go(n, '/sources/library'); await n.waitForFunction(() => document.querySelector('#main .set-title'), null, { timeout: 5000 }).catch(() => {});
+    await fx.go(n, '/sources/library'); await settle(n); await n.waitForTimeout(300);
     r = await read(n);
-    check(r.path === '/sources/library' && r.title === 'Your library' && r.libButtons === 2, `${at}: node: /sources/library opens Your library (${r.path}, ${r.title})`);
+    check(r.path === '/settings/services' && r.title === 'Music services' && r.libButtons >= 1, `${at}: node: /sources/library opens Music services with Node library link (${r.path}, ${r.title}, ${r.libButtons})`);
     check(!node.state.errors.length, `${at}: node: no page errors (${node.state.errors.join(' | ')})`);
     await node.context.close();
   }
   await browser.close();
   if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }
-  console.log('phone-mode Sources lists only the phone\'s services');
+  console.log('phone-mode Music services lists only the phone\'s services');
 })();

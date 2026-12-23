@@ -1,7 +1,7 @@
   // The tabs' Library: the library page last open. The tabs' Search focuses the field, except in
   // the Android app: its WebView doesn't open the keyboard for a focus set by script, so the field
   // showed focused with no keyboard (owner's recording); there a tap on the field opens it.
-  const libHome = () => state.lastLib || (phoneMode() ? 'tracks' : 'library');
+  const libHome = () => state.lastLib || (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : 'library');
   // (also the empty Now playing's Search music on a phone, which covers the tabs: the same press. In the
   // Android app closing Now playing gave the focus back to the mini player under the page: it goes to the
   // Search page's heading instead, still not into the box; also when it went back to a tab that had the
@@ -14,7 +14,7 @@
     const q = search.value.trim(); const drawn = setView('search', q ? { q } : undefined);
     if (android && fromNp) Promise.resolve(drawn).then(() => { const a = document.activeElement; if (state.view === 'search' && (!a || a === document.body || a === back || a === $('#np'))) focusPage(pageHeading() || $('.empty h3', main)); });
   };
-  $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { searchTab(); return; } setView(k === 'library' ? (phoneMode() && !offers('library') && offers('songs') ? 'downloads' : libHome()) : k); });
+  $$('[data-bnav]').forEach((b) => b.onclick = () => { const k = b.dataset.bnav; if (k === 'search') { searchTab(); return; } setView(k === 'library' ? libHome() : k); });
   // The account menu: who you are here, Settings and Log out (on every shell). A node that needs
   // no token has nothing to log out of.
   $('#me').onclick = async () => {
@@ -25,7 +25,7 @@
     // the node has a Pubky identity at all; unlinked, the way to link one
     const how = !state.token ? 'no token needed on this node' : /^pmo_|^pml_/.test(state.token) ? 'logged in with Pubky Ring' : 'logged in with the node’s API token';
     const unlinked = !isListener() && !me.key;
-    showMenu($('#me'), [{ title: `${name} · ${isListener() ? 'listening here' : 'this node’s owner'}` }, { label: how + (unlinked ? ' · not linked to Pubky' : ''), disabled: true }, ...(unlinked ? [{ label: 'Link a Pubky identity', icon: 'zone', run: () => setView('settings', 'accounts') }] : []), ...(window.PM_USAGE && PM_USAGE.on() ? [{ label: 'Usage insights on', icon: 'eye', run: () => setView('settings', isListener() ? undefined : 'privacy') }] : []), { label: 'Settings', icon: 'settings', run: () => setView('settings') }, ...(state.token ? [{ label: 'Log out', icon: 'logout', run: logOut }] : [])], { all: true });
+    showMenu($('#me'), [{ title: `${name} · ${isListener() ? 'listening here' : 'this node’s owner'}` }, { label: how + (unlinked ? ' · not linked to Pubky' : ''), disabled: true }, ...(unlinked ? [{ label: 'Link a Pubky identity', icon: 'zone', run: () => setView('settings', 'accounts') }] : []), ...(window.PM_USAGE && PM_USAGE.on() ? [{ label: 'Usage insights on', icon: 'eye', run: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }) }] : []), { label: 'Settings', icon: 'settings', run: () => setView('settings') }, ...(state.token ? [{ label: 'Log out', icon: 'logout', run: logOut }] : [])], { all: true });
   };
   // The account button shows your picture once the node knows who you are
   const drawMe = async () => {
@@ -44,17 +44,17 @@
   const shell = $('.shell');
   // The shell's arrangement; off the desktop the services warning moves from the sidebar to the top bar
   // The phone's tabs mark the current place; again when the shell changes
-  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'tags', 'playlists', 'playlist', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'sources', 'source-item', 'radio', 'person', 'identify', 'add-music'];
+  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'tags', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'radio', 'person', 'identify', 'add-music'];
   // A page opened from a tab (an album from Home, an artist from Search) keeps that tab marked: Back
   // goes there. The tab rides in the page's history entry, so Back and Forward mark it again. A page
   // opened on its own (a link, a reload without the entry) is marked as before: Library's pages are Library's
   const DETAIL_VIEWS = new Set(['item', 'album', 'artist', 'releases', 'person', 'playlist', 'genre', 'tag', 'source-item', 'source-artist', 'shared', 'home-section', 'smart', 'smart-edit', 'lossless', 'lossy', 'dsd']);
-  const TAB_ROOTS = { home: 'home', search: 'search', zones: 'zones' };
+  const TAB_ROOTS = { home: 'home', search: 'search', discover: 'search', playlists: 'playlists', zones: 'zones' };
   // (Identify for some songs, opened from their album's tags, is a page of that album's tab)
-  const tabFor = (v, from, arg) => TAB_ROOTS[v] || ((DETAIL_VIEWS.has(v) || (v === 'identify' && arg)) && from ? from : LIB_VIEWS.includes(v) ? 'library' : null);
+  const tabFor = (v, from, arg) => TAB_ROOTS[v] || ((DETAIL_VIEWS.has(v) || (v === 'identify' && arg)) && from ? from : ['playlist', 'smart', 'smart-edit', 'shared'].includes(v) ? 'playlists' : LIB_VIEWS.includes(v) ? 'library' : null);
   const markTabs = () => {
-    // Sources is a Library section on phones
-    $$('.bnav').forEach((b) => { const on = b.dataset.bnav === state.tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    const activeTab = state.tab || (state.view === 'downloads' ? 'library' : null);
+    $$('.bnav').forEach((b) => { const on = b.dataset.bnav === activeTab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   };
   const applyShell = () => {
     const now = shellFor(window.innerWidth, layoutPref());

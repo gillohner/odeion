@@ -52,7 +52,7 @@ async fn a_source_switched_off_is_hidden_and_keeps_its_settings() {
         .find(|x| x["id"] == "tidal")
         .unwrap()
         .clone();
-    assert_eq!(tidal["note"], "turned off on Sources", "{po}");
+    assert_eq!(tidal["note"], "turned off in Settings › Music services", "{po}");
     let (st, _) = call(
         &app,
         "PUT",
@@ -93,7 +93,10 @@ async fn a_source_turned_off_answers_404_on_its_own_routes() {
         s.set_source_enabled(id, false).unwrap();
         let (st, v) = call(&app, method, path, None).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{path}: {v}");
-        assert!(v.to_string().contains("turned off on Sources"), "{path}: {v}");
+        assert!(
+            v.to_string().contains("turned off in Settings › Music services"),
+            "{path}: {v}"
+        );
         s.set_source_enabled(id, true).unwrap();
         if id == "radio" {
             continue; // on, it asks radio-browser.info: no network in unit tests

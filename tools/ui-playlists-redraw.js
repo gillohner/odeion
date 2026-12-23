@@ -148,10 +148,12 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         await page.unroute('**/v1/pubky'); await page.unroute('**/v1/playlists/c1/visibility');
         await fx.go(page, '/playlists'); await page.waitForSelector('#main [data-pl]');
 
-        // 5. Opened again from the sidebar: drawn from the start, at the top, nothing typed carried over.
+        // 5. Opened again from main nav: drawn from the start, at the top, nothing typed carried over.
+        const plNav = width < 600 ? '#bottomnav [data-bnav="playlists"]' : '.sidebar .nav-item[data-view="playlists"]';
+        const libNav = width < 600 ? '#bottomnav [data-bnav="library"]' : '.sidebar .nav-item[data-view="library"]';
         await page.fill('#plname', 'Carry'); await page.evaluate(() => document.querySelector('#main').scrollTo({ top: 400, behavior: 'instant' }));
-        await page.click('[data-view="tracks"]'); await until(() => page.evaluate(() => location.pathname === '/tracks'));
-        await page.click('[data-view="playlists"]'); await page.waitForSelector('#main [data-pl]');
+        await page.click(libNav); await until(() => page.evaluate(() => location.pathname === '/library'));
+        await page.click(plNav); await page.waitForSelector('#main [data-pl]');
         await sleep(200); l = await look();
         check(l.name === '' && l.top === 0, `${width}: opened again it starts fresh ("${l.name}", top ${l.top})`);
 
@@ -159,9 +161,9 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         // and an older answer (or its error) that comes after a newer one was drawn doesn't replace it.
         let extra = 40;
         const open2 = async (waits) => {
-          await page.click('[data-view="tracks"]'); await until(() => page.evaluate(() => location.pathname === '/tracks'));
+          await page.click(libNav); await until(() => page.evaluate(() => location.pathname === '/library'));
           await page.waitForSelector('#main [data-pl]', { state: 'detached' });
-          gets.push(...waits); await page.click('[data-view="playlists"]'); await sleep(100);
+          gets.push(...waits); await page.click(plNav); await sleep(100);
           state.collections = [...state.collections, pl(++extra)]; changed();
         };
         await open2([{ ms: 300 }, { ms: 2500 }]);

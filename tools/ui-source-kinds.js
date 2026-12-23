@@ -167,8 +167,8 @@ const kinds = (page) => page.$$eval('.main [data-sitem]', (rs) => rs.map((r) => 
             const o = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
             check(o <= 0, `${pw} phone bookmarks: nothing wider than the screen (${o})`);
             if (icon) await page.touchscreen.tap(icon.x, icon.y);
-            const went = !!icon && await page.waitForFunction(() => location.pathname.startsWith('/sources'), null, { timeout: 4000 }).then(() => true, () => false);
-            check(went, `${pw} phone bookmarks: a tap on the chip's icon opens Sources (${await page.evaluate(() => location.pathname)})`);
+            const went = !!icon && await page.waitForFunction(() => location.pathname.startsWith('/settings/services'), null, { timeout: 4000 }).then(() => true, () => false);
+            check(went, `${pw} phone bookmarks: a tap on the chip's icon opens Music services (${await page.evaluate(() => location.pathname)})`);
           }
           check(!state.errors.length, `${pw} phone bookmarks: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }

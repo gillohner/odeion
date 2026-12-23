@@ -50,7 +50,9 @@ const cases = [
             await fx.go(page, '/');
             // (Home is drawn once the node has answered)
             await page.waitForSelector('.main .section[id^="h-"]', { timeout: 8000 });
-            await page.locator('.nav-item[data-view="favourites"]').click();
+            await page.locator('.sidebar .nav-item[data-view="library"]').click();
+            await page.waitForSelector('#main .libnav [data-libnav="favourites"]');
+            await page.locator('#main .libnav [data-libnav="favourites"]').click();
           } else await fx.go(page, '/favourites');
           if (c.noEmpty) {
             const note = await page.waitForSelector('.main #hsnote [data-hsconnect]', { timeout: 8000 }).then(() => true, () => false);

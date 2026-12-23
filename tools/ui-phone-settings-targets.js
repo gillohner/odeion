@@ -92,7 +92,7 @@ async function measureHit(page, selector, index = 0) {
         await page.locator('.app-adv > summary').first().click();
         await page.waitForTimeout(150);
         const opened = await page.evaluate(() => {
-          const card = document.querySelector('#set-apps .set-rows')?.getBoundingClientRect();
+          const card = document.querySelector('#set-services .set-adv .set-rows')?.getBoundingClientRect();
           const inputs = [...document.querySelectorAll('.app-adv[open] .input')];
           return {
             moreOpen: document.querySelectorAll('.morenote')[0].open,
@@ -111,15 +111,10 @@ async function measureHit(page, selector, index = 0) {
         check(lnk && lnk.boxH >= 44 && lnk.reachH >= 44 && lnk.overflow <= 0, `${at} Service apps "Where to make one" >= 44 px (${lnk ? `${lnk.boxH.toFixed(1)} px, reach ${lnk.reachH.toFixed(1)}` : 'missing'})`);
         if (width === 360 && !android) await page.screenshot({ path: path.join(SHOTS, 'settings-apps-360.png') });
 
-        await fx.go(page, '/sources');
-        await page.waitForSelector('.src-offgroup > summary');
-        const off = await measureHit(page, '.src-offgroup > summary', 0);
-        check(off && off.boxH >= 44 && off.reachH >= 44 && off.overflow <= 0, `${at} Sources "Turned off" >= 44 px (${off ? `${off.boxH.toFixed(1)} px, reach ${off.reachH.toFixed(1)}` : 'missing'})`);
-
         await fx.go(page, '/sources/tidal');
         await page.waitForSelector('.sg-other > summary');
         const sg = await measureHit(page, '.sg-other > summary', 0);
-        check(sg && sg.boxH >= 44 && sg.reachH >= 44 && sg.overflow <= 0, `${at} Sources › TIDAL "Other ways to sign in" >= 44 px (${sg ? `${sg.boxH.toFixed(1)} px, reach ${sg.reachH.toFixed(1)}` : 'missing'})`);
+        check(sg && sg.boxH >= 44 && sg.reachH >= 44 && sg.overflow <= 0, `${at} Music services › TIDAL "Other ways to sign in" >= 44 px (${sg ? `${sg.boxH.toFixed(1)} px, reach ${sg.reachH.toFixed(1)}` : 'missing'})`);
 
         await fx.go(page, '/library/mine');
         await page.waitForFunction(() => [...document.querySelectorAll('.set-adv > summary')].some((e) => e.getClientRects().length));
@@ -144,9 +139,10 @@ async function measureHit(page, selector, index = 0) {
       await page.waitForSelector('.app-adv[open] .input');
       const deskAdv = await page.evaluate(() => {
         const adv = document.querySelector('.app-adv[open]');
+        const save = adv.querySelector('button.primary');
+        save?.scrollIntoView({ block: 'center', behavior: 'instant' });
         const card = adv?.closest('.set-rows')?.getBoundingClientRect();
         const inputs = [...adv.querySelectorAll('.input')];
-        const save = adv.querySelector('button.primary');
         const sb = save?.getBoundingClientRect();
         const hit = sb && document.elementFromPoint(sb.left + sb.width / 2, sb.top + sb.height / 2);
         const lnk = adv.querySelector('a')?.getBoundingClientRect();

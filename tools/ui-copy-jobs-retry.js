@@ -561,7 +561,8 @@ async function runWidth(browser, width) {
       // Cancel/Escape while start is on its way does not run done() twice (preserves history)
       await page.keyboard.press('Escape');
       await fx.go(page, '/albums');
-      await page.locator('.nav-item[data-view="library"]').first().click();
+      await page.locator('#main .libnav [data-libnav="library"]').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('#main .libnav [data-libnav="library"]').click();
       await page.waitForSelector('#pkcopyall', { timeout: 15000 });
       await page.click('#pkcopyall');
       await page.click('[data-cpick="all"]');

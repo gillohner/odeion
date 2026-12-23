@@ -411,7 +411,7 @@ pub(crate) async fn start(
     let target = crate::copy_guard::target_of(&s).map_err(|_| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to your homeserver first (Settings › Pubky)",
+            "sign in to your homeserver first (Settings › Account)",
         )
     })?;
     let name = safe_name(&b.name);

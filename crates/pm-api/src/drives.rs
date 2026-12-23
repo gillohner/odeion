@@ -702,7 +702,7 @@ pub(crate) async fn login(
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
             format!(
-                "{} is not set up on this node: add an app in Settings › This node › Service apps",
+                "{} is not set up on this node: add an app in Settings › Music services › Advanced",
                 p.name()
             ),
         )
@@ -719,7 +719,7 @@ pub(crate) async fn login(
                 "Use your own OneDrive app with a return page of your own ([auth] return_page in node.toml)."
             }
             Provider::Google => {
-                "Use your own app with its secret (Settings › This node › Service apps, or \
+                "Use your own app with its secret (Settings › Music services › Advanced, or \
                  google_client_secret in node.toml)."
             }
         };

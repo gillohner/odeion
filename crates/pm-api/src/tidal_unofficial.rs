@@ -211,7 +211,7 @@ pub fn streams(s: &NodeState, who: &Who) -> bool {
 
 fn client(s: &NodeState) -> Result<Client, String> {
     client_of(&s.library.lock().expect("library poisoned"))
-        .ok_or_else(|| "Set a TIDAL device client id and secret first (Sources › TIDAL › Full tracks)".into())
+        .ok_or_else(|| "Set a TIDAL device client id and secret first (Settings › Music services)".into())
 }
 
 /// A sign-in of someone other than the owner, before it is stored: whose account it is must be
@@ -742,7 +742,7 @@ pub(crate) async fn logout(
 // ---- playback (the audio thread and the browser proxy) -----------------------------------------
 
 /// What a missing device client says when a code sign-in needs renewing.
-const NO_DEVICE_CLIENT: &str = "no TIDAL device client on this node to renew the code sign-in: Sign in with TIDAL, or add one under Sources › TIDAL › Sign in › Advanced";
+const NO_DEVICE_CLIENT: &str = "no TIDAL device client on this node to renew the code sign-in: Sign in with TIDAL, or add one under Settings › Music services › TIDAL › Sign in › Advanced";
 
 /// This person's session and the quality to ask for, renewed first when it is about to run out
 /// (or is a paste TIDAL never vouched for). The renewal is pm-sources' (the phone's too); what the

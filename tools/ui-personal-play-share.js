@@ -18,6 +18,6 @@ const {create,go,cleanCopy,detail}=require('./ui-fixture');
  await go(page,'/settings/playfrom');await page.locator('#gorder .porder-row').first().waitFor();
  assert.ok(await page.locator('[data-set-panel="playfrom"]').count() || await page.locator('#gorder').count());
  await cleanCopy(page);await page.screenshot({path:path.join(process.argv[3],`${width}-personal-settings.png`),fullPage:true});assert.deepEqual(state.errors,[]);await context.close();
- const l=await create(browser,width,{role:'listener'});await go(l.page,'/settings');await l.page.locator('#gorder').waitFor();assert.match(await l.page.locator('#main').innerText(),/Play from/i);assert.deepEqual(l.state.errors,[]);await l.context.close();
+ const l=await create(browser,width,{role:'listener'});await go(l.page,'/settings/playback');await l.page.locator('#gorder').waitFor();assert.match(await l.page.locator('#main').innerText(),/Where songs play from/i);assert.deepEqual(l.state.errors,[]);await l.context.close();
  console.log(`PASS ${width}: settings for owner/listener, top-card private/public/pending, confirmation/cancel/unshare, no collection order/overflow`);
 }}finally{await browser.close();}})().catch(e=>{console.error(e);process.exit(1);});

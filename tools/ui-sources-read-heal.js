@@ -75,10 +75,10 @@ const searchFromBox = async (page) => {
       {
         const { context, page, state } = await fx.create(browser, width, { fixtures: { '/sources': DOWN } });
         await fx.go(page, '/sources');
-        const said = await until(() => page.evaluate(() => { const n = document.querySelector('#main [data-failed]'); return !!n && /Couldn.t read the services/.test(n.textContent) && !!n.querySelector('[data-retry]'); }));
+        const said = await until(() => page.evaluate(() => { const n = document.querySelector('#set-services [data-failed]'); return !!n && /Couldn.t read the services/.test(n.textContent) && !!n.querySelector('[data-retry]'); }));
         check(said, `${at} Sources: no list is said, with Try again`);
-        const tabs = await page.evaluate(() => [...document.querySelectorAll('#main [data-srctab]')].map((b) => b.dataset.srctab).join());
-        check(tabs === 'library', `${at} Sources: Your library only, no service drawn from a list not read (${tabs || 'no tabs'})`);
+        const rows = await page.evaluate(() => document.querySelectorAll('#set-services details[data-svc]').length);
+        check(rows === 0, `${at} Sources: no service drawn from a list not read (${rows} rows)`);
         await page.screenshot({ path: path.join(SHOTS, `sources-failed-${width}.png`) });
         const before = reads(state);
         state.fixtures['/sources'] = { body: SOURCES };

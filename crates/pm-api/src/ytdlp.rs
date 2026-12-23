@@ -281,8 +281,8 @@ pub(crate) fn open_blocking(
         uri: format!("{}{id}", crate::youtube::VIDEO_URI_PREFIX),
         reason,
     };
-    let (bin, _) =
-        binary().ok_or_else(|| fail("yt-dlp is not on this node any more (Sources › YouTube)".into()))?;
+    let (bin, _) = binary()
+        .ok_or_else(|| fail("yt-dlp is not on this node any more (Settings › Music services)".into()))?;
     let r = resolve_blocking(&bin, id, who);
     // How the owner's setup does: someone else's play without the cookies says nothing about it
     if who.is_owner() {

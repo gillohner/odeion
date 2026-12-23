@@ -50,7 +50,7 @@ async function run(browser, width) {
     try {
       await fx.go(page, '/tracks');
       await page.waitForFunction(() => document.querySelectorAll('#tracklist .track').length >= 12);
-      assert.equal((await page.locator('#sidebar [data-view="tracks"]').textContent()).trim(), 'Songs', `${T}: the sidebar says Songs`);
+      assert.equal((await page.locator('#main .libnav [data-libnav="tracks"]').textContent()).trim(), 'Songs', `${T}: the library bar says Songs`);
       assert.equal((await heading(page)).trim(), 'Songs', `${T}: the page heading says Songs`);
       assert.equal(await page.locator('#filter').getAttribute('placeholder'), 'Filter songs', `${T}: the filter box`);
       assert.equal(await page.locator('#filter').getAttribute('aria-label'), 'Filter songs', `${T}: the filter box's name`);

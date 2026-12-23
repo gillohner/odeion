@@ -257,7 +257,7 @@ async fn token_request(s: &NodeState, form: &[(&str, &str)]) -> Result<Value, Ap
     if !c.configured() {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Spotify is not set up on this node: Sources › Spotify",
+            "Spotify is not set up on this node: Settings › Music services",
         ));
     }
     let body = {
@@ -315,7 +315,7 @@ async fn app_token(s: &NodeState) -> Result<String, ApiError> {
         // Client credentials need the secret, and an app set up here has none
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Sign in to Spotify on this node to search it (Sources › Spotify)",
+            "Sign in to Spotify on this node to search it (Settings › Music services)",
         ));
     }
     let v = token_request(s, &[("grant_type", "client_credentials")]).await?;
@@ -519,7 +519,7 @@ fn need_user(s: &NodeState) -> Result<UserSession, ApiError> {
     load_user(s, &crate::accounts::asking()).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "not signed in to Spotify: Sources → Connect Spotify",
+            "not signed in to Spotify: Settings › Music services",
         )
     })
 }
@@ -748,7 +748,7 @@ impl StreamingService for Spotify {
                     if soloist {
                         "ready: Soloist plays on this machine; set up your Spotify app for search and import".into()
                     } else {
-                        "not configured: set up your Spotify app under Sources › Spotify".into()
+                        "not configured: set up your Spotify app under Settings › Music services".into()
                     }
                 } else if u.is_some() {
                     if soloist {
@@ -998,7 +998,7 @@ pub(crate) async fn login(
     if !c.configured() {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Spotify is not set up on this node: Sources › Spotify",
+            "Spotify is not set up on this node: Settings › Music services",
         ));
     }
     if !c.has_secret() {

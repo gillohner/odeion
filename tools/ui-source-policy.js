@@ -27,10 +27,10 @@ const puts = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'PUT').
         });
         // Service apps no longer holds the choice: one row there opens People & access
         await go(page, '/settings/apps');
-        const pointer = page.locator('#set-apps [data-settab="people"]');
+        const pointer = page.locator('#set-services [data-settab="node"]');
         await pointer.waitFor();
-        assert.equal(await page.locator('#set-apps [data-srcpolicy]').count(), 0, 'the choice is not on Service apps');
-        assert.match(await page.locator('#set-apps .set-row', { has: page.locator('[data-settab="people"]') }).innerText(), /Whose music services they play with/);
+        assert.equal(await page.locator('#set-services [data-srcpolicy]').count(), 0, 'the choice is not on Music services');
+        assert.match(await page.locator('#set-services .set-row', { has: page.locator('[data-settab="node"]') }).innerText(), /Whose music services/);
         await pointer.click();
         const group = page.locator('#peoplebox .set-group', { hasText: 'Whose music services they play with' });
         await group.waitFor();
@@ -60,8 +60,8 @@ const puts = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'PUT').
             '/profiles': { body: [] },
           },
         });
-        await go(page, '/settings');
-        const row = page.locator('.set-row', { hasText: 'Music services' });
+        await go(page, '/settings/services');
+        const row = page.locator('#servicesbox .set-row', { hasText: 'Whose sign-ins' });
         await row.waitFor();
         assert.match(await row.innerText(), /through this node’s sign-ins/);
         assert.equal(await row.locator('[data-mysrc]').count(), 2, 'node’s and own');
@@ -84,8 +84,8 @@ const puts = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'PUT').
             '/profiles': { body: [] },
           },
         });
-        await go(page, '/settings');
-        const row = page.locator('.set-row', { hasText: 'Music services' });
+        await go(page, '/settings/services');
+        const row = page.locator('#servicesbox .set-row', { hasText: 'Whose sign-ins' });
         await row.waitFor();
         assert.match(await row.innerText(), /through this node’s sign-ins/);
         assert.equal(await row.locator('[data-mysrc]').count(), 0, 'no switch when the owner decides');

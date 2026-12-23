@@ -122,7 +122,8 @@ const red = (s) => { let n = 0; for (let i = 0; i < s.px.length; i += 4) if (s.p
         // Scrolled part way: a chip cut by the left edge fades into the row's colour there, with
         // nothing of the page (the red block still under the row) showing through.
         const leftCut = await page.evaluate(() => {
-          const n = document.querySelector('.main > .libnav'), c = n.children[3];
+          const n = document.querySelector('.main > .libnav');
+          const c = [...n.children].slice(1).reverse().find((el) => { const m = el.offsetLeft - n.offsetLeft + el.offsetWidth / 2; return m > 0 && m < n.scrollWidth - n.clientWidth; }) || n.children[1];
           n.scrollLeft = c.offsetLeft - n.offsetLeft + c.offsetWidth / 2;
           const r = n.getBoundingClientRect();
           return { sl: n.scrollLeft, cut: [...n.children].some((e) => { const b = e.getBoundingClientRect(); return b.left < r.left && b.right > r.left + 6; }) };

@@ -96,7 +96,8 @@ const boxNow = (page, bx) => page.evaluate(([id, retry, drawn]) => {
           slow = 600; n0 = reads(state, bx.read);
           await page.focus(`#${bx.box} ${bx.retry}`); await page.keyboard.press('Enter');
           await until(async () => reads(state, bx.read) > n0);
-          await page.mouse.click(20, 730);
+          const [sx, sy] = await page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; });
+          await page.mouse.click(sx, sy);
           await sleep(900);
           f = await focusNow(page, bx);
           check(f === 'body', `${of} a click during the read: the focus is left on the body, not moved back to the box (${f})`);

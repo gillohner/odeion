@@ -373,7 +373,7 @@ async function testKeyAndHomeserver(browser, label, width, opts = {}) {
       },
     });
     try {
-      await fx.go(page, '/settings');
+      await fx.go(page, '/settings/accounts');
       await page.waitForSelector('#hson');
       await applyZoom(page, opts.zoom);
       const res = await page.evaluate(() => {
@@ -403,12 +403,21 @@ async function testKeyAndHomeserver(browser, label, width, opts = {}) {
         };
         const copy = m('[data-copykey]');
         const hson = m('#hson');
-        const chips = [...document.querySelectorAll('.chip.scope')].map((c) => {
-          const r = c.getBoundingClientRect();
-          return { text: c.textContent.trim(), h: +r.height.toFixed(1) };
-        });
-        return { copy, hson, chips, ov: tooWide() };
+        return { copy, hson, ov: tooWide() };
       });
+      if (phone) {
+        await fx.go(page, '/settings/services');
+        await page.waitForSelector('.chip.scope');
+        const svcRes = await page.evaluate(() => ({
+          chips: [...document.querySelectorAll('#set-services .chip.scope')].map((c) => {
+            const r = c.getBoundingClientRect();
+            return { text: c.textContent.trim(), h: +r.height.toFixed(1) };
+          }),
+          ov: document.documentElement.scrollWidth - innerWidth,
+        }));
+        res.chips = svcRes.chips;
+        res.ov = Math.max(res.ov, svcRes.ov);
+      }
       if (phone) {
         check(res.copy && res.copy.effW >= 44 && res.copy.effH >= 44 && res.copy.selfMid && res.copy.selfEdge, `${label} listener: Copy key target >= 44x44 (${res.copy && `${res.copy.effW}x${res.copy.effH}`})`);
         if (!opts.zoom) check(res.hson && res.hson.h >= 44, `${label} listener: #hson >= 44 px (${res.hson && res.hson.h})`);
@@ -438,7 +447,7 @@ async function testKeyAndHomeserver(browser, label, width, opts = {}) {
       },
     });
     try {
-      await fx.go(page, '/settings');
+      await fx.go(page, '/settings/accounts');
       await page.waitForSelector('#hsoff');
       const hsoffH = await page.locator('#hsoff').evaluate((e) => e.getBoundingClientRect().height);
       check(hsoffH >= 44, `${label} listener: #hsoff >= 44 px (${hsoffH.toFixed(1)})`);
@@ -573,18 +582,16 @@ async function testSettingsWrap(browser, label, width, zoom) {
     });
     check(playback.ov <= 0 && playback.fits && playback.cardOverflow <= 1 && playback.h >= 44, `${label} Playback zoom: Explain what is on the network wraps inside card (${playback.h} px tall)`);
 
-    // .set-rows .btn.sm (Settings > Playback quality) reaches >= 44 px, while Sources section-head Import as bookmarks keeps single-line 38 px height
+    // .set-rows .btn.sm (Settings > Playback quality) reaches >= 44 px, while Music services .section-head > .btn.sm
+    // keeps its compact 40 px height via higher specificity at app.css:511
     if (width === 360) {
-      await page.click('.set-panel:not([hidden]) .set-back');
-      await page.waitForSelector('#settab-quality');
-      await page.click('#settab-quality');
       await page.waitForSelector('[data-qreset]');
       const qrH = await page.locator('[data-qreset]').evaluate((e) => e.getBoundingClientRect().height);
       check(qrH >= 44, `${label} Quality: [data-qreset] >= 44 px (${qrH.toFixed(1)})`);
       await fx.go(page, '/sources/tidal');
       await page.waitForSelector('#tidalfav');
       const srcBtnH = await page.locator('#tidalfav').evaluate((e) => e.getBoundingClientRect().height);
-      check(srcBtnH <= 42, `${label} Sources #tidalfav: keeps compact section-head button height (${srcBtnH.toFixed(1)})`);
+      check(srcBtnH <= 42, `${label} Music services #tidalfav: keeps compact section-head button height (${srcBtnH.toFixed(1)})`);
     }
     check(state.errors.length === 0, `${label} Settings zoom: no pageerror`);
   } finally {

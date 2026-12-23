@@ -127,72 +127,50 @@ async function noPush(page, selector, at, most) {
         check(true, `${at} album: one edge tap goes back (${await page.evaluate(() => location.pathname)})`);
 
         // A Settings panel's Back.
-        await fx.go(page, '/settings/appearance');
-        await page.waitForSelector('#set-appearance .set-back');
-        const set = await reach(page, '#set-appearance .set-back');
+        await fx.go(page, '/settings/device');
+        await page.waitForSelector('#set-device .set-back');
+        const set = await reach(page, '#set-device .set-back');
         check(big(set), `${at} settings: Back takes a 44 px tap (${size(set)})`);
-        check(await margins(page, '#set-appearance .set-back') === '0px 8px', `${at} settings: Back keeps its margins`);
-        await noPush(page, '#set-appearance .set-back', `${at} settings Back`, 37);
+        check(await margins(page, '#set-device .set-back') === '0px 8px', `${at} settings: Back keeps its margins`);
+        await noPush(page, '#set-device .set-back', `${at} settings Back`, 37);
         await page.screenshot({ path: path.join(SHOTS, `settings-${at}.png`) });
-        await tapReachEdge(page, '#set-appearance .set-back');
-        await page.waitForFunction(() => location.pathname !== '/settings/appearance');
+        await tapReachEdge(page, '#set-device .set-back');
+        await page.waitForFunction(() => location.pathname !== '/settings/device');
         check(true, `${at} settings: one edge tap goes back (${await page.evaluate(() => location.pathname)})`);
+        // Direct entry (navDepth === 0) pushes /settings so system Back returns to the panel instead of exiting
+        await page.goBack();
+        await page.waitForFunction(() => location.pathname === '/settings/device', null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => location.pathname) === '/settings/device', `${at} settings direct-entry Back returns to panel (${await page.evaluate(() => location.pathname)})`);
 
-        // A Sources panel's Back (a phone shows one source at a time, under the list).
-        await fx.go(page, '/sources/library');
-        await page.waitForSelector('[data-src-back]');
-        const src = await reach(page, '[data-src-back]');
-        check(big(src), `${at} sources: Back takes a 44 px tap (${size(src)})`);
-        check(await margins(page, '[data-src-back]') === '0px 8px', `${at} sources: Back keeps its margins`);
-        await noPush(page, '[data-src-back]', `${at} sources Back`, 37);
+        // A Settings › Music services panel's Back (a phone shows each Settings tab as its own page).
+        await fx.go(page, '/settings/services');
+        await page.waitForSelector('#set-services [data-tabs-back]');
+        const src = await reach(page, '#set-services [data-tabs-back]');
+        check(big(src), `${at} settings services: Back takes a 44 px tap (${size(src)})`);
+        check(await margins(page, '#set-services [data-tabs-back]') === '0px 8px', `${at} settings services: Back keeps its margins`);
+        await noPush(page, '#set-services [data-tabs-back]', `${at} settings services Back`, 37);
         await page.screenshot({ path: path.join(SHOTS, `sources-${at}.png`) });
-        await tapReachEdge(page, '[data-src-back]');
-        await page.waitForFunction(() => location.pathname === '/sources');
-        check(true, `${at} sources: one edge tap goes back to the list`);
+        await tapReachEdge(page, '#set-services [data-tabs-back]');
+        await page.waitForFunction(() => location.pathname === '/settings' && !!document.querySelector('#main .set-nav'));
+        check(true, `${at} settings services: one edge tap goes back to the Settings list`);
 
-        // "‹ Sources" goes to the Sources list, also when the service was opened from somewhere else:
-        // an album's Connect TIDAL opens TIDAL's panel, and its "‹ Sources" used to go back to the album.
-        // The list then takes the panel's place, so the phone's Back from it returns to the album.
+        // An album's Connect TIDAL opens Settings › Music services with TIDAL expanded, and its "‹ Settings"
+        // opens the Settings list in its place so phone Back returns to the album.
         await fx.go(page, '/album/mb-nowhere');
         await page.locator('#isongs').getByText('Connect TIDAL').click();
-        await page.waitForSelector('#src-tidal [data-src-back]');
+        await page.waitForSelector('#set-services [data-tabs-back]');
         const depth = await page.evaluate(() => history.length);
         if (width === 360) await page.screenshot({ path: path.join(SHOTS, `connect-tidal-${at}.png`) });
-        await page.locator('#src-tidal [data-src-back]').click();
-        await page.waitForFunction(() => location.pathname !== '/sources/tidal');
-        await page.waitForSelector('#main .src-nav [data-srctab="tidal"]').catch(() => {});
-        const list = await page.evaluate(() => ({ path: location.pathname, tabs: document.querySelectorAll('#main .src-nav [data-srctab]').length, panel: !!document.querySelector('#main .set-panel'), title: (document.querySelector('#main h1') || {}).textContent || '' }));
-        check(list.path === '/sources' && list.tabs > 0 && !list.panel, `${at} Connect TIDAL › Sources: opens the Sources list (${list.path}, ${list.tabs} services, panel ${list.panel})`);
-        check(await page.evaluate(() => history.length) === depth, `${at} Connect TIDAL › Sources: the list takes the panel's place (no new history entry)`);
+        await page.locator('#set-services [data-tabs-back]').click();
+        await page.waitForFunction(() => location.pathname !== '/settings/services');
+        await page.waitForSelector('#main .set-nav [data-stab="services"]').catch(() => {});
+        const list = await page.evaluate(() => ({ path: location.pathname, tabs: document.querySelectorAll('#main .set-nav [data-stab]').length, panel: !!document.querySelector('#main .settings.has-panel') }));
+        check(list.path === '/settings' && list.tabs > 0 && !list.panel, `${at} Connect TIDAL › Settings: opens the Settings list (${list.path}, ${list.tabs} tabs, panel ${list.panel})`);
+        check(await page.evaluate(() => history.length) === depth, `${at} Connect TIDAL › Settings: the list takes the panel's place (no new history entry)`);
         if (width === 360) await page.screenshot({ path: path.join(SHOTS, `connect-tidal-back-${at}.png`) });
         await page.goBack();
-        await page.waitForFunction(() => location.pathname !== '/sources', null, { timeout: 3000 }).catch(() => {});
-        check(await page.evaluate(() => location.pathname) === '/album/mb-nowhere', `${at} Connect TIDAL › Sources › Back: returns to the album (${await page.evaluate(() => location.pathname)})`);
-        // From the list itself, "‹ Sources" is still one step back to the same list entry (not a new one).
-        await fx.go(page, '/sources');
-        await page.locator('#main [data-srctab="tidal"]').click();
-        await page.waitForSelector('#src-tidal [data-src-back]');
-        const inList = await page.evaluate(() => history.length);
-        await page.locator('#src-tidal [data-src-back]').click();
-        await page.waitForFunction(() => location.pathname === '/sources');
-        await page.goForward();
-        await page.waitForFunction(() => location.pathname === '/sources/tidal', null, { timeout: 3000 }).catch(() => {});
-        check(await page.evaluate(() => location.pathname) === '/sources/tidal' && await page.evaluate(() => history.length) === inList, `${at} Sources › TIDAL › Sources: a step back (Forward returns to TIDAL)`);
-        // TIDAL's panel as the first page of the app (a link, the address bar): "‹ Sources" pushes the list,
-        // so the phone's Back from it returns to the panel instead of leaving the app (it replaced the panel).
-        // (another page first: loading the address already shown counts as a reload and keeps its entry)
-        await fx.go(page, '/library');
-        await page.waitForSelector('#main');
-        await fx.go(page, '/sources/tidal');
-        await page.waitForSelector('#src-tidal [data-src-back]');
-        const fresh = await page.evaluate(() => ({ depth: (history.state || {}).depth || 0, len: history.length }));
-        await page.locator('#src-tidal [data-src-back]').click();
-        await page.waitForFunction(() => location.pathname === '/sources' && !document.querySelector('#main .set-panel'), null, { timeout: 3000 }).catch(() => {});
-        const freshList = await page.evaluate(() => ({ path: location.pathname, tabs: document.querySelectorAll('#main .src-nav [data-srctab]').length, len: history.length }));
-        check(fresh.depth === 0 && freshList.path === '/sources' && freshList.tabs > 0 && freshList.len === fresh.len + 1, `${at} first page TIDAL › Sources: opens the list as a new step (${freshList.path}, history ${fresh.len} → ${freshList.len})`);
-        await page.goBack();
-        await page.waitForSelector('#src-tidal', { timeout: 3000 }).catch(() => {});
-        check(await page.evaluate(() => location.pathname === '/sources/tidal' && !!document.querySelector('#src-tidal')), `${at} first page TIDAL › Sources › Back: returns to TIDAL's panel (${await page.evaluate(() => location.pathname)})`);
+        await page.waitForFunction(() => location.pathname !== '/settings', null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => location.pathname) === '/album/mb-nowhere', `${at} Connect TIDAL › Settings › Back: returns to the album (${await page.evaluate(() => location.pathname)})`);
 
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

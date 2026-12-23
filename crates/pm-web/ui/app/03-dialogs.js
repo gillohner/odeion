@@ -165,7 +165,7 @@
     const pick = await choiceDialog({ title: 'Add music', text: 'Wherever the files are, they’re one library: albums, search and playback don’t change.', choices: [
       { label: 'Upload files', note: 'From this device to your homeserver, kept privately; a cut connection carries on where it stopped.', value: 'upload', primary: true },
       ...(owner ? [{ label: 'Add a folder or network share', note: 'Played where it is: a folder on the node’s machine, a NAS (WebDAV) or a cloud drive. Checked before it is saved.', value: 'folder' }] : []),
-      ...(owner ? [{ label: 'Import collections', note: 'M3U, CSV or a Roon export; service playlists from their page in Sources.', value: 'import' }] : []),
+      ...(owner ? [{ label: 'Import collections', note: 'M3U, CSV or a Roon export; service playlists from their page under Settings › Music services.', value: 'import' }] : []),
     ] });
     if (pick === 'upload') { state.libUpload = true; state.libUploadFocus = true; if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); else setView('library', null); }
     if (pick === 'folder') addPlaceDialog();
@@ -326,7 +326,7 @@
     const unread = async () => {
       const ns = await api('GET', '/node/settings').catch(() => null);
       if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm lineact" type="button" data-ccontact>Add it</button></p>';
-      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm lineact" type="button" data-ccontact>Open Settings › Discover</button></p>';
+      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm lineact" type="button" data-ccontact>Open Settings › This node</button></p>';
       return `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
     };
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw

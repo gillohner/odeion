@@ -70,7 +70,15 @@ async function setup(browser, width, opts = {}) {
   return { ...run, lib, changed };
 }
 const shown = (page) => page.evaluate(() => (document.querySelector('#sresults') || {}).innerText || '');
-const nav = (page, view) => page.evaluate((v) => document.querySelector(`.nav-item[data-view="${v}"]`).click(), view);
+const nav = async (page, view) => {
+  const had = await page.evaluate((v) => {
+    const b = document.querySelector(`.nav-item[data-view="${v}"]`) || document.querySelector(`#main .libnav [data-libnav="${v}"]`);
+    if (b) { b.click(); return true; }
+    document.querySelector('.nav-item[data-view="library"]').click();
+    return false;
+  }, view);
+  if (!had) { await page.waitForSelector(`#main .libnav [data-libnav="${view}"]`); await page.click(`#main .libnav [data-libnav="${view}"]`); }
+};
 // The same words typed again in the search box (no reload: the app's kept searches stay)
 async function typeAgain(page, q) {
   await page.evaluate(() => { const b = document.querySelector('[data-bnav="search"]'); if (b && b.getClientRects().length) b.click(); });

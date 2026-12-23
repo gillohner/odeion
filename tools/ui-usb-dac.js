@@ -179,7 +179,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
 
     // Now playing › Details: the Output line, with Android's reason when it is shared
     {
-      const VOL = 'Android 13: bit-perfect needs Android 14. Exclusive USB needs Android\'s permission for the DAC: tap Allow Exclusive USB in Settings > This phone';
+      const VOL = 'Android 13: bit-perfect needs Android 14. Exclusive USB needs Android\'s permission for the DAC: tap Allow Exclusive USB in Settings > This device';
       const detailsOutput = async () => {
         await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden])', { timeout: 5000 }); await sleep(400);
         // the Details tab on wide screens, or More on a phone (where Details lives in its sheet)
@@ -218,53 +218,52 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     }
     await setZone(run, zone); await nodePlug(run, KA17);
 
-    // Settings › This phone
+    // Settings › This device (USB DAC section)
     // The app's script comes after the page drew Settings (on_page_load can be late): it draws again
-    await fx.go(page, '/settings/dac'); await page.waitForSelector('[data-stab="appearance"]', { state: 'attached' }); await sleep(300);
-    check(await page.evaluate(() => !document.querySelector('[data-stab="dac"]')), `${at}: before the app says which output is its own, no This phone`);
-    await page.evaluate(appScript([OUT])); await page.waitForSelector('#set-dac'); await sleep(300);
-    const tab = await page.evaluate(() => { const t = document.querySelector('[data-stab="dac"]'); const p = document.querySelector('#set-dac'); return { tab: t && t.textContent.trim(), shown: !!p && !p.hidden, text: p ? p.innerText : '', controls: p ? p.querySelectorAll('input,select,textarea,button:not([data-tabs-back])').length : -1, group: t ? (t.closest('[aria-labelledby]') || t).getAttribute('aria-labelledby') : null }; });
-    check(/This phone/.test(tab.tab || '') && tab.shown, `${at}: Settings has This phone, shown at /settings/dac ("${tab.tab}")`);
+    const dacText = async (pg) => pg.evaluate(() => { const p = document.querySelector('#set-device'); return p ? p.innerText : ''; });
+    await fx.go(page, '/settings/dac'); await page.waitForSelector('[data-stab="device"]', { state: 'attached' }); await sleep(300);
+    check(await page.evaluate(() => !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: before the app says which output is its own, no DAC section in This device`);
+    await page.evaluate(appScript([OUT])); await page.waitForFunction(() => /FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')); await sleep(300);
+    const tab = await page.evaluate(() => { const t = document.querySelector('[data-stab="device"]'); const p = document.querySelector('#set-device'); return { tab: t && t.textContent.trim(), shown: !!p && !p.hidden, text: p ? p.innerText : '', controls: [...(p ? p.querySelectorAll('.set-group') : [])].filter((g) => /FiiO KA17/i.test(g.innerText)).reduce((n, g) => n + g.querySelectorAll('input,select,textarea,button').length, 0) }; });
+    check(/This device/.test(tab.tab || '') && tab.shown, `${at}: Settings has This device, shown at /settings/dac ("${tab.tab}")`);
     check(/FiiO KA17/i.test(tab.text) && /Shared · FiiO KA17\. Android plays it through its own mixer/.test(tab.text), `${at}: it names the DAC and says it plays shared, and why`);
     check(/PCM up to 768 kHz · 16, 24, 32 bit · 2 channels/.test(tab.text), `${at}: what it takes ("${(tab.text.match(/PCM[^\n]*/) || [''])[0]}")`);
     check(tab.controls === 0, `${at}: an app that takes no settings: nothing to choose (${tab.controls} controls)`);
-    const grp = await page.evaluate(() => { const t = document.querySelector('[data-stab="dac"]'); let e = t; while (e && e.previousElementSibling) { e = e.previousElementSibling; if (e.classList.contains('set-group-h')) return e.textContent; } const g = t && t.closest('[role="group"]'); return g ? g.getAttribute('aria-label') || g.textContent : ''; });
-    check(/This device/.test(grp || ''), `${at}: under This device ("${(grp || '').slice(0, 40)}")`);
     await page.screenshot({ path: path.join(SHOTS, `settings-${w}.png`), fullPage: true });
     check(!/bit.?perfect/i.test(tab.text) && !/bit.?perfect/i.test(p) && !/bit.?perfect/i.test(line), `${at}: nothing about the DAC says bit-perfect`);
     try { await fx.cleanCopy(page); check(true, `${at}: no "undefined", no overflow`); } catch (e) { check(false, `${at}: ${e.message}`); }
 
     // An Android 13 phone: the note says why not bit-perfect
     await plug(run, { ...KA17, note: 'Bit-perfect playback needs Android 14 or later; this phone has Android 13.' });
-    await fx.go(page, '/settings/dac'); await page.evaluate(appScript([OUT])); await page.waitForSelector('#set-dac'); await sleep(300);
-    const note = await page.evaluate(() => { const n = document.querySelector('#set-dac .notice'); return n ? n.textContent : null; });
+    await fx.go(page, '/settings/dac'); await page.evaluate(appScript([OUT])); await page.waitForSelector('#set-device'); await sleep(300);
+    const note = await page.evaluate(() => { const n = document.querySelector('#set-device .notice'); return n ? n.textContent : null; });
     check(note === 'Bit-perfect playback needs Android 14 or later; this phone has Android 13.', `${at}: the note is shown ("${note}")`);
 
     // Unconfirmed in Settings: shared, with a neutral note; confirmed: bit-perfect
     await nodePlug(run, { ...KA17, mode: 'bit_perfect', confirmed: false });
-    await page.waitForFunction(() => /not confirmed/.test((document.querySelector('#set-dac') || {}).innerText || ''));
-    const unc = await dacTab(page);
+    await page.waitForFunction(() => /not confirmed/.test((document.querySelector('#set-device') || {}).innerText || ''));
+    const unc = await dacText(page);
     check(/Playing through it\s+Shared · FiiO KA17/.test(unc) && /Android has not confirmed bit-perfect for this format\./.test(unc), `${at}: Settings, unconfirmed: shared and the note`);
     await setZone(run, bpZone);
     await nodePlug(run, { ...KA17, mode: 'bit_perfect', modes: ['shared', 'bit_perfect'], confirmed: true, format: src, settings: { mode: 'auto', dac_volume: true } });
-    await page.waitForFunction(() => /Bit-perfect · /.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
-    const con = await dacTab(page);
+    await page.waitForFunction(() => /Bit-perfect · /.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
+    const con = await dacText(page);
     check(/Playing through it\s+Bit-perfect · FiiO KA17 · 96 kHz \/ 24 bit\./.test(con) && !/not confirmed/.test(con), `${at}: Settings, confirmed for what plays: "Bit-perfect · FiiO KA17 · 96 kHz / 24 bit."`);
     // One behaviour, nothing to choose: no Preferred mode selector, no DAC-volume switch, no
     // question; who sets the volume, read-only
     let dialogs = 0; const onDialog = (d) => { dialogs++; d.dismiss(); };
     page.on('dialog', onDialog);
-    const ctl = await page.evaluate(() => ({ mode: !!document.querySelector('#dvmode'), vol: !!document.querySelector('#dvvol'), selects: document.querySelectorAll('#set-dac select').length, allow: !!document.querySelector('#dvallow') }));
+    const ctl = await page.evaluate(() => ({ mode: !!document.querySelector('#dvmode'), vol: !!document.querySelector('#dvvol'), selects: document.querySelectorAll('#set-device select').length, allow: !!document.querySelector('#dvallow') }));
     check(!ctl.mode && !ctl.vol && ctl.selects === 0, `${at}: Settings has no Preferred mode and no DAC-volume switch (${JSON.stringify(ctl)})`);
     check(!ctl.allow, `${at}: no Allow button while Android's permission isn't known to be missing`);
-    const help = await dacTab(page);
+    const help = await dacText(page);
     check(!/Preferred mode|full level|Use the DAC’s volume/.test(help), `${at}: Settings says nothing of a mode to pick or of full level`);
     check(!/Volume: /.test(help), `${at}: whether it has a volume of its own unknown: nothing claimed`);
     // Its own volume (from its descriptors): said
     await nodePlug(run, { ...KA17, own_volume: true, usb_permission: true, mode: 'bit_perfect', modes: ['shared', 'bit_perfect', 'exclusive'], confirmed: true, format: src });
-    await page.waitForFunction(() => /Volume: the DAC’s own/.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
+    await page.waitForFunction(() => /Volume: the DAC’s own/.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       check(/Volume: the DAC’s own/.test(t) && /volume keys/.test(t), `${at}: "Volume: the DAC’s own" (${(t.match(/Volume:[^\n]*/) || [''])[0]})`);
       check(!(await page.evaluate(() => !!document.querySelector('#dvallow'))), `${at}: the permission given: no Allow button`);
     }
@@ -272,29 +271,29 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     // descriptors): the note says what to do if its level doesn't follow; no volume words
     const FOLLOW = 'If the DAC\'s own level doesn\'t follow the volume, set it on the DAC.';
     await nodePlug(run, { ...KA17, usb_permission: false, mode: 'bit_perfect', modes: ['shared', 'bit_perfect', 'exclusive'], confirmed: true, format: src, note: FOLLOW });
-    await page.waitForFunction((f) => ((document.querySelector('#set-dac') || {}).innerText || '').includes(f), FOLLOW).catch(() => {});
+    await page.waitForFunction((f) => ((document.querySelector('#set-device') || {}).innerText || '').includes(f), FOLLOW).catch(() => {});
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       check(t.includes(FOLLOW) && !/Volume: /.test(t), `${at}: Android bit-perfect, own volume unknown: "${FOLLOW}", no volume words`);
     }
     // Played shared (Android's mixer applies the volume): no words about the DAC's own volume
     await nodePlug(run, { ...KA17, own_volume: true, usb_permission: true, mode: 'shared', confirmed: false, format: src, note: 'Android refused bit-perfect for this format' });
-    await page.waitForFunction(() => /Android refused/.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
-    check(!/Volume: |stays bit-perfect|stays untouched/.test(await dacTab(page)), `${at}: shared: no bit-perfect volume words`);
+    await page.waitForFunction(() => /Android refused/.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
+    check(!/Volume: |stays bit-perfect|stays untouched/.test(await dacText(page)), `${at}: shared: no bit-perfect volume words`);
     // What an earlier app reports (a mode chosen, the agreement to full level, its media volume):
     // still no selector, no warning
     await nodePlug(run, { ...KA17, mode: 'bit_perfect', modes: ['shared', 'bit_perfect'], confirmed: true, format: src, media_volume: 40, settings: { mode: 'bit_perfect', dac_volume: true, full_level_ok: true } });
     await sleep(200);
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       check(!/full level|does not apply/.test(t) && !(await page.evaluate(() => !!document.querySelector('#dvmode'))), `${at}: an earlier app's agreement to full level: no warning, no selector`);
     }
     // Exclusive USB (the app's own driver), confirmed for what plays: said as such, with its format
     const EX = { ...KA17, hardware_volume: true, own_volume: true, usb_permission: true, mode: 'exclusive', modes: ['shared', 'exclusive'], confirmed: true, format: src };
     await setZone(run, bpZone); await nodePlug(run, EX);
-    await page.waitForFunction(() => /Exclusive USB · /.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
+    await page.waitForFunction(() => /Exclusive USB · /.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       check(/Playing through it\s+Exclusive USB · FiiO KA17 · 96 kHz \/ 24 bit\./.test(t), `${at}: Exclusive USB confirmed: "Exclusive USB · FiiO KA17 · 96 kHz / 24 bit." (${(t.match(/Playing through it[^\n]*\n?[^\n]*/) || [''])[0]})`);
       check(/Volume: the DAC’s own/.test(t) && !/full level|does not apply/.test(t), `${at}: Exclusive USB: the DAC's own volume, no warning`);
       check(!(await page.evaluate(() => !!document.querySelector('#dvvol') || !!document.querySelector('#dvmode'))), `${at}: Exclusive USB: no switch, no selector`);
@@ -303,18 +302,18 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     }
     // Not confirmed (the clock not read back yet, or another rate): never bit-perfect anywhere
     await nodePlug(run, { ...EX, confirmed: false });
-    await page.waitForFunction(() => /not confirmed/.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
+    await page.waitForFunction(() => /not confirmed/.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
     {
-      const t = await dacTab(page); const pp = await pill(page);
+      const t = await dacText(page); const pp = await pill(page);
       check(/Playing through it\s+Exclusive USB · FiiO KA17 · not confirmed\./.test(t) && /Exclusive USB mode is not confirmed for this format\./.test(t), `${at}: Exclusive USB unconfirmed: said so (${(t.match(/Playing through it[^\n]*\n?[^\n]*/) || [''])[0]})`);
       check(pp.endsWith('→ FiiO KA17 · shared') && !/bit.?perfect|exclusive/i.test(pp), `${at}: unconfirmed, the pill claims nothing ("${pp}")`);
     }
     // A DAC without a volume of its own: bit-perfect all the same; the volume is set on the DAC
     const NOVOL = 'This DAC has no volume of its own: set the volume on the DAC or amplifier.';
     await nodePlug(run, { ...KA17, own_volume: false, usb_permission: true, mode: 'bit_perfect', modes: ['shared', 'bit_perfect', 'exclusive'], confirmed: true, format: src, note: NOVOL });
-    await page.waitForFunction(() => /Volume: set it on the DAC/.test((document.querySelector('#set-dac') || {}).innerText || '')).catch(() => {});
+    await page.waitForFunction(() => /Volume: set it on the DAC/.test((document.querySelector('#set-device') || {}).innerText || '')).catch(() => {});
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       check(/Playing through it\s+Bit-perfect · FiiO KA17 · 96 kHz \/ 24 bit\./.test(t), `${at}: no volume of its own: still bit-perfect (${(t.match(/Playing through it[^\n]*/) || [''])[0]})`);
       check(/Volume: set it on the DAC/.test(t) && t.includes(NOVOL), `${at}: "Volume: set it on the DAC", and the note says it plainly`);
       await page.screenshot({ path: path.join(SHOTS, `settings-no-volume-${w}.png`), fullPage: true });
@@ -322,16 +321,16 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     // Android's permission for Exclusive USB missing (Android 13): one button asks again, a PUT of
     // mode exclusive; nothing else to press
     await setZone(run, zone);
-    const WHY13 = 'Android 13: bit-perfect needs Android 14. Exclusive USB needs Android\'s permission for the DAC: tap Allow Exclusive USB in Settings > This phone';
+    const WHY13 = 'Android 13: bit-perfect needs Android 14. Exclusive USB needs Android\'s permission for the DAC: tap Allow Exclusive USB in Settings > This device';
     await nodePlug(run, { ...KA17, usb_permission: false, modes: ['shared', 'exclusive'], note: WHY13 });
     await page.waitForSelector('#dvallow', { timeout: 5000 }).catch(() => {});
     {
-      const t = await dacTab(page);
+      const t = await dacText(page);
       const b = await page.evaluate(() => { const x = document.querySelector('#dvallow'); return x ? x.textContent.trim() : null; });
       check(b === 'Allow Exclusive USB', `${at}: permission missing: an "Allow Exclusive USB" button ("${b}")`);
       check(t.includes(WHY13), `${at}: and why it plays shared`);
-      const n = await page.evaluate(() => document.querySelectorAll('#set-dac input, #set-dac select, #set-dac textarea, #set-dac button:not([data-tabs-back])').length);
-      check(n === 1, `${at}: the one control on This phone (${n})`);
+      const n = await page.evaluate(() => [...document.querySelectorAll('#set-device .set-group')].filter((g) => /FiiO KA17/i.test(g.innerText)).reduce((c, g) => c + g.querySelectorAll('input,select,textarea,button').length, 0));
+      check(n === 1, `${at}: the one control on This device DAC group (${n})`);
       await page.screenshot({ path: path.join(SHOTS, `settings-allow-${w}.png`), fullPage: true });
       const h0 = state.hits.length;
       if (b) { await page.click('#dvallow'); await sleep(400); }
@@ -341,19 +340,19 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     page.off('dialog', onDialog);
     check(dialogs === 0, `${at}: no question asked anywhere (${dialogs} dialogs)`);
     await setZone(run, zone);
-    // Unplugged with the node's event only (no app event): This phone goes
+    // Unplugged with the node's event only (no app event): DAC group goes
     await nodePlug(run, null);
-    await page.waitForFunction(() => !document.querySelector('[data-stab="dac"]')).catch(() => {});
-    check(await page.evaluate(() => !!document.querySelector('[data-stab="appearance"]') && !document.querySelector('[data-stab="dac"]')), `${at}: unplugged (the node's event), Settings has no This phone`);
+    await page.waitForFunction(() => !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')).catch(() => {});
+    check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: unplugged (the node's event), DAC section is gone`);
     await nodePlug(run, KA17);
-    await page.waitForFunction(() => !!document.querySelector('[data-stab="dac"]')).catch(() => {});
-    check(await page.evaluate(() => !!document.querySelector('[data-stab="dac"]')), `${at}: plugged again, This phone is back`);
+    await page.waitForFunction(() => /FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')).catch(() => {});
+    check(await page.evaluate(() => /FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: plugged again, DAC section is back`);
     // DSD by name, an unknown way just "DSD"
     for (const [dsd, words] of [['native', 'DSD (native)'], ['dop', 'DSD (DoP)'], ['unknown', 'DSD']]) {
       await plug(run, { ...KA17, dsd });
       // Wait for these words, not any DSD: the last plug's "DSD (native)" can still be on screen
-      await page.waitForFunction((w) => (((document.querySelector('#set-dac') || {}).innerText || '').match(/DSD[^·\n]*/) || [''])[0].trim() === w, words, { timeout: 5000 }).catch(() => {});
-      const txt = (await dacTab(page)) || '';
+      await page.waitForFunction((w) => (((document.querySelector('#set-device') || {}).innerText || '').match(/DSD[^·\n]*/) || [''])[0].trim() === w, words, { timeout: 5000 }).catch(() => {});
+      const txt = (await dacText(page)) || '';
       const shown = (txt.match(/DSD[^·\n]*/) || [''])[0].trim();
       check(shown === words, `${at}: dsd "${dsd}" reads "${words}" ("${shown}")`);
     }
@@ -367,7 +366,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
       await sleep(300);
       run.state.fixtures['/outputs'] = { body: [phoneOut(null)] }; run.nodeEvent({ type: 'outputs_changed', output: OUT });
       await sleep(2500); run.slowSettings = 0;
-      check(await page.evaluate(() => !!document.querySelector('[data-stab="appearance"]') && !document.querySelector('[data-stab="dac"]')), `${at}: unplugged while Settings loaded: no This phone (it did not write back its older outputs)`);
+      check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: unplugged while Settings loaded: no DAC section (it did not write back its older outputs)`);
       check(!/FiiO/.test(await pill(page)), `${at}: nor in the pill ("${await pill(page)}")`);
       await nodePlug(run, KA17);
     }
@@ -378,8 +377,8 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     check(!/FiiO/.test(await pill(page)), `${at}: unplugged, the pill names no DAC ("${await pill(page)}")`);
     const gone = await pickerLine(page); await closePicker(page);
     check(!/FiiO/.test(gone || ''), `${at}: nor the picker ("${gone}")`);
-    await fx.go(page, '/settings'); await page.evaluate(appScript([OUT])); await sleep(800);
-    check(await page.evaluate(() => !!document.querySelector('[data-stab="appearance"]') && !document.querySelector('[data-stab="dac"]')), `${at}: and Settings has no This phone`);
+    await fx.go(page, '/settings/device'); await page.evaluate(appScript([OUT])); await sleep(800);
+    check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: and Settings has no DAC section`);
     check(state.errors.length === 0, `${at}: no page errors ${JSON.stringify(state.errors)}`);
     await run.context.close();
   }
@@ -422,8 +421,8 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     const sub = await page.evaluate(() => (document.querySelector('#np .np-sub') || {}).textContent || '');
     check(sub === 'FiiO KA17 was unplugged: paused', `web UI: a zone paused because its DAC went says so in the bar ("${sub}")`);
     await setZone(run, zone);
-    await fx.go(page, '/settings'); await sleep(800);
-    check(await page.evaluate(() => !!document.querySelector('[data-stab="appearance"]') && !document.querySelector('[data-stab="dac"]')), 'web UI: no This phone tab');
+    await fx.go(page, '/settings/device'); await sleep(800);
+    check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), 'web UI: no DAC section in This device');
     check(run.state.errors.length === 0, `web UI: no page errors ${JSON.stringify(run.state.errors)}`);
     await run.context.close();
   }

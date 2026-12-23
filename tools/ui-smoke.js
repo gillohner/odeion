@@ -33,13 +33,13 @@ w.HTMLDialogElement = w.HTMLDialogElement || class {};
 if (!w.HTMLDialogElement.prototype.showModal) w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
 w.addEventListener('error', (e) => errors.push('window.error: ' + e.message));
 w.addEventListener('unhandledrejection', (e) => errors.push('unhandled: ' + e.reason));
-process.on('unhandledRejection', (e) => errors.push('node unhandled: ' + (e && e.stack || e)));
+process.on('unhandledRejection', (e) => { console.error('node unhandled:', e); errors.push('node unhandled: ' + (e && e.stack || e)); process.exit(1); });
 Object.defineProperty(w, 'innerWidth', { value: 1280, configurable: true }); // the desktop arrangement, wide (jsdom is 1024 wide)
 w.eval(js);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   await sleep(1500);
-  const views = ['home', 'favourites', 'albums', 'artists', 'genres', 'tracks', 'playlists', 'radio', 'sources', 'queue', 'zones', 'settings'];
+  const views = ['home', 'search', 'playlists', 'library', 'zones', 'settings'];
   for (const v of views) {
     w.document.querySelector(`.nav-item[data-view="${v}"]`).click();
     await sleep(900);
@@ -47,8 +47,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const text = main.textContent.replace(/\s+/g, ' ').trim().slice(0, 110);
     console.log(`[${v}] nav.on=${w.document.querySelector('.nav-item.on')?.dataset.view} skeleton=${!!main.querySelector('.skeleton')} :: ${text}`);
   }
+  const waitEl = async (sel, ms = 6000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { const el = w.document.querySelector(sel); if (el) return el; await sleep(100); }
+    return w.document.querySelector(sel);
+  };
+  const openLib = async (chip) => {
+    w.document.querySelector('.nav-item[data-view="library"]').click();
+    const el = await waitEl(`#main .libnav [data-libnav="${chip}"]`);
+    if (el) el.click();
+    await sleep(800);
+  };
+  for (const chip of ['favourites', 'artists', 'genres', 'radio']) {
+    await openLib(chip);
+    const main = w.document.querySelector('#main');
+    const text = main.textContent.replace(/\s+/g, ' ').trim().slice(0, 110);
+    console.log(`[${chip}] nav.on=${w.document.querySelector('.nav-item.on')?.dataset.view} skeleton=${!!main.querySelector('.skeleton')} :: ${text}`);
+  }
   // Open an album via the first track's album button or the first tile.
-  w.document.querySelector('.nav-item[data-view="tracks"]').click(); await sleep(800);
+  await openLib('tracks');
   const tracks = w.document.querySelectorAll('.track').length;
   console.log('tracks rows', tracks);
   const play = w.document.querySelector('.track .rowplay'); if (play) { play.click(); await sleep(700); }
@@ -70,7 +87,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (!w.document.querySelector('#nplyrics')) errors.push('no lyrics sheet on Now Playing');
   w.document.querySelector('#npclose').click();
   // Albums: Focus chips filter the grid; "All" shows everything again.
-  w.document.querySelector('.nav-item[data-view="albums"]').click(); await sleep(900);
+  await openLib('albums'); await sleep(300);
   const chips = w.document.querySelectorAll('[data-focus]');
   const allTiles = w.document.querySelectorAll('.tile').length;
   console.log('focus chips:', [...chips].map((c) => c.textContent.trim()).join(' | '), '| tiles', allTiles);
@@ -85,6 +102,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   w.document.querySelector('#scrim').click();
   // DSP editor on the first node zone: open, add a band, save, close.
   w.document.querySelector('.nav-item[data-view="settings"]').click(); await sleep(900);
+  const pbTab = w.document.querySelector('#settab-playback'); if (pbTab) { pbTab.click(); await sleep(500); }
   const dspBtn = w.document.querySelector('[data-dsp]');
   if (dspBtn) {
     dspBtn.click(); await sleep(900);
@@ -103,10 +121,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     } else errors.push('dsp editor did not open');
   }
   // Queue editing on the browser zone: add two tracks, move, remove.
-  w.document.querySelector('.nav-item[data-view="tracks"]').click(); await sleep(800);
+  await openLib('tracks');
   const adds = w.document.querySelectorAll('.track [data-act="add"]');
   if (adds.length >= 2) { adds[0].click(); await sleep(200); adds[1].click(); await sleep(200); }
-  w.document.querySelector('.nav-item[data-view="queue"]').click(); await sleep(700);
+  w.document.querySelector('#np').click(); await sleep(400);
+  const npq = w.document.querySelector('#npq');
+  if (npq) { npq.click(); await sleep(700); }
+  else {
+    w.document.querySelector('[data-npsheet="queue"]').click(); await sleep(400);
+    w.document.querySelector('#npqfull').click(); await sleep(700);
+  }
   const before = w.document.querySelectorAll('.list.queue .list-row').length;
   const shuffle = w.document.querySelector('#qshuffle'); if (shuffle) { shuffle.click(); await sleep(300); }
   // Save the browser queue as a playlist (fixtures carry no canonical ids, so a 422 is the expected answer; anything else is a bug).
@@ -126,9 +150,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (before < 2 || after !== before - 1) errors.push('queue editing failed');
   // Settings carries the Subsonic jukebox zone picker.
   w.document.querySelector('.nav-item[data-view="settings"]').click(); await sleep(900);
+  const pbTab2 = w.document.querySelector('#settab-playback'); if (pbTab2) { pbTab2.click(); await sleep(500); }
   if (!w.document.querySelector('#jukeboxzone')) errors.push('no jukebox zone picker in Settings');
   // Track ⋯ menu opens with "Add to playlist…" (one picker, not every playlist; UX review #3).
-  w.document.querySelector('.nav-item[data-view="tracks"]').click(); await sleep(800);
+  await openLib('tracks');
   const more = w.document.querySelector('.track [data-act="more"]');
   if (more) { more.click(); await sleep(400); const items = [...w.document.querySelectorAll('.popover.menu .pop-item span')].map((e) => e.textContent); console.log('track menu:', items.join(' | ')); if (!items.includes('Play next') || !items.includes('Add to collection…')) errors.push('track menu incomplete'); w.document.body.click(); }
   // Discover: the chart tabs render; with a contact set the rows carry site badges and a details menu.
@@ -139,15 +164,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Without a contact the Pubky sections wait and Get started asks for it (steward next-3, item 2)
   const asksContact = !!w.document.querySelector('#h-setup #setupcontact');
   if (!asksContact && (!hsecs.includes('Trending songs') || !hsecs.includes('Tags people use for music'))) errors.push('home sections incomplete');
-  if (w.document.querySelector('.nav-item[data-view="discover"]')) errors.push('the Discover sidebar entry is still there');
+  if (!w.document.querySelector('.nav-item[data-view="playlists"]')) errors.push('the Collections sidebar entry is missing');
   // Identify library: a card in Settings; an unidentified row's mark asks "Which song is this?".
   // The Identify card lives in Your library › Node library
-  w.document.querySelector('.nav-item[data-view="library"]').click(); await sleep(900);
-  w.document.querySelector('[data-libtab="node"]').click(); await sleep(1800);
+  await openLib('library');
+  (await waitEl('[data-libtab="node"]')).click(); await sleep(1800);
   const idbox = w.document.querySelector('#idbox');
   console.log('identify card:', idbox ? idbox.textContent.replace(/\s+/g, ' ').trim().slice(0, 90) : null);
   if (!idbox || /Loading/.test(idbox.textContent)) errors.push('no identify card in Your library › Node library');
-  w.document.querySelector('.nav-item[data-view="tracks"]').click(); await sleep(900);
+  await openLib('tracks'); await sleep(200);
   const mark = w.document.querySelector('.track .idmark');
   if (mark) {
     mark.click(); await sleep(2500);
@@ -215,7 +240,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   w2.history.back(); await sleep(1500);
   console.log('phone shell:', w2.document.documentElement.dataset.shell, '| tabs', tabs, '| chips', libChips.join(','), '| artists', onArtists, 'library tab on', libOn, '| settings', onSettings, '| back', w2.location.pathname);
   if (w2.document.documentElement.dataset.shell !== 'phone') errors.push('Layout: Compact does not give the phone arrangement');
-  if (tabs !== 'home,search,library,zones') errors.push(`the phone tabs are ${tabs}`);
+  if (tabs !== 'home,search,playlists,library,zones') errors.push(`the phone tabs are ${tabs}`);
   if (!libChips.includes("albums") || !onArtists || !libOn) errors.push('the Library tab and its section chips do not work');
   if (!onSettings || w2.location.pathname !== '/artists') errors.push('the account menu does not open Settings, or back does not return');
   // ☰ does something at every width: desktop collapses the sidebar to icons and back.
@@ -229,4 +254,4 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (shellEl.classList.contains('collapsed') !== sideBefore) errors.push('the menu button does not toggle back');
   console.log('errors:', errors.length ? errors : 'none');
   process.exit(errors.length ? 1 : 0);
-})();
+})().catch((e) => { console.error(e); process.exit(1); });

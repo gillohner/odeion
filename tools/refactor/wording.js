@@ -122,7 +122,7 @@ const KEEP = [
   // a service's own page (Sources): the lists you keep on that service
   /^(?:Its|Your) playlists$/gi, /\bits playlists\b/g, /\bPlaylists on a service\b/gi, /\bNo (?:music )?playlists(?: of your own)? on (?:the server|[A-Z][A-Za-z.]+)\b/g, /\bNo music playlists\b/g,
   /\bImport this playlist\b/gi, /\bPlaylists from files\b/gi, /^Playlist “$/g,
-  /\bservice playlists?\b/gi, /\b(?:TIDAL )?collection and playlists\b/g, /\blikes and playlists\b/gi, /\bopen the playlist on Sources\b/g,
+  /\bservice playlists?\b/gi, /\b(?:TIDAL )?collection and playlists\b/g, /\blikes and playlists\b/gi, /\bopen the playlist under Settings › Music services\b/g,
 ];
 // Odeion's own words, most specific first. Case follows the old word's first letter unless the new
 // text says otherwise (a section's name is capitalised where it names the section).

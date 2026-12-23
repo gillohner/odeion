@@ -127,7 +127,7 @@ async fn get(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result<Valu
     let key = api_key(s).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "YouTube search needs your YouTube Data API key (Sources › YouTube)",
+            "YouTube search needs your YouTube Data API key (Settings › Music services)",
         )
     })?;
     let resp = s
@@ -150,7 +150,7 @@ async fn get(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result<Valu
                 .to_string()
         }
         "keyInvalid" | "keyExpired" => {
-            "YouTube refused the API key: check it under Sources › YouTube".to_string()
+            "YouTube refused the API key: check it under Settings › Music services".to_string()
         }
         "accessNotConfigured" => {
             "Turn on the YouTube Data API v3 for your key's Google Cloud project".to_string()

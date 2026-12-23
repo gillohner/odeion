@@ -532,7 +532,7 @@ pub fn auto_ask() {
 
 /// Why Exclusive USB doesn't play a DAC Android hasn't let the app open.
 pub const NO_PERMISSION: &str =
-    "Exclusive USB needs Android's permission for the DAC: tap Allow Exclusive USB in Settings > This phone";
+    "Exclusive USB needs Android's permission for the DAC: tap Allow Exclusive USB in Settings > This device";
 
 /// Android's permission for the app's own USB driver on this DAC (held counts as given); `None`
 /// where Exclusive USB isn't offered.

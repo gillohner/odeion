@@ -518,7 +518,7 @@ async fn set_follow(s: &NodeState, id: &str, on: bool) -> ApiResult<Followed> {
     let sync = s.sync_handle().ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Sign in with Pubky first (Settings › Accounts)",
+            "Sign in with Pubky first (Settings › Account)",
         )
     })?;
     if sync.z32() == id {

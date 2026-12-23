@@ -261,19 +261,19 @@ const routeItems = async (ctx) => {
   // View all, left for another page before its answer (a failure) arrives
   await p.goto(BASE + '/artist/tidal-4805940/releases/albums');
   for (let k = 0; k < 50 && !ctx.holds.has('tidal-4805940'); k++) await sleep(100);
-  await p.click('.nav-item[data-view="queue"]'); await waitFor(p, () => location.pathname === '/queue'); await sleep(1200);
+  await p.click('.nav-item[data-view="zones"]'); await waitFor(p, () => location.pathname === '/zones'); await sleep(1200);
   ctx.holds.get('tidal-4805940')(502, { error: 'late failure 4805940' }); await sleep(800);
-  await lateCheck('View all left before a late failure: the failure is not shown on the next page', 'tidal-4805940', () => new URL(p.url()).pathname === '/queue');
+  await lateCheck('View all left before a late failure: the failure is not shown on the next page', 'tidal-4805940', () => new URL(p.url()).pathname === '/zones');
   // The artist page, left the same way
   await p.goto(BASE + '/artist/tidal-4805941');
   for (let k = 0; k < 50 && !ctx.holds.has('tidal-4805941'); k++) await sleep(100);
-  await p.click('.nav-item[data-view="queue"]'); await waitFor(p, () => location.pathname === '/queue'); await sleep(1200);
+  await p.click('.nav-item[data-view="zones"]'); await waitFor(p, () => location.pathname === '/zones'); await sleep(1200);
   ctx.holds.get('tidal-4805941')(502, { error: 'late failure 4805941' }); await sleep(800);
-  await lateCheck('an artist page left before a late failure: not shown on the next page', 'tidal-4805941', () => new URL(p.url()).pathname === '/queue');
+  await lateCheck('an artist page left before a late failure: not shown on the next page', 'tidal-4805941', () => new URL(p.url()).pathname === '/zones');
   // The same View all opened again: the newer answer stays, the older failure arriving later is dropped
   await p.goto(BASE + '/artist/tidal-4805942/releases/eps-singles');
   for (let k = 0; k < 50 && !ctx.holds.has('tidal-4805942'); k++) await sleep(100);
-  await p.click('.nav-item[data-view="queue"]'); await waitFor(p, () => location.pathname === '/queue'); await sleep(1200);
+  await p.click('.nav-item[data-view="zones"]'); await waitFor(p, () => location.pathname === '/zones'); await sleep(1200);
   await p.goBack(); await waitFor(p, () => document.querySelectorAll('#main .grid .tile').length === 48, null, 8000);
   ctx.holds.get('tidal-4805942')(502, { error: 'late failure 4805942' }); await sleep(800);
   const stillGrid = await p.evaluate(() => document.querySelectorAll('#main .grid .tile').length);

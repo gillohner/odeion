@@ -135,7 +135,7 @@ async fn page_from(
             } else {
                 return Err(ApiError::new(
                     StatusCode::PRECONDITION_FAILED,
-                    "sign in to TIDAL on the Sources page first",
+                    "sign in to TIDAL under Settings › Music services first",
                 ));
             }
         }
@@ -732,7 +732,7 @@ pub(crate) async fn discover(
     } else {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to TIDAL on the Sources page first",
+            "sign in to TIDAL under Settings › Music services first",
         ));
     };
     let account = match &way {

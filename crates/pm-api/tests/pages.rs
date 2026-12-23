@@ -110,7 +110,12 @@ fn every_page_and_settings_tab_of_the_app_is_in_the_schema() {
         .filter_map(|(i, m)| tabs[i + m.len()..].split('\'').next())
         .collect();
     assert!(
-        keys.len() > 12 && keys.contains("privacy") && keys.contains("usage"),
+        keys.len() == 5
+            && keys.contains("accounts")
+            && keys.contains("services")
+            && keys.contains("playback")
+            && keys.contains("device")
+            && keys.contains("node"),
         "{keys:?}"
     );
     for k in &keys {

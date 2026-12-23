@@ -212,7 +212,7 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     }
     let d = s
         .discovery()
-        .ok_or("Pinakes isn't set up on this node (Settings › Discover)")?;
+        .ok_or("Pinakes isn't set up on this node (Settings › This node)")?;
     let query = pm_pubky::pinakes::SearchQuery {
         tags: Some(tags.join(",")),
         match_: (r.tags_match == "all").then(|| "all".to_string()),

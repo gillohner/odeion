@@ -247,7 +247,7 @@ const isPermutation = (q) => q.length === N && [...q].sort().join() === [...inOr
         const qc0 = sent.length;
         await page.click('#smplay');
         check(await until(async () => sent.slice(qc0).some((x) => /\/load$/.test(x.v)), 8000), `${T} a page's Play: its load goes out (held)`);
-        await page.evaluate(() => document.querySelector('[data-view="queue"]').click());
+        await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); });
         await page.waitForSelector('#qclear', { state: 'attached' });
         await page.evaluate(() => document.querySelector('#qclear').click()); await sleep(400);
         const cleared = () => sent.slice(qc0).some((x) => x.m === 'DELETE' && /\/queue$/.test(x.v));

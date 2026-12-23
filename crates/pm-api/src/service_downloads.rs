@@ -323,11 +323,10 @@ fn one(
         });
         match got {
             Ok(Some(f)) => (f.reader, f.ext),
-            Ok(None) => {
-                return Err(
-                    "Downloads from TIDAL need its full tracks: switch them on under Sources › TIDAL".into(),
-                )
-            }
+            Ok(None) => return Err(
+                "Downloads from TIDAL need its full tracks: switch them on under Settings › Music services"
+                    .into(),
+            ),
             Err(
                 pm_sources::tidal::full::FullError::Mode(m) | pm_sources::tidal::full::FullError::Track(m),
             ) => return Err(m),

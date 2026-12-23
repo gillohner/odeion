@@ -116,7 +116,7 @@ const boxNow = (page) => page.evaluate(() => {
         lb.putWait = 700;
         await page.fill('#lbform input[name=token]', 'a-token');
         await page.focus('#lbconnect'); await page.keyboard.press('Enter');
-        await sleep(150); await page.mouse.click(20, 730);
+        await sleep(150); await page.mouse.click(20, 400);
         await settled((b) => b && b.connected);
         const f = await focusNow(page);
         check(f === 'body', `${at} a click during Connect: the focus is left on the body (${f})`);

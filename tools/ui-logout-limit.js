@@ -212,9 +212,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       await waitBoth('menu twice', r0, d0, cut0);
     }
     {
-      await fx.go(page, '/settings/people'); await page.evaluate(() => { window.__sameLoad = true; });
+      await fx.go(page, '/settings/accounts'); await page.evaluate(() => { window.__sameLoad = true; });
       const there = await page.waitForSelector('#logout', { state: 'attached', timeout: 8000 }).then(() => true).catch(() => false);
-      check(there, `${at}: Settings › People has Log out`);
+      check(there, `${at}: Settings › Account has Log out`);
       if (there) {
         await page.$eval('#logout', (b) => { for (let d = b.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; b.scrollIntoView({ block: 'center' }); });
         const r0 = renewals.length; const d0 = deletes.length; const cut0 = await cuts();
@@ -235,9 +235,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     {
       const info = (scanning) => ({ body: { name: 'Fixture node', scanning, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } });
       state.fixtures['/info'] = info(true);
-      await fx.go(page, '/settings/people'); await page.evaluate(() => { window.__sameLoad = true; });
+      await fx.go(page, '/settings/accounts'); await page.evaluate(() => { window.__sameLoad = true; });
       const there = await page.waitForSelector('#logout', { state: 'attached', timeout: 8000 }).then(() => true).catch(() => false);
-      check(there, `${at}: drawn again: Settings › People has Log out`);
+      check(there, `${at}: drawn again: Settings › Account has Log out`);
       if (there) {
         const open = () => page.$eval('#logout', (b) => { for (let d = b.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; b.scrollIntoView({ block: 'center' }); });
         // (the button drawn now is marked: a draw again is a button without the mark)

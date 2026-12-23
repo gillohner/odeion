@@ -130,14 +130,17 @@ const forbidden = (reqs) => reqs.filter((r) => FORBIDDEN.some((re) => re.test(r.
     await p.evaluate(() => document.querySelector('#conn').click()); await sleep(1500);
     const afterTap = await linkNow();
     check(afterTap.state === 'connected' && afterTap.bar && !afterTap.ws, `${at}: phone: a tap on the status keeps it connected, no events socket, no "Node offline" bar (${JSON.stringify(afterTap)})`);
-    // Settings, opened as its own page
-    await fx.go(p, '/settings');
-    await p.waitForFunction(() => /running on this phone/i.test((document.querySelector('#main') || {}).innerText || ''), null, { timeout: 5000 }).catch(() => {});
+    // Settings: 4 tabs (Account, Music services, Playback, This device) with zero node mentions except Connect to a node
+    await fx.go(p, '/settings/services');
+    await p.waitForSelector('#servicesbox details[data-svc]', { timeout: 5000 }).catch(() => {});
+    const svcText = await p.locator('#main').innerText();
+    check(/TIDAL/.test(svcText) && /Qobuz/.test(svcText), `${at}: phone: Settings › Music services lists the streaming accounts`);
+    await fx.go(p, '/settings/device');
+    await p.waitForSelector('#phoneleave', { timeout: 5000 }).catch(() => {});
     const set = await p.locator('#main').innerText();
-    const heads = await p.$$eval('#main .set-h', (hs) => hs.map((h) => h.textContent.trim()));
-    check(heads[0] === 'This phone' && /running on this phone without a node/i.test(set), `${at}: phone: Settings shows the "This phone" group (${heads.join(', ')})`);
-    check(/TIDAL/.test(set) && /Qobuz/.test(set), `${at}: phone: Settings lists the streaming accounts`);
-    check(!/Favourites|Playlists/.test(set), `${at}: phone: Settings says Bookmarks and Collections, never Favourites or Playlists`);
+    const tabs = await p.$$eval('#main [data-stab]', (ts) => ts.map((t) => t.dataset.stab));
+    check(JSON.stringify(tabs) === JSON.stringify(['accounts', 'services', 'playback', 'device']), `${at}: phone: Settings has the 4 non-node tabs (${tabs.join(', ')})`);
+    check(!/Favourites|Playlists/.test(set + svcText), `${at}: phone: Settings says Bookmarks and Collections, never Favourites or Playlists`);
     const leave = p.locator('#main button', { hasText: 'Connect to a node' });
     check((await leave.count()) === 1, `${at}: phone: Settings has "Connect to a node"`);
     await p.screenshot({ path: path.join(SHOTS, `phone-settings-${w}.png`) });
@@ -152,7 +155,7 @@ const forbidden = (reqs) => reqs.filter((r) => FORBIDDEN.some((re) => re.test(r.
     // The page's boot asks /me, /zones and /info together, before it knows which backend this is
     // (c45144ee: one round trip on a slow link): one GET /zones per page load (two here, / and
     // /settings), which the phone answers with []. Nothing else of zones, and nothing more.
-    const boots = 2; const zoneBoots = run.reqs.filter((r) => r === 'GET /zones').length;
+    const boots = 3; const zoneBoots = run.reqs.filter((r) => r === 'GET /zones').length;
     const bad = forbidden(run.reqs.filter((r) => r !== 'GET /zones')); const ws = await p.evaluate(() => window.__ws);
     check(!bad.length, `${at}: phone: nothing asked of zones, Home, tags, reviews, Pubky, playlists or favourites (${bad.join(', ')})`);
     check(zoneBoots <= boots, `${at}: phone: /zones only in the boot's first reads, once a page load (${zoneBoots} for ${boots} loads)`);
@@ -177,7 +180,7 @@ const forbidden = (reqs) => reqs.filter((r) => FORBIDDEN.some((re) => re.test(r.
     const n = node.page;
     check(!(await n.evaluate(() => document.body.classList.contains('phone'))), `${at}: node: no phone class`);
     for (const v of ['home', 'library', 'zones']) check(await shown(n, `.nav-item[data-view="${v}"]`), `${at}: node: the ${v} nav item is offered`);
-    if (w < 600) for (const v of ['home', 'search', 'library', 'zones']) check(await shown(n, `[data-bnav="${v}"]`), `${at}: node: the ${v} tab is offered`);
+    if (w < 600) for (const v of ['home', 'search', 'playlists', 'library', 'zones']) check(await shown(n, `[data-bnav="${v}"]`), `${at}: node: the ${v} tab is offered`);
     if (w >= 600) check(await shown(n, '#zonebtn'), `${at}: node: the zone button is there`);
     check(node.reqs.some((r) => r === 'GET /zones'), `${at}: node: it reads its zones`);
     check((await n.evaluate(() => window.__ws)).some((u) => /\/v1\/events/.test(u)), `${at}: node: it opens its events socket`);
