@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On a phone, Collections rows show their full title instead of cutting it off.** The status pill (`LOCAL`, `SYNCED`, `WAITING`, `SMART`) now sits under the item count and description so titles wrap cleanly at 320 px and under larger Android text zoom, the shared-collection link hint stays readable, zoomed Create and Open buttons wrap below their boxes, a tag page's `"Also tagged:"` lines up with its chips, and link chips on a person's page no longer show underlines. Test: `tools/ui-phone-collections-rows.js`.
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.

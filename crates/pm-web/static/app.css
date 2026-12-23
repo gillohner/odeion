@@ -3648,6 +3648,34 @@ body:has(> #nowplaying:not([hidden])) .skip { display: none; } /* (nor over Now 
    the DSP editor's, beside the purple of a song list's Select boxes) */
 input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
 
+/* Collections & smart collections rows on phones: put the status pill (local/synced/waiting/smart)
+   under the summary instead of beside the title, and let collection titles wrap instead of cutting
+   off to a few letters at 320 px or with Android text zoom. */
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "art text play" "art pill play";
+  row-gap: var(--sp-1);
+  column-gap: var(--sp-3);
+}
+html[data-shell="phone"] .list-row[data-smart] {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "art text" "art pill";
+}
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .art { grid-area: art; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .grow { grid-area: text; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .pill { grid-area: pill; justify-self: start; }
+html[data-shell="phone"] .list-row[data-pl] > [data-plplay] { grid-area: play; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) .name { white-space: normal; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) :is(.name, .sub) { overflow-wrap: anywhere; }
+/* At 100% zoom 18ch < 160px so Create/Open keep their row at 320-412 px; with larger Android text
+   zoom the fields grow and wrap Create/Open below so hints and typed text stay readable. */
+html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch); }
+/* Tag page "Also tagged:" label centers against its chips; Person page external link chips drop underlines
+   and wrap long unspaced URLs within the viewport. */
+#tagcotags .chips { align-items: center; }
+:is(.chips, .sbar) a.chip { text-decoration: none; max-width: 100%; overflow-wrap: anywhere; }
+
 /* ---- forced colours (Windows High Contrast) ---- */
 /* The system paints its own colours over backgrounds and removes shadows: what is drawn only with
    those (sliders, switches, the chosen item's fill, progress bars) gets a shape that stays */
