@@ -1,0 +1,316 @@
+// Person, shared collection, and collection visibility focus/retry/stale-draw checks:
+//   1. Person page (#pfollow): stays busy without disabling, keeps focus on failure and across
+//      Follow/Unfollow redraws without skeleton flash or scroll jump, skips redraw when navigated
+//      away in flight; Collections they share failure shows Try again (#pshretry, >= 44 px on phone)
+//      preserving focus across failures/success/disconnects and opens loaded rows by keyboard;
+//      failed in-place Follow redraw moves focus to Try again.
+//   2. Shared collection (/shared/<user>/<id>): stickyHead Play appears on scroll, Save a copy
+//      (#shcopy) doesn't hijack navigation if left in flight.
+//   3. Collection visibility (#plshare <-> #plunshare): keyboard toggle keeps focus on the new
+//      button (falling back to Try again on redraw failure), and leaves focus alone if user acted.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-person-shared-focus.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || '/tmp/person-shared-focus-shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+
+let passed = 0; let failed = 0;
+const check = (ok, what) => { if (ok) { passed++; console.log(`ok   ${what}`); } else { failed++; console.log(`FAIL ${what}`); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 6000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return null; await sleep(40); } };
+const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+
+const PK1 = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+const PK2 = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+const SH1 = '0035WKVKQDHSP';
+const SH2 = '0035WKVKQDHSR';
+
+const makePerson = (id, name, following) => ({
+  id,
+  name,
+  known: true,
+  you: false,
+  following,
+  followed_by: false,
+  followers: following ? 13 : 12,
+  following_count: 5,
+  bio: 'Listener of synth and classical.',
+  profile_url: `https://pubky.app/profile/${id}`,
+  links: [],
+  tags: [['ambient', 4], ['techno', 2]],
+  tagged: Array.from({ length: 12 }, (_, k) => ({ kind: 'song', id: 'lib-1', title: `Tagged song ${k + 1}`, subtitle: 'Sefa' })),
+});
+
+const makeShared = (id, name, n = 20) => ({
+  summary: { id, name, items: n, tracks_only: true, visibility: 'public', synced: true, link: `pubky://${PK1}/pub/social/v1/posts/${id}` },
+  entries: Array.from({ length: n }, () => ({ kind: 'track', uri: fx.SONG })),
+  play_from: {
+    items: Array.from({ length: n }, (_, k) => ({
+      index: k,
+      uri: fx.SONG,
+      title: `${fx.track.title} ${k + 1}`,
+      artist: 'Sefa, Dr. Peacock',
+      duration_ms: fx.track.duration_ms,
+      track_id: 1,
+      plays_from: { service: 'library', label: 'Your library' },
+    })),
+  },
+});
+
+const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [w, mobile] of SIZES) {
+      const tag = `${w}${mobile ? '-phone' : ''}`;
+      let following = false;
+      let followGate = null;
+      let followRefetchGate = null;
+      let followStatus = 200;
+      let profileStatus = 200;
+      let followCalls = 0;
+      let profileCalls = 0;
+      let sharedStatus = 502;
+      let sharedCalls = 0;
+      let sharedGate = null;
+      let copyGate = null;
+      let plPublic = false;
+      let plFail = false;
+
+      const { page, context, state } = await fx.create(browser, w, {
+        mobile,
+        fixtures: {
+          '/pubky': { body: { user: PK2, sync: { running: false } } },
+        },
+      });
+
+      await page.route(/\/v1\/profiles\/[^/]+$/, async (r) => {
+        profileCalls++;
+        const id = new URL(r.request().url()).pathname.split('/').pop();
+        if (id === PK1 && followRefetchGate) await followRefetchGate;
+        if (id === PK1 && profileStatus !== 200) return json(r, { error: 'profile server error' }, profileStatus);
+        const name = id === PK1 ? 'Ada Lovelace' : 'Grace Hopper';
+        return json(r, makePerson(id, name, id === PK1 ? following : false));
+      });
+      await page.route(/\/v1\/profiles\/[^/]+\/follow$/, async (r) => {
+        followCalls++;
+        if (followGate) await followGate;
+        if (followStatus !== 200) return json(r, { error: 'homeserver unreachable' }, followStatus);
+        following = r.request().method() === 'PUT';
+        return json(r, { ok: true });
+      });
+      await page.route(/\/v1\/shared\/[^/]+\/playlists$/, async (r) => {
+        sharedCalls++;
+        const id = new URL(r.request().url()).pathname.split('/')[3];
+        if (id === PK1 && sharedGate) await sharedGate;
+        if (id === PK2) return json(r, []);
+        if (sharedStatus !== 200) return json(r, { error: 'their homeserver did not answer' }, sharedStatus);
+        return json(r, [{ id: SH1, name: 'Late Night Dub', items: 20, tracks_only: true, visibility: 'public', synced: true }]);
+      });
+      await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+$/, async (r) => {
+        const parts = new URL(r.request().url()).pathname.split('/');
+        const id = parts[parts.length - 1];
+        return json(r, makeShared(id, id === SH1 ? 'Late Night Dub' : 'Older Shared'));
+      });
+      await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+\/copy$/, async (r) => {
+        if (copyGate) await copyGate;
+        return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
+      });
+      await page.route('**/v1/playlists/c1/visibility', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        plPublic = !!b.public;
+        return json(r, { summary: { ...fx.summary, id: 'c1', visibility: plPublic ? 'public' : 'private', synced: false } });
+      });
+      await page.route('**/v1/playlists/c1', (r) => (plFail
+        ? json(r, { error: 'collection unavailable' }, 502)
+        : json(r, {
+          ...fx.detail,
+          summary: { ...fx.summary, id: 'c1', visibility: plPublic ? 'public' : 'private', synced: false },
+          playlist: { ...fx.detail.playlist, visibility: plPublic ? 'public' : 'private', synced: false },
+        })));
+
+      try {
+        // ---- 1. Person page: Follow busy, failure focus, success focus/scroll/no-skeleton, Retry shared ----
+        await fx.go(page, `/person/${PK1}`);
+        await page.waitForSelector('#pfollow');
+        await page.evaluate(() => {
+          window.__sawSkeleton = false;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .navskel, #main .sk-grid')) window.__sawSkeleton = true;
+          }).observe(document.querySelector('#main'), { childList: true, subtree: true });
+          const m = document.querySelector('#main');
+          m.scrollTop = 120;
+        });
+
+        // Hold PUT /follow and press Enter: stays busy without disabled=true, blocks duplicate press
+        let relFollow; followGate = new Promise((res) => { relFollow = res; }); followStatus = 502;
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-busy') === 'true'));
+        const busyState = await page.evaluate(() => {
+          const b = document.querySelector('#pfollow');
+          return { busy: b?.getAttribute('aria-busy'), dis: b?.getAttribute('aria-disabled'), nativeDis: b?.disabled, active: document.activeElement?.id };
+        });
+        check(busyState.busy === 'true' && busyState.dis === 'true' && !busyState.nativeDis, `${tag}: Follow sets aria-busy/aria-disabled without disabling`);
+        check(busyState.active === 'pfollow', `${tag}: Follow keeps focus while in flight (${busyState.active})`);
+        await page.click('#pfollow', { force: true });
+        check(followCalls === 1, `${tag}: second click while Follow in flight ignored (${followCalls})`);
+        relFollow(); followGate = null;
+        await until(() => page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-busy') !== 'true'));
+        check(await page.evaluate(() => document.activeElement?.id === 'pfollow'), `${tag}: failed Follow keeps focus on #pfollow`);
+
+        // Succeed Follow: stays busy while render() re-fetches, no skeleton flash, scroll preserved, focus stays on #pfollow
+        followStatus = 200;
+        let relRefetch; followRefetchGate = new Promise((res) => { relRefetch = res; });
+        const scrollBefore = await page.evaluate(() => document.querySelector('#main').scrollTop);
+        await page.evaluate(() => { window.__sawSkeleton = false; });
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await until(() => Promise.resolve(followCalls >= 2));
+        await sleep(60);
+        const busyDuringRedraw = await page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-busy'));
+        check(busyDuringRedraw === 'true', `${tag}: Follow stays aria-busy while render() re-fetches (${busyDuringRedraw})`);
+        await page.click('#pfollow', { force: true });
+        check(followCalls === 2, `${tag}: second click during Follow redraw ignored (${followCalls})`);
+        relRefetch(); followRefetchGate = null;
+        const followed = await until(() => page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-pressed') === 'true'));
+        check(!!followed, `${tag}: Follow updates button to Following`);
+        const afterFollow = await page.evaluate(() => ({
+          sk: window.__sawSkeleton,
+          top: document.querySelector('#main').scrollTop,
+          active: document.activeElement?.id,
+        }));
+        check(!afterFollow.sk, `${tag}: Follow redraw does not flash whole-page skeleton`);
+        check(Math.abs(afterFollow.top - scrollBefore) <= 2, `${tag}: Follow redraw preserves scroll (${scrollBefore} -> ${afterFollow.top})`);
+        check(afterFollow.active === 'pfollow', `${tag}: Follow redraw keeps focus on #pfollow (${afterFollow.active})`);
+
+        // Retry Collections they share (#pshretry): 44 px on phone, fail keeps focus on #pshretry, succeed opens [data-pshared] by keyboard
+        await page.waitForSelector('#pshretry');
+        if (mobile) {
+          const retryRect = await page.locator('#pshretry').boundingBox();
+          check(!!retryRect && retryRect.height >= 44, `${tag}: #pshretry touch target >= 44 px (${retryRect && retryRect.height})`);
+        }
+        await page.focus('#pshretry');
+        await page.keyboard.press('Enter');
+        await until(() => Promise.resolve(sharedCalls >= 2));
+        await sleep(100);
+        check(await page.evaluate(() => document.activeElement?.id === 'pshretry'), `${tag}: failed shared retry keeps focus on #pshretry`);
+        sharedStatus = 200;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('[data-pshared]');
+        const secFocus = await page.evaluate(() => {
+          const a = document.activeElement;
+          const row = document.querySelector('[data-pshared]');
+          return { inSec: a?.id === 'pshared', tab: row?.getAttribute('tabindex') };
+        });
+        check(secFocus.inSec && secFocus.tab === '0', `${tag}: succeeded shared retry moves focus to #pshared and rows are keyboard-reachable (${JSON.stringify(secFocus)})`);
+        await page.screenshot({ path: path.join(SHOTS, `person-after-${tag}.png`) });
+        await fx.cleanCopy(page);
+
+        // Navigate to PK2 while Unfollow on PK1 is in flight -> stays on PK2 and fires no extra profile re-fetch
+        const homeBtn = mobile ? '#bottomnav [data-bnav="home"]' : '.nav-item[data-view="home"]';
+        const profilesBeforeLeave = profileCalls;
+        let relUnfollow; followGate = new Promise((res) => { relUnfollow = res; });
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-busy') === 'true'));
+        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK2}`);
+        await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'));
+        const profilesAtPK2 = profileCalls;
+        relUnfollow(); followGate = null;
+        await sleep(250);
+        check(await page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'), `${tag}: leaving PK1 for PK2 during Unfollow stays on PK2`);
+        check(profileCalls === profilesAtPK2 && profilesAtPK2 === profilesBeforeLeave + 1, `${tag}: leaving person page during Unfollow fires no profile re-fetch (${profilesAtPK2} -> ${profileCalls})`);
+
+        // Leaving PK1 while #pshretry's readShared() (bypasses navApiFor) is in flight -> late PK1 shared list does not overwrite PK2
+        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK1}`);
+        await page.waitForSelector('#pfollow');
+        sharedStatus = 502;
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#pshretry');
+        sharedStatus = 200;
+        let relSharedRetry; sharedGate = new Promise((res) => { relSharedRetry = res; });
+        await page.focus('#pshretry');
+        await page.keyboard.press('Enter');
+        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK2}`);
+        await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'));
+        relSharedRetry(); sharedGate = null;
+        await sleep(200);
+        check(await page.evaluate(() => !document.querySelector('#pshared [data-pshared]')), `${tag}: late #pshretry response from PK1 does not mutate PK2`);
+
+        // In-place Follow redraw failing on GET /profiles moves focus to Try again (not BODY)
+        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK1}`);
+        await page.waitForSelector('#pfollow');
+        profileStatus = 502;
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]')));
+        check(await page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')), `${tag}: failed in-place Follow redraw focuses Try again (${await page.evaluate(() => document.activeElement?.tagName)})`);
+        profileStatus = 200;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('[data-pshared]');
+
+        // Enter on [data-pshared] opens /shared/<pk>/<id>
+        await page.focus('#pshared [data-pshared]');
+        await page.keyboard.press('Enter');
+        const openedShared = await until(() => page.evaluate((want) => location.pathname === want, `/shared/${PK1}/${SH1}`));
+        check(!!openedShared, `${tag}: Enter on [data-pshared] opens shared collection`);
+
+        // ---- 2. Shared collection: stickyHead, Save a copy navigation guard ----
+        await page.waitForSelector('#shcopy');
+        // stickyHead on scroll
+        await page.evaluate(() => { const m = document.querySelector('#main'); m.scrollTop = 600; });
+        const stickyShown = await until(() => page.evaluate(() => { const s = document.querySelector('.stickyhead'); return s && !s.hidden; }));
+        check(!!stickyShown, `${tag}: shared collection shows stickyHead Play on scroll`);
+        await page.screenshot({ path: path.join(SHOTS, `shared-sticky-${tag}.png`) });
+
+        // Save a copy: busy + doesn't hijack SPA navigation if left in flight
+        let relCopy; copyGate = new Promise((res) => { relCopy = res; });
+        await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
+        await page.click('#shcopy');
+        await until(() => page.evaluate(() => document.querySelector('#shcopy')?.getAttribute('aria-busy') === 'true'));
+        await page.click(homeBtn);
+        await until(() => page.evaluate(() => location.pathname === '/'));
+        relCopy(); copyGate = null;
+        await sleep(250);
+        check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
+
+        // ---- 3. Playlist visibility toggle keeps keyboard focus across #plshare <-> #plunshare ----
+        plPublic = false; plFail = false;
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plshare');
+        await page.focus('#plshare');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] .choice.primary');
+        await page.keyboard.press('Enter');
+        const toUnshare = await until(() => page.evaluate(() => document.activeElement?.id === 'plunshare'));
+        check(!!toUnshare, `${tag}: Share on Pubky via keyboard moves focus to #plunshare (${await page.evaluate(() => document.activeElement?.id)})`);
+        await page.keyboard.press('Enter');
+        const toShare = await until(() => page.evaluate(() => document.activeElement?.id === 'plshare'));
+        check(!!toShare, `${tag}: Make private via keyboard moves focus to #plshare (${await page.evaluate(() => document.activeElement?.id)})`);
+
+        // Failed redraw after Share on Pubky falls back to Try again
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] .choice.primary');
+        plFail = true;
+        await page.keyboard.press('Enter');
+        const toVisRetry = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')));
+        check(!!toVisRetry, `${tag}: failed visibility redraw moves focus to Try again`);
+        plFail = false;
+
+        check(!state.errors.length, `${tag}: no page errors ${state.errors.join('; ')}`);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${passed} ok, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
