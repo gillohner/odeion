@@ -134,7 +134,7 @@
   const libraryRedraw = () => {
     // (the redraw below comes before the new song count, songsChanged)
     api('GET', '/info').then((i) => { state.info = i; watchScan(i); if (link.up) setConn('ok', nodeLabel()); songsChanged(); }).catch(() => {});
-    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist'].includes(state.view)) render();
+    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) render();
   };
   const libraryChangedNow = () => { libraryForget(); libraryRedraw(); };
   // The node says so after every write to the library (an import: once per file). A hidden tab

@@ -324,6 +324,74 @@ async function phone(browser, width, android) {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Narrower desktop widths (768–960 px collapsed sidebar, 921–1120 px with the 232 px sidebar):
+    // the selection bar uses its shorter Queue / Collection labels (keeping full aria-labels) and
+    // tighter spacing so it stays on one row down to 768 px collapsed (and 921–1120 px expanded) even
+    // with two-digit selection counts and None shown; where even that cannot fit (<= 760 px collapsed,
+    // or <= 920 px with the expanded sidebar), it wraps cleanly into two balanced rows with count,
+    // All/None and Stop selecting on top and actions below. Run under a true coarse pointer
+    // (isMobile: true at desktop viewport widths, as tools/ui-tablet.js does) so @media (pointer: coarse)
+    // matches and verifies touch targets do not steal adjacent button edges across the 6 px gaps.
+    const coarseBrowser = (() => {
+      const orig = browser.newContext.bind(browser);
+      const b2 = Object.create(browser);
+      b2.newContext = (o) => orig({ ...o, hasTouch: true, isMobile: true });
+      return b2;
+    })();
+    for (const [w, side, wantOneRow] of [[1101, 'auto', true], [900, 'auto', true], [820, 'auto', true], [768, 'auto', true], [1024, 'names', true], [930, 'names', true], [900, 'names', false], [768, 'names', false], [740, 'auto', false], [640, 'auto', false]]) {
+      const at = `${w} desktop bar wrap, sidebar ${side}`;
+      const { context, page, state } = await fx.create(coarseBrowser, w, { touch: true, fixtures, tracks, collections: [summary] });
+      try {
+        await context.addInitScript((side) => { try { localStorage.setItem('pm.sidebar', side); } catch { /* none */ } }, side);
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        // Press All so the wider "14 songs selected" + "None" + Remove state is measured too.
+        await page.click('.selbar [data-sel="all"]');
+        await page.waitForTimeout(200);
+        const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+        check(coarse, `${at}: @media (pointer: coarse) matches`);
+        const gapSafe = await page.evaluate(() => {
+          const btns = [...document.querySelectorAll('.selbar button')].filter((b) => b.getClientRects().length);
+          const bad = [];
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            const midY = (r.top + r.bottom) / 2;
+            const midX = (r.left + r.right) / 2;
+            for (const [side, px, py] of [['right', r.right + 2, midY], ['left', r.left - 2, midY], ['top', midX, r.top - 2], ['bottom', midX, r.bottom + 2]]) {
+              const hit = document.elementFromPoint(px, py)?.closest('button');
+              if (hit && hit !== b) bad.push(`${b.dataset.sel}+2px ${side} → ${hit.dataset.sel}`);
+            }
+          }
+          return bad;
+        });
+        check(!gapSafe.length, `${at}: coarse touch targets stay clear across gaps (${gapSafe.join('; ') || 'all'})`);
+        const reach = await page.evaluate(() => [...document.querySelectorAll('.selbar button')].filter((b) => b.getClientRects().length).map((b) => {
+          const r = b.getBoundingClientRect();
+          const top = parseFloat(getComputedStyle(b, '::before').top) || 0;
+          const bot = parseFloat(getComputedStyle(b, '::before').bottom) || 0;
+          const h = r.height - top - bot;
+          return { k: b.dataset.sel, h };
+        }).filter((x) => x.h < 39.5).map((x) => `${x.k}=${x.h.toFixed(1)}`));
+        check(!reach.length, `${at}: coarse touch targets are at least 40 px tall (${reach.join(', ') || 'all'})`);
+        const lay = await layout(page);
+        const nm = await names(page);
+        const took = await stolen(page);
+        const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (wantOneRow) {
+          check(lay.rows.length === 1 && !lay.cut.length, `${at}: the bar fits on one row with no clipped label (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);
+          check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection', `${at}: short labels shown (${JSON.stringify(lay.shows)})`);
+        } else {
+          const two = lay.rows.length === 2 && ['count', 'all', 'cancel'].every((k) => lay.rows[0].includes(k)) && lay.rows[0].length === 3 && ACTS.every((k) => lay.rows[1].includes(k)) && lay.rows[1].length === ACTS.length;
+          check(two && !lay.cut.length, `${at}: wraps cleanly into two balanced rows without stranding × alone (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);
+        }
+        check(!took.length, `${at}: a tap just inside a button's edge is that button's (${took.join('; ') || 'all'})`);
+        check(nm.queue === 1 && nm.playlist === 1, `${at}: accessible names stay Add to queue and Add to collection… (${JSON.stringify(nm)})`);
+        check(Math.abs(lay.barMid - lay.pageMid) <= 2 && over <= 0, `${at}: centred over page without overflow (bar ${lay.barMid.toFixed(1)} vs page ${lay.pageMid.toFixed(1)}, over ${over})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
