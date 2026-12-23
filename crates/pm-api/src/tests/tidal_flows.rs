@@ -2732,6 +2732,110 @@ async fn discover_leaves_out_every_saved_song_and_keeps_a_copy_per_account() {
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
 
+/// Saved TIDAL songs in a smart collection: the ids are read once, not once per page of songs; a
+/// slow TIDAL never holds the collection up, a second look doesn't start a second read and finds
+/// what the first one read; one that fails isn't asked again at once.
+#[tokio::test]
+async fn a_collection_reads_saved_tidal_songs_once_and_never_waits_long() {
+    use axum::extract::RawQuery;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let list = {
+        let (asks, gate) = (asks.clone(), gate.clone());
+        move |RawQuery(q): RawQuery, h: axum::http::HeaderMap| {
+            let (asks, mut gate) = (asks.clone(), gate.clone());
+            async move {
+                asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = gate.wait_for(|open| *open).await;
+                if h["authorization"] == "Bearer token-bad" {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({})));
+                }
+                let q = q.unwrap_or_default();
+                let page: usize = (1..5).find(|n| q.contains(&format!("cursor={n}"))).unwrap_or(0);
+                let ids: Vec<serde_json::Value> = (0..20)
+                    .map(|i| serde_json::json!({"id": (3000 + page * 20 + i).to_string(), "type": "tracks"}))
+                    .collect();
+                let mut v = serde_json::json!({ "data": ids });
+                if page < 4 {
+                    v["links"]["next"] =
+                        format!("/userCollectionTracks/me/relationships/items?cursor={}", page + 1).into();
+                }
+                (StatusCode::OK, Json(v))
+            }
+        }
+    };
+    let mock = Router::new()
+        .route("/userCollectionTracks/{uid}/relationships/items", get(list))
+        .route(
+            "/tracks",
+            get(|RawQuery(q): RawQuery| async move {
+                let q = q.unwrap_or_default();
+                let ids = q.split('&').filter_map(|p| p.strip_prefix("filter%5Bid%5D="));
+                let data: Vec<serde_json::Value> = ids
+                    .map(|id| serde_json::json!({"id": id, "type": "tracks", "attributes": {"title": format!("Song {id}"), "duration": "PT3M"}}))
+                    .collect();
+                Json(serde_json::json!({ "data": data }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.login_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let sign_in = |token: &str, uid: &str| {
+        let u = serde_json::json!({"access_token": token, "expires_at": 4_000_000_000_i64, "user_id": uid, "country": "DE", "scope": "collection.read"});
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("tidal.user", &u.to_string()).unwrap();
+    };
+    sign_in("token-slow", "94001");
+    let app = router(s.clone());
+    let rule = serde_json::json!({"rules": [{"field": "bookmark", "value": true}], "limit": 1000});
+    let look = || call(&app, "POST", "/v1/smart/preview", Some(rule.clone()));
+    let began = std::time::Instant::now();
+    let ((st, a), (_, b)) = tokio::join!(look(), look());
+    assert_eq!(st, StatusCode::OK, "{a}");
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(5),
+        "TIDAL never answered"
+    );
+    for r in [&a, &b] {
+        let note = r["network_note"].as_str().unwrap_or_default();
+        assert!(note.contains("TIDAL tracks are still being read"), "{r}");
+    }
+    open.send(true).unwrap();
+    let mut seen = serde_json::Value::Null;
+    for _ in 0..100 {
+        seen = look().await.1;
+        if seen["matched"] == 100 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(seen["matched"], 100, "{}", seen["network_note"]);
+    assert!(seen["network_note"].is_null(), "{}", seen["network_note"]);
+    let asked = || asks.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(asked(), 5, "five pages of ids, once");
+    sign_in("token-bad", "94002");
+    for _ in 0..3 {
+        let (_, r) = look().await;
+        assert_eq!(r["matched"], 0, "{r}");
+        let note = r["network_note"].as_str().unwrap_or_default();
+        assert!(note.contains("could not be read completely"), "{r}");
+    }
+    assert_eq!(asked(), 6, "a failure is remembered a while");
+}
+
 /// The TIDAL songs under way have a limit for each person, whoever else plays; an answer left
 /// unread keeps its place, also for a song the node kept, and gives it back when it is read.
 #[tokio::test(flavor = "multi_thread")]

@@ -5,7 +5,7 @@
 //! - **The grant.** A listener approves the node in Ring a second time, for
 //!   [`PERSONAL_CAPABILITIES`] only (their bookmarks and collections folders: no vault, no files).
 //!   A grant kept for less or more (bookmarks only, from before collections came) is removed: they
-//!   connect again.
+//!   connect again. One that lacks only the public tags folder stays, and the first tag asks for it.
 //!   The node keeps that session only when the approver is the listener asking, in
 //!   `<data>/grants/<z32>.session` (created 0600, never in a backup), and it goes when they
 //!   disconnect or People › Remove removes them. It is never used for anyone else.
@@ -36,6 +36,10 @@ use std::time::{Duration, Instant};
 /// homeserver: those folders, nothing else.
 pub const PERSONAL_CAPABILITIES: &str =
     "/priv/social/v1/bookmarks/:rw,/priv/social/v1/posts/:rw,/pub/social/v1/posts/:rw,/pub/social/v1/tags/:rw";
+
+/// The part of [`PERSONAL_CAPABILITIES`] asked for since listeners can tag. A grant from before
+/// has not got it and stays good for bookmarks and collections; their first tag asks again.
+const TAGS_CAPABILITY: &str = "/pub/social/v1/tags/:rw";
 
 /// How long one call to a listener's homeserver may take before the node answers from its copy.
 const CALL_LIMIT: Duration = Duration::from_secs(8);
@@ -117,6 +121,10 @@ pub trait PersonalHomeserver: Send + Sync {
     async fn write(&self, key: &str, path: &str, body: &serde_json::Value) -> Result<(), PersonalError>;
     /// Removes the file at `path`; one that isn't there is no error.
     async fn remove(&self, key: &str, path: &str) -> Result<(), PersonalError>;
+    /// Whether the grant of `key` has the public tags folder (`TAGS_CAPABILITY`).
+    async fn may_tag(&self, _key: &str) -> bool {
+        true
+    }
 }
 
 /// Where grants are kept: `<data>/grants/`, next to the library.
@@ -250,7 +258,10 @@ impl Grants {
     /// asks for now ([`may_keep`]). One that doesn't fit (kept by an earlier build that asked for
     /// more) is removed, so the node holds no key wider than it uses; they connect again.
     fn may_hold(&self, key: &str, approver: &str, granted: &[String]) -> Result<(), PersonalError> {
-        let Err(why) = may_keep(key, approver, granted) else {
+        // (from before listeners could tag: good for the rest, [`Self::may_tag`] says no)
+        let mut with_tags = granted.to_vec();
+        with_tags.push(TAGS_CAPABILITY.to_string());
+        let Err(why) = may_keep(key, approver, &with_tags) else {
             return Ok(());
         };
         sessions().lock().expect("sessions").remove(key);
@@ -377,6 +388,18 @@ impl PersonalHomeserver for Grants {
     async fn delete_bookmark(&self, key: &str, uri: &str) -> Result<(), PersonalError> {
         let path = pm_pubky::v1::bookmark_path(uri).map_err(unbuildable)?;
         self.remove(key, &path).await
+    }
+
+    async fn may_tag(&self, key: &str) -> bool {
+        match self.session(key).await {
+            Ok((session, _)) => pm_pubky::homeserver::missing_capabilities(
+                &pm_pubky::homeserver::session_capabilities(&session),
+                TAGS_CAPABILITY,
+            )
+            .is_empty(),
+            // (away: the call that follows says so; a grant found wrong is gone by now)
+            Err(_) => self.connected(key),
+        }
     }
 
     async fn list(&self, key: &str, dir: &str, expected: bool) -> Result<Vec<String>, PersonalError> {
@@ -1551,6 +1574,33 @@ mod tests {
             Err(PersonalError::Refused(_))
         ));
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_grant_from_before_listeners_could_tag_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = Grants {
+            dir: dir.path().to_path_buf(),
+            hs: None,
+        };
+        let k = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        let file = grant_file(dir.path(), k).unwrap();
+        crate::imports::write_private(&file, b"fixture-secret").unwrap();
+        let before: Vec<String> = PERSONAL_CAPABILITIES
+            .split(',')
+            .filter(|c| *c != TAGS_CAPABILITY)
+            .map(String::from)
+            .collect();
+        assert_eq!(before.len(), 3);
+        assert!(
+            g.may_hold(k, k, &before).is_ok(),
+            "bookmarks and collections go on"
+        );
+        assert!(file.exists());
+        assert!(
+            may_keep(k, k, &before).is_err(),
+            "a new approval needs every folder"
+        );
     }
 
     #[test]

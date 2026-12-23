@@ -374,14 +374,26 @@ const K_CAROL = 'c'.repeat(52);
         assert.equal(joiningFocus.busy, 'true', 'joining button has aria-busy=true');
         assert.equal(joiningFocus.ariaDisabled, 'true', 'joining button has aria-disabled=true');
         assert.equal(joiningFocus.disabled, false, 'joining button stays focusable (not disabled)');
+        assert.equal(await page.evaluate((k) => document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.getAttribute('aria-disabled'), K_BOB), 'true', 'the others wait too, and say so');
         const hitsJoin = state.hits.length;
         await page.keyboard.press('Space');
         await page.keyboard.press('Enter');
         await sleep(60);
         assert.equal(joinCalls, 4, 'Enter/Space while joining does not send a second join');
         assert.equal(state.hits.length, hitsJoin, 'Space while joining does not toggle playback or re-send');
+        // Joined, but who listens isn't read again yet: still "Joining…", and Enter opens no menu
+        let releaseRead; const heldRead = new Promise((res) => { releaseRead = res; });
+        const holdRead = async (r) => { if (r.request().method() === 'GET') await heldRead; return r.fallback(); };
+        await page.route(/\/v1\/presence(\?|$)/, holdRead);
         releaseJoin();
+        await until(() => page.evaluate(() => /Listening along with/.test(document.querySelector('#toast')?.textContent || '')));
+        await page.keyboard.press('Enter');
+        await sleep(60);
+        const between = await page.evaluate((k) => ({ busy: document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.getAttribute('aria-busy'), menu: !!document.querySelector('.popover.menu:not([hidden]) [data-mi]') }), K_ALICE);
+        assert.deepEqual([between.busy, between.menu, joinCalls], ['true', false, 4], `still joining until who listens is read (${JSON.stringify(between)})`);
+        releaseRead();
         await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+        await page.unroute(/\/v1\/presence(\?|$)/, holdRead);
         assert.equal(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'focus moves to #alongleave after Listen from menu + slow join');
 
         // Leave back to z1, then hit a 409 ("Someone else is listening") -> Listen from menu opens

@@ -360,7 +360,7 @@
     if (method === 'GET') return apiSend(method, path, body, opts);
     // A tag written anywhere: an item page's kept Pubky tags are out of date (again once it lands: an
     // answer asked for while it was on its way may not have it yet)
-    const tagWrite = path.split('?')[0] === '/tags'; if (tagWrite) forgetHeroPub();
+    const tagWrite = /^\/tags(\/|$)/.test(path.split('?')[0]); if (tagWrite) forgetHeroPub();
     // A playlist written (made, changed, deleted) or music imported: the kept searches holding the
     // library's answers are out of date once it is answered (libWrote, forgetLibrarySearches)
     const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/playlists\/[^/]+\/copy$/.test(path);

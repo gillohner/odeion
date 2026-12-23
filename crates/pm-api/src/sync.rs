@@ -541,12 +541,17 @@ impl PubkySync {
         }
         let pending = self.lib(library)?.unsynced_tags()?;
         let total = pending.len();
+        let mut not_written: HashSet<String> = HashSet::new();
         for (done, row) in pending.into_iter().enumerate() {
             if spent(&report) {
                 report.pending += total - done;
                 break;
             }
             self.current()?;
+            // (an item keeps its old tag until its new one is there)
+            if row.deleted && not_written.contains(&row.uri) {
+                continue;
+            }
             if row.deleted {
                 // Also the older folders, for a tag written there and never moved
                 for old in [
@@ -572,6 +577,7 @@ impl PubkySync {
                         report
                             .errors
                             .push(format!("tag {} on {}: {e}", row.label, row.uri));
+                        not_written.insert(row.uri.clone());
                         continue;
                     }
                 };
@@ -580,10 +586,12 @@ impl PubkySync {
                         "tag {} on {}: id {} is not {id}",
                         row.label, row.uri, row.id
                     ));
+                    not_written.insert(row.uri.clone());
                     continue;
                 }
                 if let Err(e) = self.write_object(&path, &tag).await {
                     report.errors.push(tag_write_hint(format!("write {path}: {e}")));
+                    not_written.insert(row.uri.clone());
                     continue;
                 }
                 report.pushed += 1;
@@ -1111,7 +1119,7 @@ impl PubkySync {
     }
 
     /// Write an object for this pass, never once another sign-in replaced this session.
-    pub(crate) async fn write_object<T: serde::Serialize + Sync + ?Sized>(
+    async fn write_object<T: serde::Serialize + Sync + ?Sized>(
         &self,
         path: &str,
         value: &T,
@@ -1123,7 +1131,7 @@ impl PubkySync {
     }
 
     /// Delete, counting "already gone" as done.
-    pub(crate) async fn delete_quietly(&self, path: &str) -> Result<(), HomeserverError> {
+    async fn delete_quietly(&self, path: &str) -> Result<(), HomeserverError> {
         // Never once another sign-in replaced this session (the pass ends at its next check)
         if self.is_retired() {
             return Err(HomeserverError::Transport(pm_pubky::homeserver::REPLACED.into()));

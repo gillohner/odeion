@@ -413,6 +413,7 @@ fn v1_routes() -> access::Routes {
         )
         .route("/tags", get(tags::list).put(tags::put).delete(tags::delete))
         .route("/tags/bulk", post(tags::bulk))
+        .route("/tags/tracks", post(tags::tracks))
         .route("/tags/suggestions", get(tags::suggestions))
         .route("/tags/rename", post(tags::rename))
         .route("/tags/merge", post(tags::merge))
@@ -883,6 +884,11 @@ fn v1_routes() -> access::Routes {
         .route("/party/guest", get(party::guest))
         .route("/party/guest/search", get(party::search))
         .route("/party/guest/queue", post(party::add))
+}
+
+/// At the node's start: goes on with the listeners' tag changes their homeservers don't have yet.
+pub fn resume_listener_tags(s: &Arc<NodeState>) {
+    personal_tags::resume(s);
 }
 
 pub fn router(state: Arc<NodeState>) -> Router {
@@ -3087,6 +3093,10 @@ async fn update_node_settings(
     }
     if let Some(g) = req.genre_tags {
         let lib = s.library.lock().expect("library poisoned");
+        // (switched on anew: the genres taken off since the last time come back too)
+        if g && !tags::genre_tags_on(&lib) {
+            lib.delete_setting(tags::GENRES_OFF_KEY)?;
+        }
         lib.set_setting(tags::GENRE_TAGS_KEY, if g { "1" } else { "0" })?;
         // Switched on: the tags now (they go out with the next sync); off keeps the ones made
         if g {
@@ -4192,6 +4202,11 @@ mod tests {
             w.write_sample(v).unwrap();
         }
         w.finalize().unwrap();
+    }
+
+    /// A person as Nexus answers them to a viewer who follows them, or not.
+    pub(crate) fn followed_user(id: &str, following: bool) -> serde_json::Value {
+        serde_json::json!({"details": {"id": id, "name": "Someone"}, "relationship": {"following": following}})
     }
 
     pub(crate) fn untagged_track(path: std::path::PathBuf, title: &str, artist: &str) -> pm_model::Track {

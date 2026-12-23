@@ -25,13 +25,13 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
     for (const [width, phone] of [[1280, false], [360, true]]) {
       const at = `${width}px`;
       let tags = [
-        { id: 't-late', uri: 'https://musicbrainz.org/recording/other', label: 'late night', created_at: 10, synced_at: 10 },
+        { id: 't-late', uri: 'https://musicbrainz.org/recording/other', label: 'late-night', created_at: 10, synced_at: 10 },
         { id: 't-acid', uri: 'https://musicbrainz.org/recording/other2', label: 'acid', created_at: 11, synced_at: 11 },
       ];
       let writeLog = [];
       let failNextRename = false;
       const suggestions = {
-        mine: [{ label: 'late night', origin: 'mine', count: 3, by: [] }],
+        mine: [{ label: 'late-night', origin: 'mine', count: 3, by: [] }],
         following: [{ label: 'hypnotic', origin: 'following', count: 2, by: ['abc123def456'] }],
         genres: [{ label: 'hardcore', origin: 'genre', count: 0, by: [] }],
       };
@@ -44,7 +44,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         '/library/artists': { body: [{ id: 11, name: 'Sefa', albums: 1, tracks: 2 }] },
       };
       const tracks = [fx.track, fx.track2];
-      const { context, page } = await fx.create(browser, width, { mobile: phone, zone: 'kitchen', tracks, fixtures });
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, zone: 'kitchen', tracks, fixtures });
       await context.routeWebSocket(/\/v1\/events/, (ws) => {
         ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
@@ -80,14 +80,18 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         tags = tags.map((t) => { if (sources.has(t.label)) { removed++; return { ...t, label: to }; } return t; });
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ to, updated: removed, added: 1, removed }) });
       });
-      await page.route('**/v1/tags/bulk', (route) => {
+      let heldTracks = null; let refuseTracks = null;
+      await page.route('**/v1/tags/bulk', (route) => { writeLog.push({ op: 'WHOLE LIBRARY' }); return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
+      await page.route('**/v1/tags/tracks', async (route) => {
+        if (heldTracks) await heldTracks;
+        if (refuseTracks) return route.fulfill({ status: refuseTracks, contentType: 'application/json', body: JSON.stringify({ error: refuseTracks === 404 ? 'not found' : 'homeserver down' }) });
         const body = JSON.parse(route.request().postData() || '{}');
         const label = String(body.label || '').toLowerCase();
         writeLog.push({ op: 'bulk', label, count: (body.track_ids || []).length });
         for (const id of (body.track_ids || [])) {
           tags.push({ id: `b-${id}-${label}`, uri: `https://musicbrainz.org/recording/${id}`, label, created_at: 20, synced_at: 20 });
         }
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label, added: (body.track_ids || []).length, already: 0, pending: 0, skipped_no_identity: 0 }) });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label, tagged: (body.track_ids || []).length, already: 0, skipped_no_identity: 0 }) });
       });
       await page.route('**/v1/tags**', (route) => {
         const url = new URL(route.request().url());
@@ -138,7 +142,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(order.join(',') === 'mine,following,genre', `${at}: suggestion order mine -> following -> genre (${order.join(',')})`);
       if (phone) {
         const box = await page.locator('#nptagsugg .tag-sugg').first().boundingBox();
-        check(box && box.height >= 40, `${at}: suggestion chip tap height >= 40px (${box && box.height})`);
+        check(box && box.height >= 44, `${at}: suggestion chip tap height >= 44px (${box && box.height})`);
       }
 
       // One tap on "hypnotic" adds it immediately and hides D1 notice afterwards
@@ -160,9 +164,9 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('.menu');
       check(await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).count() > 0, `${at}: song row menu offers Tag…`);
       await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
-      await page.waitForSelector('.tagdialog [data-tsugg="late night"]');
-      await page.click('.tagdialog [data-tsugg="late night"]');
-      await page.waitForSelector('.tagdialog [data-tdopen="late night"]');
+      await page.waitForSelector('.tagdialog [data-tsugg="late-night"]');
+      await page.click('.tagdialog [data-tsugg="late-night"]');
+      await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…
@@ -191,6 +195,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.fill('#tdinput', 'warm');
       await page.click('#tdadd');
       await page.waitForFunction(() => !document.querySelector('.tagdialog') && !document.querySelector('.selbar'));
+      const said = await page.textContent('#toast');
+      check(/Tagged 2 songs #warm/.test(said), `${at}: it says how many songs were tagged (${said})`);
       check(writeLog.some((w) => w.op === 'bulk' && w.label === 'warm' && w.count === 2), `${at}: multi-select bulk tagged 2 songs`);
 
       // Genres -> Manage tags -> /tags page: failed rename preserves old tag; succeeding rename + merge + remove work
@@ -204,8 +210,28 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('dialog .input');
       await page.fill('dialog .input', 'acid-2');
       await page.click('dialog .btn.primary');
-      await page.waitForTimeout(200);
-      check(await page.$('[data-ytrow="acid"]') !== null, `${at}: failed rename leaves old tag untouched on /tags`);
+      await page.waitForFunction(() => /homeserver|write failed/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      check(writeLog.some((w) => w.op === 'rename' && w.from === 'acid' && w.to === 'acid-2') && /homeserver|write failed/i.test(await page.textContent('#toast')), `${at}: a rename the node refuses says so (${await page.textContent('#toast')})`);
+      await page.waitForSelector('[data-ytrow="acid"]');
+      check(await page.$('[data-ytrow="acid-2"]') === null, `${at}: …and the old tag is still there`);
+      // The same rename when the node takes it
+      const rename = async (from, to) => { await page.click(`[data-ytrename="${from}"]`); await page.waitForSelector('dialog .input'); await page.fill('dialog .input', to); await page.click('dialog .btn.primary'); };
+      await rename('acid', '#Acid-2');
+      check(await page.waitForSelector('[data-ytrow="acid-2"]', { timeout: 5000 }).then(() => true, () => false) && await page.$('[data-ytrow="acid"]') === null, `${at}: a rename shows the new tag in the old one's place`);
+      // Onto itself with a #: nothing to do
+      const before = writeLog.length;
+      await rename('acid-2', '#acid-2');
+      await page.waitForFunction(() => !document.querySelector('dialog'));
+      check(writeLog.length === before, `${at}: a tag renamed to itself sends nothing`);
+      // Onto one there is already: asked first, as the two can't be told apart afterwards
+      await rename('acid-2', 'warm');
+      const asks = await page.waitForFunction(() => /Merge #acid-2 into #warm/.test(document.querySelector('dialog h2')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
+      check(asks && writeLog.length === before, `${at}: a rename onto a tag you have asks before it merges them`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog'));
+      check(writeLog.length === before, `${at}: …and Cancel leaves both`);
+      await rename('acid-2', 'acid');
+      await page.waitForSelector('[data-ytrow="acid"]');
 
       // Merge "acid" + "warm" -> "rave"
       await page.check('[data-ytpick="acid"]');
@@ -217,7 +243,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('[data-ytrow="rave"]');
       check(await page.$('[data-ytrow="acid"]') === null && await page.$('[data-ytrow="warm"]') === null, `${at}: merged tags replaced by #rave`);
 
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      const overflow = await page.evaluate(() => { const m = document.getElementById('main'); return m.scrollWidth > m.clientWidth || document.documentElement.scrollWidth > document.documentElement.clientWidth; });
       check(!overflow, `${at}: no horizontal overflow on /tags`);
 
       // Remove #rave
@@ -226,6 +252,35 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.click('dialog .btn.danger');
       await page.waitForFunction(() => !document.querySelector('[data-ytrow="rave"]'));
 
+      // The dialog closed while its songs are being tagged: what came of it is still said
+      const pick = async () => { await fx.go(page, '/album/lib-7'); await page.click('[data-selstart]'); await page.click('.selbar [data-sel="all"]'); await page.click('.selbar [data-sel="tag"]'); await page.waitForSelector('.tagdialog #tdinput'); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); };
+      let go; heldTracks = new Promise((res) => { go = res; }); refuseTracks = 500;
+      await pick(); await page.fill('#tdinput', 'gone'); await page.click('#tdadd');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+      go();
+      check(await page.waitForFunction(() => document.querySelector('#toast')?.textContent.trim(), null, { timeout: 5000 }).then(() => true, () => false), `${at}: a tag that failed after the dialog was closed is said (${await page.textContent('#toast')})`);
+      // A node from before this has no such path: song by song, never its whole library
+      heldTracks = null; refuseTracks = 404; writeLog = [];
+      await pick(); await page.fill('#tdinput', 'older'); await page.click('#tdadd');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+      check(writeLog.filter((w) => w.op === 'put' && w.label === 'older').length === 2 && !writeLog.some((w) => w.op === 'WHOLE LIBRARY'), `${at}: an older node gets the songs one by one (${JSON.stringify(writeLog)})`);
+
+      // A tag typed while the dialog still loads: it stays when the older answer comes
+      let answer; const slow = new Promise((res) => { answer = res; }); let first = true;
+      const old = JSON.stringify({ uri: fx.SONG, tags: [], homeserver: null });
+      const late = async (route) => { if (!first || route.request().method() !== 'GET') return route.fallback(); first = false; await slow; return route.fulfill({ status: 200, contentType: 'application/json', body: old }); };
+      await page.route(/\/v1\/tags\?track_id=/, late);
+      await fx.go(page, '/tracks');
+      await page.locator('#tracklist [data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog #tdinput');
+      await page.fill('#tdinput', 'quick'); await page.click('#tdadd');
+      await page.waitForFunction(() => /Tagged #quick/.test(document.querySelector('#tdmsg')?.textContent || ''));
+      answer();
+      check(await page.waitForSelector('.tagdialog [data-tdopen="quick"]', { timeout: 5000 }).then(() => true, () => false), `${at}: a tag added while the dialog loads is shown once it has loaded`);
+      await page.unroute(/\/v1\/tags\?track_id=/, late);
+      check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       await context.close();
     }
 
@@ -281,6 +336,37 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('[data-ytrow="my-vibe"]');
       await page.click('[data-ytopen="my-vibe"]');
       await page.waitForFunction(() => location.pathname === '/tag/my-vibe');
+      await context.close();
+    }
+
+    // 3. A listener without a homeserver here picks several streamed songs: asked to connect once, not once a song
+    {
+      const songs = [1, 2, 3].map((n) => ({ no: n, title: `Stream ${n}`, artist: 'Sefa', uri: `tidal:track:${n}`, page: `https://tidal.com/track/${n}`, id: `tidal-${n}` }));
+      const album = { kind: 'album', id: 'tidal-5', title: 'Streams', source_id: 'tidal', source: 'TIDAL', target: { uri: 'https://tidal.com/album/5' }, artist: { name: 'Sefa' }, songs, albums: [], releases: [], links: [], also_on: [], tags: [], connect: [], open_on: [], versions: [] };
+      const { context, page } = await fx.create(browser, 1280, { role: 'listener', zone: 'kitchen', tracks: [fx.track], fixtures: { '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null } }, '/zones': { body: zones }, '/outputs': { body: outputs }, '/item/album/tidal-5': { body: album } } });
+      let puts = 0;
+      await page.route(/\/v1\/tags(\?|$)/, (r) => { if (r.request().method() !== 'PUT') return r.fulfill({ json: { tags: [], homeserver: { connected: false, lost: false, pending: 0, stale: false } } }); puts++; return r.fulfill({ status: 409, json: { error: 'Connect your homeserver first', needs_connect: true, lost: false } }); });
+      await page.route('**/v1/me/homeserver/connect', (r) => r.fulfill({ json: { id: 'x', url: 'pubkyring://x', qr_svg: '' } }));
+      await fx.go(page, '/album/tidal-5');
+      await page.click('[data-selstart]'); await page.click('.selbar [data-sel="all"]'); await page.click('.selbar [data-sel="tag"]');
+      await page.waitForSelector('.tagdialog #tdinput');
+      check(await page.$('.tagdialog .tag-d1') !== null, 'listener: the dialog says tags are public before the first one');
+      await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
+      await page.waitForSelector('[data-hsclose]'); await page.click('[data-hsclose]');
+      await page.waitForFunction(() => document.querySelector('.tagdialog #tdmsg')?.textContent.trim());
+      check(puts === 1 && await page.$('[data-hsclose]') === null, `listener without a homeserver: asked once, not for every song (${puts})`);
+      // Approved on the way: the tag is there and the note about connecting is gone
+      let on = false;
+      await page.unroute(/\/v1\/tags(\?|$)/);
+      await page.route(/\/v1\/tags(\?|$)/, (r) => { const m = r.request().method(); if (m === 'PUT') return on ? r.fulfill({ json: { uri: 'https://tidal.com/track/1', label: 'mine', tagged: true } }) : r.fulfill({ status: 409, json: { error: 'Connect your homeserver first', needs_connect: true, lost: false } }); return r.fulfill({ json: { tags: on ? [{ uri: 'https://tidal.com/track/1', label: 'mine', created_at: 1, synced: true }] : [], homeserver: { connected: on, lost: false, pending: 0, stale: false } } }); });
+      await page.route('**/v1/me/homeserver/connect/poll**', (r) => { on = true; return r.fulfill({ json: { state: 'ok' } }); });
+      await page.click('#tdclose'); await fx.go(page, '/album/tidal-5');
+      await page.locator('#main [data-act="more"], #main .srow [aria-haspopup]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tdconnect]');
+      await page.fill('#tdinput', '#'); await page.keyboard.press('Enter');
+      await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
+      check(await page.waitForSelector('.tagdialog [data-tdopen="mine"]', { timeout: 8000 }).then(() => true, () => false) && await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdconnect]'), null, { timeout: 5000 }).then(() => true, () => false), 'listener: approved while tagging, the tag is there and nothing asks to connect again');
       await context.close();
     }
   } finally {

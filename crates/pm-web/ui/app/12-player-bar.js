@@ -577,8 +577,11 @@
   let npHeartPaint = () => {};
   // (which song its Tags box is for: a tag saved while Now playing was drawn again shows there still)
   let npTagSong = null;
+  // (its own count: a tag saved draws only the Tags box again, not what loads beside it)
+  let npTagGen = 0;
   const fillNpPubky = async (it, gen = npGen) => {
-    const live = () => gen === npGen;
+    const tagGen = ++npTagGen;
+    const live = () => gen === npGen && tagGen === npTagGen;
     const song = `${it.id}|${it.track_id}|${it.uri}`; npTagSong = song;
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
     const songPage = npPageId(it.uri);
@@ -603,18 +606,20 @@
     if (!$('#nppubky', overlay)) return;
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
-    let tags = []; let sug = null; let hs = null;
+    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null;
     if (target && canTag()) {
       const qs = tagTargetQs(target);
-      const [tr, sr] = await Promise.all([
-        api('GET', `/tags?${qs}`).catch(() => null),
-        api('GET', `/tags/suggestions?${qs}`).catch(() => null),
-      ]);
+      const wait = $('#nppubky', overlay);
+      if (wait && !wait.innerHTML.trim()) wait.innerHTML = '<p class="muted small" id="nptagload"><span class="spin"></span> Loading tags…</p>';
+      sugAsk = api('GET', `/tags/suggestions?${qs}`).catch(() => null);
+      const tr = await api('GET', `/tags?${qs}`).catch((e) => { tagsErr = e; return null; });
       tags = (tr && tr.tags) || [];
+      needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)
       hs = (tr && tr.homeserver) || null;
-      sug = sr;
     }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
+    // (the suggestions on screen stay until the new ones come)
+    const sugWas = $('#nptagsugg', box) && box.dataset.for === song ? $('#nptagsugg', box).innerHTML : ''; box.dataset.for = song;
     const curTa = $('#nptagadd', box);
     const act = document.activeElement;
     const focusInfo = !act || !box.contains(act) ? null
@@ -626,27 +631,27 @@
     const hsNote = hs && (!hs.connected || hs.lost)
       ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
       : '';
-    box.innerHTML = pageRow + (target
-      ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"><button class="btn sm" type="submit" id="nptagbtn">Add</button></form></div>${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${tagSuggestionsHtml(sug)}</div>`
+    box.innerHTML = pageRow + (target && !canTag() ? '' : target && needsMatch ? '<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>' : target
+      ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"><button class="btn sm" type="submit" id="nptagbtn">Add</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)}</p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
         : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const hc = $('[data-hsconnect]', box);
-    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost)) && npTagSong === song) fillNpPubky(it, ++npGen); };
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost)) && npTagSong === song) fillNpPubky(it); };
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
     $$('[data-nptagrm]', box).forEach((b) => {
       b.onclick = async () => {
-        if (b.disabled || !target) return;
-        const lbl = b.dataset.nptagrm; b.disabled = true;
+        if (b.getAttribute('aria-disabled') || !target) return;
+        const lbl = b.dataset.nptagrm; b.setAttribute('aria-disabled', 'true');
         try {
           await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
           invalidateTagCaches();
-          if (npTagSong === song) fillNpPubky(it, ++npGen);
-        } catch (er) { toast(er.message, 'error'); if (b.isConnected) b.disabled = false; }
+          if (npTagSong === song) fillNpPubky(it);
+        } catch (er) { toast(er.message, 'error'); if (b.isConnected) b.removeAttribute('aria-disabled'); }
       };
     });
     const saveNpTag = async (label) => {
-      const clean = String(label || '').trim().replace(/^#+/, '').toLowerCase();
+      const clean = cleanTag(label);
       if (!clean || !target) return;
       await api('PUT', '/tags', { ...target, label: clean });
       markTagNoticeSeen();
@@ -654,10 +659,19 @@
       toast(`Tagged #${clean}`);
       const dr = state.npTagDraft;
       if (dr && dr.id === it.id && dr.value.trim().replace(/^#+/, '').toLowerCase() === clean) state.npTagDraft = null;
-      if (npTagSong === song) fillNpPubky(it, ++npGen);
+      if (npTagSong === song) fillNpPubky(it);
     };
     const sugBox = $('#nptagsugg', box);
-    if (sugBox) bindTagSuggestions(sugBox, saveNpTag);
+    if (sugBox) {
+      bindTagSuggestions(sugBox, saveNpTag);
+      if (sugAsk) sugAsk.then((sug) => {
+        if (!live() || !sugBox.isConnected || !sug) return;
+        const on = sugBox.contains(document.activeElement) ? document.activeElement.dataset.tsugg : null;
+        sugBox.innerHTML = tagSuggestionsHtml(sug); bindTagSuggestions(sugBox, saveNpTag);
+        if (on != null) { const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || $('[data-tsugg]', sugBox) || $('#nptagadd', box); if (to) to.focus({ preventScroll: true }); }
+        npRestore();
+      });
+    }
     const ta = $('#nptagadd', overlay); const tf = $('#nptagform', overlay);
     if (ta && tf) {
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
@@ -679,10 +693,12 @@
           if (to) to.focus({ preventScroll: true });
         }
       }
+      // (held down, or typing an accented letter: Enter doesn't send, or a refused tag goes again and again)
+      ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.repeat || e.isComposing || e.keyCode === 229)) e.preventDefault(); };
       let tagSaving = false;
       tf.onsubmit = async (e) => {
         e.preventDefault();
-        if (tagSaving || !ta.value.trim()) return;
+        if (tagSaving || !cleanTag(ta.value)) return;
         const label = ta.value.trim();
         tagSaving = true; ta.readOnly = true; ta.setAttribute('aria-busy', 'true');
         const btn = $('#nptagbtn', tf); if (btn) btn.disabled = true;

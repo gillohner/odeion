@@ -762,7 +762,7 @@ async fn pinakes_cached_lookup(
             }
         }
     }
-    if !fresh.is_empty() && budget.is_some() {
+    if !fresh.is_empty() {
         let lib = s.library.lock().expect("library poisoned");
         for (u, it) in &fresh {
             if let Ok(j) = serde_json::to_string(&(now, it)) {
@@ -796,6 +796,27 @@ pub(crate) async fn describe_pinakes_cached(
         return Default::default();
     }
     pinakes_cached_lookup(s, &clean, Some(budget), true).await.0
+}
+
+/// What the node wrote down about links it looked up before, at any age and without asking
+/// anyone: enough to name a song. (Not whose library song it was then: that may have gone.)
+pub(crate) fn described_before(
+    lib: &pm_library::Library,
+    uris: &[&str],
+) -> std::collections::HashMap<String, DiscoverItem> {
+    let mut found = std::collections::HashMap::new();
+    for u in uris {
+        let kept = lib
+            .get_setting(&format!("describe2.{}", u.trim()))
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok());
+        if let Some((_, mut it)) = kept.filter(|(_, it)| it.title.is_some()) {
+            it.in_library = None;
+            found.insert((*u).to_string(), it);
+        }
+    }
+    found
 }
 
 /// The rows behind [`describe`], one per URL in order (at most 500).
@@ -915,8 +936,19 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
         _ => return None,
     };
     let (src_title, src_creator, src_image, tracks) = if l.kind == "artist" {
-        let a = svc.artist(s, &svc_item_id(&l)).await.ok()?;
-        (a.name, None, a.image, Vec::new())
+        // Only the name and the picture are wanted: TIDAL's artist page reads up to 500 releases
+        // for them, its artist list one call
+        if l.service == "tidal" {
+            let a = crate::tidal::artist_hits(s, std::slice::from_ref(&l.id))
+                .await
+                .ok()?
+                .into_iter()
+                .next()?;
+            (a.title, None, a.image, Vec::new())
+        } else {
+            let a = svc.artist(s, &svc_item_id(&l)).await.ok()?;
+            (a.name, None, a.image, Vec::new())
+        }
     } else {
         let src = svc.item(s, &svc_item_id(&l)).await.ok()?;
         (src.title, src.creator, src.image, src.tracks)

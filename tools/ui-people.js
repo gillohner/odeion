@@ -179,7 +179,7 @@ const PEOPLE = { homeserver: { configured: true, reachable: true, version: '0.6.
         assert.ok(ph >= 40, `a tag chip's ${part} is 40 px to touch at ${width} (${ph})`);
       }
       await page.locator('#htags [data-htag-plus]').first().click();
-      assert.match(await page.locator('#htags .tag-hint').textContent(), /Public on your homeserver/);
+      assert.match(await page.locator('#htags .tag-hint').textContent(), /Tags are public on Pubky/);
       await page.goto(`${BASE}/genres`);
       await page.locator('[data-mytag]').first().waitFor();
       const g = (await page.locator('[data-mytag]').first().boundingBox()).height;

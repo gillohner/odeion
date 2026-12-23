@@ -400,9 +400,7 @@ fn de_opt_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BulkTag {
     pub label: String,
-    /// Scope: explicit track ids, one album, one artist, or the whole library when all are absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub track_ids: Option<Vec<i64>>,
+    /// Scope: one album, one artist, or the whole library when both are absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,6 +415,20 @@ pub struct BulkTagged {
     pub already: u64,
     /// Tracks without a publishable identity (no MusicBrainz id or ISRC); Pinakes cannot match them.
     pub skipped_no_identity: u64,
+    /// A listener's: how many of `tagged` their homeserver doesn't have yet (the node goes on by
+    /// itself).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub waiting: u64,
+    /// The owner's: songs not matched yet; their tag waits and is published once they are.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub waiting_match: u64,
+    /// A listener's: songs whose tag their homeserver refused.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub refused: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -454,6 +466,13 @@ pub struct TagChanged {
     pub tagged: bool,
 }
 
+/// `POST /v1/tags/tracks`: one label on the songs picked.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TrackTag {
+    pub label: String,
+    pub track_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TagRename {
     pub from: String,
@@ -472,6 +491,13 @@ pub struct TagEditReport {
     pub updated: usize,
     pub added: usize,
     pub removed: usize,
+    /// A listener's: old tags still on their homeserver until it has the new ones (the node goes
+    /// on by itself).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub waiting: usize,
+    /// A listener's: old tags that stay, because their homeserver refused the new ones.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub kept: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -479,7 +505,7 @@ pub struct TagSuggestion {
     pub label: String,
     /// `"mine"`, `"following"`, or `"genre"`.
     pub origin: String,
-    #[serde(default, skip_serializing_if = "crate::types::is_zero_usize")]
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<String>,

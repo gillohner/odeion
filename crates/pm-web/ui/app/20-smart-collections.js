@@ -1,7 +1,7 @@
   // Smart collections: tag-first editor, unified songs across sources, personal play order (ADR 0015).
   const SMART_REACHES = [
-    ['me', 'me', 'Your own tags, library, and bookmarks'],
-    ['following', 'people I follow', 'Includes songs they tagged on Pubky'],
+    ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
+    ['following', 'people I follow', 'Songs they tagged on Pubky'],
     ['friends', 'friends', 'Mutual follows on Pubky'],
     ['all', 'everyone', 'Public tags across Pubky'],
   ];
@@ -100,6 +100,8 @@
     catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
     if (state.view !== 'smart' || state.viewArg !== sid) return;
     state.itemTitle = d.playlist.name;
+    // (already here in full: Play must not read them one by one again)
+    rememberTracks(d.tracks); rememberTracks((d.items || []).map((r) => r.track));
     const songs = smartSongsOf(d);
     const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
     const covers = (Array.isArray(d.items) && d.items.length
@@ -131,11 +133,12 @@
       catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
     }
     if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
-    if (!Array.isArray(cur.rules)) cur.rules = [];
+    // (`bookmark` is the API's name for the same rule)
+    cur.rules = (Array.isArray(cur.rules) ? cur.rules : []).map((r) => (r.field === 'bookmark' ? { ...r, field: 'favourite' } : r));
     if (!Array.isArray(cur.tags)) cur.tags = [];
     cur.reach = cur.reach || 'me';
     cur.match = cur.match || 'any';
-    let prevGen = 0; let busyEdit = false; let moreOpen = null; const nav = navGen;
+    let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = false; let moreOpen = null; const nav = navGen;
 
     const usesDetailedRules = () => {
       const ex = cur.exclude || {};
@@ -161,7 +164,7 @@
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag" style="min-width:160px"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
           </div>
-          <div class="field smreach"><span>Tagged by</span>
+          <div class="field"><span>Tagged by</span>
             <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(hint)}</span></button>`).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
@@ -230,18 +233,21 @@
       });
 
       const addTag = (raw) => {
-        const clean = String(raw || '').trim().replace(/^#+/, '').toLowerCase().slice(0, 20);
-        if (!clean) return;
+        // (20 characters as the node counts them: an emoji is one; a comma from a phone's keyboard parts two)
+        const some = String(raw || '').split(',').map((x) => [...cleanTag(x)].slice(0, 20).join('')).filter(Boolean);
+        if (!some.length) return;
         sync();
-        if ((cur.tags || []).includes(clean)) { $('#smtagq').value = ''; return; }
+        const fresh = [...new Set(some)].filter((x) => !(cur.tags || []).includes(x));
+        if (!fresh.length) { $('#smtagq').value = ''; return; }
         const maxTags = cur.reach !== 'me' ? (cur.match === 'all' ? 3 : 5) : 20;
-        if (cur.tags.length >= maxTags) {
+        if (cur.tags.length + fresh.length > maxTags) {
           toast(`Up to ${maxTags} tags${cur.reach !== 'me' && cur.match === 'all' ? ' when matching all' : ''}`, 'error');
-          return;
+          return false;
         }
-        cur.tags = [...cur.tags, clean];
+        cur.tags = [...cur.tags, ...fresh];
         draw('#smtagq');
         preview();
+        return true;
       };
       $$('[data-smtagrm]', main).forEach((b) => b.onclick = () => {
         const i = Number(b.dataset.smtagrm);
@@ -255,10 +261,12 @@
       const tagHits = $('#smtaghits', main);
       if (tagBox) {
         tagBox.onkeydown = (e) => {
+          if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
           if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(tagBox.value); }
         };
         tagBox.oninput = () => {
           clearTimeout(tagTimer);
+          if (tagBox.value.includes(',')) { addTag(tagBox.value); return; }
           const q = tagBox.value.trim().replace(/^#+/, '');
           if (!q) { tagHits.innerHTML = ''; return; }
           tagTimer = setTimeout(async () => {
@@ -270,7 +278,7 @@
               const others = (res.others || []).filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
               const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
               tagHits.innerHTML = all.length
-                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip${x.own ? ' on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
+                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
                 : '';
               $$('[data-smtagpick]', tagHits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick));
             } catch { if (tagHits) tagHits.innerHTML = ''; }
@@ -312,7 +320,6 @@
       };
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
 
-      let t = null; let prevAbort = null;
       const preview = () => {
         clearTimeout(t);
         if (prevAbort) { prevAbort.abort(); prevAbort = null; }
@@ -328,12 +335,12 @@
             if (cnt) cnt.textContent = '';
             return;
           }
-          prevAbort = new AbortController();
+          const ac = prevAbort = new AbortController();
           if (cnt) cnt.textContent = '';
           if (notes) notes.innerHTML = '';
           box.innerHTML = '<p class="muted small">Looking for matching songs…</p>';
           try {
-            const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }, { signal: prevAbort.signal });
+            const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }, { signal: ac.signal });
             if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
             const noteBits = [];
             if (r.unchecked) noteBits.push(`<p class="muted small" id="smuncheck">${countOf(r.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
@@ -345,7 +352,7 @@
             if (songs.length) bindSongRows(box, songs, {});
           } catch (e) {
             if (e && e.name === 'AbortError') return;
-            if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
+            if (ac.signal.aborted || pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
             if (cnt) cnt.textContent = '';
             if (notes) notes.innerHTML = '';
             box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`;
@@ -372,6 +379,8 @@
       const failEdit = (e, sel, had) => { toast(e.message, 'error'); lockEdit(false); const b = editor() && had && lostFocus() && $(sel, main); if (b) b.focus({ preventScroll: true }); };
       $('#smsave').onclick = async () => {
         if (busyEdit) return;
+        // A tag typed and not yet added is meant too
+        if ($('#smtagq').value.trim()) { if (addTag($('#smtagq').value) === false) return; $('#smsave').focus({ preventScroll: true }); }
         sync();
         if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
         const had = document.activeElement === $('#smsave');

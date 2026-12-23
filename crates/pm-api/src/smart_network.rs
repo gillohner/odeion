@@ -83,6 +83,9 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     if r.tags.len() > 20 {
         return Err(ApiError::bad_request("Up to 20 tags"));
     }
+    if !r.tags.is_empty() && r.tags.iter().all(|t| t.trim().trim_start_matches('#').is_empty()) {
+        return Err(ApiError::bad_request("A tag can't be empty"));
+    }
     for t in &r.tags {
         let clean = t.trim().trim_start_matches('#');
         if clean.chars().count() > pubky_social_specs::VALIDATION_LIMITS.tag_label_max_length {
@@ -113,6 +116,9 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
 
 type CacheKey = (Vec<String>, String, String, Option<String>);
 type Cache = Mutex<HashMap<CacheKey, (Instant, Vec<NetworkItem>, Option<String>)>>;
+
+/// Answers older than this are dropped when a new one is kept.
+const CACHE_KEEP: Duration = Duration::from_secs(24 * 3600);
 
 fn cache() -> &'static Cache {
     static C: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
@@ -366,6 +372,10 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     // Playable here first, then the rest (cards)
     out.sort_by_key(|it| it.plays_from.is_none());
     let truncated = has_more.then(|| format!("Showing the first {raw_count} network songs"));
+    {
+        let mut kept = cache().lock().expect("network cache");
+        kept.retain(|_, (at, _, _)| at.elapsed() < CACHE_KEEP);
+    }
     cache()
         .lock()
         .expect("network cache")

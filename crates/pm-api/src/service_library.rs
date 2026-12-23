@@ -155,101 +155,167 @@ pub(crate) struct SavedTracks {
     pub notes: Vec<String>,
 }
 
-/// Saved tracks on the asking person's connected services (`tidal`, `qobuz`), cached 5 minutes
-/// per `(service, person, account)` so smart collection previews stay fast. Returns up to 500
-/// per service and notes when truncated or incomplete.
-pub(crate) async fn saved_tracks(s: &NodeState) -> SavedTracks {
-    const TTL: std::time::Duration = std::time::Duration::from_secs(300);
-    const MAX_PAGES: usize = 10;
-    const PAGE_SIZE: u32 = 50;
+/// How long saved tracks are kept per service, person and account.
+const SAVED_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long a read of them that gave nothing answers the same without asking the service again.
+const SAVED_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a collection waits for them; the read goes on and the next look finds them.
+#[cfg(not(test))]
+const SAVED_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const SAVED_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long such a read may go on.
+const SAVED_READ: std::time::Duration = std::time::Duration::from_secs(120);
+/// How many saved tracks are read per service.
+const SAVED_MAX: u32 = 500;
+
+/// Saved tracks on the asking person's connected services (`tidal`, `qobuz`), up to
+/// [`SAVED_MAX`] per service, with a note when a service has more or didn't answer. They are read
+/// once per `(service, person, account)` in a task of its own, kept [`SAVED_TTL`], and waited for
+/// [`SAVED_WAIT`] in all: a slow service never holds a collection up, and a preview dropped by the
+/// next key press doesn't drop the read.
+pub(crate) async fn saved_tracks(s: &Arc<NodeState>) -> SavedTracks {
     let who = asking();
-    let mut out = Vec::new();
-    let mut notes = Vec::new();
+    let until = tokio::time::Instant::now() + SAVED_WAIT;
+    let mut wanted: Vec<(&str, Option<String>)> = Vec::new();
     for src in ["tidal", "qobuz"] {
         if !s.source_enabled(src) {
             continue;
         }
-        let Some(account) = signed_in_account(s, &who, src).await else {
+        match tokio::time::timeout_at(until, signed_in_account(s, &who, src)).await {
+            Ok(Some(account)) => {
+                let key = format!("{src}|{}|{account}", who.tag());
+                start_saved_read(s, &who, src, &key);
+                wanted.push((src, Some(key)));
+            }
+            Ok(None) => {}
+            Err(_) => wanted.push((src, None)),
+        }
+    }
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    for (src, key) in wanted {
+        let reading = key
+            .as_ref()
+            .and_then(|k| saved_reads().lock().expect("saved reads").get(k).cloned());
+        if let Some(mut done) = reading {
+            let _ = tokio::time::timeout_at(until, done.changed()).await;
+        }
+        let kept = key.as_ref().and_then(|k| kept_saved(k));
+        let Some((mut items, note)) = kept else {
+            notes.push(format!(
+                "Your saved {} tracks are still being read; they join in when you look again",
+                crate::discover::service_title(src)
+            ));
             continue;
-        };
-        let key = format!("{src}|{}|{account}", who.tag());
-        if let Some((at, cached, note)) = saved_cache().lock().expect("saved cache").get(&key).cloned() {
-            if at.elapsed() < TTL {
-                let mut items = cached;
-                {
-                    let lib = s.library.lock().expect("library poisoned");
-                    for h in &mut items {
-                        h.library_track_id = None;
-                        h.library_album_id = None;
-                        crate::streaming::mark_library(&lib, h);
-                    }
-                }
-                if let Some(n) = note {
-                    notes.push(n);
-                }
-                out.extend(items.into_iter().map(|h| (src.to_string(), h)));
-                continue;
-            }
-        }
-        let mut items = Vec::new();
-        let mut offset = 0u32;
-        let mut ok = true;
-        let mut has_more = false;
-        for _ in 0..MAX_PAGES {
-            let q = PageQuery {
-                offset: Some(offset),
-                limit: Some(PAGE_SIZE),
-            };
-            match page_from(s, &who, src, Kind::Tracks, &q).await {
-                Ok(p) => {
-                    let next = p.next;
-                    items.extend(p.items);
-                    match next {
-                        Some(n) if n > offset => {
-                            has_more = true;
-                            offset = n;
-                        }
-                        _ => {
-                            has_more = false;
-                            break;
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!(source = src, "saved_tracks: {}", e.message);
-                    ok = false;
-                    has_more = false;
-                    break;
-                }
-            }
-        }
-        let title = crate::discover::service_title(src);
-        let note = if !ok {
-            Some(format!("Saved {title} tracks could not be read completely"))
-        } else if has_more {
-            Some(format!("Showing the first {} saved {title} tracks", items.len()))
-        } else {
-            None
         };
         {
             let lib = s.library.lock().expect("library poisoned");
             for h in &mut items {
+                h.library_track_id = None;
+                h.library_album_id = None;
                 crate::streaming::mark_library(&lib, h);
             }
         }
-        if ok || !items.is_empty() {
-            let mut cache = saved_cache().lock().expect("saved cache");
-            cache.retain(|_, (at, _, _)| at.elapsed() < TTL);
-            cache.insert(key, (std::time::Instant::now(), items.clone(), note.clone()));
-        }
-        if let Some(n) = note {
-            notes.push(n);
-        }
+        notes.extend(note);
         out.extend(items.into_iter().map(|h| (src.to_string(), h)));
     }
     SavedTracks { items: out, notes }
 }
 
+fn kept_saved(key: &str) -> Option<(Vec<SourceHit>, Option<String>)> {
+    saved_cache()
+        .lock()
+        .expect("saved cache")
+        .get(key)
+        .filter(|(until, _, _)| *until > std::time::Instant::now())
+        .map(|(_, items, note)| (items.clone(), note.clone()))
+}
+
+/// Starts the read of `key` unless one runs or its answer is kept.
+fn start_saved_read(s: &Arc<NodeState>, who: &crate::accounts::Who, src: &'static str, key: &str) {
+    let mut reads = saved_reads().lock().expect("saved reads");
+    if reads.contains_key(key) || kept_saved(key).is_some() {
+        return;
+    }
+    let (done, wait) = tokio::sync::watch::channel(());
+    reads.insert(key.to_string(), wait);
+    drop(reads);
+    /// Ends the read's entry however the task ends (`done` goes with it, waking who waits).
+    struct Ended(String, #[allow(dead_code)] tokio::sync::watch::Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            saved_reads().lock().expect("saved reads").remove(&self.0);
+        }
+    }
+    let ended = Ended(key.to_string(), done);
+    let (s, who, key) = (s.clone(), who.clone(), key.to_string());
+    let round = SAVED_ROUND.load(std::sync::atomic::Ordering::SeqCst);
+    crate::accounts::spawn_asking(async move {
+        let _ended = ended;
+        let mut items = Vec::new();
+        let more = tokio::time::timeout(SAVED_READ, read_saved(&s, &who, src, &mut items))
+            .await
+            .unwrap_or_else(|_| Err(ApiError::new(StatusCode::GATEWAY_TIMEOUT, "it took too long")));
+        let title = crate::discover::service_title(src);
+        let note = match &more {
+            Err(e) => {
+                tracing::debug!(source = src, "saved tracks: {}", e.message);
+                Some(format!("Saved {title} tracks could not be read completely"))
+            }
+            Ok(true) => Some(format!("Showing the first {} saved {title} tracks", items.len())),
+            Ok(false) => None,
+        };
+        let keep = if more.is_ok() || !items.is_empty() {
+            SAVED_TTL
+        } else {
+            SAVED_RETRY
+        };
+        let now = std::time::Instant::now();
+        let mut cache = saved_cache().lock().expect("saved cache");
+        // (signed out meanwhile: what was read under the old sign-in is not kept)
+        if SAVED_ROUND.load(std::sync::atomic::Ordering::SeqCst) == round {
+            cache.retain(|_, (until, _, _)| *until > now);
+            cache.insert(key, (now + keep, items, note));
+        }
+    });
+}
+
+/// Reads the saved tracks of `who` into `items` (what came before a failure stays) and says
+/// whether there are more.
+async fn read_saved(
+    s: &NodeState,
+    who: &crate::accounts::Who,
+    src: &str,
+    items: &mut Vec<SourceHit>,
+) -> Result<bool, ApiError> {
+    if src == "tidal" && tidal::load_user(s, who).is_some() {
+        // The official API lists ids 20 at a time from the start: once for all, not once per page
+        let (ids, more) = ids_page(s, "/userCollectionTracks/me/relationships/items", 0, SAVED_MAX).await?;
+        for chunk in ids.chunks(20) {
+            items.extend(tidal::track_hits(s, chunk).await?.0);
+        }
+        in_order_of(&ids, items, |h| {
+            h.id.split_once(':').map(|(_, id)| id.to_string())
+        });
+        return Ok(more);
+    }
+    let mut offset = 0u32;
+    loop {
+        let q = PageQuery {
+            offset: Some(offset),
+            limit: Some(50),
+        };
+        let p = page_from(s, who, src, Kind::Tracks, &q).await?;
+        items.extend(p.items);
+        match p.next {
+            Some(n) if n > offset && n < SAVED_MAX => offset = n,
+            next => return Ok(next.is_some_and(|n| n > offset)),
+        }
+    }
+}
+
+/// `(good until, tracks, note)` per key.
 type SavedCache =
     std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<SourceHit>, Option<String>)>>;
 
@@ -258,10 +324,22 @@ fn saved_cache() -> &'static SavedCache {
     C.get_or_init(Default::default)
 }
 
+type SavedReads = std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Receiver<()>>>;
+
+/// The reads on their way, by key; the channel closes when one ends.
+fn saved_reads() -> &'static SavedReads {
+    static R: std::sync::OnceLock<SavedReads> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// Counts the sign-outs: a read that began before one keeps nothing.
+static SAVED_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Drops cached saved tracks for one person and service (on sign-out so a switch of accounts
 /// never sees the previous account's tracks).
 pub(crate) fn clear_saved_tracks_for(who: &crate::accounts::Who, service: &str) {
     let prefix = format!("{service}|{}|", who.tag());
+    SAVED_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     saved_cache()
         .lock()
         .expect("saved cache")

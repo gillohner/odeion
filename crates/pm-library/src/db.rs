@@ -2609,10 +2609,12 @@ impl Library {
         Ok(v)
     }
 
+    /// Tags to push: the new ones before the tombstones, so a rename cut short leaves an item with
+    /// both labels, never with none.
     pub fn unsynced_tags(&self) -> Result<Vec<TagRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
-            "SELECT id, uri, label, created_at, synced_at, deleted FROM tags WHERE synced_at IS NULL ORDER BY created_at",
+            "SELECT id, uri, label, created_at, synced_at, deleted FROM tags WHERE synced_at IS NULL ORDER BY deleted, created_at",
         )?;
         let v = stmt
             .query_map([], row_to_tag)?

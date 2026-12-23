@@ -368,14 +368,16 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       assert.match(await page.locator('#htags').innerText(), /on this TIDAL link only/);
       await shot('album-link-only');
 
-      // ---- H: a listener sees the tags and their people, never an add or a remove ----
+      // ---- H: a listener sees the tags and their people, and adds their own; no remove on others' ----
       me = { role: 'listener', key: P[3], zones: null };
       pub = { [CANON]: { tags: [['frenchcore', 7]], taggers: 7, faces: { frenchcore: [P[1]] } }, [LINK]: { tags: [], taggers: 0 }, 'album:7': { tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } }, 'album:137': 422 };
       await go('/song/tidal-a'); await chip('song', 'frenchcore').waitFor();
-      assert.equal(await page.locator('#htags [data-htag-plus], #htags [data-htag-del]').count(), 0);
+      assert.equal(await page.locator('#htags [data-htag-del]').count(), 0);
+      assert.ok(await page.locator('#htags [data-htag-plus]').count() > 0, 'a listener adds tags of their own');
       // On a library album: Pubky says which URI (matched: its tags, read-only; not matched: the note, no button)
       await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
       assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
+      own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
       await go('/album/lib-137'); await page.locator('#htags .hnote').waitFor();
       assert.equal(await group('song').count(), 0);
       assert.match(await page.locator('#htags').innerText(), /Not matched to MusicBrainz yet/);

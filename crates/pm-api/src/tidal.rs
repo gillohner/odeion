@@ -1411,6 +1411,7 @@ pub(crate) async fn logout(
 ) -> ApiResult<TidalStatus> {
     let who = Who::of(&caller);
     store_user(&s, &who, None)?;
+    crate::service_library::clear_saved_tracks_for(&who, "tidal");
     Ok(Json(status_view(&s, &who, &headers)))
 }
 

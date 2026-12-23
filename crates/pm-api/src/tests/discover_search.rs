@@ -235,9 +235,12 @@ async fn describe_names_links_outside_the_library() {
     let card = serde_json::json!([card.get("card").cloned().unwrap_or(card.clone())]).to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let asked2 = asked.clone();
     let mock = Router::new().route(
         "/v1/resources/lookup",
-        post(move || {
+        post(move |body: String| {
+            asked2.lock().unwrap().push(body);
             let card = card.clone();
             async move { ([(header::CONTENT_TYPE, "application/json")], card) }
         }),
@@ -263,10 +266,16 @@ async fn describe_names_links_outside_the_library() {
     assert!(v[1]["title"].is_null(), "never the URL as a name: {}", v[1]);
     assert_eq!(v[1]["site"], "TIDAL");
     assert_eq!(v[1]["page"], "https://tidal.com/album/338204560");
-    // Cached: the same answer without Pinakes.
+    // Cached: the same answer without asking Pinakes for the link it knew.
+    asked.lock().unwrap().clear();
     let (st, again) = call(&app, "POST", "/v1/discover/describe", Some(body)).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(again[0]["title"], "Bohemian Rhapsody");
+    let asked = asked.lock().unwrap();
+    assert!(
+        !asked.iter().any(|b| b.contains("track/534050211")),
+        "asked again: {asked:?}"
+    );
 }
 
 /// An item page for a link nobody tagged (owner bug "Pinakes has not seen
@@ -2554,11 +2563,45 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
         )
         .unwrap();
         lib.set_setting(
-            "spotify.unofficial",
-            &serde_json::json!({"enabled": true, "mode": "connect", "device": {"name": "Speaker", "active": true}}).to_string(),
+            "spotify.user",
+            &serde_json::json!({"access_token": "t", "expires_at": 4_000_000_000_i64, "user_id": "sp1"})
+                .to_string(),
         )
         .unwrap();
+        // The library song is on Spotify too, as the node wrote down when it looked the link up
+        let mut known = serde_json::json!({"uri": canonical, "title": "Same Song", "kind": "track", "also_on": [
+            {"source": "spotify", "id": "track:4uLU6hMCjMI75M1A2tKUQC", "label": "Spotify", "url": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"}
+        ]});
+        known["connect"] = serde_json::json!([]);
+        lib.set_setting(
+            &format!("describe2.{canonical}"),
+            &serde_json::json!([1, known]).to_string(),
+        )
+        .unwrap();
+        let streamed = serde_json::json!([1, {"uri": "https://tidal.com/track/777777", "title": "Named Before", "artist": "Kept", "kind": "track", "also_on": []}]);
+        lib.set_setting("describe2.https://tidal.com/track/777777", &streamed.to_string())
+            .unwrap();
     }
+    let (_, seen) = send(
+        "GET",
+        format!("/v1/smart/{sid}/tracks"),
+        Some("s3cret".into()),
+        None,
+    )
+    .await;
+    let items = seen["items"].as_array().unwrap();
+    let own = items.iter().find(|i| i["track_id"].is_number()).unwrap();
+    assert_eq!(
+        own["plays_from"]["service"], "spotify",
+        "Spotify is first in the order: {own}"
+    );
+    assert_eq!(own["plays_from"]["mode"], "connect", "{own}");
+    assert!(
+        items
+            .iter()
+            .any(|i| i["title"] == "Named Before" && i["artist"] == "Kept"),
+        "a tagged link has the name the node knows, without asking anyone: {seen}"
+    );
     let (st, played2) = send(
         "POST",
         format!("/v1/smart/{sid}/play"),
@@ -2760,11 +2803,39 @@ async fn smart_collections_keep_distinct_library_files_handle_deleted_cache_and_
     assert_eq!(st, StatusCode::OK, "{r}");
     let items = r["items"].as_array().unwrap();
     assert_eq!(items[0]["track_id"], id2);
+    assert_eq!(
+        items[1]["title"], "Stream Untitled Fallback",
+        "a link has the name the node wrote down, and sorts by it: {r}"
+    );
+    assert_eq!(items[2]["track_id"], id1);
+    let known = {
+        let lib = s.library.lock().unwrap();
+        let v = lib
+            .get_setting("describe2.https://tidal.com/track/888888")
+            .unwrap()
+            .unwrap();
+        lib.delete_setting("describe2.https://tidal.com/track/888888")
+            .unwrap();
+        v
+    };
+    let (_, r) = auth(
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({"reach": "me", "tags": ["mix"], "sort": "title"})),
+    )
+    .await;
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[0]["track_id"], id2);
     assert_eq!(items[1]["track_id"], id1);
     assert!(
         items[2]["track_id"].is_null(),
         "untitled streamed item sorts last: {r}"
     );
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting("describe2.https://tidal.com/track/888888", &known)
+        .unwrap();
 
     // Verify via network reach with a "tag" rule (Low 10: ignores network_tags, and ignores deleted cached in_library)
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4039,10 +4110,19 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
             Json(serde_json::json!([{
                 "resource": {"id": "r1", "uri": "https://musicbrainz.org/isrc/USCCC1111111"},
                 "tags": [
-                    {"label": "hypnotic", "taggers": ["a".repeat(52)], "taggers_count": 2, "relationship": true},
-                    {"label": "ignored", "taggers": ["b".repeat(52)], "taggers_count": 5, "relationship": false}
+                    {"label": "hypnotic", "taggers": ["a".repeat(52)], "taggers_count": 2, "relationship": false},
+                    {"label": "ignored", "taggers": ["b".repeat(52)], "taggers_count": 5, "relationship": true}
                 ]
             }]))
+        }),
+    )
+    .route(
+        "/nexus/v0/stream/users/by_ids",
+        post(|| async {
+            Json(serde_json::json!([
+                followed_user(&"a".repeat(52), true),
+                followed_user(&"b".repeat(52), false)
+            ]))
         }),
     );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -4140,16 +4220,36 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
         .collect();
     assert_eq!(labels, vec!["warehouse", "warehouse", "warehouse"]);
 
-    // Explicit track_ids bulk scope only tags those tracks, never the whole library.
+    // The sync sends the new tags first: an item is never without both
+    let order: Vec<bool> = {
+        let lib = s.library.lock().unwrap();
+        lib.unsynced_tags().unwrap().iter().map(|t| t.deleted).collect()
+    };
+    assert!(order.contains(&true) && order.is_sorted(), "{order:?}");
+
+    // A list of songs only tags those, never the whole library.
     let (st, bulk) = call(
         &app,
         "POST",
-        "/v1/tags/bulk",
-        Some(serde_json::json!({"track_ids": [t1], "label": "subset"})),
+        "/v1/tags/tracks",
+        Some(serde_json::json!({"track_ids": [t1, t_pend], "label": "subset"})),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{bulk}");
     assert_eq!(bulk["tagged"], 1);
+    assert_eq!(
+        bulk["waiting_match"], 1,
+        "the song not matched yet keeps it until it is: {bulk}"
+    );
+    let (_, p) = call(&app, "GET", &format!("/v1/tags?track_id={t_pend}"), None).await;
+    assert!(
+        p["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["label"] == "subset"),
+        "{p}"
+    );
     let (_, t2_tags) = call(&app, "GET", &format!("/v1/tags?track_id={t2}"), None).await;
     assert!(!t2_tags["tags"]
         .as_array()
@@ -4164,4 +4264,81 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
     assert_eq!(st, StatusCode::OK);
     let (_, after) = call(&app, "GET", "/v1/tags?include_pending=1", None).await;
     assert!(after["tags"].as_array().unwrap().is_empty());
+
+    // Another app's label with its # is the one removed, not its namesake
+    {
+        let lib = s.library.lock().unwrap();
+        for (id, label) in [("h1", "#deep"), ("h2", "deep")] {
+            lib.add_tag(id, "https://musicbrainz.org/isrc/USCCC2222222", label, 1)
+                .unwrap();
+        }
+    }
+    let (st, r) = call(&app, "DELETE", "/v1/tags?label=%23deep", None).await;
+    assert_eq!((st, &r["label"]), (StatusCode::OK, &"#deep".into()), "{r}");
+    let (_, after) = call(&app, "GET", "/v1/tags", None).await;
+    assert_eq!(after["tags"][0]["label"], "deep", "{after}");
+    assert_eq!(after["tags"].as_array().unwrap().len(), 1, "{after}");
+}
+
+/// With "publish my files' genres" on, a genre tag taken off or renamed is not made again by the
+/// next sync; switching the option off and on starts anew.
+#[tokio::test]
+async fn a_genre_tag_taken_off_is_not_published_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let mut ids = Vec::new();
+    for i in 0..2 {
+        let mut t = untagged_track(dir.path().join(format!("g{i}.flac")), "Song", "A");
+        let isrc = pm_model::Isrc::parse(&format!("USGGG000000{i}")).unwrap();
+        t.canonical = Some((
+            pm_model::MusicUri::Isrc { isrc },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        t.genres = vec!["Techno".into(), "Ambient".into()];
+        ids.push(s.library.lock().unwrap().upsert_track(&t).unwrap().0);
+    }
+    let app = router(s.clone());
+    let labels = || {
+        let lib = s.library.lock().unwrap();
+        crate::tags::before_sync(&lib);
+        let mut l: Vec<String> = lib
+            .list_tags(None)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.label)
+            .collect();
+        l.sort();
+        l
+    };
+    let switch = |on: bool| {
+        call(
+            &app,
+            "PUT",
+            "/v1/node/settings",
+            Some(serde_json::json!({"genre_tags": on})),
+        )
+    };
+    let (st, r) = switch(true).await;
+    assert!(st.is_success(), "{r}");
+    assert_eq!(labels(), ["ambient", "ambient", "techno", "techno"]);
+    let one = format!("/v1/tags?label=techno&track_id={}", ids[0]);
+    call(&app, "DELETE", &one, None).await;
+    assert_eq!(labels(), ["ambient", "ambient", "techno"]);
+    let to = serde_json::json!({"from": "ambient", "to": "calm"});
+    call(&app, "POST", "/v1/tags/rename", Some(to)).await;
+    assert_eq!(labels(), ["calm", "calm", "techno"]);
+    // Put on one song by hand, or as the new name of another tag: those songs only, not every file
+    // with the genre again
+    let to = serde_json::json!({"from": "techno", "to": "ambient"});
+    call(&app, "POST", "/v1/tags/rename", Some(to)).await;
+    assert_eq!(labels(), ["ambient", "calm", "calm"]);
+    let one = serde_json::json!({"track_ids": [ids[0]], "label": "techno"});
+    call(&app, "POST", "/v1/tags/tracks", Some(one)).await;
+    assert_eq!(labels(), ["ambient", "calm", "calm", "techno"]);
+    switch(false).await;
+    switch(true).await;
+    assert_eq!(
+        labels(),
+        ["ambient", "ambient", "calm", "calm", "techno", "techno"]
+    );
 }

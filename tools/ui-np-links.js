@@ -146,6 +146,21 @@ async function newTab(context, page, sel, how, at) {
 // every tab but the app's own: a click's tab, and any that came late
 const closeOthers = async (context, page) => { for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); };
 
+// Enter as the browser sends it (only a real key press sends a form), held down: the first press went to
+// something else, only its repeats reach the box
+const heldEnter = async (page) => {
+  await page.evaluate(() => { document.activeElement.blur(); });
+  await page.keyboard.down('Enter');
+  await page.focus('#nptagadd');
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+};
+// …and one an input method takes to end a word: a real press whose event says so
+const enterWhile = async (page, how) => {
+  await page.evaluate((h) => document.addEventListener('keydown', (e) => { for (const [k, v] of Object.entries(h)) Object.defineProperty(e, k, { get: () => v }); }, { capture: true, once: true }), how);
+  await page.keyboard.press('Enter');
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -241,10 +256,10 @@ const closeOthers = async (context, page) => { for (const p of context.pages()) 
         await page.waitForSelector('#nptagadd', { timeout: 4000 });
         await page.focus('#nptagadd');
         await page.fill('#nptagadd', 'ambient');
-        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })));
+        await enterWhile(page, { isComposing: true });
         await page.waitForTimeout(50);
         check(putTags === 0, `${at}: IME composing Enter in Now playing's Add a tag does not submit (${putTags})`);
-        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })));
+        await heldEnter(page);
         await page.waitForTimeout(50);
         check(putTags === 0, `${at}: a held Enter in Now playing's Add a tag does not submit (${putTags})`);
         await page.evaluate(() => { window.saidTags = []; const el = document.querySelector('#toast'); el.textContent = ''; new MutationObserver(() => { const m = /Tagged #\w+/.exec(el.textContent); if (m) window.saidTags.push(m[0]); }).observe(el, { childList: true, characterData: true, subtree: true }); });
@@ -318,10 +333,10 @@ const closeOthers = async (context, page) => { for (const p of context.pages()) 
         await page.waitForSelector('#nptagadd', { timeout: 4000 });
         await page.focus('#nptagadd');
         await page.fill('#nptagadd', 'ambient');
-        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })));
+        await enterWhile(page, { keyCode: 229 });
         await page.waitForTimeout(50);
         check(putTags === 0, `${at}: IME keyCode 229 Enter in phone Now playing Add a tag does not submit (${putTags})`);
-        await page.evaluate(() => document.getElementById('nptagadd').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })));
+        await heldEnter(page);
         await page.waitForTimeout(50);
         check(putTags === 0, `${at}: held Enter in phone Now playing Add a tag does not submit (${putTags})`);
         await page.keyboard.press('Enter');

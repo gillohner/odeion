@@ -210,7 +210,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       await page.keyboard.press('Enter');
       await sleep(100);
       const opened = await page.evaluate(() => window.__opened || []);
-      check(rowMeta.tab === '0' && rowMeta.role === 'link' && opened.some((u) => /Ambient%20Festival/.test(u)), `${w}: tag page link row is keyboard-reachable and opens on Enter (${JSON.stringify(rowMeta)}, ${JSON.stringify(opened)})`);
+      check(rowMeta.tab === '0' && rowMeta.role === 'link' && opened.some((u) => /Ambient%20Festival/.test(u)), `${w}: tag page link row is a link to a screen reader and opens on Enter (${JSON.stringify(rowMeta)}, ${JSON.stringify(opened)})`);
       check(!state.errors.length, `${w}: no page errors on tag page link row`);
       await context.close();
     }

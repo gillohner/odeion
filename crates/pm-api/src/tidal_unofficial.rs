@@ -735,6 +735,7 @@ pub(crate) async fn logout(
         st.login = None;
         st.browser = None;
     });
+    crate::service_library::clear_saved_tracks_for(&who, "tidal");
     Ok(Json(view(&s, &who)))
 }
 

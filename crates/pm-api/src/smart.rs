@@ -1621,6 +1621,8 @@ async fn evaluate_pool(
 
     // Reach "me" stays completely local (zero Pinakes / provider / MusicBrainz calls); network
     // reaches only ask Pinakes cleanly (4s total budget, 5m cached misses, never 500 library songs).
+    // What a person bookmarked, or saved on TIDAL or Qobuz, is private and never sent: it joins by
+    // the ids the node has (ISRC, service id).
     let described: HashMap<String, DiscoverItem> = if uses_network {
         let mut describe_candidates: Vec<String> = Vec::new();
         let mut seen_cand: HashSet<String> = HashSet::new();
@@ -1637,14 +1639,6 @@ async fn evaluate_pool(
                 if want_tag_row(tr) && !url_is_non_song(&tr.uri) && !tr.uri.starts_with("library:") {
                     push_cand(tr.uri.clone());
                 }
-            }
-            for br in &bookmark_rows {
-                if !url_is_non_song(&br.uri) && !br.uri.starts_with("library:") {
-                    push_cand(br.uri.clone());
-                }
-            }
-            for (src, hit) in &saved {
-                push_cand(saved_hit_url(src, hit));
             }
         }
         if describe_candidates.is_empty() {
@@ -1663,6 +1657,23 @@ async fn evaluate_pool(
             }
             map
         }
+    } else if needs_external {
+        // Names the node wrote down before (a bookmark or a tag holds only the address)
+        let mut uris: Vec<&str> = tag_rows
+            .iter()
+            .filter(|tr| want_tag_row(tr))
+            .map(|tr| tr.uri.as_str())
+            .chain(bookmark_rows.iter().map(|br| br.uri.as_str()))
+            .filter(|u| u.starts_with("http") && !url_is_non_song(u))
+            .collect();
+        uris.sort_unstable();
+        uris.dedup();
+        uris.truncate(5000);
+        let lib = s.library.lock().expect("library poisoned");
+        crate::discover::described_before(&lib, &uris)
+            .into_iter()
+            .map(|(u, d)| (norm_url(&u), d))
+            .collect()
     } else {
         HashMap::new()
     };
@@ -1826,9 +1837,9 @@ async fn evaluate_pool(
 
     let matched = picked.len();
     match r.sort.as_str() {
-        "most_played" => picked.sort_by_key(|e| std::cmp::Reverse(e.plays.0)),
+        "most_played" => picked.sort_by_key(|e| (std::cmp::Reverse(e.plays.0), e.track.is_none())),
         "least_recent" => picked.sort_by_key(|e| (e.track.is_none(), e.plays.1, e.plays.0)),
-        "newest" => picked.sort_by_key(|e| std::cmp::Reverse(e.year.unwrap_or(0))),
+        "newest" => picked.sort_by_key(|e| (std::cmp::Reverse(e.year.unwrap_or(0)), e.track.is_none())),
         "title" => picked.sort_by_key(|e| {
             let empty = e.title.as_deref().map(str::trim).is_none_or(str::is_empty);
             (empty, e.title.as_deref().unwrap_or_default().to_lowercase())

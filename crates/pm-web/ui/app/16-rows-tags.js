@@ -289,10 +289,10 @@
     return `#${[`FF00${hex}`, `FF${hex}00`, `${hex}FF00`, `${hex}00FF`, `00${hex}FF`, `00FF${hex}`][n]}`;
   };
   // A listener connects their own homeserver (personal.rs): one approval in Pubky Ring for their
-  // bookmarks and collections folders, nothing else. Resolves true once the node holds it.
+  // bookmarks, collections and public tags folders, nothing else. Resolves true once the node holds it.
   const homeserverDialog = (lost) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks there.' : 'Your bookmarks are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for your bookmarks and collections folders only.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="toolbar"><button class="btn ghost" data-hsclose>Not now</button></div>`;
+    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections and tags there.' : 'Your bookmarks, collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="toolbar"><button class="btn ghost" data-hsclose>Not now</button></div>`;
     document.body.appendChild(d);
     let timer = null; let ended = false;
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
@@ -311,7 +311,7 @@
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch { timer = setTimeout(poll, 3000); return; }
           if (ended) return;
           if (p.state === 'pending') { timer = setTimeout(poll, 2000); return; }
-          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks are kept there'); done(false, true); return; }
+          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { body.innerHTML = `<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn" data-hsagain>Try again</button>`; $('[data-hsagain]', d).onclick = start; return; }
           start(); // the approval expired: a fresh one
         };
@@ -670,7 +670,7 @@
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
     if (typing.some((t) => t.disabled)) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
-    const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t }]));
+    const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t || !!document.activeElement?.closest?.(`[data-htag-sugg="${t.dataset.htagAdd}"]`) }]));
     // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
     // a Try again gone meanwhile (your tags read, Pubky's answer in) hands it to the group's +, or, with
     // no + (a listener), to its first tag

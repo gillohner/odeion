@@ -149,8 +149,8 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
       const { context, page, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
       try {
         let tagStatus = 500;
-        await page.route('**/v1/tags', (r) => (r.request().method() === 'PUT'
-          ? r.fulfill({ status: tagStatus, contentType: 'application/json', body: JSON.stringify(tagStatus === 200 ? { ok: true } : { error: 'homeserver down' }) })
+        await page.route('**/v1/tags/tracks', (r) => (r.request().method() === 'POST'
+          ? r.fulfill({ status: tagStatus, contentType: 'application/json', body: JSON.stringify(tagStatus === 200 ? { label: 'ambient', tagged: 1, already: 0, skipped_no_identity: 0 } : { error: 'homeserver down' }) })
           : r.continue()));
         await page.route('**/v1/playlists/c1/items', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
         await fx.go(page, '/album/lib-7');
@@ -163,21 +163,21 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         // All PUT /tags failing keeps Select open and warns instead of "Tagged 0 songs"
         await page.focus('.selbar [data-sel="tag"]');
         await page.keyboard.press('Enter');
-        await page.waitForSelector('dialog[open] [data-field]');
-        await page.fill('dialog[open] [data-field]', 'ambient');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'ambient');
         await page.keyboard.press('Enter');
-        await page.waitForFunction(() => /Couldn’t tag those songs/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
-        const failedTag = await page.evaluate(() => ({
-          bar: !!document.querySelector('.selbar'),
-          toast: document.querySelector('#toast')?.textContent.trim(),
-          focusSel: document.activeElement && document.activeElement.dataset && document.activeElement.dataset.sel,
-        }));
-        check(failedTag.bar && failedTag.toast === 'Couldn’t tag those songs' && failedTag.focusSel === 'tag', `Tag… failing all songs warns and keeps Select open on Tag (${JSON.stringify(failedTag)})`);
+        const said = await page.waitForFunction(() => document.querySelector('dialog[open] #tdmsg')?.textContent.trim(), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+        const typed = await page.evaluate(() => ({ val: document.querySelector('dialog[open] #tdinput')?.value, focus: document.activeElement?.id }));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.sel === 'tag', null, { timeout: 5000 }).catch(() => {});
+        const failedTag = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), focusSel: document.activeElement?.dataset?.sel }));
+        check(/homeserver down/.test(said) && typed.val === 'ambient' && typed.focus === 'tdinput' && failedTag.bar && failedTag.focusSel === 'tag', `Tag… failing says why with the word kept, and closing it goes back to Tag with Select open (${JSON.stringify({ said, ...typed, ...failedTag })})`);
         // Succeeding Tag… closes Select and returns focus to Select
         tagStatus = 200;
         await page.keyboard.press('Enter');
-        await page.waitForSelector('dialog[open] [data-field]');
-        await page.fill('dialog[open] [data-field]', 'ambient');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'ambient');
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
         const okTagFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#isongs [data-selstart]'));
@@ -202,8 +202,8 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         await page.focus('.selbar [data-sel="tag"]');
         await page.evaluate(() => { document.querySelector('#isongs').hidden = true; });
         await page.keyboard.press('Enter');
-        await page.waitForSelector('dialog[open] [data-field]');
-        await page.fill('dialog[open] [data-field]', 'hidden-test');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'hidden-test');
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
         const hiddenFallback = await page.evaluate(() => document.activeElement && document.activeElement.matches('.hero h1'));

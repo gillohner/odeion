@@ -342,7 +342,7 @@
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else if (h.page) openWeb(h.page); });
     const openTop = () => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id });
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
-    const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; openTop(); };
+    const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
     const tp = $('[data-splaytop]', box); if (tp) tp.onclick = async (e) => { if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, e.currentTarget); const ask = pressAsk(); try { const pg = await api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`); playSongs(pg.songs || [], 0, 'replace', pg.plays_from, e.currentTarget, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask }); } catch (er) { toast(er.message, 'error'); } };
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)

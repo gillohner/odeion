@@ -15,7 +15,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_library::{Library, TagRow};
 use pm_model::MusicUri;
-use pubky_social_specs::traits::HasIdPath;
 use pubky_social_specs::PubkySocialTag;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -100,6 +99,43 @@ pub(crate) fn normal_label(label: &str) -> Result<String, ApiError> {
     Ok(make_tag(&probe, label)?.0.label)
 }
 
+/// The label a person means among those they `have`: as written, else in small letters, else
+/// without a leading `#` (other apps, and older versions, may have kept one).
+pub(crate) fn stored_label<'a>(have: impl Iterator<Item = &'a str>, asked: &str) -> Result<String, ApiError> {
+    let as_is = asked.trim();
+    let lower = as_is.to_lowercase();
+    let plain = lower.trim_start_matches('#');
+    if plain.is_empty() {
+        return Err(ApiError::bad_request("label is required"));
+    }
+    let have: HashSet<&str> = have.collect();
+    let found = [as_is, lower.as_str(), plain]
+        .into_iter()
+        .find(|l| have.contains(l));
+    Ok(found.unwrap_or(plain).to_string())
+}
+
+/// The labels a rename or merge into `to` takes the place of.
+pub(crate) fn source_labels<'a>(
+    have: impl Iterator<Item = &'a str>,
+    sources: &[String],
+    to: &str,
+) -> Result<HashSet<String>, ApiError> {
+    let have: HashSet<&str> = have.collect();
+    let mut from = HashSet::new();
+    for asked in sources
+        .iter()
+        .filter(|x| !x.trim().trim_start_matches('#').is_empty())
+    {
+        from.insert(stored_label(have.iter().copied(), asked)?);
+    }
+    if from.is_empty() {
+        return Err(ApiError::bad_request("at least one source tag is required"));
+    }
+    from.remove(to);
+    Ok(from)
+}
+
 fn listener(c: &Caller) -> Option<&str> {
     (c.role == Role::Listener).then_some(c.key.as_deref()).flatten()
 }
@@ -152,9 +188,44 @@ pub(crate) fn genre_tags_on(lib: &Library) -> bool {
         .is_some_and(|v| v == "1")
 }
 
+/// The genre tags the owner took off or renamed while their genres are published: not made again.
+/// Switching the option off and on starts anew.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct GenresOff {
+    /// Everywhere (a label renamed, merged or removed as a whole).
+    #[serde(default)]
+    labels: HashSet<String>,
+    /// On one item, as `uri label`.
+    #[serde(default)]
+    items: HashSet<String>,
+}
+
+pub(crate) const GENRES_OFF_KEY: &str = "tags.genres_off";
+
+fn genres_off(lib: &Library) -> GenresOff {
+    lib.get_setting(GENRES_OFF_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+fn change_genres_off(lib: &Library, change: impl FnOnce(&mut GenresOff)) -> Result<(), ApiError> {
+    if genre_tags_on(lib) {
+        let mut off = genres_off(lib);
+        change(&mut off);
+        lib.set_setting(
+            GENRES_OFF_KEY,
+            &serde_json::to_string(&off).expect("labels serialize"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Tag every matched song with its files' genres (once each; idempotent). Returns how many
 /// tags were added.
 pub(crate) fn publish_genres(lib: &Library) -> Result<usize, ApiError> {
+    let off = genres_off(lib);
     let existing: std::collections::HashSet<(String, String)> = lib
         .list_tags(None)?
         .into_iter()
@@ -173,7 +244,10 @@ pub(crate) fn publish_genres(lib: &Library) -> Result<usize, ApiError> {
             let url = uri.to_url();
             for g in &t.genres {
                 let Ok((tag, id)) = make_tag(uri, g) else { continue };
-                if existing.contains(&(url.clone(), tag.label.clone())) {
+                if existing.contains(&(url.clone(), tag.label.clone()))
+                    || off.labels.contains(&tag.label)
+                    || off.items.contains(&format!("{url} {}", tag.label))
+                {
                     continue;
                 }
                 lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
@@ -327,8 +401,11 @@ pub(crate) async fn put(
             .into_response());
         }
         let uri = canonical_for(&lib, &target(&r))?;
-        let (tag, id) = make_tag(&uri, &label)?;
+        let (tag, id) = make_tag(&uri, &normal_label(&label)?)?;
         lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
+        change_genres_off(&lib, |off| {
+            off.items.remove(&format!("{} {}", tag.uri, tag.label));
+        })?;
         (tag.uri, tag.label)
     };
     s.notify_library();
@@ -340,7 +417,7 @@ pub(crate) async fn put(
     .into_response())
 }
 
-/// `POST /v1/tags/bulk {label, track_ids?|album_id?|artist_id?}`: tag every track in
+/// `POST /v1/tags/bulk {label, album_id?|artist_id?}`: tag every track in
 /// scope that has a publishable identity. One social v1 tag per canonical
 /// URL, pushed by the sync; Pinakes then joins each to its group across
 /// services (`also_on`). An explicit action, never automatic (ADR 0011).
@@ -350,26 +427,12 @@ pub(crate) async fn bulk(
     Json(r): Json<BulkTag>,
 ) -> Result<Response, ApiError> {
     let label = normal_label(&r.label)?;
+    if listener(&c).is_some() && r.album_id.is_none() && r.artist_id.is_none() {
+        return Err(ApiError::bad_request("album_id or artist_id is required"));
+    }
     let tracks = {
         let lib = s.library.lock().expect("library poisoned");
-        if let Some(ids) = &r.track_ids {
-            if ids.is_empty() {
-                return Err(ApiError::bad_request("track_ids cannot be empty"));
-            }
-            if ids.len() > 2000 {
-                return Err(ApiError::bad_request("at most 2000 track_ids per request"));
-            }
-            let mut seen = HashSet::with_capacity(ids.len());
-            let mut v = Vec::with_capacity(ids.len());
-            for &id in ids {
-                if seen.insert(id) {
-                    if let Some(t) = lib.get_track(pm_model::TrackId(id))? {
-                        v.push(t);
-                    }
-                }
-            }
-            v
-        } else if let Some(a) = r.album_id {
+        if let Some(a) = r.album_id {
             lib.album_tracks(a)?
         } else if let Some(ar) = r.artist_id {
             lib.artist_tracks(ar)?
@@ -387,8 +450,44 @@ pub(crate) async fn bulk(
             v
         }
     };
-    if let Some(key) = listener(&c) {
-        return crate::personal_tags::bulk(&s, key, tracks, &label).await;
+    tag_tracks(&s, &c, tracks, label, false).await
+}
+
+/// `POST /v1/tags/tracks {label, track_ids}`: one label on the songs picked. A route of its own: a
+/// node from before it answers 404, while its `/tags/bulk` would not know `track_ids` and take
+/// their absence for the whole library.
+pub(crate) async fn tracks(
+    State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
+    Json(r): Json<TrackTag>,
+) -> Result<Response, ApiError> {
+    let label = normal_label(&r.label)?;
+    if r.track_ids.is_empty() || r.track_ids.len() > 2000 {
+        return Err(ApiError::bad_request("1 to 2000 track_ids per request"));
+    }
+    let tracks = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut seen = HashSet::with_capacity(r.track_ids.len());
+        let mut v = Vec::with_capacity(r.track_ids.len());
+        for &id in r.track_ids.iter().filter(|id| seen.insert(**id)) {
+            v.extend(lib.get_track(pm_model::TrackId(id))?);
+        }
+        v
+    };
+    tag_tracks(&s, &c, tracks, label, true).await
+}
+
+/// (`keep`: a song of the owner's not matched yet keeps the tag until it is, as with one song; not
+/// when a whole album, artist or library is asked for)
+async fn tag_tracks(
+    s: &Arc<NodeState>,
+    c: &Caller,
+    tracks: Vec<pm_model::Track>,
+    label: String,
+    keep: bool,
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener(c) {
+        return crate::personal_tags::bulk(s, key, tracks, &label).await;
     }
     let mut out = BulkTagged {
         label: label.clone(),
@@ -403,9 +502,19 @@ pub(crate) async fn bulk(
             .map(|t| t.uri)
             .collect();
         let mut done: HashSet<String> = HashSet::new();
+        let mut waits = pending(&lib);
         for t in tracks {
             let Some(uri) = t.publishable_uri() else {
-                out.skipped_no_identity += 1;
+                match t.id.filter(|_| keep) {
+                    Some(id) => {
+                        let list = waits.entry(id.0).or_default();
+                        if !list.iter().any(|(l, _)| *l == label) {
+                            list.push((label.clone(), crate::playlists::now_micros()));
+                        }
+                        out.waiting_match += 1;
+                    }
+                    None => out.skipped_no_identity += 1,
+                }
                 continue;
             };
             let url = uri.to_url();
@@ -420,41 +529,25 @@ pub(crate) async fn bulk(
             lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
             out.tagged += 1;
         }
+        if out.waiting_match > 0 {
+            store_pending(&lib, &waits)?;
+        }
     }
-    if out.tagged > 0 {
+    if out.tagged + out.waiting_match > 0 {
         s.notify_library();
     }
     Ok(Json(out).into_response())
 }
 
-async fn owner_delete_ids_on_homeserver(s: &NodeState, ids: Vec<String>) {
-    let Some(sync) = s.sync_handle() else {
-        return;
-    };
-    let now = pm_pubky::ids::now_micros();
-    for id in ids {
-        let path = pubky_social_specs::PubkySocialTag::create_path(&id);
-        if sync.delete_quietly(&path).await.is_ok() {
-            let lib = s.library.lock().expect("library poisoned");
-            let _ = lib.mark_tag_pushed(&id, true, now);
-        }
-    }
-}
-
 /// `DELETE /v1/tags?...&label=` (one item, or all items with `label` when no target is given).
+/// The owner's tombstones go to the homeserver with the next sync, the older folders included.
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
     Query(r): Query<TagRef>,
 ) -> Result<Response, ApiError> {
-    let label = r
-        .label
-        .clone()
-        .unwrap_or_default()
-        .trim()
-        .trim_start_matches('#')
-        .to_lowercase();
-    if label.is_empty() {
+    let asked = r.label.clone().unwrap_or_default();
+    if asked.trim().trim_start_matches('#').is_empty() {
         return Err(ApiError::bad_request("label is required"));
     }
     let has_target = r.uri.is_some() || r.track_id.is_some() || r.album_id.is_some() || r.artist_id.is_some();
@@ -465,201 +558,116 @@ pub(crate) async fn delete(
         } else {
             None
         };
-        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &label).await;
+        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked).await;
     }
-    let (url, removed_ids) = {
+    let (uri, label) = {
         let lib = s.library.lock().expect("library poisoned");
+        let waits = pending(&lib);
         if !has_target {
-            let matches: Vec<TagRow> = lib
-                .list_tags(None)?
-                .into_iter()
-                .filter(|t| t.label == label)
-                .collect();
-            let mut ids = Vec::with_capacity(matches.len());
-            for row in matches {
-                if lib.remove_tag(&row.uri, &row.label)? {
-                    ids.push(row.id);
-                }
+            let all = lib.list_tags(None)?;
+            let label = stored_label(all_labels(&all, &waits), &asked)?;
+            for row in all.iter().filter(|t| t.label == label) {
+                lib.remove_tag(&row.uri, &row.label)?;
             }
-            let mut p = pending(&lib);
-            let mut changed_pending = false;
-            for list in p.values_mut() {
-                let n = list.len();
-                list.retain(|(l, _)| *l != label);
-                if list.len() != n {
-                    changed_pending = true;
-                }
-            }
-            p.retain(|_, list| !list.is_empty());
-            if changed_pending {
-                store_pending(&lib, &p)?;
-            }
-            (String::new(), ids)
+            drop_pending(&lib, waits, |_, l| l == label)?;
+            change_genres_off(&lib, |off| {
+                off.labels.insert(label.clone());
+            })?;
+            (String::new(), label)
         } else if let Some(id) = unmatched_track(&lib, &r)? {
-            let mut p = pending(&lib);
-            if let Some(list) = p.get_mut(&id) {
-                list.retain(|(l, _)| *l != label);
-                if list.is_empty() {
-                    p.remove(&id);
-                }
-            }
-            store_pending(&lib, &p)?;
-            drop(lib);
-            s.notify_library();
-            return Ok(Json(TagChanged {
-                uri: format!("track:{id}"),
-                label,
-                tagged: false,
-            })
-            .into_response());
+            let have = waits.get(&id).into_iter().flatten().map(|(l, _)| l.as_str());
+            let label = stored_label(have, &asked)?;
+            drop_pending(&lib, waits, |t, l| t == id && l == label)?;
+            (format!("track:{id}"), label)
         } else {
-            let uri = canonical_for(&lib, &target(&r))?;
-            let url = uri.to_url();
-            let matching_id = lib
-                .list_tags(Some(&url))?
-                .into_iter()
-                .find(|t| t.label == label)
-                .map(|t| t.id);
+            let url = canonical_for(&lib, &target(&r))?.to_url();
+            let have = lib.list_tags(Some(&url))?;
+            let label = stored_label(have.iter().map(|t| t.label.as_str()), &asked)?;
             lib.remove_tag(&url, &label)?;
-            (url, matching_id.into_iter().collect())
+            change_genres_off(&lib, |off| {
+                off.items.insert(format!("{url} {label}"));
+            })?;
+            (url, label)
         }
     };
-    owner_delete_ids_on_homeserver(&s, removed_ids).await;
     s.notify_library();
     Ok(Json(TagChanged {
-        uri: url,
+        uri,
         label,
         tagged: false,
     })
     .into_response())
 }
 
-async fn owner_rename_or_merge(s: &Arc<NodeState>, sources: &[String], to: &str) -> ApiResult<TagEditReport> {
+/// Every label of the owner's: published, and waiting for a match.
+fn all_labels<'a>(rows: &'a [TagRow], waits: &'a Pending) -> impl Iterator<Item = &'a str> {
+    rows.iter()
+        .map(|t| t.label.as_str())
+        .chain(waits.values().flatten().map(|(l, _)| l.as_str()))
+}
+
+/// Takes the waiting tags `gone(track, label)` out; how many there were.
+fn drop_pending(lib: &Library, mut p: Pending, gone: impl Fn(i64, &str) -> bool) -> Result<usize, ApiError> {
+    let mut n = 0;
+    for (id, list) in p.iter_mut() {
+        let had = list.len();
+        list.retain(|(l, _)| !gone(*id, l));
+        n += had - list.len();
+    }
+    p.retain(|_, list| !list.is_empty());
+    if n > 0 {
+        store_pending(lib, &p)?;
+    }
+    Ok(n)
+}
+
+/// Renames or merges the owner's tags here, all new ones before any old one goes; the next sync
+/// carries it to the homeserver in the same order.
+fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResult<TagEditReport> {
     let to_label = normal_label(to)?;
-    let from_set: HashSet<String> = sources
-        .iter()
-        .map(|x| x.trim().trim_start_matches('#').to_lowercase())
-        .filter(|x| !x.is_empty())
-        .collect();
-    if from_set.is_empty() {
-        return Err(ApiError::bad_request("at least one source tag is required"));
-    }
-
-    let (old_rows, need_uris, pending_matches) = {
-        let lib = s.library.lock().expect("library poisoned");
-        let all = lib.list_tags(None)?;
-        let old_rows: Vec<TagRow> = all
-            .iter()
-            .filter(|t| from_set.contains(&t.label) && t.label != to_label)
-            .cloned()
-            .collect();
-        let existing_to: HashSet<String> = all
-            .iter()
-            .filter(|t| t.label == to_label)
-            .map(|t| t.uri.clone())
-            .collect();
-        let mut need_uris = Vec::new();
-        let mut seen = HashSet::new();
-        for row in &old_rows {
-            if !existing_to.contains(&row.uri) && seen.insert(row.uri.clone()) {
-                need_uris.push(row.uri.clone());
-            }
-        }
-        let p = pending(&lib);
-        let pending_matches: Vec<i64> = p
-            .iter()
-            .filter(|(_, list)| list.iter().any(|(l, _)| from_set.contains(l) && l != &to_label))
-            .map(|(id, _)| *id)
-            .collect();
-        (old_rows, need_uris, pending_matches)
+    let mut out = TagEditReport {
+        to: to_label.clone(),
+        ..Default::default()
     };
-
-    if old_rows.is_empty() && pending_matches.is_empty() {
-        return Ok(Json(TagEditReport {
-            to: to_label,
-            updated: 0,
-            added: 0,
-            removed: 0,
-        }));
-    }
-
-    // 1. Build and write ALL new tags FIRST (and push to owner's homeserver if signed in); if any
-    // write fails, stop before removing a single old tag so nothing can be lost.
-    let mut built = Vec::with_capacity(need_uris.len());
-    for uri in &need_uris {
-        let mu = MusicUri::parse(uri).map_err(|e| ApiError::bad_request(format!("{uri}: {e}")))?;
-        let (tag, id) = make_tag(&mu, &to_label)?;
-        built.push((tag, id));
-    }
-
-    let sync = s.sync_handle();
-    if let Some(sync) = &sync {
-        let now = pm_pubky::ids::now_micros();
-        for (tag, id) in &built {
-            let path = pubky_social_specs::PubkySocialTag::create_path(id);
-            if let Err(e) = sync.write_object(&path, tag).await {
-                return Err(ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    format!("couldn't write new tag on homeserver: {e}"),
-                ));
-            }
-            let lib = s.library.lock().expect("library poisoned");
-            lib.add_tag(id, &tag.uri, &tag.label, tag.created_at)?;
-            lib.mark_tag_synced(id, now)?;
-        }
-    } else {
-        let lib = s.library.lock().expect("library poisoned");
-        for (tag, id) in &built {
-            lib.add_tag(id, &tag.uri, &tag.label, tag.created_at)?;
-        }
-    }
-
-    if !pending_matches.is_empty() {
-        let lib = s.library.lock().expect("library poisoned");
-        let mut p = pending(&lib);
-        let now = crate::playlists::now_micros();
-        for tid in &pending_matches {
-            if let Some(list) = p.get_mut(tid) {
-                if !list.iter().any(|(l, _)| l == &to_label) {
-                    list.push((to_label.clone(), now));
-                }
-            }
-        }
-        store_pending(&lib, &p)?;
-    }
-
-    // 2. Only AFTER all new writes succeed: remove the old tags locally and on the homeserver.
-    let mut removed = 0usize;
-    let mut old_ids = Vec::with_capacity(old_rows.len());
     {
         let lib = s.library.lock().expect("library poisoned");
-        for row in &old_rows {
-            if lib.remove_tag(&row.uri, &row.label)? {
-                removed += 1;
-                old_ids.push(row.id.clone());
+        let all = lib.list_tags(None)?;
+        let mut waits = pending(&lib);
+        let from = source_labels(all_labels(&all, &waits), sources, &to_label)?;
+        let old: Vec<&TagRow> = all.iter().filter(|t| from.contains(&t.label)).collect();
+        let mut have: HashSet<&str> = all
+            .iter()
+            .filter(|t| t.label == to_label)
+            .map(|t| t.uri.as_str())
+            .collect();
+        for row in &old {
+            if have.insert(&row.uri) {
+                let uri = MusicUri::parse(&row.uri)
+                    .map_err(|e| ApiError::bad_request(format!("{}: {e}", row.uri)))?;
+                let (tag, id) = make_tag(&uri, &to_label)?;
+                lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
+                out.added += 1;
             }
         }
-        if !pending_matches.is_empty() {
-            let mut p = pending(&lib);
-            for tid in &pending_matches {
-                if let Some(list) = p.get_mut(tid) {
-                    let before = list.len();
-                    list.retain(|(l, _)| !(from_set.contains(l) && l != &to_label));
-                    removed += before.saturating_sub(list.len());
+        for list in waits.values_mut() {
+            if list.iter().any(|(l, _)| from.contains(l)) {
+                out.updated += 1;
+                if !list.iter().any(|(l, _)| *l == to_label) {
+                    list.push((to_label.clone(), crate::playlists::now_micros()));
                 }
             }
-            p.retain(|_, list| !list.is_empty());
-            store_pending(&lib, &p)?;
         }
+        out.updated += old.iter().map(|t| &t.uri).collect::<HashSet<_>>().len();
+        for row in old {
+            out.removed += usize::from(lib.remove_tag(&row.uri, &row.label)?);
+        }
+        out.removed += drop_pending(&lib, waits, |_, l| from.contains(l))?;
+        change_genres_off(&lib, |off| off.labels.extend(from))?;
     }
-    owner_delete_ids_on_homeserver(s, old_ids).await;
-    s.notify_library();
-    Ok(Json(TagEditReport {
-        to: to_label,
-        updated: old_rows.len() + pending_matches.len(),
-        added: built.len(),
-        removed,
-    }))
+    if out.updated > 0 {
+        s.notify_library();
+    }
+    Ok(Json(out))
 }
 
 /// `POST /v1/tags/rename { from, to }`.
@@ -674,9 +682,7 @@ pub(crate) async fn rename(
     if let Some(key) = listener(&c) {
         return crate::personal_tags::rename_or_merge(&s, key, &[body.from], &body.to).await;
     }
-    Ok(owner_rename_or_merge(&s, &[body.from], &body.to)
-        .await?
-        .into_response())
+    Ok(owner_rename_or_merge(&s, &[body.from], &body.to)?.into_response())
 }
 
 /// `POST /v1/tags/merge { sources, to }`.
@@ -691,9 +697,52 @@ pub(crate) async fn merge(
     if let Some(key) = listener(&c) {
         return crate::personal_tags::rename_or_merge(&s, key, &body.sources, &body.to).await;
     }
-    Ok(owner_rename_or_merge(&s, &body.sources, &body.to)
-        .await?
-        .into_response())
+    Ok(owner_rename_or_merge(&s, &body.sources, &body.to)?.into_response())
+}
+
+/// How long the suggestions wait for what followed people tagged.
+const NEXUS_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
+
+/// The labels people `viewer` follows put on `url`, the most used first. (Nexus's own
+/// `relationship` on a tag says whether the viewer used it, not whether they follow someone who did.)
+async fn followed_tags(s: &NodeState, url: &str, viewer: &str) -> Vec<TagSuggestion> {
+    let Some(d) = s.discovery() else {
+        return Vec::new();
+    };
+    let nexus = d.nexus();
+    let views = nexus
+        .resources_by_uris(&[url.to_string()], Some(viewer))
+        .await
+        .unwrap_or_default();
+    let tags = views.into_iter().next().map(|v| v.tags).unwrap_or_default();
+    let mut people: Vec<String> = tags.iter().flat_map(|t| t.taggers.iter().cloned()).collect();
+    people.sort();
+    people.dedup();
+    people.retain(|p| p != viewer);
+    people.truncate(500);
+    let followed: HashSet<String> = nexus
+        .users_by_ids(&people, Some(viewer))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|u| u.relationship.as_ref().is_some_and(|r| r.following))
+        .map(|u| u.details.id)
+        .collect();
+    let mut out: Vec<TagSuggestion> = Vec::new();
+    for t in tags {
+        let by: Vec<String> = t.taggers.into_iter().filter(|k| followed.contains(k)).collect();
+        let Some(label) = normal_label(&t.label).ok().filter(|_| !by.is_empty()) else {
+            continue;
+        };
+        out.push(TagSuggestion {
+            label,
+            origin: "following".into(),
+            count: by.len(),
+            by: by.into_iter().take(3).collect(),
+        });
+    }
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
+    out
 }
 
 /// `GET /v1/tags/suggestions?uri=|track_id=|album_id=|artist_id=`:
@@ -785,41 +834,20 @@ pub(crate) async fn suggestions(
         seen_labels.insert(m.label.clone());
     }
 
-    let mut following: Vec<TagSuggestion> = Vec::new();
     let viewer = listener_key
         .map(|k| k.trim_start_matches("pubky").to_string())
         .or_else(|| {
             s.sync_handle()
                 .map(|h| h.z32().trim_start_matches("pubky").to_string())
         });
-    if let (Some(url), Some(viewer), Some(d)) = (canonical_url.as_deref(), viewer.as_deref(), s.discovery()) {
-        if let Ok(views) = d
-            .nexus()
-            .resources_by_uris(&[url.to_string()], Some(viewer))
+    let mut following: Vec<TagSuggestion> = Vec::new();
+    if let (Some(url), Some(viewer)) = (canonical_url.as_deref(), viewer.as_deref()) {
+        // (Nexus slow or away: the other two groups don't wait for it)
+        following = tokio::time::timeout(NEXUS_WAIT, followed_tags(&s, url, viewer))
             .await
-        {
-            if let Some(rv) = views.into_iter().next() {
-                for tv in rv.tags {
-                    if !tv.relationship {
-                        continue;
-                    }
-                    let Ok(lbl) = normal_label(&tv.label) else {
-                        continue;
-                    };
-                    if !seen_labels.insert(lbl.clone()) {
-                        continue;
-                    }
-                    following.push(TagSuggestion {
-                        label: lbl,
-                        origin: "following".into(),
-                        count: tv.taggers_count as usize,
-                        by: tv.taggers.into_iter().take(3).collect(),
-                    });
-                }
-            }
-        }
+            .unwrap_or_default();
+        following.retain(|t| seen_labels.insert(t.label.clone()));
     }
-    following.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
 
     let mut genres: Vec<TagSuggestion> = Vec::new();
     for raw in file_genres {

@@ -349,7 +349,7 @@
       const face = l.avatar ? `<img class="thumb round" src="${esc(imgSrc(l.avatar))}" alt="" loading="lazy" data-err="hide">` : `<div class="avatar" aria-hidden="true">${esc(initials(name))}</div>`;
       const what = l.title ? ` to <b>${esc(l.title)}</b>${l.artist ? ` <span class="muted">· ${esc(l.artist)}</span>` : ''}` : '';
       const joining = state.joiningAlong === l.key;
-      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm${joining ? ' is-busy' : ''}" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'aria-busy="true" aria-disabled="true" aria-label="Joining…"' : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
+      const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm${joining ? ' is-busy' : ''}" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'aria-busy="true" aria-disabled="true" aria-label="Joining…"' : state.joiningAlong ? `aria-disabled="true" aria-label="Listen along with ${esc(name)}"` : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
       return `<div class="list-row listening">${face}${l.image ? `<img class="thumb" src="${esc(imgSrc(l.image))}" alt="" loading="lazy" data-err="hide">` : ''}<div class="grow"><div class="name">${esc(name)} is listening${what}</div>${l.zone ? `<div class="sub">on ${esc(l.zone.name)}${l.playing === false ? ' · paused' : ''}</div>` : ''}</div>${act}</div>`;
     }).join('')}</div></section>`;
     $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => joinAlong(others[Number(b.dataset.alongjoin)], b));
@@ -382,14 +382,20 @@
     const tracker = had ? trackAct() : null;
     const still = () => had && tracker && !tracker.acted && state.view === 'home' && (!document.activeElement || document.activeElement === document.body || (wrap && wrap.contains(document.activeElement)));
     // The row may be drawn again while this runs (a zone came, the 20 s poll): it stays "Joining…"
+    let cut = null;
     state.joiningAlong = l.key; renderListening(had ? l.key : null);
     try {
-      const zs = await api('POST', '/presence/along', { key: l.key, zone });
+      // (a node that takes it and never answers doesn't keep every Listen along waiting: 15 s, as Leave)
+      const ac = new AbortController(); ac.signal.why = new Error('The node didn’t answer, so you may be listening along already. Look again in a moment.');
+      await whenConnected(); cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
+      const zs = await api('POST', '/presence/along', { key: l.key, zone }, { signal: ac.signal });
+      clearTimeout(cut);
       state.zones[zs.id] = zs; state.zone = zs.id; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ }
       renderZoneName(); renderBar(); refreshQueue();
-      state.joiningAlong = null;
       toast(`Listening along with ${personName(l)}`);
-      await refreshAlong();
+      // (still "Joining…" until who listens is read again: a press before would act on the old list)
+      await Promise.race([refreshAlong(), new Promise((res) => { cut = setTimeout(res, JOIN_ALONG_MS); })]);
+      state.joiningAlong = null; renderListening(still() ? l.key : null);
       if (still()) {
         const leave = $('#alongleave');
         if (!$('#along').hidden && leave && leave.getClientRects().length) leave.focus({ preventScroll: true });
@@ -408,9 +414,11 @@
       }
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
     } finally {
+      clearTimeout(cut);
       if (tracker) tracker.stop();
     }
   };
+  const JOIN_ALONG_MS = 15000;
   const LEAVE_ALONG_MS = 15000; const LEAVE_ALONG_LATE = 'The node didn’t answer, so you may still be listening along. Try again in a moment.';
   const npLeaveBusy = (on) => { const nl = $('#npleave'); if (!nl) return; nl.disabled = on; nl.classList.toggle('is-busy', on); nl.classList.toggle('is-spinning', on); if (on) nl.setAttribute('aria-busy', 'true'); else nl.removeAttribute('aria-busy'); };
   const leaveAlong = async () => {

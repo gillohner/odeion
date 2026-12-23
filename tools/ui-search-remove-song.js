@@ -146,6 +146,8 @@ async function service(browser, width, noPage) {
     await row().locator('[data-smore]').click({ force: true });
     const items = await menuItems(page);
     assert.ok(items.length && !items.includes('Remove from library') && !items.includes('Edit tags…'), `${width}: Spotify's copy no longer offers Remove or Edit tags (${items.join(' · ')})`);
+    // (nor what needs an address, when it has none: a tag, a bookmark, a place in a collection)
+    if (noPage) assert.ok(items.includes('Play next') && !items.some((x) => /^(Tag…|Add to Bookmarks|Add to collection…)$/.test(x)), `${width}: a copy with no address offers no Tag, Bookmarks or collection (${items.join(' · ')})`);
     await page.keyboard.press('Escape');
     await page.screenshot({ path: path.join(shots, `service-${width}${noPage ? '-nopage' : ''}-after.png`) });
     assert.deepEqual(state.errors, []);

@@ -615,6 +615,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/tags"),
             (Delete, "/tags"),
             (Post, "/tags/bulk"),
+            (Post, "/tags/tracks"),
             (Get, "/tags/suggestions"),
             (Post, "/tags/rename"),
             (Post, "/tags/merge"),
@@ -1484,6 +1485,7 @@ mod tests {
                                     *route,
                                     "/tags"
                                         | "/tags/bulk"
+                                        | "/tags/tracks"
                                         | "/tags/suggestions"
                                         | "/tags/rename"
                                         | "/tags/merge"

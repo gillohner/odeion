@@ -138,7 +138,6 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         "/v1/me/listens/stats",
         "/v1/me/listens/settings",
         "/v1/activity",
-        "/v1/tags",
         "/v1/reviews",
         "/v1/library/history",
         "/v1/library/home",
@@ -156,6 +155,18 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         let (st, _) = call(&app, OWNER, "GET", owners, None).await;
         assert_ne!(st, StatusCode::FORBIDDEN, "owner {owners}");
     }
+
+    // Tags: a listener has their own, and never reads or removes the owner's
+    let owned =
+        serde_json::json!({"uri": "https://musicbrainz.org/isrc/USOWN0000001", "label": "owners-own"});
+    let (st, body) = call(&app, OWNER, "PUT", "/v1/tags", Some(owned)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body) = call(&app, &listener, "GET", "/v1/tags", None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(!body.contains("owners-own"), "{body}");
+    call(&app, &listener, "DELETE", "/v1/tags?label=owners-own", None).await;
+    let (_, body) = call(&app, OWNER, "GET", "/v1/tags", None).await;
+    assert!(body.contains("owners-own"), "{body}");
 
     // Zones: with a list set, only those zones, for reads too
     let (st, _) = call(

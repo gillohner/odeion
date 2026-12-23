@@ -2606,13 +2606,14 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 #smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-md); color: var(--fg); cursor: default; }
 #smtags .ptag-l { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
 .reachopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-2); }
-.reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
+.reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
 .reachopt:hover { border-color: var(--line-strong); }
 .reachopt.on { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
 .reachopt .reach-lbl { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .reachopt .reach-hint { font-size: var(--fs-xs); color: var(--muted); }
 .smmore { margin: var(--sp-2) 0; border-top: 1px solid var(--line); padding-top: var(--sp-2); }
 .smmore > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-2); padding: var(--sp-1) 0; user-select: none; }
+html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .smmore-body { padding-top: var(--sp-2); }
 .smmeta-tags { margin: var(--sp-2) 0 var(--sp-1); align-items: center; }
 .smtaghits .chips { margin-bottom: var(--sp-1); }
@@ -2631,15 +2632,18 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .tagdlg-head h2 { margin: 0; font-size: var(--fs-lg); }
 .tagdlg-form { margin-top: var(--sp-3); }
+.tagdialog .chips { margin-bottom: var(--sp-1); }
+.tagdlg-form[hidden] { display: none; }
 .yourtag-row { align-items: center; gap: var(--sp-2); }
 .yourtag-sel { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; cursor: pointer; }
-.yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
+.yourtag-sel input { width: 18px; height: 18px; }
+.yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
 .yourtag-open .name { font-weight: var(--fw-medium); }
 .yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
 .danger-text { color: var(--danger, #e05252); }
+html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn) { min-height: 44px; }
+html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 @media (max-width: 720px) {
-  .chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn { min-height: 40px; }
-  .yourtag-sel { min-width: 40px; }
   .yourtag-row { flex-wrap: wrap; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }
 }
