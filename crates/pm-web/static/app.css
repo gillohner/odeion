@@ -511,6 +511,10 @@ html[data-shell="phone"] .section-head > .btn.sm:not(.selstart) { min-height: 0;
    (with a larger font size it ran past the screen and slid the page sideways); with room they share
    the row as before */
 html[data-shell="phone"] .section-head:has(> #smartnew) { flex-wrap: wrap; column-gap: var(--sp-2); }
+/* Descriptive section heads wrap cleanly on narrow or text-zoomed phones instead of squeezing the
+   heading beside its note; Select and filter heads keep their own baseline and filter rules. */
+html[data-shell="phone"] .section-head:has(> h3 + .muted):not(#genreshead, #plhead, :has(> .selstart)) { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+html[data-shell="phone"] .section-head:has(> h3 + .muted):not(#genreshead, #plhead, :has(> .selstart)) > h3 + .muted { margin: 0 auto 0 0; }
 /* A text button inside a sentence (a playlist's "Couldn’t find where these songs play. Try again",
    forget beside a saved speaker address, an artist page's in your library) reads as a link, like
    Restore from a backup, and keeps a native button's height; a section head's text button keeps its
@@ -694,9 +698,11 @@ html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is
 .tile:hover .tile-play, .tile:focus-within .tile-play { opacity: 1; transform: none; }
 .tile-play:hover { background: var(--accent-strong); }
 .tile-play .ic { width: 20px; height: 20px; }
-/* A touch screen has no hover: show a tile's Play (it is live either way) at a full 44 px target, so
-   an album plays in one tap from its cover; a tap elsewhere on the tile still opens it. */
+/* A touch screen has no hover, and Layout > Phone mirrors phone touch behaviour on any screen:
+   show a tile's Play (it is live either way) at a full 44 px target, so an album plays in one tap
+   from its cover; a tap elsewhere on the tile still opens it. */
 @media (hover: none) { .tile-play { opacity: 1; transform: none; width: 44px; height: 44px; right: 8px; bottom: 8px; } }
+html[data-shell="phone"] .tile-play { opacity: 1; transform: none; width: 44px; height: 44px; right: 8px; bottom: 8px; }
 
 /* ---- track rows ---- */
 .tracks { border-radius: var(--r-md); overflow: hidden; border: 1px solid var(--line); }
