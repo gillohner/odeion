@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Shared collections link straight to the person who shared them, and tag pages space their sections cleanly.** On a shared collection page, clicking the author's key opens their person page, with a 44 px tap target on phones. On tag pages and Home sections, songs, album or artist tiles, and concert rows keep a clear gap between them instead of touching, and the "Also tagged:" label lines up with the tag chips beside it. Tests: `tools/ui-listener-buttons.js`, `tools/ui-tag-page.js`.
+
 ### 2026-12-23
 
 - **On a phone, Edit Home, Play from and the queue are easier to tap.** Each row of Home › Edit Home is a little taller, and its whole name ticks the box. With Settings › Display › Layout on Phone and a mouse, the arrows in Edit Home and Play from, and Play from here and More in the queue, take a click 44 px wide and high. Test: `tools/ui-phone-home-edit-targets.js`.

@@ -187,6 +187,95 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors with Try again${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
+    // ---- mixed tag results (songs, tiles, events) keep spacing and Also tagged alignment ----
+    {
+      const { page, context, state } = await open(browser, w, '/tag/electronic', () => ({
+        body: {
+          items: [
+            { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+            { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
+            { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
+          ],
+          tags: [['electronic', 4], ['live', 3], ['ambient', 2]],
+        },
+      }));
+      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagcotags .ptag'));
+      const g = await page.evaluate(() => {
+        const list1 = document.querySelector('#tagbody > .list');
+        const grid = document.querySelector('#tagbody > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        const chips = document.querySelector('#tagcotags .chips');
+        const lbl = chips && chips.querySelector('span');
+        const chip = chips && chips.querySelector('.ptag');
+        const lr = lbl && lbl.getBoundingClientRect();
+        const cr = chip && chip.getBoundingClientRect();
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+          align: chips ? getComputedStyle(chips).alignItems : '',
+          lblH: lr ? Math.round(lr.height) : 0,
+          chipH: cr ? Math.round(cr.height) : 0,
+          midDiff: lr && cr ? Math.abs((lr.top + lr.height / 2) - (cr.top + cr.height / 2)) : 99,
+        };
+      });
+      check(g.gap1 >= 16 && g.gap2 >= 16, `${w}: tag page songs, tiles and events keep vertical gaps (${g.gap1} px, ${g.gap2} px)`);
+      check(g.align === 'center' && g.lblH > 0 && g.lblH < g.chipH - 4 && g.midDiff <= 2, `${w}: Also tagged label centers beside tag chips (align ${g.align}, ${g.lblH} vs ${g.chipH} px, diff ${g.midDiff.toFixed(1)})`);
+      check(!state.errors.length, `${w}: no page errors on mixed tag page`);
+      await page.screenshot({ path: path.join(SHOTS, `mixed-tags-${w}.png`) });
+      await context.close();
+    }
+    // ---- same spacing inside Home section card (.hbody) and full Home section page (#hsfull) ----
+    {
+      const mixedHome = {
+        items: [
+          { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+          { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
+          { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
+        ],
+        tags: [],
+      };
+      const { page, context, state } = await fx.create(browser, w, {
+        touch: w < 1025,
+        fixtures: {
+          '/home/following': { body: mixedHome },
+          '/home/tags': { body: { tags: [], items: [] } },
+          '/home/trending-songs': { body: { items: [] } },
+          '/home/trending-albums': { body: { items: [] } },
+          '/home/trending-artists': { body: { items: [] } },
+          '/home/concerts': { body: { items: [] } },
+          '/home/podcasts': { body: { items: [] } },
+          '/home/yours': { body: { items: [] } },
+          '/home/new': { body: { items: [] } },
+        },
+      });
+      await page.setViewportSize({ width: w, height: 900 });
+      await fx.go(page, '/home/following');
+      await until(page, () => !!document.querySelector('#hsfull [data-hopen]'));
+      const hg = await page.evaluate(() => {
+        const list1 = document.querySelector('#hsfull > .list');
+        const grid = document.querySelector('#hsfull > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+        };
+      });
+      check(hg.gap1 >= 16 && hg.gap2 >= 16, `${w}: full Home section keeps vertical gaps (${hg.gap1} px, ${hg.gap2} px)`);
+      await fx.go(page, '/');
+      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]'));
+      const cg = await page.evaluate(() => {
+        const list1 = document.querySelector('#h-following .hbody > .list');
+        const grid = document.querySelector('#h-following .hbody > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+        };
+      });
+      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Home card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
+      check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
+      await context.close();
+    }
     // ---- long labels, nothing found ----
     {
       const long = ['a-rather-long-tag-label-that-has-to-wrap', 'another-quite-long-label-for-a-phone', 'third'];
