@@ -1282,6 +1282,10 @@ html[data-shell="phone"] #spkguide::before { content: ''; position: absolute; le
 html[data-shell="phone"] .set-label:has(#spkguide) { margin-bottom: var(--sp-1); }
 html[data-shell="phone"] :is(.idkey .lnk, #libreview, #liberrs) { position: relative; }
 html[data-shell="phone"] :is(.idkey .lnk, #libreview, #liberrs)::before { content: ''; position: absolute; inset: -14px -6px; }
+#acidrow .set-help .lnk { text-decoration: underline; }
+html[data-shell="phone"] #acidrow .set-help .lnk { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+html[data-shell="phone"] #acidrow .set-help .lnk::before { content: ''; position: absolute; inset: -1px 0; }
+html[data-shell="phone"] #acidrow .set-help:has(.lnk) { margin-bottom: var(--sp-2); }
 .idswatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .idswatch.unchecked { box-shadow: inset 0 0 0 1px var(--line-strong); }
 /* The AcoustID key is short: the field keeps to 320 px, with Check, Save key and Remove beside it */
@@ -1764,6 +1768,10 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 .setup-suggest .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setup-step .lnk { color: var(--accent-strong); text-decoration: underline; }
 .setup-card > p .lnk { color: var(--accent-strong); text-decoration: underline; }
+html[data-shell="phone"] .setup-card a.lnk { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+html[data-shell="phone"] .setup-card a.lnk::before { content: ''; position: absolute; inset: -1px 0; }
+html[data-shell="phone"] .setup-card > p.muted.small { margin: var(--sp-3) 0 var(--sp-2); }
+html[data-shell="phone"] .setup-step .toolbar + p.muted.small { margin-top: var(--sp-2); }
 
 /* Backup and restore (steward next-4, item 1) */
 .stack { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -1951,6 +1959,16 @@ html[data-shell="phone"] .src-offgroup > summary { padding-block: var(--sp-3h); 
 /* Sign in, simple (owner, 2026-11-08): what it gives and needs first, one action, the other ways
    a line each under one closed list, signed in one row */
 .sg-lead { margin: 0 0 var(--sp-2h); max-width: 70ch; color: var(--fg-2); }
+.guide-lnk { text-decoration: underline; white-space: nowrap; }
+.sg-ext { text-decoration: underline; }
+#lbform { margin-top: var(--sp-2); }
+html[data-shell="phone"] .guide-lnk { position: relative; }
+html[data-shell="phone"] .guide-lnk::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
+html[data-shell="phone"] .sg-ext { position: relative; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+html[data-shell="phone"] .sg-ext::before { content: ''; position: absolute; inset: -1px 0; }
+html[data-shell="phone"] .sg-lead:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
+html[data-shell="phone"] .card-step .sub:has(.guide-lnk) { margin-bottom: var(--sp-3h); }
+html[data-shell="phone"] .set-row:has(> .set-ctl) .set-help:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
 .set-rows > .sg-lead { margin: 0; padding: var(--sp-3h) var(--sp-4) 0; }
 .set-rows > .sg-lead + .set-row { border-top: 0; padding-top: var(--sp-2h); }
 .set-rows > .sg-other { padding: 0 var(--sp-4) var(--sp-3); }
@@ -3025,6 +3043,10 @@ html[data-art] #nowplaying { background: radial-gradient(1100px 700px at 30% 0%,
 html[data-shell="phone"] :is(.libtabs .chip, #libadd, [data-addmusic]) { min-height: 44px; }
 .libstatus + .muted.small { margin: -6px 0 var(--sp-3h); }
 .libstatus { font-size: var(--fs-sm); color: var(--fg-2); margin: 0 0 var(--sp-3h); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-1h); }
+.libstatus:not(.lsline) .lnk { text-decoration: underline; }
+html[data-shell="phone"] .libstatus:not(.lsline) { margin-block: var(--sp-3h); }
+html[data-shell="phone"] .libstatus:not(.lsline) .lnk { position: relative; }
+html[data-shell="phone"] .libstatus:not(.lsline) .lnk::before { content: ''; position: absolute; left: -6px; right: -6px; top: calc(50% - 22px); height: 44px; }
 .libstatus .spin { margin-right: var(--sp-1); }
 /* Node library's top line: each part starts with its "·" (1.3em); the row is pulled left by that much
    and the line clips it, so the part that starts a row shows no dot. The clip edges sit 6px out from

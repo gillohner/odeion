@@ -264,7 +264,7 @@
       ${(() => {
         // The AcoustID key lives here, with its state and a Check (owner, 2026-10-31): Settings
         // keeps no copy. Matching by how songs sound needs it; without it, title and artist only
-        const ks = st.acoustid_state || (st.acoustid ? 'ok' : 'missing'); const where = '<a href="https://acoustid.org/new-application" target="_blank" rel="noopener">acoustid.org/new-application</a>';
+        const ks = st.acoustid_state || (st.acoustid ? 'ok' : 'missing'); const where = '<a class="lnk" href="https://acoustid.org/new-application" target="_blank" rel="noopener">acoustid.org/new-application</a>';
         const pill = ks === 'ok' ? '<span class="pill ok">OK</span>' : ks === 'refused' ? '<span class="pill bad">Key refused</span>' : '<span class="pill">Key missing</span>';
         const words = ks === 'ok' ? `Matching by how songs sound uses ${st.acoustid_own ? 'your' : 'the node’s'} AcoustID key.`
           : ks === 'refused' ? `AcoustID refused the key (${esc(st.acoustid_detail || p.acoustid_refused || '')}), so songs are matched by title and artist only. Get a free one at ${where} and paste it here.`
