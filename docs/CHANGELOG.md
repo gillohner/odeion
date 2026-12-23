@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On a phone, the Party guest page, key copy buttons, and listener Settings are easier to tap, and long Settings buttons wrap cleanly.** On the Party page, the name box, Join button, search box, Search, and Add buttons are at least 44 px tall, long song titles wrap instead of cutting off, and join errors appear on the page instead of a pop-up alert. On a phone, the Copy key icon reaches 44×44 px, Connect and Disconnect for your homeserver and Settings choice chips are at least 44 px tall, and long Settings buttons such as "Switch homeserver account off" wrap inside their card when text is enlarged instead of clipping at the edge. Test: `tools/ui-phone-party-settings-targets.js`.
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.
 - **Node library keeps an AcoustID key you are typing, and what Check said.** During a scan or an Identify run the key, the answer and the focus stay, also on Save key and Check, and "Scanning…" ends with the scan. Test: `tools/ui-library-add-steady.js`.
 - **My music keeps your place while it saves.** The scroll, the focus, what you typed and an opened "Copy between this node and your homeserver" stay; a copy speed limit is saved when you leave its box. Test: `tools/ui-library-add-steady.js`.

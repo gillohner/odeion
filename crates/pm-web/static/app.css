@@ -1878,6 +1878,10 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .icon-btn.sm { width: 28px; height: 28px; }
 .icon-btn.sm .ic { width: 15px; height: 15px; }
+/* Phone / touch: the 28 px Copy-key button reaches 44×44 px without growing the row */
+html[data-shell="phone"] .pkey .icon-btn.sm { position: relative; isolation: isolate; }
+html[data-shell="phone"] .pkey .icon-btn.sm::before { content: ''; position: absolute; inset: -8px; z-index: var(--z-below); }
+@media (pointer: coarse) { .pkey .icon-btn.sm::before { inset: -8px; } }
 @media not all and (max-width: 720px) {
   /* Keep sticky Settings and Sources side tabs inside the visible main area above the player bar
      so bottom tabs stay reachable on shorter viewports and don't clip behind the bar. Not in a
@@ -2814,9 +2818,9 @@ details.set-row.svc-own { display: block; }
 .svc-own > summary::-webkit-details-marker { display: none; }
 .svc-own[open] > summary { margin-bottom: var(--sp-2h); }
 .svc-body:empty::before { content: ''; display: block; height: 40px; }
-/* My homeserver's buttons: 40 px on phones and on any touch screen */
-html[data-shell="phone"] :is(#hson, #hsoff, [data-hsconnect]) { min-height: 40px; }
+/* My homeserver's buttons: 44 px on phones, 40 px on touch screens in the desktop layout */
 @media (pointer: coarse) { :is(#hson, #hsoff, [data-hsconnect]) { min-height: 40px; } }
+html[data-shell="phone"] :is(#hson, #hsoff, [data-hsconnect]) { min-height: 44px; }
 /* The Playlists page's own controls (a listener has the page too): 44 px on phones, like the page's
    other buttons, and 40 px on any other touch screen */
 html[data-shell="phone"] :is(#plcreate, #plname, #plshared) { min-height: 44px; }
@@ -3597,7 +3601,11 @@ body.kiosk #usagenotice { display: none; }
 .pa-limits { margin-top: var(--sp-2); }
 .set-body .toolbar .input.pa-num { flex: 0 0 6em; width: 6em; }
 /* Phones: every control here is a 44 px tap */
-html[data-shell="phone"] .pa-box .btn.sm, html[data-shell="phone"] .pa-rows .btn.sm, html[data-shell="phone"] .pa-box .chip { min-height: 44px; }
+html[data-shell="phone"] :where(.settings, #main > .set-group) :is(.set-rows .btn.sm, .chip) { min-height: 44px; }
+/* Narrow or zoomed phones: Settings row buttons wrap inside their card instead of clipping at the edge */
+html[data-shell="phone"] :where(.settings, #main > .set-group) .set-rows .btn { white-space: normal; max-width: 100%; height: auto; overflow-wrap: anywhere; text-align: center; }
+html[data-shell="phone"] :where(.settings, #main > .set-group) .set-rows .btn > .ic { flex: none; }
+html[data-shell="phone"] :where(.settings, #main > .set-group) .set-rows .set-ctl > .btn { text-align: left; }
 html[data-shell="phone"] .pa-fold > summary { min-height: 44px; box-sizing: border-box; padding: var(--sp-3) 0; }
 html[data-shell="phone"] .pa-fold[open] > summary { margin-bottom: 0; }
 html[data-shell="phone"] .pa-fold { margin-top: 0; }
