@@ -94,6 +94,41 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
   try {
     if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
     if (layoutPhone) await context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
+    const topComments = [
+      { post: `pubky://${ME}/pub/social/v1/posts/001`, id: '001', author: ME, name: 'Owner', content: 'One reply test', at: Date.now() - 60000, replies: 1, mine: true },
+      { post: `pubky://${THEM}/pub/social/v1/posts/002`, id: '002', author: THEM, name: 'Ann', content: 'Many replies test', at: Date.now() - 120000, replies: 1000, mine: false },
+    ];
+    let replies001 = [
+      { post: `pubky://${ME}/pub/social/v1/posts/r1`, id: 'r1', author: ME, name: 'Owner', content: 'First reply', at: Date.now() - 30000, replies: 0, mine: true },
+    ];
+    let nextReply = 2;
+    await page.route(/\/v1\/comments(\?.*)?$/, async (route) => {
+      const req = route.request();
+      const m = req.method();
+      const u = new URL(req.url());
+      if (m === 'GET') {
+        const post = u.searchParams.get('post');
+        if (post === topComments[0].post) return route.fulfill({ json: { indexed: true, comments: replies001 } });
+        if (post === topComments[1].post) return route.fulfill({ json: { indexed: true, comments: [
+          { post: `pubky://${ME}/pub/social/v1/posts/r201`, id: 'r201', author: ME, name: 'Owner', content: 'Reply A', at: Date.now() - 20000, replies: 0, mine: true },
+          { post: `pubky://${THEM}/pub/social/v1/posts/r202`, id: 'r202', author: THEM, name: 'Ann', content: 'Reply B', at: Date.now() - 10000, replies: 0, mine: false },
+        ] } });
+        return route.fulfill({ json: { indexed: true, comments: topComments } });
+      }
+      if (m === 'POST') {
+        const body = req.postDataJSON();
+        const id = `r${nextReply++}`;
+        const item = { post: `pubky://${ME}/pub/social/v1/posts/${id}`, id, author: ME, name: 'Owner', content: body.content, at: Date.now(), replies: 0, mine: true };
+        if (body.reply_to === topComments[0].post) replies001 = [...replies001, item];
+        return route.fulfill({ json: item });
+      }
+      if (m === 'DELETE') {
+        const post = u.searchParams.get('post');
+        replies001 = replies001.filter((c) => c.post !== post);
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fallback();
+    });
     await page.setViewportSize({ width, height: 640 });
     await fx.go(page, '/album/lib-7');
     await page.waitForSelector('#htags .ptag');
@@ -103,7 +138,9 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
 
     const more = page.locator('#htags [data-htag-more]').first();
-    if (await more.count() && await more.isVisible()) {
+    const hasMore = await more.count() && await more.isVisible();
+    check(hasMore, `${at} album +N more is shown (${hasMore})`);
+    if (hasMore) {
       const mBoxes = await measureEls(page, '#htags [data-htag-more]');
       check(mBoxes.every((m) => m.w >= 44 && m.h >= 44 && m.clean), `${at} album +N more >= 44 px and clean (${mBoxes.map((m) => `${m.w.toFixed(1)}x${m.h.toFixed(1)}`).join(', ')})`);
       await more.click();
@@ -134,14 +171,32 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(cBtns.length >= 5 && cBtns.every((b) => b.w >= 44 && b.h >= 44 && b.rw >= 44 && b.rh >= 44 && b.clean),
       `${at} comment and form buttons >= 44 px (${cBtns.filter((b) => b.w < 44 || b.h < 44 || b.rw < 44 || b.rh < 44 || !b.clean).map((b) => `${b.txt}:${b.w.toFixed(1)}x${b.h.toFixed(1)}/${b.rw.toFixed(1)}x${b.rh.toFixed(1)}`).join('; ') || `${cBtns.length} ok`})`);
 
-    // Opened, the count is that of the replies listed
-    await page.locator('#icomments [data-creplies]').first().click();
-    const counted = await page.waitForFunction(() => document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '2 replies', null, { timeout: 4000 }).then(() => true, () => false);
-    check(counted, `${at} the reply count follows the replies listed (${await page.locator('#icomments [data-creplies]').first().textContent()})`);
+    // Opened, the count is that of the replies listed; adding and deleting replies updates it down to 0
+    const firstComment = page.locator('#icomments .comment').first();
+    await firstComment.locator('[data-creplies]').click();
+    const repliesListed = await page.waitForFunction(() => document.querySelectorAll('#icomments .comment .comment-sub .comment').length === 1, null, { timeout: 4000 }).then(() => true, () => false);
+    check(repliesListed && (await firstComment.locator('[data-creplies]').textContent()).trim() === '1 reply', `${at} opening 1-reply thread keeps count at 1 reply`);
+    await firstComment.locator(':scope > .comment-sub > form.comment-form textarea').fill('Added reply');
+    await firstComment.locator(':scope > .comment-sub > form.comment-form button').click();
+    const addedOk = await page.waitForFunction(() => {
+      const c = document.querySelector('#icomments .comment');
+      return c && c.querySelectorAll(':scope > .comment-sub .comment').length === 2 && c.querySelector('[data-creplies]')?.textContent.trim() === '2 replies';
+    }, null, { timeout: 4000 }).then(() => true, () => false);
+    check(addedOk, `${at} posting a reply adds it and updates count to 2 replies`);
+    for (const wantCount of ['1 reply', null]) {
+      await firstComment.locator(':scope > .comment-sub .comment [data-cdel]').first().click();
+      await page.locator('dialog.dialog[open] .choice.danger').click();
+      const delOk = await page.waitForFunction((want) => {
+        const c = document.querySelector('#icomments .comment');
+        const b = c && c.querySelector(':scope > .toolbar [data-creplies]');
+        return want ? b && b.textContent.trim() === want : !b;
+      }, wantCount, { timeout: 4000 }).then(() => true, () => false);
+      check(delOk, `${at} deleting a reply updates count (${wantCount || 'hidden at 0'})`);
+    }
     const opened = await page.evaluate(() => { const li = [...document.querySelectorAll('#icomments .comment')].filter((c) => !c.closest('.comment-sub'))[1]; li.dataset.long = ''; li.querySelector(':scope > .toolbar [data-creplies]').click(); return li.dataset.cpost; });
     await page.waitForFunction(() => document.querySelectorAll('#icomments [data-long] > .comment-sub .comment').length === 2, null, { timeout: 4000 });
     check(/002$/.test(opened), `${at} the long thread is the one opened (${opened})`);
-    check(await page.evaluate(() => [...document.querySelectorAll('#icomments [data-creplies]')].filter((b) => !b.closest('.comment-sub')).map((b) => b.textContent.trim()).join()) === '2 replies,1,000 replies', `${at} a thread longer than what is listed keeps its count`);
+    check(await page.evaluate(() => [...document.querySelectorAll('#icomments [data-creplies]')].filter((b) => !b.closest('.comment-sub')).map((b) => b.textContent.trim()).join()) === '1,000 replies', `${at} a thread longer than what is listed keeps its count`);
     const overAlbum = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
     check(overAlbum <= 0, `${at} album no horizontal overflow (${overAlbum})`);
     if (width === 360 && !android && !zoom) {

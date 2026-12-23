@@ -95,10 +95,19 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
     await page.waitForSelector('#plsongs .card-row');
     await page.waitForSelector('#pllocal [data-lrm]');
 
-    const lrmReach = await reachOf(page, '#pllocal [data-lrm]');
-    check(!!lrmReach && lrmReach.w >= 44 && lrmReach.h >= 44, `${at}: #pllocal Remove button reaches >= 44x44 (${lrmReach ? `${lrmReach.w.toFixed(1)}x${lrmReach.h.toFixed(1)}` : 'missing'})`);
-
     await page.locator('#pllocal [data-lrm]').scrollIntoViewIfNeeded();
+    const lrmReach = await page.evaluate(() => {
+      const el = document.querySelector('#pllocal [data-lrm]');
+      if (!el || !el.getClientRects().length) return null;
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const b = el.getBoundingClientRect();
+      const cx = b.left + b.width / 2;
+      const cy = b.top + b.height / 2;
+      const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+      const out = (sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+      return { w: +(out(-1, 0) + out(1, 0)).toFixed(1), h: +(out(0, -1) + out(0, 1)).toFixed(1), dw: b.width, dh: b.height };
+    });
+    check(!!lrmReach && lrmReach.w >= 44 && lrmReach.h >= 44, `${at}: #pllocal Remove button reaches >= 44x44 (${lrmReach ? `${lrmReach.w}x${lrmReach.h}` : 'missing'})`);
     const lrmHits = await page.evaluate(() => {
       const lrm = document.querySelector('#pllocal [data-lrm]');
       const smore = document.querySelector('#pllocal [data-smore]');
