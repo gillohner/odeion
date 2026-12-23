@@ -1,8 +1,8 @@
 // On a phone, text fields and selects are 44 px taps, as tall as the buttons beside them: Songs'
 // Filter next to Play all, Settings › Library's folder field, Settings › Playback's renderer
-// address, Add to playlist…'s search, the API token field. A textarea keeps its rows, a tag field
-// stays chip-sized, a small button beside a field is as tall as it, and the desktop layout keeps
-// its 40 px fields.
+// address, Add to playlist…'s search, the API token field, and a tag field (44 px tap target).
+// A textarea keeps its rows, a small button beside a field is as tall as it, and the desktop
+// layout keeps its 40 px fields.
 // Real candidate assets, isolated responses: node tools/ui-phone-input-targets.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -65,7 +65,7 @@ async function phone(browser, width, android) {
   const tok = await page.evaluate(() => { const e = document.querySelector('#tok'); const p = document.querySelector('#loginpage'); const d = document.querySelector('#logintoken'); p.hidden = false; d.open = true; const h = e.getBoundingClientRect().height; d.open = false; p.hidden = true; return h; });
   check(tok >= 44, `${at} the API token field is a 44 px tap (${tok.toFixed(1)})`);
   const x = await extras(page);
-  check(x.ta < 44 && x.tag < 44 && x.cb < 30, `${at} a one-row textarea, a tag field and a checkbox keep their sizes (${x.ta.toFixed(1)}, ${x.tag.toFixed(1)}, ${x.cb.toFixed(1)})`);
+  check(x.ta < 44 && x.tag >= 44 && x.cb < 30, `${at} a one-row textarea and checkbox keep their sizes and a tag field is a 44 px tap (${x.ta.toFixed(1)}, ${x.tag.toFixed(1)}, ${x.cb.toFixed(1)})`);
   check(x.field >= 44 && Math.abs(x.btn - x.field) <= 1, `${at} a small button beside a field (Home's city Save, AcoustID's Check) is as tall as it (${x.btn.toFixed(1)} / ${x.field.toFixed(1)})`);
   const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   check(over <= 0, `${at} no sideways overflow (${over})`);

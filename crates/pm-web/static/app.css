@@ -2201,8 +2201,8 @@ html[data-shell="phone"] :where(#main) .btn:not(.sm, .hero .actions > *) { min-h
 html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-content: center; }
 /* Phones: a text field or a select is a 44 px tap too, as tall as the buttons beside it (Songs'
    Filter next to Play all, Add folder's field, a dialog's fields). A textarea keeps its rows, and
-   a tag field stays chip-sized (above). A small button beside a field (city's Save, AcoustID's
-   Check, Use this file) is as tall as it. */
+   a tag field takes a 44 px tap too (below). A small button beside a field (city's Save,
+   AcoustID's Check, Use this file) is as tall as it. */
 html[data-shell="phone"] :is(.input, .field input):not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"]) { min-height: 44px; }
 html[data-shell="phone"] :has(> .input:not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"])) > .btn.sm { min-height: 44px; }
 html[data-shell="phone"] .porder-grip { padding: var(--sp-3); margin: -8px 0; }
@@ -2216,9 +2216,11 @@ html[data-shell="phone"] .porder-name { grid-row: 1; grid-column: 4; min-width: 
 html[data-shell="phone"] .porder-note { grid-row: 2; grid-column: 4 / -1; margin: -2px 0 var(--sp-0h); }
 html[data-shell="phone"] .porder-dot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* unseen, still read out: "Spotify · plays on …" */
 html[data-shell="phone"] .porder-row [data-odown] { margin-left: var(--sp-0h); } /* the two arrows stay 10 px apart, as their 6 px touch reach was */
-html[data-shell="phone"] .taginput { min-height: 40px; }
+html[data-shell="phone"] .taginput { min-height: 44px; width: max(130px, 16ch); max-width: 100%; }
 @media (pointer: coarse) {
-  .chip, .btn.sm, .taginput { min-height: 40px; }
+  .chip, .btn.sm { min-height: 40px; }
+  .taginput { min-height: 44px; width: max(130px, 16ch); max-width: 100%; }
+  .np-tags .taginput { width: max(160px, 16ch); }
   .track .row-actions .icon-btn { width: 40px; height: 40px; flex: none; }
   .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]):not(.heart.on) { display: none; }
   .q-actions .icon-btn, .srow > .icon-btn, .menu-btn, .volbtn, #barmute { width: 40px; height: 40px; }

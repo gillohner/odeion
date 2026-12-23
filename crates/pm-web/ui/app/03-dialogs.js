@@ -209,9 +209,18 @@
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
     const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = false; };
+    const setReplyExpanded = (li, on) => { const b = li && $(':scope > .toolbar [data-creply]', li); if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false'); };
     const openReply = (li, post) => {
-      const sub = $('.comment-sub', li); if (!$(':scope > form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form', sub).dataset.replyTo = post; }
-      return $(':scope > form', sub);
+      const sub = $(':scope > .comment-sub', li); if (!$(':scope > form.comment-form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form.comment-form', sub).dataset.replyTo = post; }
+      setReplyExpanded(li, true);
+      return $(':scope > form.comment-form', sub);
+    };
+    const closeReply = (li, focusBtn = false) => {
+      const f = li && $(':scope > .comment-sub > form.comment-form', li); if (!f) return;
+      commentDrafts.delete(draftKey(f));
+      f.remove();
+      setReplyExpanded(li, false);
+      if (focusBtn) { const b = $(':scope > .toolbar [data-creply]', li); if (b) b.focus({ preventScroll: true }); }
     };
     // The comments the node couldn't read are not "No comments yet": a failed read says why with
     // Try again (it was the bare error, nothing to press), and a thread Nexus didn't give (indexed:
@@ -250,6 +259,7 @@
       const a = typingBox(); const typing = a
         ? { key: draftKey(a.form), post: a.form.dataset.replyTo, at: [a.selectionStart, a.selectionEnd, a.selectionDirection] } : null;
       body.innerHTML = `${commentForm('Add a public comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
+      $$('[data-creply]', body).forEach((b) => b.setAttribute('aria-expanded', 'false'));
       fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
         const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
@@ -261,9 +271,19 @@
       const box = typing && ($$('form.comment-form', body).find((f) => draftKey(f) === typing.key) || (li ? openReply(li, typing.post) : null));
       if (box) { const ta = box.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
     };
-    const replies = async (li, post) => {
+    const replies = async (li, post, preserveReply = false) => {
+      if (!li || !li.isConnected) return;
       let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
-      $('.comment-sub', li).innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
+      const sub = $(':scope > .comment-sub', li); if (!sub || !sub.isConnected) return;
+      const was = preserveReply ? $(':scope > form.comment-form', sub) : null;
+      const kept = was ? { val: was.elements.content.value, focused: document.activeElement === was.elements.content, at: [was.elements.content.selectionStart, was.elements.content.selectionEnd, was.elements.content.selectionDirection] } : null;
+      sub.innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
+      $$('[data-creply]', sub).forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      if (kept) {
+        const nf = openReply(li, post);
+        if (kept.val.trim()) fill(nf, kept.val); else if (kept.val) nf.elements.content.value = kept.val;
+        if (kept.focused) { const ta = nf.elements.content; ta.focus({ preventScroll: true }); try { ta.setSelectionRange(...kept.at); } catch { /* */ } }
+      } else setReplyExpanded(li, false);
     };
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
@@ -271,15 +291,24 @@
       const text = f.elements.content.value; f.querySelector('button').disabled = !text.trim();
       if (text.trim()) commentDrafts.set(draftKey(f), text); else commentDrafts.delete(draftKey(f));
     });
+    sec.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      const f = e.target.closest('form.comment-form');
+      if (!f || !f.dataset.replyTo) return;
+      e.preventDefault(); e.stopPropagation();
+      closeReply(f.closest('li.comment'), true);
+    });
     onBusy(sec, 'submit', async (e) => {
       const f = e.target.closest('form.comment-form'); if (!f) return; e.preventDefault();
       const content = f.elements.content.value.trim(); if (!content) return;
+      const replyTo = f.dataset.replyTo || '';
+      const li = replyTo ? f.closest('li.comment') : null;
       const b = f.querySelector('button'); b.disabled = true;
       try {
-        await api('POST', '/comments', f.dataset.replyTo ? { reply_to: f.dataset.replyTo, content } : { uri, content });
-        commentDrafts.delete(draftKey(f));
-        toast(f.dataset.replyTo ? 'Reply posted' : 'Comment posted');
-        if (f.dataset.replyTo) await replies(f.closest('li.comment'), f.dataset.replyTo); else await show();
+        await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
+        if (f.isConnected) commentDrafts.delete(draftKey(f));
+        toast(replyTo ? 'Reply posted' : 'Comment posted');
+        if (replyTo) await replies(li, replyTo, !f.isConnected); else await show();
       } catch (err) { b.disabled = false; toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
@@ -297,8 +326,13 @@
         return;
       }
       const r = e.target.closest('[data-creply]');
-      if (r) { const sub = $('.comment-sub', r.closest('li.comment')); if (!$(':scope > form', sub)) openReply(r.closest('li.comment'), r.dataset.creply).elements.content.focus(); return; }
-      const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies); return; }
+      if (r) {
+        const li = r.closest('li.comment'); const sub = $('.comment-sub', li);
+        if ($(':scope > form.comment-form', sub)) closeReply(li, true);
+        else openReply(li, r.dataset.creply).elements.content.focus();
+        return;
+      }
+      const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies, true); return; }
       const d = e.target.closest('[data-cdel]');
       if (d) {
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });

@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **On a phone, adding a tag is easier to tap and read, and comment replies can be closed again.** The tag box on song, album and artist pages now takes a 44 px tap and widens with larger text so "Add a tag…" is no longer clipped. On comments, pressing Reply again or Escape closes the reply box and discards its draft, and loading replies keeps an open reply draft in place. Test: `tools/ui-phone-taginput-comments.js`.
+
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
