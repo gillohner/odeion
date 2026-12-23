@@ -2012,6 +2012,8 @@ html[data-shell="phone"] .guide-lnk::after { content: ''; position: absolute; le
 html[data-shell="phone"] .sg-ext { position: relative; padding-block: 15px; }
 /* (under Change and Forget: the link in its first line keeps clear of them) */
 html[data-shell="phone"] #spotapp > .steps { margin-top: var(--sp-4); }
+/* (and with its step on one line, clear of the next step) */
+html[data-shell="phone"] .steps > li:has(> .sg-ext) { margin-bottom: var(--sp-3); }
 html[data-shell="phone"] .stack > p:has(.sg-ext) { margin-bottom: var(--sp-2); }
 html[data-shell="phone"] #lbform { margin-top: var(--sp-4); }
 html[data-shell="phone"] .sg-lead:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
