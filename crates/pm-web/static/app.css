@@ -2286,7 +2286,9 @@ html[data-shell="phone"] .porder-name { grid-row: 1; grid-column: 4; min-width: 
 html[data-shell="phone"] .porder-note { grid-row: 2; grid-column: 4 / -1; margin: -2px 0 var(--sp-0h); }
 html[data-shell="phone"] .porder-dot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* unseen, still read out: "Spotify · plays on …" */
 html[data-shell="phone"] .porder-row [data-odown] { margin-left: var(--sp-0h); } /* the two arrows stay 10 px apart, as their 6 px touch reach was */
-html[data-shell="phone"] .taginput { min-height: 44px; width: max(130px, 16ch); max-width: 100%; }
+/* Phone: inline tag input stays >= 44 px tall, >= 16 px so mobile browsers do not zoom on focus,
+   and scales with text zoom up to the container width. */
+html[data-shell="phone"] .taginput { min-height: 44px; font-size: var(--fs-lg); width: min(100%, max(160px, 18ch)); }
 @media (pointer: coarse) {
   .chip, .btn.sm { min-height: 40px; }
   .taginput { min-height: 44px; width: max(130px, 16ch); max-width: 100%; }
@@ -3572,8 +3574,12 @@ html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(-
 html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
 html[data-shell="phone"] :is(.srow, .list-row.srow) > :is([data-smore], [data-cmore])::before { inset: 0; } /* (as strong as the wider reach of a list row's buttons above, which would lie over Remove) */
-html[data-shell="phone"] .srow > [data-lrm] { position: relative; isolation: isolate; }
-@media not all and (pointer: coarse) { html[data-shell="phone"] .srow > [data-lrm]::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); } }
+/* Collection "On this node only" Remove button stays >= 44x44 px on Layout > Phone too and keeps a
+   clear 12 px gap before More without ::before reach overlap between adjacent row buttons. */
+html[data-shell="phone"] .srow > [data-lrm] { width: 44px; height: 44px; flex: none; }
+html[data-shell="phone"] .srow > [data-lrm]::before,
+html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore]::before { content: none; }
+html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore] { margin-left: 0; }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
 html[data-shell="phone"] .list.nums .srow .num { display: block; width: 20px; margin-right: -4px; }
 html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; --list-r: 0px; }

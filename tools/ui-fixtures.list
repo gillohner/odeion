@@ -368,3 +368,4 @@ ui-phone-select-retry-and-tag-gap.js phone-select-retry-and-tag-gap-shots
 ui-phone-tile-head-search.js phone-tile-head-search-shots
 ui-phone-select-targets.js phone-select-targets-shots
 ui-bookmarks-other-menu.js bookmarks-other-menu-shots 2
+ui-phone-local-taginput.js phone-local-taginput-shots
