@@ -300,10 +300,10 @@
   const bindTiles = () => {
     // Only library album tiles (tile()): other grids' tiles carry a list index in data-tileplay and
     // bind their own Play before this runs after every page.
-    $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = async (e) => {
+    $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = (e) => {
       e.stopPropagation();
-      const ask = pressAsk();
-      try { const r = await api('GET', `/library/albums/${p.dataset.tileplay}/tracks`); playTracks(r.tracks, true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); }
+      const tile = p.closest('.tile[data-album]');
+      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn) => playTracks(r.tracks, true, 'end', { ask, ...(turn ? { turn } : {}) }));
     });
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));

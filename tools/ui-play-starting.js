@@ -69,9 +69,218 @@ async function run(browser, width) {
   }
 }
 
+const slowCases = [
+  ['Library album tile', '/albums', '.tile[data-album="7"] [data-tileplay]', '/library/albums/7/tracks', { '/library/albums': { body: [{ ...fx.track.album, id: 7, title: 'Journey', album_artist: 'Sefa', artists: fx.artists, year: 2020, tracks: 1 }] }, '/library/albums/7/tracks': { body: { tracks: [fx.track] } } }],
+  ['Item page album tile', '/artist/lib-11', '#ialbums [data-tileplay]', '/item/album/lib-7', {}],
+  ['Search album Top result', '/search?q=Journey', '#stop [data-splaytop]', '/item/album/lib-7', { searchHits: [{ kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', sources: ['library'], exact: true }] }],
+  ['Tag page album tile', '/tag/ambient', '[data-hgrid] [data-tileplay]', '/discover/play', { '/home/tag': { body: { items: [{ kind: 'album', title: 'Tag Album', artist: 'Sefa', uri: 'https://musicbrainz.org/release-group/a1', page: 'https://musicbrainz.org/release-group/a1' }], tags: [] } }, '/discover/play': { body: { uri: 'https://musicbrainz.org/release-group/a1', plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: [1], connect: [] } } }],
+];
+
+async function runSlowFetches(browser, width) {
+  for (const [what, route, sel, slowPath, extra] of slowCases) {
+    const fixtures = { ...FIXTURES, ...extra };
+    const { context, page, state } = await fx.create(browser, width, {
+      tracks,
+      searchHits: extra.searchHits || searchHits,
+      collections: [fx.summary],
+      fixtures,
+      delay: (v) => (v === slowPath ? 1700 : 0),
+    });
+    try {
+      await fx.go(page, route);
+      const b = page.locator(sel).first();
+      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await page.waitForTimeout(200);
+      if (sel.includes('[data-tileplay]')) await b.locator('..').locator('..').hover().catch(() => {});
+      await b.click({ force: true });
+      const spunEarly = await page.waitForFunction((s) => {
+        const el = document.querySelector(s);
+        const w = document.querySelector('#np .np-wait');
+        return !!el && el.classList.contains('starting') && !!w && /Starting/.test(w.textContent || '');
+      }, sel, { timeout: 500 }).then(() => true, () => false);
+      check(spunEarly, `${width} ${what}: spins and shows "Starting…" while ${slowPath} is in flight`);
+      const playedAfter = await page.waitForFunction((s) => {
+        const el = document.querySelector(s);
+        const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
+        return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
+      }, sel, { timeout: 3500 }).then(() => true, () => false);
+      check(playedAfter, `${width} ${what}: keeps spinning past 1.5 s fetch until playback starts`);
+      check(!state.errors.length, `${width} ${what} (slow fetch): no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Failed pre-play fetch clears the wait cleanly
+  const { context, page, state } = await fx.create(browser, width, {
+    fixtures: { '/library/albums': { body: [{ ...fx.track.album, id: 7, title: 'Journey', album_artist: 'Sefa', artists: fx.artists, year: 2020, tracks: 1 }] }, '/library/albums/7/tracks': { status: 500, body: { error: 'Node error' } } },
+    delay: (v) => (v === '/library/albums/7/tracks' ? 300 : 0),
+  });
+  try {
+    await fx.go(page, '/albums');
+    const b = page.locator('.tile[data-album="7"] [data-tileplay]').first();
+    await b.waitFor({ state: 'attached', timeout: 5000 });
+    await b.click({ force: true });
+    const spun = await page.waitForFunction(() => !!document.querySelector('.tile[data-album="7"] [data-tileplay].starting'), null, { timeout: 400 }).then(() => true, () => false);
+    const cleared = await page.waitForFunction(() => !document.querySelector('.starting') && !document.querySelector('#np .np-wait'), null, { timeout: 2500 }).then(() => true, () => false);
+    check(spun && cleared, `${width} Library album tile: failed fetch drops "Starting…" cleanly`);
+    check(!state.errors.length, `${width} Library album tile (error): no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+}
+
+async function runPhoneTagSlow(browser) {
+  const albumId = 'mb-11111111-1111-4111-8111-111111111111';
+  const albumUri = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
+  // 1) Browser phone viewport (390 px) -> discoverPlay
+  {
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true,
+      fixtures: {
+        '/home/tag': { body: { items: [{ kind: 'album', title: 'Phone Tag Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
+        '/discover/play': { body: { uri: albumUri, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: [1], connect: [] } },
+      },
+      delay: (v) => (v === '/discover/play' ? 1700 : 0),
+    });
+    try {
+      await fx.go(page, '/tag/ambient');
+      const b = page.locator('[data-hgrid] [data-tileplay]').first();
+      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await page.waitForTimeout(200);
+      await b.click({ force: true });
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 500 }).then(() => true, () => false);
+      const playedAfter = await page.waitForFunction(() => {
+        const el = document.querySelector('[data-hgrid] [data-tileplay]');
+        const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
+        return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
+      }, null, { timeout: 3500 }).then(() => true, () => false);
+      check(spunEarly && playedAfter, `390 Browser phone Tag page album tile: spins during 1.7 s fetch and until playback starts (early=${spunEarly}, after=${playedAfter})`);
+      check(!state.errors.length, `390 Browser phone Tag page album tile: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // 2) Phone mode (/v1/info mode: 'phone') -> Home album tile uses playItemPage
+  {
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true,
+      fixtures: {
+        '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'home', 'tags'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
+        '/home/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
+        [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Phone Home Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
+      },
+      delay: (v) => (v === `/item/album/${albumId}` ? 1700 : 0),
+    });
+    try {
+      await fx.go(page, '/');
+      const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
+      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await page.waitForTimeout(200);
+      await b.click({ force: true });
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 500 }).then(() => true, () => false);
+      const playedAfter = await page.waitForFunction(() => {
+        const el = document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay]');
+        const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
+        return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
+      }, null, { timeout: 3500 }).then(() => true, () => false);
+      check(spunEarly && playedAfter, `390 Phone-mode Home album tile: spins during 1.7 s fetch and until playback starts (early=${spunEarly}, after=${playedAfter})`);
+      check(!state.errors.length, `390 Phone-mode Home album tile: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+}
+
+async function runNodeZoneStaleAndSwitch(browser) {
+  // Two slow tiles on a node zone: the slower first tile must not replace the newer second tile
+  const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+  const kitchenEvents = (context) => context.routeWebSocket(/\/v1\/events/, (ws) => {
+    ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+  });
+  const s1 = { ...fx.track, id: 1, title: 'First album song' };
+  const s2 = { ...fx.track, id: 2, title: 'Second album song' };
+  const albums = [{ ...fx.track.album, id: 7, title: 'Album 7', album_artist: 'Sefa', artists: fx.artists, year: 2020, tracks: 1 }, { ...fx.track.album, id: 8, title: 'Album 8', album_artist: 'Sefa', artists: fx.artists, year: 2021, tracks: 1 }];
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1, s2],
+      zone: 'kitchen',
+      fixtures: {
+        '/zones': { body: [kitchen] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/kitchen/queue': { body: [] },
+        '/library/albums': { body: albums },
+        '/library/albums/7/tracks': { body: { tracks: [s1] } },
+        '/library/albums/8/tracks': { body: { tracks: [s2] } },
+      },
+      delay: (v) => (v === '/library/albums/7/tracks' ? 1200 : v === '/library/albums/8/tracks' ? 200 : 0),
+    });
+    await kitchenEvents(context);
+    try {
+      await fx.go(page, '/albums');
+      await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 5000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 });
+      await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
+      await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
+      await page.waitForTimeout(1600);
+      const sentIds = state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').map((h) => JSON.parse(h.body).track_ids);
+      check(JSON.stringify(sentIds) === '[[2]]', `1280 Kitchen stale album tile: slower first tile does not overwrite newer tile (${JSON.stringify(sentIds)})`);
+      check(!state.errors.length, `1280 Kitchen stale album tile: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Pressed on This browser, then switched to Kitchen mid-fetch: still plays on This browser
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1],
+      zone: 'browser',
+      fixtures: {
+        '/zones': { body: [kitchen] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/library/albums': { body: [albums[0]] },
+        '/library/albums/7/tracks': { body: { tracks: [s1] } },
+      },
+      delay: (v) => (v === '/library/albums/7/tracks' ? 900 : 0),
+    });
+    await kitchenEvents(context);
+    try {
+      await fx.go(page, '/albums');
+      await page.locator('.tile[data-album="7"] [data-tileplay]').waitFor({ state: 'attached', timeout: 5000 });
+      await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
+      await page.click('#zonebtn');
+      await page.click('#zonepop [data-zone="kitchen"]');
+      await page.waitForTimeout(1200);
+      const sentKitchen = state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').length;
+      const src = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
+      check(sentKitchen === 0 && /\/library\/tracks\/1\//.test(src), `1280 Browser -> Kitchen mid-fetch: stays on This browser (kitchen=${sentKitchen}, src=${src})`);
+      check(!state.errors.length, `1280 Browser -> Kitchen mid-fetch: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Spotify Connect item via readAndPlay clears "Starting…" before /sources/spotify/devices settles
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      searchHits: [{ kind: 'album', id: 'sp-1', title: 'Connect Album', subtitle: 'Sefa', sources: ['spotify'], exact: true }],
+      fixtures: {
+        '/item/album/sp-1': { body: { kind: 'album', id: 'sp-1', title: 'Connect Album', artist: { name: 'Sefa' }, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, songs: [{ no: 1, title: 'Track 1', artist: 'Sefa', uri: 'spotify:track:1' }] } },
+        '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] },
+        '/sources/spotify/play': { body: {} },
+      },
+      delay: (v) => (v === '/sources/spotify/devices' ? 1200 : 0),
+    });
+    try {
+      await fx.go(page, '/search?q=Connect');
+      const b = page.locator('#stop [data-splaytop]').first();
+      await b.waitFor({ timeout: 5000 });
+      await b.click();
+      const clearedEarly = await page.waitForFunction(() => !document.querySelector('#np .np-wait') && !document.querySelector('#stop [data-splaytop].starting'), null, { timeout: 600 }).then(() => true, () => false);
+      check(clearedEarly, `1280 Search Top result (Spotify Connect): clears "Starting…" while Spotify devices load`);
+      await page.waitForTimeout(1300);
+      check(!state.errors.length, `1280 Search Top result (Spotify Connect): no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { for (const w of [1280, 1024, 768]) await run(browser, w); } finally { await browser.close(); }
+  try {
+    for (const w of [1280, 1024, 768]) {
+      await run(browser, w);
+      await runSlowFetches(browser, w);
+    }
+    await runPhoneTagSlow(browser);
+    await runNodeZoneStaleAndSwitch(browser);
+  } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })();

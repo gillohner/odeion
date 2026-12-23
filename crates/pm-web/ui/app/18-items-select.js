@@ -66,7 +66,7 @@
     const list = songs.slice(k).filter((t) => t.track_id != null || t.uri);
     if (!list.length) { toast('Nothing here plays on your services', 'error'); return false; }
     // (Spotify plays it on its own device, not in the zone's queue: no turn to hold)
-    if (pf && pf.mode === 'connect') { spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl); return; }
+    if (pf && pf.mode === 'connect') { if (state.starting && state.starting.reads) startDone(); await spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl, { ask: o.ask, browser: onBrowser(o) && how === 'replace' }); return false; }
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
@@ -688,7 +688,7 @@
   const itemRowList = (tiles) => `<div class="list compact">${tiles.map((a, k) => { const badge = coverBadge(coverSvc(a), true); const from = coverFrom(coverSvc(a)).replace(/<[^>]*>/g, ''); return `<div class="list-row clickable" data-tile="${k}" tabindex="0" role="link" title="${esc(a.title)}" aria-label="${esc(a.title)}${a.year ? `, ${esc(a.year)}` : ''}${from}">${mosaic([a.image], a.title, `pl-thumb${badge ? ' badged' : ''}`).replace(/<\/div>$/, `${badge}</div>`)}<div class="grow"><div class="name">${esc(a.title)}</div>${a.year ? `<div class="sub">${esc(a.year)}</div>` : ''}</div><button class="icon-btn" data-tileplay="${k}" title="Play" aria-label="Play ${esc(a.title)}">${icon('play')}</button></div>`; }).join('')}</div>`;
   const bindItemTiles = (box, tiles, kind) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; setView('item', { kind, id: tiles[Number(b.dataset.tile)].id }); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = async (e) => { e.stopPropagation(); const ask = pressAsk(); try { const pg = await api('GET', `/item/${kind}/${encodeURIComponent(tiles[Number(b.dataset.tileplay)].id)}`); playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask }); } catch (er) { toast(er.message, 'error'); } });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const tile = tiles[Number(b.dataset.tileplay)]; return readAndPlay((tile && tile.title) || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(tile.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) })); });
   };
 
   // An artist's releases (owner's report on /artist/tidal-4805908: one "Albums" grid of every

@@ -178,6 +178,39 @@ const dialogName = (page) => page.evaluate(() => { const d = document.querySelec
     check(!state.errors.length, `a Play's menu: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
+  {
+    const PK = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+    const { context, page, state } = await fx.create(browser, 1280, {
+      fixtures: {
+        '/item/song/lib-1/extras': { body: { collections: null, related: [], similar: [], concerts: [{ title: 'Live in Utrecht', description: 'TivoliVredenburg', site: 'songkick.com', page: 'https://example.com/concert' }] } },
+        '/home/tag': { body: { items: [{ kind: 'concert', title: 'Tag Concert', description: 'Paradiso', site: 'songkick.com', page: 'https://example.com/tag-concert' }], tags: [] } },
+      },
+    });
+    await context.route('**/v1/search?*', (r) => r.fulfill({
+      contentType: 'application/x-ndjson',
+      body: [
+        JSON.stringify({ source: 'library', status: 'ok', hits: [{ kind: 'person', id: PK, title: 'Alice Listener', subtitle: PK }, { kind: 'playlist', id: 'c1', title: 'Local Mix', subtitle: '2 songs' }], counts: [] }),
+        JSON.stringify({ source: 'tidal', status: 'ok', hits: [{ kind: 'concert', id: 'c1', title: 'Live in Utrecht', subtitle: 'TivoliVredenburg', page: 'https://example.com/concert' }, { kind: 'playlist', id: 'p1', title: 'External Mix', subtitle: 'TIDAL', page: 'https://tidal.com/playlist/1' }], counts: [] }),
+      ].join('\n') + '\n',
+    }));
+    await fx.go(page, '/song/lib-1');
+    const concert = page.locator('[data-iconcert="0"]');
+    await concert.waitFor({ timeout: 5000 });
+    check(await concert.getAttribute('role') === 'link' && await concert.getAttribute('tabindex') === '0', `item concert row has role="link" and tabindex="0" (role=${await concert.getAttribute('role')})`);
+    await fx.go(page, '/tag/ambient');
+    const hopen = page.locator('[data-hopen="0"]');
+    await hopen.waitFor({ timeout: 5000 });
+    check(await hopen.getAttribute('role') === 'link' && await hopen.getAttribute('tabindex') === '0', `tag/home event row has role="link" and tabindex="0" (role=${await hopen.getAttribute('role')})`);
+    await fx.go(page, '/search?q=Utrecht');
+    await page.locator('[data-sother]').first().waitFor({ timeout: 5000 });
+    const roles = await page.evaluate(() => [...document.querySelectorAll('[data-sother]')].map((el) => [el.dataset.sother, el.getAttribute('role'), el.getAttribute('tabindex')]));
+    check(roles.some(([k, r, t]) => k.startsWith('person:') && r === 'button' && t === '0'), `search person row keeps role="button" (${JSON.stringify(roles)})`);
+    check(roles.some(([k, r, t]) => k === 'playlist:0' && r === 'button' && t === '0'), `search library playlist row keeps role="button" (${JSON.stringify(roles)})`);
+    check(roles.some(([k, r, t]) => k === 'playlist:1' && r === 'link' && t === '0'), `search external playlist row has role="link" (${JSON.stringify(roles)})`);
+    check(roles.some(([k, r, t]) => k.startsWith('concert:') && r === 'link' && t === '0'), `search external concert row has role="link" (${JSON.stringify(roles)})`);
+    check(!state.errors.length, `external link rows: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
   await browser.close();
   console.log(failed ? `\n${failed} failed` : '\nall passed');
   process.exit(failed ? 1 : 0);

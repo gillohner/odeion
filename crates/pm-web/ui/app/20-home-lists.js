@@ -103,33 +103,61 @@
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
   const discoverPlay = async (it, v, anchor, o = {}) => {
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
-    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
+    if (!o.turn) {
+      if (!isBrowser()) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
+      o = { ...o, turn: { zid: BROWSER, open: true, signal: null } };
+    }
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
-    let plan;
-    try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, { signal: o.turn && o.turn.signal }); } catch (e) { return toast(e.message, 'error'); }
-    const pf = plan.plays_from;
-    if (pf && pf.service === 'library') {
-      try { const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, { signal: o.turn && o.turn.signal }))); return playTracks(tracks, replace, at, o); } catch (e) { return toast(e.message, 'error'); }
+    const stale = () => (replace || at === 'now') && onBrowser(o) && !lastAsked(BROWSER, o.ask);
+    const rw = (replace || at === 'now') ? readWait(zoneOf(o), o.shuffle ? '' : (it.title ? itemName(it) : ''), o.turn && o.turn.signal) : null;
+    try {
+      const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
+      let plan;
+      try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error'); return false; }
+      if (stale()) return false;
+      const pf = plan.plays_from;
+      if (pf && pf.service === 'library') {
+        try {
+          const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, sig ? { signal: sig } : {}).then((t) => { if (rw) rw.read(); return t; })));
+          if (rw && !stale()) rw.keep();
+          return await playTracks(tracks, replace, at, o);
+        } catch (e) {
+          if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error');
+          return false;
+        }
+      }
+      if (pf && pf.mode === 'connect') {
+        if (rw) rw.drop();
+        await spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, { ask: o.ask, browser: onBrowser(o) && (replace || at === 'now') });
+        return false;
+      }
+      // "Playing from <service>" once the songs found start in place of the queue or now: not before a
+      // zone has them (nor when it refused them), not for songs found after a later press on This browser
+      // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
+      // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
+      // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews). When the
+      // zone in use changed while they went in, it names the one that plays them, as Start radio does
+      // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
+      if (pf && plan.items.length) {
+        const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+        const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
+        if (rw && !stale()) rw.keep();
+        const ok = await playSourceItems(plan.items, replace, at, o);
+        if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
+        return ok;
+      }
+      const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
+      if (plan.preview) {
+        if (rw && !stale()) rw.keep();
+        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
+      }
+      if (rw) rw.drop();
+      if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');
+      return false;
+    } finally {
+      if (rw) rw.drop();
     }
-    if (pf && pf.mode === 'connect') { spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor); return; }
-    // "Playing from <service>" once the songs found start in place of the queue or now: not before a
-    // zone has them (nor when it refused them), not for songs found after a later press on This browser
-    // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
-    // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
-    // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews). When the
-    // zone in use changed while they went in, it names the one that plays them, as Start radio does
-    // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
-    if (pf && plan.items.length) {
-      const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
-      const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
-      const ok = await playSourceItems(plan.items, replace, at, o);
-      if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
-      return ok;
-    }
-    const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
-    if (plan.preview) options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
-    if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');
   };
   const bindDiscoverRows = (items) => {
     $$('[data-ditem]', main).forEach((row) => row.onclick = (e) => { if (e.target.closest('[data-dplay],[data-dmore]')) return; { const it = items[Number(row.dataset.ditem)]; setView('discover-item', { uri: it.uri, kind: it.kind }); } });
