@@ -216,15 +216,21 @@ impl Phone {
             life: Default::default(),
         });
         if p.songs.needs_repair() {
-            let weak = Arc::downgrade(&p);
-            let _ = std::thread::Builder::new()
+            // Songs kept before their length could be read (they showed 0:00): worked out beside
+            // everything else. It ends with phone mode: nobody else holds the backend then
+            let phone = p.clone();
+            p.songs.repair_starts();
+            let started = std::thread::Builder::new()
                 .name("phone-songs-repair".into())
                 .spawn(move || {
-                    let Some(phone) = weak.upgrade() else { return };
                     phone
                         .songs
                         .repair_missing_durations(&|| Arc::strong_count(&phone) > 1);
                 });
+            if let Err(e) = started {
+                tracing::warn!("phone mode: the songs' lengths wait for the next start: {e}");
+                p.songs.repair_missing_durations(&|| false);
+            }
         }
         Ok(p)
     }

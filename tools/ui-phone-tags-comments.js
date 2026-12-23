@@ -48,7 +48,7 @@ const fixtures = {
     body: {
       uri: SONG, indexed: true, taggers: 9,
       tags: [['a', 3], ['abcdefghijklmnopqrst', 2], ['frenchcore', 7], ['hardcore', 5], ['melodic', 3], ['uptempo', 2], ['classical', 2], ['dutch', 1]],
-      faces: { a: [P[0]], frenchcore: P.slice(0, 5), hardcore: [P[1]], melodic: P.slice(2, 4) },
+      faces: { abcdefghijklmnopqrst: P.slice(0, 5), a: [P[0]], frenchcore: P.slice(0, 5), hardcore: [P[1]], melodic: P.slice(2, 4) },
     },
   },
   '/home/tag': {
@@ -98,6 +98,8 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     await fx.go(page, '/album/lib-7');
     await page.waitForSelector('#htags .ptag');
     await page.waitForSelector('#icomments .comment');
+    // (the public tags and their faces are read after your own)
+    await page.waitForFunction(() => !document.querySelector('#htags .tag-skel') && document.querySelector('#htags .tagfaces'), null, { timeout: 6000 });
     if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
 
     const more = page.locator('#htags [data-htag-more]').first();
@@ -110,6 +112,12 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     const parts = await measureEls(page, '#htags :is(button.ptag:not(.ptag-add), .chiplink, .chipx, .tagfaces)');
     check(parts.length > 0 && parts.every((p) => p.w >= 44 && p.h >= 44 && p.rw >= 43.5 && p.rh >= 43.5 && p.clean),
       `${at} album tag chips/links/x/move/faces >= 44 px (${parts.filter((p) => p.w < 44 || p.h < 44 || p.rw < 44 || p.rh < 44 || !p.clean).map((p) => `${p.txt}:${p.w.toFixed(1)}x${p.h.toFixed(1)}/${p.rw.toFixed(1)}x${p.rh.toFixed(1)}:clean=${p.clean}`).join('; ') || `${parts.length} ok`})`);
+
+    const kinds = await page.evaluate(() => ['button.ptag:not(.ptag-add)', '.chiplink', '[data-htag-del]', '[data-htag-move]', '.tagfaces'].filter((s) => ![...document.querySelectorAll(`#htags ${s}`)].some((e) => e.getClientRects().length)));
+    check(!kinds.length, `${at} album: every kind of tag control was measured (missing: ${kinds.join(', ') || 'none'})`);
+    // The faces stay inside their button, clear of the × beside a long tag
+    const spill = await page.evaluate(() => [...document.querySelectorAll('#htags .tagfaces')].filter((f) => f.getClientRects().length).map((f) => { const b = f.getBoundingClientRect(); return Math.max(0, ...[...f.children].map((c) => { const r = c.getBoundingClientRect(); return Math.max(b.left - r.left, r.right - b.right); })); }));
+    check(spill.every((x) => x < 1), `${at} album: faces stay inside their button (${spill.map((x) => x.toFixed(1)).join(', ')})`);
 
     const plus = await measureEls(page, '#htags .ptag-add');
     check(plus.length >= 1 && plus.every((p) => Math.abs(p.w - 40) < 0.6 && Math.abs(p.h - 40) < 0.6 && p.rw >= 44 && p.rh >= 44),
@@ -126,7 +134,15 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(cBtns.length >= 5 && cBtns.every((b) => b.w >= 44 && b.h >= 44 && b.rw >= 44 && b.rh >= 44 && b.clean),
       `${at} comment and form buttons >= 44 px (${cBtns.filter((b) => b.w < 44 || b.h < 44 || b.rw < 44 || b.rh < 44 || !b.clean).map((b) => `${b.txt}:${b.w.toFixed(1)}x${b.h.toFixed(1)}/${b.rw.toFixed(1)}x${b.rh.toFixed(1)}`).join('; ') || `${cBtns.length} ok`})`);
 
-    const overAlbum = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    // Opened, the count is that of the replies listed
+    await page.locator('#icomments [data-creplies]').first().click();
+    const counted = await page.waitForFunction(() => document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '2 replies', null, { timeout: 4000 }).then(() => true, () => false);
+    check(counted, `${at} the reply count follows the replies listed (${await page.locator('#icomments [data-creplies]').first().textContent()})`);
+    const opened = await page.evaluate(() => { const li = [...document.querySelectorAll('#icomments .comment')].filter((c) => !c.closest('.comment-sub'))[1]; li.dataset.long = ''; li.querySelector(':scope > .toolbar [data-creplies]').click(); return li.dataset.cpost; });
+    await page.waitForFunction(() => document.querySelectorAll('#icomments [data-long] > .comment-sub .comment').length === 2, null, { timeout: 4000 });
+    check(/002$/.test(opened), `${at} the long thread is the one opened (${opened})`);
+    check(await page.evaluate(() => [...document.querySelectorAll('#icomments [data-creplies]')].filter((b) => !b.closest('.comment-sub')).map((b) => b.textContent.trim()).join()) === '2 replies,1,000 replies', `${at} a thread longer than what is listed keeps its count`);
+    const overAlbum = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
     check(overAlbum <= 0, `${at} album no horizontal overflow (${overAlbum})`);
     if (width === 360 && !android && !zoom) {
       await page.locator('#htags').scrollIntoViewIfNeeded();
@@ -152,7 +168,7 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(tTags.length >= 4 && tTags.every((t) => t.w >= 44 && t.h >= 44 && t.rw >= 43.5 && t.rh >= 43.5 && t.clean),
       `${at} /tag/a,electronic tags >= 44 px (${tTags.filter((t) => t.w < 44 || t.h < 44 || t.rw < 44 || t.rh < 44 || !t.clean).map((t) => `${t.txt}:${t.w.toFixed(1)}x${t.h.toFixed(1)}`).join('; ') || `${tTags.length} ok`})`);
 
-    const overTag = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    const overTag = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
     check(overTag <= 0, `${at} /tag/a,electronic no horizontal overflow (${overTag})`);
     check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
   } finally {

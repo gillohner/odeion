@@ -119,6 +119,8 @@ pub struct Songs {
     /// Why the list on the phone can't be read, when it can't: then it is left as it is, no song
     /// is listed and none can be added (saved, the new list would replace the old one).
     unreadable: Option<String>,
+    /// Missing lengths are being worked out ([`Songs::repair_missing_durations`]).
+    repairing: std::sync::atomic::AtomicBool,
 }
 
 impl Songs {
@@ -154,6 +156,7 @@ impl Songs {
             uploads: Mutex::default(),
             adding: Mutex::default(),
             unreadable,
+            repairing: Default::default(),
         })
     }
 
@@ -321,64 +324,79 @@ impl Songs {
                 .any(|s| s.duration_ms.is_none_or(|d| d == 0))
     }
 
-    /// Re-probe songs with a missing or zero `duration_ms` once, without re-adding them or
-    /// touching an unreadable list.
+    /// Whether missing lengths are being worked out now (the page asks again until they are).
+    pub fn repairing(&self) -> bool {
+        self.repairing.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// From before the repair's thread starts, so the first list read already says so.
+    pub fn repair_starts(&self) {
+        self.repairing.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Works out the length of each song that has none (or 0) from its file, once. Nothing else of
+    /// a song changes, and a list that can't be read is left alone. Saved every few songs: ended
+    /// half way (Android stops the app), it goes on with the rest at the next start.
     pub fn repair_missing_durations(&self, keep_going: &dyn Fn() -> bool) {
+        const AT_ONCE: usize = 10;
+        struct Done<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _done = Done(&self.repairing);
         if self.unreadable.is_some() {
             return;
         }
-        let todo: Vec<(i64, PathBuf, Option<u64>)> = self
+        let todo: Vec<Song> = self
             .list()
             .into_iter()
             .filter(|s| s.duration_ms.is_none_or(|d| d == 0))
-            .map(|s| {
-                let p = self.path_of(&s);
-                (s.id, p, s.duration_ms)
-            })
             .collect();
-        if todo.is_empty() {
-            return;
-        }
-        let mut updates: Vec<(i64, Option<u64>)> = Vec::new();
-        for (id, path, was) in todo {
-            if !keep_going() {
+        for some in todo.chunks(AT_ONCE) {
+            let mut lengths: Vec<(i64, Option<u64>)> = Vec::new();
+            for s in some {
+                if !keep_going() {
+                    break;
+                }
+                let path = self.path_of(s);
+                // (a file the probe can't take must not stop the ones after it, at every start)
+                let probed = std::panic::catch_unwind(|| pm_library::tags::probe_and_read(&path));
+                let ms = match probed {
+                    Ok(Ok((probe, _))) => probe.duration_ms.filter(|&d| d > 0),
+                    _ => None,
+                };
+                lengths.push((s.id, ms));
+            }
+            if !self.save_lengths(&lengths) || !keep_going() {
                 return;
             }
-            if let Ok((probe, _)) = pm_library::tags::probe_and_read(&path) {
-                if let Some(ms) = probe.duration_ms.filter(|&d| d > 0) {
-                    updates.push((id, Some(ms)));
-                    continue;
-                }
-            }
-            if was == Some(0) {
-                updates.push((id, None));
-            }
         }
-        if updates.is_empty() || !keep_going() {
-            return;
-        }
+    }
+
+    /// Puts these lengths on the songs that still have none; `false` when the list can't be saved.
+    fn save_lengths(&self, lengths: &[(i64, Option<u64>)]) -> bool {
         let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
-        if self.unreadable.is_some() {
-            return;
-        }
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = index.clone();
         let mut changed = false;
-        for (id, dur) in updates {
-            if let Some(s) = next.iter_mut().find(|s| s.id == id) {
-                if s.duration_ms.is_none_or(|d| d == 0) && s.duration_ms != dur {
-                    s.duration_ms = dur;
+        for (id, ms) in lengths {
+            if let Some(s) = next.iter_mut().find(|s| s.id == *id) {
+                if s.duration_ms.is_none_or(|d| d == 0) && s.duration_ms != *ms {
+                    s.duration_ms = *ms;
                     changed = true;
                 }
             }
         }
         if changed {
             if let Err(e) = self.save(&next) {
-                tracing::warn!("phone mode: could not save repaired song lengths: {e}");
-                return;
+                tracing::warn!("phone mode: could not save the songs' lengths: {e}");
+                return false;
             }
             *index = next;
         }
+        true
     }
 
     /// The cover of an album, when one of its songs had one.
@@ -665,6 +683,8 @@ pub(crate) async fn listing(State(p): State<Arc<Phone>>) -> Response {
         "synced_at": Value::Null,
         "bytes": bytes,
         "queued": 0,
+        // Some lengths are still being worked out: the page reads them again in a moment
+        "lengths_pending": p.songs.repairing(),
         "tracks": tracks,
         "albums": albums,
         "playlists": [],
@@ -1018,7 +1038,10 @@ mod tests {
             .unwrap();
             p
         };
-        let s1 = songs.store(&copy_part("60_mono_audio.flac"), "60.flac").unwrap();
+        // (one that says its length nowhere: only its frames do)
+        let no_length = dir.path().join("60.part");
+        std::fs::write(&no_length, flac_without_length(1)).unwrap();
+        let s1 = songs.store(&no_length, "60.flac").unwrap();
         let s2 = songs.store(&copy_part("14_wasted_bits.flac"), "14.flac").unwrap();
         let orig1 = s1.duration_ms.unwrap();
         let orig2 = s2.duration_ms.unwrap();
@@ -1065,10 +1088,87 @@ mod tests {
         assert_eq!(list[1].duration_ms, Some(orig2));
         // Persisted to disk
         let saved: Vec<Song> =
-            serde_json::from_slice(&std::fs::read(dir.path().join("music/songs.json")).unwrap())
-                .unwrap();
+            serde_json::from_slice(&std::fs::read(dir.path().join("music/songs.json")).unwrap()).unwrap();
         assert_eq!(saved[0].duration_ms, Some(orig1));
         assert_eq!(saved[1].duration_ms, Some(orig2));
+    }
+
+    /// A FLAC whose header doesn't say its length (`n`: a tag at its end, so each is its own file).
+    fn flac_without_length(n: u8) -> Vec<u8> {
+        let mut b = std::fs::read(format!(
+            "{}/../pm-audio/tests/fixtures/60_mono_audio.flac",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        b[8 + 13] &= 0xF0;
+        b[8 + 14..8 + 18].fill(0);
+        b.extend_from_slice(b"TAG");
+        b.extend_from_slice(&[n; 125]);
+        b
+    }
+
+    #[test]
+    fn a_repair_ended_half_way_keeps_what_it_has_and_goes_on_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::open(dir.path()).unwrap();
+        let add = |n: u8| {
+            let part = dir.path().join(format!("{n}.part"));
+            std::fs::write(&part, flac_without_length(n)).unwrap();
+            songs.store(&part, &format!("{n}.flac")).unwrap()
+        };
+        let kept: Vec<Song> = (0..14).map(add).collect();
+        let want = kept[0].duration_ms;
+        assert!(want.is_some_and(|d| d > 0));
+        let old: Vec<Song> = kept
+            .iter()
+            .map(|s| Song {
+                duration_ms: Some(0),
+                ..s.clone()
+            })
+            .collect();
+        songs.save(&old).unwrap();
+        *songs.index.lock().unwrap() = old;
+        // The app is stopped at the 12th song; one is added while it runs
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let saved = std::sync::atomic::AtomicUsize::new(0);
+        songs.repair_starts();
+        assert!(songs.repairing());
+        songs.repair_missing_durations(&|| {
+            let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 3 {
+                add(99);
+            }
+            if n == 11 {
+                let now: Vec<Song> =
+                    serde_json::from_slice(&std::fs::read(dir.path().join("music/songs.json")).unwrap())
+                        .unwrap();
+                saved.store(
+                    now.iter().filter(|s| s.duration_ms == want).count(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+            }
+            n < 12
+        });
+        assert!(!songs.repairing());
+        let on_disk = || -> Vec<Song> {
+            serde_json::from_slice(&std::fs::read(dir.path().join("music/songs.json")).unwrap()).unwrap()
+        };
+        let saved = saved.into_inner();
+        assert!(saved >= 10, "{saved} on the disk before the end");
+        let half = on_disk();
+        assert_eq!(half.len(), 15, "the one added meanwhile stays");
+        let missing = half.iter().filter(|s| s.duration_ms != want).count();
+        assert!((1..=4).contains(&missing), "{missing} still without");
+        assert!(songs.needs_repair());
+        songs.repair_missing_durations(&|| true);
+        let all = on_disk();
+        assert_eq!(all.len(), 15);
+        assert!(all.iter().all(|s| s.duration_ms == want));
+        // Nothing but the length changed
+        for (a, b) in kept.iter().zip(&all) {
+            assert_eq!(serde_json::to_value(a).unwrap(), serde_json::to_value(b).unwrap());
+        }
+        assert!(!songs.needs_repair());
     }
 
     #[test]

@@ -112,6 +112,15 @@ const libFixtures = (savingState, resign = false, acoustidState = 'missing', tid
   '/listenbrainz': { body: { connected: false } },
 });
 
+const ownSpotify = {
+  '/sources/spotify/signin': {
+    body: {
+      ways: [{ id: 'app', label: 'Sign in with your own app', note: 'Uses your own Spotify app.', available: true }],
+      details: { status: { signed_in: false, configured: true, app_from: 'settings', client_id: '0123456789abcdef0123456789abcdef', redirect_uri: 'http://127.0.0.1:7788/v1/sources/spotify/callback' }, spotify: { configured: true, app_from: 'settings', client_id: '0123456789abcdef0123456789abcdef', redirect_uri: 'http://127.0.0.1:7788/v1/sources/spotify/callback' } },
+    },
+  },
+};
+
 const measureAll = (page, selector) => page.evaluate((sel) => {
   const targets = [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length);
   const items = targets.map((el) => {
@@ -269,15 +278,18 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
         ['/sources/tidal', 'a[href*="/docs/guides/"]', 2, 'Sources tidal signed-in', true],
         ['/sources/qobuz', 'a[href*="/docs/guides/"]', 1, 'Sources qobuz', false],
         ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', 1, 'Sources spotify', false],
+        ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', 1, 'Sources spotify, app changed', false],
         ['/sources/youtube', 'a[href*="console.cloud.google.com"]', 1, 'Sources youtube', false],
         ['/settings/accounts', 'a[href*="last.fm/api/account/create"]', 1, 'Settings accounts lastfm', false],
         ['/settings/accounts', 'a[href*="listenbrainz.org/settings"]', 1, 'Settings accounts listenbrainz', false],
       ]) {
-        const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: libFixtures('saved', false, 'missing', signedIn) });
+        const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: { ...libFixtures('saved', false, 'missing', signedIn), ...(tag.endsWith('app changed') ? ownSpotify : {}) } });
         try {
           if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
           await page.setViewportSize({ width, height: 640 });
           await fx.go(page, route);
+          // (their own app is set up: Change opens the steps right under Change and Forget)
+          if (tag.endsWith('app changed')) await page.click('#spotappchange');
           await page.waitForSelector(sel);
           const m = await measureAll(page, sel);
           check(m.items.length === want, `${at} ${tag}: ${want} link(s) shown (${m.items.length})`);

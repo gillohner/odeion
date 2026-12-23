@@ -209,6 +209,7 @@
   let acidTypedAt = 0;
   let acidChecking = false; let acidHad = false; // (Check runs: disabled, on a page drawn again too; it had the focus when it was pressed)
   let acidKept = null; // { key, said } kept across failed reads until a card is drawn or Node library is left
+  let idRunning = false; // (the card drawn last showed a run going: a read that fails is asked again, so its progress comes back)
   const acidBusy = () => acidChecking || (Date.now() - acidTypedAt < 2000 && !!document.activeElement && document.activeElement.id === 'acidkey');
   const acidSays = (o) => (o && o.textContent && !acidChecking ? { text: o.textContent, warn: o.classList.contains('warn-text') } : null);
   // `pre`: the answer the page asked for with its other parts ({ st } or { err }), used unless a
@@ -232,17 +233,17 @@
     };
     let st;
     try { if (pre && pre.err) throw pre.err; st = pre ? pre.st : await api('GET', '/library/identify'); } catch (e) {
-      if (g !== idRenderGen || !box.isConnected) return;
+      if (g !== idRenderGen || !box.isConnected || state.view !== 'library' || state.viewArg !== 'node') return;
       const akNow = $('#acidkey', box);
       const keep = akNow ? (akNow.value ? { val: akNow.value, focused: document.activeElement === akNow, s: akNow.selectionStart, e: akNow.selectionEnd, dir: akNow.selectionDirection } : null) : preAk;
       const saidNow = $('#acidcheck', box) ? acidSays($('#acidout', box)) : preSaid;
       if (!akNow || !keep) { box.textContent = e.message; setUnsure(0); }
-      if (keep) {
-        acidKept = { key: keep, said: saidNow };
+      acidKept = keep ? { key: keep, said: saidNow } : null;
+      if (keep || idRunning) {
         clearTimeout(idTimer);
         const retry = () => { if (acidBusy()) idTimer = setTimeout(retry, 1500); else renderIdentify(); };
         idTimer = setTimeout(retry, 3000);
-      } else acidKept = null;
+      }
       return;
     }
     if (g !== idRenderGen || !box.isConnected) return;
@@ -271,7 +272,7 @@
     const ak1 = $('#acidkey', box);
     const keepAk = ak1 && ak1.value ? { val: ak1.value, focused: document.activeElement === ak1, s: ak1.selectionStart, e: ak1.selectionEnd, dir: ak1.selectionDirection } : ak1 ? null : preAk;
     const said = $('#acidcheck', box) ? acidSays($('#acidout', box)) : preSaid;
-    acidKept = null;
+    acidKept = null; idRunning = ph === 'running';
     box.innerHTML = `<p class="idphase ${ph === 'failed' || ph === 'interrupted' ? 'warn-text' : ''}" id="idphase" data-phase="${esc(ph)}" role="status">${ph === 'running' ? '<span class="spin"></span> ' : ''}${head}</p>${unsure}${offline}
       ${(() => {
         // One bar, one segment per state (owner, 2026-11-04: half purple, half dark read as "half
@@ -306,7 +307,7 @@
       <div class="actions">${reviewFirst ? `<button class="btn primary" data-view="identify" id="idreview">Review ${matches(c.suggested)}</button>` : ''}<button class="btn ${reviewFirst ? '' : 'primary'}" id="idrun" ${p.running || ph === 'empty' ? 'disabled' : ''}>${c.unchecked ? 'Identify' : 'Identify again'}</button>${c.suggested && !reviewFirst ? `<button class="btn" data-view="identify">Review ${n(c.suggested)} unsure</button>${p.running ? '' : '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is: it plays and shows as usual, and Identify again leaves it alone">Skip all unsure</button>'}` : ''}${c.skipped ? `<button class="btn ghost" id="idunskip" ${idUnskip.sending ? 'disabled' : ''}>${idUnskip.armedUntil > Date.now() ? `Bring back all ${n(c.skipped)}? Press again` : `Bring back ${n(c.skipped)} skipped`}</button>` : ''}${st.write_ids ? '<button class="btn" id="idwritenow" title="Write the IDs found so far into the files">Write now</button>' : ''}</div>`;
     $$('[data-view="identify"]', box).forEach((b) => b.onclick = () => setView('identify'));
     const acf = $('#acidform'); if (acf) {
-      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); const f = $('#acidkey'); if (key && f && f.value.trim() === key) f.value = ''; const o = $('#acidout'); if (o) o.textContent = ''; toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
+      const saveKey = async (key) => { try { await api('PUT', '/library/identify/settings', { acoustid_key: key }); const f = $('#acidkey'); if (key && f && f.value.trim() === key) f.value = ''; const o = $('#acidout'); if (o) o.textContent = ''; acidKept = null; toast(key ? 'AcoustID key saved: the next Identify also listens to the songs' : 'AcoustID key removed'); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
       needsText($('#acidkey'), $('#acidsave'));
       if (keepAk && keepAk.val) {
         const nak = $('#acidkey', box);
@@ -319,7 +320,7 @@
           }
         }
       }
-      $('#acidkey').addEventListener('input', (e) => { if (e.isTrusted) acidTypedAt = Date.now(); });
+      $('#acidkey').addEventListener('input', (e) => { if (e.isTrusted) { acidTypedAt = Date.now(); acidKept = null; } }); // (the box itself has the key from now on)
       acf.onsubmit = (e) => { e.preventDefault(); const k = $('#acidkey').value.trim(); return k ? saveKey(k) : undefined; };
       // Check: the key typed, else the one in use; nothing is saved
       // (a card drawn meanwhile, its read on its way when Check was pressed, waits and shows the answer)

@@ -44,12 +44,13 @@
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (it) return discoverPlay(it, null, b); });
   };
-  let cityDraft = null; // { nav, val, focused, s, e, dir }
+  // (`held`: the card is being drawn again, so its box going is not the person leaving it)
+  let cityDraft = null; // { nav, val, focused, s, e, dir, held }
   const saveCityDraft = (root = main) => {
     const ci = $('[data-city]', root);
     if (!ci) return;
     cityDraft = ci.value || document.activeElement === ci
-      ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection }
+      ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection, held: true }
       : null;
   };
   const bindHome = (el, sec) => {
@@ -77,7 +78,7 @@
         ci.addEventListener('input', () => {
           cityDraft = ci.value ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection } : null;
         });
-        ci.addEventListener('blur', () => { if (cityDraft && ci.isConnected) cityDraft.focused = false; });
+        ci.addEventListener('blur', () => { if (cityDraft && !cityDraft.held && ci.isConnected) cityDraft.focused = false; });
         ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
       }
       cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); cityDraft = null; homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };

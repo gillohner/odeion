@@ -238,7 +238,10 @@ async fn tidal() -> (Arc<Tidal>, String) {
                     b"moov",
                     &[fb(b"mvhd", &mvhd), trak, b(b"mvex", &fb(b"trex", &trex))].concat(),
                 );
-                ([(header::CONTENT_TYPE, "audio/mp4")], [b(b"ftyp", &ftyp_p), moov].concat())
+                (
+                    [(header::CONTENT_TYPE, "audio/mp4")],
+                    [b(b"ftyp", &ftyp_p), moov].concat(),
+                )
             }),
         )
         .with_state(t.clone());
@@ -1101,11 +1104,7 @@ async fn a_tidal_download_without_file_length_keeps_the_services_duration() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| {
-            t["title"]
-                .as_str()
-                .is_some_and(|s| s.contains("Headerless Song"))
-        })
+        .find(|t| t["title"].as_str().is_some_and(|s| s.contains("Headerless Song")))
         .unwrap_or_else(|| panic!("not in offline: {list}"));
     assert_eq!(song["duration_ms"], 185_000, "{song}");
 }

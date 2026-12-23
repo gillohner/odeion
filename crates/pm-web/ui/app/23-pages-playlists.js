@@ -93,7 +93,7 @@
           $$('[data-ptagged]', main).forEach((r) => r.onclick = () => { const h = tagged[Number(r.dataset.ptagged)]; setView('item', { kind: h.kind === 'artist' ? 'artist' : h.kind === 'album' ? 'album' : 'song', id: h.id }); });
           const trackAct = () => {
             let acted = false; const ctl = new AbortController();
-            const mark = () => { acted = true; ctl.abort(); };
+            const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; // (a key still held is not a new press)
             for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
             return { acted: () => acted, stop: () => ctl.abort() };
           };
@@ -125,7 +125,7 @@
           const fb = $('#pfollow');
           if (fb) fb.onclick = async () => {
             const on = fb.getAttribute('aria-pressed') !== 'true';
-            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${pg.name}` : `Not following ${pg.name} any more`); if (live()) await render(); } catch (e) { toast(e.message, 'error'); }
+            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${pg.name}` : `Not following ${pg.name} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
           };
           state.drawnPage = pageKey; if (place) place();
           break;
@@ -198,7 +198,7 @@
           bindSongRows($('#shsongs'), songs, {});
           $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
           if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; toast(`Saved “${d.summary.name}” to your collections`); if (live()) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
           break;
         }
@@ -488,7 +488,7 @@
           const setVis = async (pub, had = false) => {
             const was = had || document.activeElement === $(pub ? '#plshare' : '#plunshare', main);
             let acted = false; const ctl = was ? new AbortController() : null;
-            if (ctl) { const mark = () => { acted = true; ctl.abort(); }; for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal }); }
+            if (ctl) { const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal }); }
             try {
               const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: pub });
               toast(mine ? (pub ? 'Shared' : 'Private again: the public copy is removed') + (r.summary.synced ? '' : ' once your homeserver answers') : pub ? 'Shared: it goes public on the next sync' : 'Private again: the public copy is removed on the next sync');

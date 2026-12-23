@@ -104,8 +104,9 @@
   const fileFormat = (file) => (!file ? '' : LOSSY[file.container] || fmtFormat(file.format));
   // A count as people read it: 12,840, not 12840 (the reader's own separator; a string is kept as is)
   const fmtCount = (n) => (typeof n === 'number' ? n.toLocaleString() : n);
-  // "1 track", "2 tracks", "12,840 tracks" (n may be a formatted number)
-  const countOf = (n, many) => `${fmtCount(n)} ${String(n).replace(/[^0-9]/g, '') === '1' ? many.replace(/s$/, '') : many}`;
+  // "1 track", "2 tracks", "12,840 tracks" (n may be a formatted number; `one` where dropping the s
+  // is not enough: "1 reply")
+  const countOf = (n, many, one = many.replace(/s$/, '')) => `${fmtCount(n)} ${String(n).replace(/[^0-9]/g, '') === '1' ? one : many}`;
   // A playlist's size: "songs" when every item is a song (the node's tracks_only), else "items"
   // (a collection that also holds links, albums, artists or posts). The same words on every list of playlists.
   const plCount = (p) => countOf(p.items || 0, p.tracks_only ? 'songs' : 'items');

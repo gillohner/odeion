@@ -188,6 +188,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.waitForTimeout(150);
           check(afterRedrawRefuse.val === '800' && afterRedrawRefuse.def === '800' && !afterRedrawRefuse.hasBlur && ratePuts.length === 0, `${at} copyrate refusal after redraw restores box value, clears onblur, and sends nothing on blur (${JSON.stringify(afterRedrawRefuse)}, puts ${ratePuts.length})`);
           // (c) on refusal when a newer number was typed in the box, leaves the newer number alone
+          await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // ((b)'s words are still there)
           holdRatePut = new Promise((res) => { releaseRatePut = res; });
           await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '950'; r.dispatchEvent(new Event('change', { bubbles: true })); });
           await again();
@@ -501,6 +502,15 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const afterFail = await page.evaluate(() => { const r = document.querySelector('#acidrow'); if (r) r.dataset.before = ''; return document.querySelector('#acidkey')?.value ?? document.querySelector('#idbox')?.textContent; });
           const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }).then(() => true, () => false);
           check(!idFails && afterFail === 'abcdefgh' && readAgain, `${at} a failed read of an Identify run keeps the typed key and is tried again (${afterFail}, ${readAgain})`);
+          // Nothing typed: a failed read right after a switch is pressed doesn't end the run's progress for good
+          await page.fill('#acidkey', '');
+          await page.evaluate(() => document.activeElement.blur());
+          idFails = 1;
+          await page.evaluate(() => document.querySelector('#idauto').click());
+          for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(25);
+          const wentAway = await page.waitForFunction(() => !document.querySelector('#idphase'), null, { timeout: 4000, polling: 25 }).then(() => true, () => false);
+          const cameBack = await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 9000 }).then(() => true, () => false);
+          check(!idFails && wentAway && cameBack, `${at} an Identify run's progress comes back after a failed read (${wentAway}, ${cameBack})`);
           idRunning = false;
           await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 9000 });
 

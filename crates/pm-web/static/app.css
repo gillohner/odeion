@@ -1985,6 +1985,8 @@ html[data-shell="phone"] .src-offgroup > summary { padding-block: var(--sp-3h); 
 html[data-shell="phone"] .guide-lnk { position: relative; }
 html[data-shell="phone"] .guide-lnk::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
 html[data-shell="phone"] .sg-ext { position: relative; padding-block: 15px; }
+/* (under Change and Forget: the link in its first line keeps clear of them) */
+html[data-shell="phone"] #spotapp > .steps { margin-top: var(--sp-4); }
 html[data-shell="phone"] .stack > p:has(.sg-ext) { margin-bottom: var(--sp-2); }
 html[data-shell="phone"] #lbform { margin-top: var(--sp-4); }
 html[data-shell="phone"] .sg-lead:has(.guide-lnk) { padding-bottom: var(--sp-3h); }
@@ -2025,6 +2027,8 @@ html[data-shell="phone"] .sg-other > summary { padding-block: var(--sp-3h); }
 /* Tag chips (tagChip, pubky.app's): × and move a finger-sized target each, the chip a little wider for them */
 html[data-shell="phone"] :is(.ptag:not(.ptag-add), .tagfaces, .tgroup-name) { min-height: 44px; height: auto; }
 html[data-shell="phone"] :is(button.ptag:not(.ptag-add), .tagfaces) { min-width: 44px; justify-content: center; }
+/* (beside a long tag the tag shortens, never the faces: they would lie over its ×) */
+html[data-shell="phone"] .tagfaces { flex: none; }
 html[data-shell="phone"] .ptag-add { width: 40px; min-height: 40px; position: relative; }
 /* The tag + reaches 2 px past its edge (3 px from inside its 1 px border), a 44 px tap, into the 8 px
    between chips; it stays drawn at 40 */

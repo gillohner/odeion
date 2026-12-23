@@ -14,7 +14,7 @@
             if (state.view !== 'settings') return;
             main.innerHTML = pageHead('Settings', null)
               + group('This device', row('Offline', `Your node is out of reach, so this app plays what it keeps. It reconnects by itself.${d && d.synced_at ? ` Last synced ${esc(ago(d.synced_at))}.` : ''}`, '')
-                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : ''))
+                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts', 'play or heart')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : ''))
               + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${l}</button>`).join('')}</div>`));
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
@@ -635,7 +635,7 @@
             const change = async (p, body, done, to) => { try { await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body); toast(done); } catch (e) { toast(e.message, 'error'); } await loadPeople({ focus: to }); };
             $$('[data-prename]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.prename); if (!p) return;
-              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '' }, choices: [{ label: 'Save', value: true, primary: true }] });
+              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '', select: true }, choices: [{ label: 'Save', value: true, primary: true }] });
               if (!a || a.text === (p.name || '')) return;
               await change(p, { name: a.text }, a.text ? `Renamed to ${a.text}` : 'Name removed');
             });
@@ -661,7 +661,7 @@
               // (what was wrong with the last answer is said in the dialog that asks again, where it is read)
               let wrong = '';
               for (;;) {
-                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
+                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed, select: true }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
                 if (!a) return;
                 if (a.value === 'unlimited') { await change(p, { storage_quota_mb: 'unlimited' }, `${p.name || 'This person'} has no storage limit now`); return; }
                 if (a.value === 'usual') { await change(p, { storage_quota_mb: null }, `${p.name || 'This person'} has the homeserver’s usual limit now`); return; }

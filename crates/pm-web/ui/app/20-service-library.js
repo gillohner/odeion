@@ -26,35 +26,26 @@
     return `<section class="section" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
   };
   const svcLibHtml = () => (offers('service-library') && !isOffline() ? `<div id="svclib">${SVC_LIB.map(([svc, name]) => svcLibSection(svc, name, svcLibKept(svc))).join('')}</div>` : '');
-  // Focus capture/restore for service library/Home sections and active download rows so live
-  // refreshes after cached paints or download updates keep the user's place.
-  const focusFirstIn = (el) => {
-    if (!el) return null;
-    const f = [...el.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')].find(shown);
-    if (f) { f.focus({ preventScroll: true }); return f; }
-    return null;
-  };
-  const focusSvcFallback = (root, after = null) => {
+  // These sections and the downloads under way are drawn again by themselves when a fresh answer comes.
+  // The keyboard's place goes to the same control of the same song, album or download; when that is
+  // gone, to a heading: never to another song's Play or heart, which a key pressed just then would use
+  const focusSvcFallback = (root, el = null) => {
     if (!lostFocus()) return;
-    if (keyedLast && after) {
-      const next = [...root.querySelectorAll('[data-svclib]:not([hidden]), section.section:not([hidden])')]
-        .find((s) => s !== after && (after.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING) && focusFirstIn(s));
-      if (next) return;
-    }
-    const dln = $('#dlnothing', root);
-    if (dln && shown(dln)) { focusPage(dln.querySelector('h3') || undefined); return; }
-    focusPage();
+    const head = (sec) => { const h = $('h3, h4', sec); return h && shown(h) ? h : null; };
+    const after = el ? [...root.querySelectorAll('[data-svclib]:not([hidden]), section.section:not([hidden]), #dlnothing')].filter((sec) => sec !== el && (el.compareDocumentPosition(sec) & Node.DOCUMENT_POSITION_FOLLOWING)) : [];
+    const next = el && [el, ...after].map(head).find(Boolean);
+    focusPage(next || undefined);
   };
   const captureSvcFocus = (box) => {
     const a = document.activeElement;
     if (!a || !box.contains(a)) return null;
     const part = ((a.closest('[data-svckind]') || {}).dataset || {}).svckind || null;
     const tile = a.closest('[data-tile]');
-    if (tile) return { kind: 'tile', part, svcid: tile.dataset.svcid || null, title: tile.getAttribute('title') || null, idx: Number(tile.dataset.tile) || 0, play: !!a.closest('[data-tileplay]') };
+    if (tile) return { kind: 'tile', part, svcid: tile.dataset.svcid || null, play: !!a.closest('[data-tileplay]') };
     const row = a.closest('[data-srow]');
     if (row) {
       const role = a.matches('[data-splay]') ? 'splay' : a.matches('[data-ssong]') ? 'ssong' : a.matches('[data-sfav]') ? 'sfav' : a.matches('[data-smore]') ? 'smore' : a.closest('.sub') ? 'sub' : 'row';
-      return { kind: 'row', part, np: row.dataset.np || null, idx: Number(row.dataset.srow) || 0, role, href: a.matches('a[href]') ? a.getAttribute('href') : null };
+      return { kind: 'row', part, np: row.dataset.np || null, role, href: a.matches('a[href]') ? a.getAttribute('href') : null };
     }
     return { kind: 'other', part };
   };
@@ -64,13 +55,11 @@
     let target = null;
     if (snap.kind === 'tile') {
       const tiles = $$('[data-tile]', scope);
-      const tile = (snap.svcid && tiles.find((t) => t.dataset.svcid === snap.svcid))
-        || (snap.title && tiles.find((t) => t.getAttribute('title') === snap.title))
-        || tiles[Math.min(snap.idx, tiles.length - 1)];
+      const tile = snap.svcid ? tiles.find((t) => t.dataset.svcid === snap.svcid) : null;
       if (tile) target = (snap.play && $('[data-tileplay]', tile)) || tile;
     } else if (snap.kind === 'row') {
       const rows = $$('[data-srow]', scope);
-      const row = (snap.np && rows.find((r) => r.dataset.np === snap.np)) || rows[Math.min(snap.idx, rows.length - 1)];
+      const row = snap.np ? rows.find((r) => r.dataset.np === snap.np) : null;
       if (row) {
         const pick = (sel) => { const el = $(sel, row); return el && shown(el) ? el : null; };
         if (snap.role === 'splay') target = pick('[data-splay]');
@@ -78,28 +67,32 @@
         else if (snap.role === 'sfav') target = pick('[data-sfav]');
         else if (snap.role === 'smore') target = pick('[data-smore]');
         else if (snap.role === 'sub') target = (snap.href && pick(`.sub a[href="${CSS.escape(snap.href)}"]`)) || pick('.sub a');
-        if (!target) target = ['[data-splay]', '[data-ssong]', '[data-smore]', '[data-sfav]'].map(pick).find(Boolean) || null;
+        if (!target) target = ['[data-ssong]', '[data-smore]'].map(pick).find(Boolean) || null;
       }
     }
     if (!target || !shown(target)) return false;
     target.focus({ preventScroll: true });
     return document.activeElement === target;
   };
+  // A press on This browser goes there also when another zone is picked while its songs are read
+  // (no waiting on an earlier press's songs, as in a zone's turn: the newer press is the last word)
+  const hereTurn = () => ({ zid: BROWSER, open: true, signal: null });
+  // (a press that a newer one on This browser replaced says nothing when its read fails)
+  const passedOver = (o) => onBrowser(o) && !lastAsked(BROWSER, o.ask);
   // Play an album or collection of a service at once (in the zone's turn, as every Play: a later
   // press is never replaced by an earlier one's late answer)
   const playSvcItem = async (svc, id, anchor, o = {}) => {
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the service is read: a late answer never replaces a newer queue)
-    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSvcItem(svc, id, anchor, o2));
-    const zid = onBrowser(o) ? BROWSER : zoneOf(o);
-    const rw = readWait(zid, o.title || '', o.turn && o.turn.signal);
+    if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playSvcItem(svc, id, anchor, o2)); o = { ...o, turn: hereTurn() }; }
+    const rw = readWait(zoneOf(o), o.title || '', o.turn && o.turn.signal);
     try {
       const it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(id)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       const q = ((it && it.tracks) || []).filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
       if (!q.length) { toast(`Nothing in “${(it && it.title) || o.title || 'this'}” plays here`, 'error'); return false; }
-      if (!(onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
+      if (!passedOver(o)) rw.keep();
       return await playSourceItems(q, true, 'end', { ...o, shuffle: false });
     } catch (e) {
-      if (!e || e.name !== 'AbortError') toast(e.message, 'error');
+      if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
       return false;
     } finally {
       rw.drop();
@@ -298,17 +291,16 @@
   const playItemPage = async (it, anchor, o = {}) => {
     if (it.kind === 'artist') return openDiscovered(it);
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
-    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2));
+    if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
     const kind = it.kind === 'track' ? 'song' : it.kind;
-    const zid = onBrowser(o) ? BROWSER : zoneOf(o);
-    const rw = readWait(zid, it.title || '', o.turn && o.turn.signal);
+    const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal);
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (!pg.songs || !pg.songs.length) { toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
-      if (!(onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
+      if (!passedOver(o)) rw.keep();
       return await playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
     } catch (e) {
-      if (!e || e.name !== 'AbortError') toast(e.message, 'error');
+      if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
       return false;
     } finally {
       rw.drop();
@@ -319,6 +311,7 @@
   const shuffleMineBtn = () => `<button class="btn iconic" id="hshufmine" aria-label="Shuffle my music">${icon('shuffle')}<span class="btn-label">Shuffle my music</span></button>`;
   const SHUFFLE_OWN = 300;
   const SHUFFLE_SAVED = 50;
+  const SHUFFLE_WAIT = 12000;
   // (a library bigger than what one shuffle takes: a different stretch of it each time)
   const libraryPick = async (sig) => {
     const count = (state.info && state.info.library && state.info.library.tracks) || 0;
@@ -330,23 +323,26 @@
   // In the zone's turn, as every Play (a second press while it gathers is taken once)
   const shuffleAllMine = async (o = {}) => {
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the songs are gathered: a late answer never replaces a newer queue)
-    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => shuffleAllMine(o2));
-    const zid = onBrowser(o) ? BROWSER : zoneOf(o);
-    const rw = readWait(zid, '', o.turn && o.turn.signal);
+    if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => shuffleAllMine(o2)); o = { ...o, turn: hereTurn() }; }
+    const rw = readWait(zoneOf(o), '', o.turn && o.turn.signal);
     const sig = { signal: rw.signal || (o.turn && o.turn.signal) };
     try {
       const own = await (phoneMode() ? api('GET', '/offline', undefined, sig).then((d) => d.tracks || []) : libraryPick(sig)).catch(() => []);
-      const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`, undefined, sig).then((p) => p.items || [], () => []) : [])));
+      rw.read();
+      // (a service that is slow is left out after a while: the others' songs and your own play)
+      let late = false;
+      const inTime = (read) => { let t; return Promise.race([read, new Promise((res) => { t = setTimeout(() => { late = true; res([]); }, SHUFFLE_WAIT); })]).finally(() => clearTimeout(t)); };
+      const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? inTime(api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`, undefined, sig).then((p) => p.items || [], () => [])) : [])));
       if (sig.signal && sig.signal.aborted) throw sig.signal.why || Object.assign(new Error('Aborted'), { name: 'AbortError' });
       const q = [
         ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', duration_ms: t.duration_ms, image: null })),
         ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: '', duration_ms: h.duration_ms, image: h.image || null })),
       ];
-      if (!q.length) { toast('Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error'); return false; }
-      if (!(onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
+      if (!q.length) { toast(late ? 'Your songs on TIDAL or Qobuz did not load. Try again in a moment.' : 'Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error'); return false; }
+      if (!passedOver(o)) rw.keep();
       return await playSourceItems(q, true, 'end', { ...o, shuffle: true });
     } catch (e) {
-      if (!e || e.name !== 'AbortError') toast(e.message, 'error');
+      if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
       return false;
     } finally {
       rw.drop();
@@ -384,14 +380,20 @@
   };
   const svcDlJobsSeen = new Set();
   const svcDlCancelling = new Set();
+  // Cancelled here: the node ends a running one only after the song it is on, its row goes at once
+  const svcDlGone = new Set();
+  const svcDlLive = (jobs) => (jobs || []).filter((j) => (j.state === 'running' || j.state === 'queued') && !svcDlGone.has(j.id));
   let svcDlWatch = null;
   let svcDlGen = 0;
   let svcDlHadDone = false;
   const applySvcDlJobs = (jobs) => {
+    for (const id of [...svcDlGone]) if (!(jobs || []).some((j) => j.id === id)) svcDlGone.delete(id); // (ended there too)
     for (const j of jobs) {
       if (!svcDlJobsSeen.has(j.id) || !['done', 'failed', 'cancelled'].includes(j.state)) continue;
-      svcDlJobsSeen.delete(j.id);
-      if (j.state === 'done') { if (phoneMode() && state.view === 'downloads') svcDlHadDone = true; toast(`Downloaded “${j.title}”: ${countOf(j.done, 'songs')}${j.failed ? `, ${j.failed} could not be` : ''}`); }
+      svcDlJobsSeen.delete(j.id); svcDlGone.delete(j.id);
+      // (the songs saved before a Cancel or an error stay: My songs is drawn again with them)
+      if (j.done > 0 && phoneMode() && state.view === 'downloads') svcDlHadDone = true;
+      if (j.state === 'done') toast(`Downloaded “${j.title}”: ${countOf(j.done, 'songs')}${j.failed ? `, ${j.failed} could not be` : ''}`);
       else if (j.state === 'failed') toast(`“${j.title}” could not be downloaded${j.error ? `: ${j.error}` : ''}`, 'error');
     }
   };
@@ -430,7 +432,7 @@
     toast(`Starting the download of “${title || 'this'}”…`, 'wait');
     try {
       const j = await api('POST', `/sources/${ref.svc}/downloads`, { id: ref.id });
-      svcDlJobsSeen.add(j.id);
+      svcDlJobsSeen.add(j.id); svcDlGen++; // (a list asked before this one doesn't end the watch)
       toast(`Downloading “${title || j.title}” (${countOf(j.total, 'songs')}) ${phoneMode() ? 'to this phone' : 'into your library'}`);
       if ($('#svcdl')) await refreshSvcDl();
       watchSvcDl();
@@ -439,7 +441,7 @@
   const svcDlItems = (ref, title) => (ref && svcDlOk() ? [{ label: phoneMode() ? 'Download to this phone' : 'Download to your library', icon: 'download', run: () => svcDownload(ref, title) }] : []);
   // The downloads under way, on My songs (phone) and My music (node)
   const svcDlListHtml = (jobs) => {
-    const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
+    const live = svcDlLive(jobs);
     if (!live.length) return '';
     return `<section class="section"><div class="section-head"><h3>Downloading</h3></div><div class="list">${live.map((j) => {
       const busy = svcDlCancelling.has(j.id);
@@ -451,7 +453,7 @@
   // only their progress line changes); a row that comes or goes redraws the list while keeping
   // focus on the same download, advancing to a neighbour, or falling back cleanly.
   const updateSvcDl = (box, jobs, focusOpts = {}) => {
-    const live = (jobs || []).filter((j) => j.state === 'running' || j.state === 'queued');
+    const live = svcDlLive(jobs);
     const ids = live.map((j) => j.id).join(',');
     if (box.dataset.ids === ids && ids) {
       for (const j of live) { const row = $(`[data-svcdljob="${CSS.escape(j.id)}"] .sub`, box); if (row && row.textContent !== svcDlLine(j)) row.textContent = svcDlLine(j); }
@@ -470,7 +472,8 @@
     if (live.length) {
       const same = activeId && $(`[data-svcdlcancel="${CSS.escape(activeId)}"]`, box);
       if (same) { same.focus({ preventScroll: true }); return; }
-      if (keyedLast) {
+      // (not after another key or click of theirs meanwhile)
+      if (keyedLast && !focusOpts.acted) {
         const nextBtns = $$('[data-svcdlcancel]', box);
         const next = nextBtns[Math.min(Math.max(prevIdx, 0), nextBtns.length - 1)];
         if (next) { next.focus({ preventScroll: true }); return; }
@@ -486,7 +489,7 @@
       const had = curBox.contains(document.activeElement);
       const prevIdx = $$('[data-svcdlcancel]', curBox).indexOf(b);
       const view = state.view; const gen = navGen;
-      let acted = false; const markActed = () => { acted = true; };
+      let acted = false; const markActed = (e) => { if (!e.repeat) acted = true; };
       if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, markActed, { capture: true, passive: true, signal: navCtl.signal });
       svcDlCancelling.add(id);
       svcDlGen++;
@@ -494,7 +497,7 @@
       try {
         await api('DELETE', `/sources/downloads/${encodeURIComponent(id)}`);
         ok = true;
-        svcDlJobsSeen.delete(id);
+        svcDlGone.add(id);
         toast('Download cancelled');
       } catch (e) {
         toast(e.message, 'error');
@@ -515,7 +518,7 @@
           return;
         }
         if (gen !== navGen || state.view !== view) { if ($('#svcdl')) await refreshSvcDl({}); return; }
-        const focusOpts = had && !acted ? { hadId: id, prevIdx } : {};
+        const focusOpts = had && !acted ? { hadId: id, prevIdx } : { acted };
         const refreshed = await refreshSvcDl(focusOpts);
         if (!refreshed) {
           const liveBox = $('#svcdl');
@@ -542,7 +545,6 @@
   });
   const svcDlBox = () => (svcDlOk() ? '<div id="svcdl"></div>' : '');
   const showSvcDl = (main) => {
-    svcDlHadDone = false;
     const box = $('#svcdl', main);
     if (!box) return;
     const g = ++svcDlGen;
@@ -555,4 +557,20 @@
       }
     }, () => {});
   };
-
+  // My songs in phone mode: songs kept before their length could be read have it worked out after an
+  // update, beside everything else. Their rows get it as it comes, without the page being drawn again
+  let lengthsPoll = null;
+  const lengthsSoon = (main, songs) => {
+    clearTimeout(lengthsPoll);
+    lengthsPoll = setTimeout(async () => {
+      if (state.view !== 'downloads') return;
+      const gen = navGen; let d = null; try { d = await api('GET', '/offline'); } catch { /* asked again */ }
+      if (state.view !== 'downloads' || gen !== navGen) return;
+      for (const t of (d && d.tracks) || []) {
+        const s = songs.get(t.id); if (!s || !t.duration_ms || s.duration_ms) continue;
+        s.duration_ms = t.duration_ms;
+        $$(`.track[data-tid="${CSS.escape(String(t.id))}"] .dur`, main).forEach((c) => { c.textContent = fmt(t.duration_ms); });
+      }
+      if (!d || d.lengths_pending) lengthsSoon(main, songs);
+    }, 2000);
+  };

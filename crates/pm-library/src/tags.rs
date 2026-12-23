@@ -165,7 +165,9 @@ fn probe_symphonia(path: &Path, ext: &str) -> Result<(FileProbe, TagSet)> {
         path: path.to_path_buf(),
         source: e,
     })?;
-    probe_media(path, ext, Box::new(file), &|| id3::Tag::read_from_path(path))
+    probe_media(path, ext, Box::new(file), Reach::Local, &|| {
+        id3::Tag::read_from_path(path)
+    })
 }
 
 /// A file the scanner reads from somewhere other than the local disk (a WebDAV share):
@@ -215,10 +217,18 @@ pub fn probe_and_read_from(
         path: name.to_path_buf(),
         source: e,
     })?;
-    probe_media(name, &ext, Box::new(RemoteSource(src)), &|| {
+    probe_media(name, &ext, Box::new(RemoteSource(src)), Reach::Remote, &|| {
         let r = open().map_err(id3::Error::from)?;
         id3::Tag::read_from2(r)
     })
+}
+
+/// Where the bytes of a probed file come from: a file asked for over the network is never read
+/// whole only to work out its length.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    Local,
+    Remote,
 }
 
 /// The probe itself, on any media source; `id3` reads the file's ID3 tag (WAV, AIFF, MP3).
@@ -226,9 +236,9 @@ fn probe_media(
     path: &Path,
     ext: &str,
     source: Box<dyn symphonia::core::io::MediaSource>,
+    reach: Reach,
     id3: &dyn Fn() -> std::result::Result<id3::Tag, id3::Error>,
 ) -> Result<(FileProbe, TagSet)> {
-    let seekable = source.is_seekable();
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
@@ -328,19 +338,28 @@ fn probe_media(
         }
     }
 
-    let duration_ms = header_duration_ms.or_else(|| {
-        fallback_duration_ms(
-            format,
-            &hint,
-            seekable,
-            track_id,
-            time_base,
-            rate,
-            is_isomp4,
-            is_flac,
-            extra_data.as_deref(),
-        )
-    });
+    let duration_ms = if is_isomp4 {
+        // (a fragmented file's header can name its first fragment alone)
+        fragmented_mp4_duration_ms(format, header_duration_ms, reach, track_id, time_base, rate)
+    } else {
+        header_duration_ms.or_else(|| {
+            if is_flac {
+                flac_duration_ms(
+                    format,
+                    &hint,
+                    reach,
+                    track_id,
+                    time_base,
+                    rate,
+                    extra_data.as_deref(),
+                )
+            } else if reach == Reach::Local {
+                packet_walk_duration_ms(&mut *format, track_id, time_base, rate)
+            } else {
+                None
+            }
+        })
+    };
 
     Ok((
         FileProbe {
@@ -361,43 +380,31 @@ fn ts_to_ms(ts: u64, time_base: Option<TimeBase>, rate: u32) -> u64 {
     u64::try_from(ms).unwrap_or(u64::MAX).max(1)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fallback_duration_ms(
-    mut format: Box<dyn FormatReader>,
-    hint: &Hint,
-    seekable: bool,
-    track_id: u32,
-    time_base: Option<TimeBase>,
-    rate: u32,
-    is_isomp4: bool,
-    is_flac: bool,
-    extra_data: Option<&[u8]>,
-) -> Option<u64> {
-    if is_isomp4 && seekable {
-        let mut mss = format.into_inner();
-        if let Some(ms) = isomp4_fragment_duration_ms(&mut mss, track_id, time_base, rate) {
-            return Some(ms);
-        }
-        return None;
-    }
-    if is_flac && seekable {
-        let mut mss = format.into_inner();
-        if let Some(ms) = flac_tail_duration_ms(&mut mss, rate, extra_data) {
-            return Some(ms);
-        }
-        if mss.seek(SeekFrom::Start(0)).is_ok() {
-            if let Ok(mut f2) = symphonia::default::get_probe().probe(
-                hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            ) {
-                return packet_walk_duration_ms(&mut *f2, track_id, time_base, rate);
+/// The first timestamp of the track's packets and the end of its last one; `None` when the file
+/// can't be read to its end (a length from a part of it would be wrong, and kept).
+fn packet_span(format: &mut dyn FormatReader, track_id: u32) -> Option<(u64, u64)> {
+    let mut span: Option<(i64, i64)> = None;
+    loop {
+        match format.next_packet() {
+            Ok(Some(pkt)) if pkt.track_id == track_id => {
+                let start = pkt.pts.get();
+                let end = start.saturating_add(i64::try_from(pkt.dur.get()).unwrap_or(i64::MAX));
+                span = Some(span.map_or((start, end), |(s, e)| (s.min(start), e.max(end))));
             }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            // (a file cut off inside a packet ends there)
+            Err(symphonia::core::errors::Error::IoError(e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break
+            }
+            Err(_) => return None,
         }
-        return None;
     }
-    packet_walk_duration_ms(&mut *format, track_id, time_base, rate)
+    let (start, end) = span?;
+    // (samples before 0 are the encoder's own and are not played)
+    Some((start.max(0) as u64, end.max(0) as u64))
 }
 
 fn packet_walk_duration_ms(
@@ -406,49 +413,102 @@ fn packet_walk_duration_ms(
     time_base: Option<TimeBase>,
     rate: u32,
 ) -> Option<u64> {
-    let mut max_end: Option<u64> = None;
-    while let Ok(Some(pkt)) = format.next_packet() {
-        if pkt.track_id == track_id {
-            let dur = i64::try_from(pkt.dur.get()).unwrap_or(i64::MAX);
-            let end = pkt.pts.get().saturating_add(dur);
-            if end > 0 {
-                let end = end as u64;
-                max_end = Some(max_end.map_or(end, |m| m.max(end)));
-            }
-        }
-    }
-    let end = max_end.filter(|&e| e > 0)?;
-    Some(ts_to_ms(end, time_base, rate))
+    let (start, end) = packet_span(format, track_id)?;
+    (end > start).then(|| ts_to_ms(end - start, time_base, rate))
 }
 
-fn isomp4_fragment_duration_ms(
-    mss: &mut MediaSourceStream<'_>,
+/// A FLAC without its length: from its last frame, else (a local file) from all of its packets.
+fn flac_duration_ms(
+    mut format: Box<dyn FormatReader + '_>,
+    hint: &Hint,
+    reach: Reach,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+    extra_data: Option<&[u8]>,
+) -> Option<u64> {
+    // (a recording cut out of a longer one keeps its frame numbers: it starts at its first one's)
+    let first = loop {
+        match format.next_packet() {
+            Ok(Some(p)) if p.track_id == track_id => break p.pts.get().max(0) as u64,
+            Ok(Some(_)) => {}
+            _ => return None,
+        }
+    };
+    let mut mss = format.into_inner();
+    if let Some(end) = flac_tail_end(&mut mss, extra_data) {
+        return (end > first).then(|| ts_to_ms(end - first, None, rate));
+    }
+    if reach == Reach::Remote {
+        return None;
+    }
+    mss.seek(SeekFrom::Start(0)).ok()?;
+    let mut again = symphonia::default::get_probe()
+        .probe(hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .ok()?;
+    packet_walk_duration_ms(&mut *again, track_id, time_base, rate)
+}
+
+/// The length of an MP4 whose sound comes in fragments (moof + mdat), added up from them; any
+/// other MP4 keeps its header's. For a remote file only when its header has none.
+fn fragmented_mp4_duration_ms(
+    format: Box<dyn FormatReader + '_>,
+    header: Option<u64>,
+    reach: Reach,
     track_id: u32,
     time_base: Option<TimeBase>,
     rate: u32,
 ) -> Option<u64> {
+    if header.is_some() && reach == Reach::Remote {
+        return header;
+    }
+    let mut mss = format.into_inner();
+    // (unreadable part way: the header's or none, never the length of a part)
+    let fragments = isomp4_fragment_duration_ms(&mut mss, reach, track_id, time_base, rate).unwrap_or(None);
+    header.max(fragments)
+}
+
+/// `Ok(None)`: not fragmented, or no length to be had from its fragments.
+fn isomp4_fragment_duration_ms(
+    mss: &mut MediaSourceStream<'_>,
+    reach: Reach,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+) -> std::io::Result<Option<u64>> {
     const MAX_META_BOX: u64 = 16 << 20;
-    let end = mss.seek(SeekFrom::End(0)).ok()?;
-    mss.seek(SeekFrom::Start(0)).ok()?;
+    // (a broken file of tiny boxes; and each fragment of a remote file is a request of its own)
+    const MAX_BOXES: usize = 200_000;
+    const MAX_REMOTE_FRAGMENTS: usize = 100;
+    let end = mss.seek(SeekFrom::End(0))?;
+    mss.seek(SeekFrom::Start(0))?;
 
     let mut trex_default_dur = 0u32;
     let mut mdhd_timescale: Option<u32> = None;
-    let mut running_ts = 0u64;
-    let mut max_ts = 0u64;
+    let mut len = 0u64;
+    let mut pending = 0u64;
+    let mut fragments = 0usize;
+    let mut boxes = 0usize;
+    let mut moov: Option<(u64, u64)> = None;
     let mut pos = 0u64;
 
     while end.saturating_sub(pos) >= 8 {
-        let mut hdr_buf = [0u8; 8];
-        if mss.read_exact(&mut hdr_buf).is_err() {
-            break;
+        boxes += 1;
+        if boxes > MAX_BOXES {
+            return Ok(None);
         }
-        let size32 = u64::from(u32::from_be_bytes([hdr_buf[0], hdr_buf[1], hdr_buf[2], hdr_buf[3]]));
+        let mut hdr_buf = [0u8; 8];
+        mss.read_exact(&mut hdr_buf)?;
+        let size32 = u64::from(u32::from_be_bytes([
+            hdr_buf[0], hdr_buf[1], hdr_buf[2], hdr_buf[3],
+        ]));
         let typ = [hdr_buf[4], hdr_buf[5], hdr_buf[6], hdr_buf[7]];
         let (size, hdr_len) = if size32 == 1 {
-            let mut ext = [0u8; 8];
-            if mss.read_exact(&mut ext).is_err() {
+            if end - pos < 16 {
                 break;
             }
+            let mut ext = [0u8; 8];
+            mss.read_exact(&mut ext)?;
             (u64::from_be_bytes(ext), 16u64)
         } else if size32 == 0 {
             (end - pos, 8u64)
@@ -458,37 +518,57 @@ fn isomp4_fragment_duration_ms(
         let Some(next) = pos.checked_add(size) else {
             break;
         };
-        if size < hdr_len || next > end {
+        if size < hdr_len {
+            return Ok(None); // (no box: a broken file)
+        }
+        // (cut off by the end of the file: what came before it counts)
+        if next > end {
             break;
         }
-        let payload_len = size - hdr_len;
-        if (&typ == b"moov" || &typ == b"moof") && payload_len <= MAX_META_BOX {
-            let mut buf = vec![0u8; payload_len as usize];
-            if mss.read_exact(&mut buf).is_err() {
-                break;
+        let payload = (pos + hdr_len, size - hdr_len);
+        match &typ {
+            b"mdat" if fragments == 0 => return Ok(None), // (the sound of a plain MP4)
+            // (counted once its sound is all there: the last one of a cut file is not)
+            b"mdat" => len = len.saturating_add(std::mem::take(&mut pending)),
+            // (read only once a fragment follows: a plain file's holds its cover)
+            b"moov" if payload.1 <= MAX_META_BOX => moov = Some(payload),
+            b"moof" => {
+                if payload.1 > MAX_META_BOX {
+                    return Ok(None);
+                }
+                fragments += 1;
+                if reach == Reach::Remote && fragments > MAX_REMOTE_FRAGMENTS {
+                    return Ok(None);
+                }
+                if let Some((at, len)) = moov.take() {
+                    let buf = read_at(mss, at, len)?;
+                    parse_moov_defaults(&buf, track_id, &mut trex_default_dur, &mut mdhd_timescale);
+                }
+                let buf = read_at(mss, payload.0, payload.1)?;
+                pending = pending.saturating_add(moof_duration(&buf, track_id, trex_default_dur));
             }
-            if &typ == b"moov" {
-                parse_moov_defaults(&buf, track_id, &mut trex_default_dur, &mut mdhd_timescale);
-            } else {
-                parse_moof_duration(
-                    &buf,
-                    track_id,
-                    trex_default_dur,
-                    &mut running_ts,
-                    &mut max_ts,
-                );
-            }
-        } else if mss.seek(SeekFrom::Start(next)).is_err() {
-            break;
+            _ => {}
         }
+        mss.seek(SeekFrom::Start(next))?;
         pos = next;
     }
 
-    if max_ts == 0 {
-        return None;
+    if len == 0 {
+        return Ok(None);
     }
-    let tb = time_base.or_else(|| mdhd_timescale.and_then(std::num::NonZeroU32::new).map(TimeBase::from_recip));
-    Some(ts_to_ms(max_ts, tb, rate))
+    let tb = time_base.or_else(|| {
+        mdhd_timescale
+            .and_then(std::num::NonZeroU32::new)
+            .map(TimeBase::from_recip)
+    });
+    Ok(Some(ts_to_ms(len, tb, rate)))
+}
+
+fn read_at(mss: &mut MediaSourceStream<'_>, at: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    mss.seek(SeekFrom::Start(at))?;
+    let mut buf = vec![0u8; len as usize];
+    mss.read_exact(&mut buf)?;
+    Ok(buf)
 }
 
 fn iter_mp4_boxes(mut data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
@@ -561,20 +641,16 @@ fn parse_moov_defaults(
     }
 }
 
-fn parse_moof_duration(
-    moof: &[u8],
-    track_id: u32,
-    trex_default_dur: u32,
-    running_ts: &mut u64,
-    max_ts: &mut u64,
-) {
+/// How long the track's sound in one fragment is. Its place on the file's clock doesn't matter: a
+/// file cut out of a longer stream doesn't start at 0, and one can have a hole.
+fn moof_duration(moof: &[u8], track_id: u32, trex_default_dur: u32) -> u64 {
+    let mut dur = 0u64;
     for (typ, traf) in iter_mp4_boxes(moof) {
         if &typ != b"traf" {
             continue;
         }
         let mut matches_track = false;
         let mut tfhd_dur: Option<u32> = None;
-        let mut tfdt_base: Option<u64> = None;
         let mut truns: Vec<&[u8]> = Vec::new();
         for (t2, p2) in iter_mp4_boxes(traf) {
             match &t2 {
@@ -595,13 +671,6 @@ fn parse_moof_duration(
                     }
                     if flags & 0x08 != 0 && p2.len() >= off + 4 {
                         tfhd_dur = Some(u32::from_be_bytes(p2[off..off + 4].try_into().unwrap()));
-                    }
-                }
-                b"tfdt" if p2.len() >= 8 => {
-                    if p2[0] == 0 {
-                        tfdt_base = Some(u64::from(u32::from_be_bytes(p2[4..8].try_into().unwrap())));
-                    } else if p2.len() >= 12 {
-                        tfdt_base = Some(u64::from_be_bytes(p2[4..12].try_into().unwrap()));
                     }
                 }
                 b"trun" => truns.push(p2),
@@ -637,20 +706,17 @@ fn parse_moof_duration(
                     if off + 4 > p.len() {
                         break;
                     }
-                    traf_dur = traf_dur.saturating_add(u64::from(u32::from_be_bytes(
-                        p[off..off + 4].try_into().unwrap(),
-                    )));
+                    traf_dur = traf_dur
+                        .saturating_add(u64::from(u32::from_be_bytes(p[off..off + 4].try_into().unwrap())));
                     off += stride;
                 }
             } else {
                 traf_dur = traf_dur.saturating_add((count as u64).saturating_mul(def_dur));
             }
         }
-        let start = tfdt_base.unwrap_or(*running_ts);
-        let end_ts = start.saturating_add(traf_dur);
-        *running_ts = end_ts;
-        *max_ts = (*max_ts).max(end_ts);
+        dur = dur.saturating_add(traf_dur);
     }
+    dur
 }
 
 struct FlacStreamInfo {
@@ -841,18 +907,29 @@ fn flac_crc16_matches(frame: &[u8]) -> bool {
     crc16.crc() == expected
 }
 
-fn flac_tail_duration_ms(
-    mss: &mut MediaSourceStream<'_>,
-    rate: u32,
-    extra_data: Option<&[u8]>,
-) -> Option<u64> {
+/// The sample number after the last frame of a FLAC, read from its end.
+fn flac_tail_end(mss: &mut MediaSourceStream<'_>, extra_data: Option<&[u8]>) -> Option<u64> {
+    // Sums taken over all candidates together: a file made of false frame headers ends here
+    const MAX_SUMMED: usize = 64 << 20;
+    const MAX_CANDIDATES: usize = 20_000;
+    let left = std::cell::Cell::new(MAX_SUMMED);
+    let may_sum = |n: usize| {
+        let ok = left.get() >= n;
+        left.set(left.get().saturating_sub(n));
+        ok
+    };
+    let sums = |frame: &[u8]| may_sum(frame.len()) && flac_crc16_matches(frame);
     let si = FlacStreamInfo::parse(extra_data?)?;
     let file_len = mss.seek(SeekFrom::End(0)).ok()?;
     if file_len == 0 {
         return None;
     }
     let w1 = (si.max_frame.max(32 * 1024) * 4).clamp(128 * 1024, 512 * 1024) as u64;
-    let windows = if file_len > w1 { [w1, 2 * 1024 * 1024] } else { [w1, w1] };
+    let windows = if file_len > w1 {
+        [w1, 2 * 1024 * 1024]
+    } else {
+        [w1, w1]
+    };
 
     for &win in &windows {
         let start = file_len.saturating_sub(win);
@@ -860,11 +937,9 @@ fn flac_tail_duration_ms(
             return None;
         }
         let mut buf = vec![0u8; (file_len - start) as usize];
-        if mss.read_exact(&mut buf).is_err() {
-            continue;
-        }
-        let end_id3 = (buf.len() >= 128 && &buf[buf.len() - 128..buf.len() - 125] == b"TAG")
-            .then(|| buf.len() - 128);
+        mss.read_exact(&mut buf).ok()?;
+        let end_id3 =
+            (buf.len() >= 128 && &buf[buf.len() - 128..buf.len() - 125] == b"TAG").then(|| buf.len() - 128);
         let max_scan = si.max_frame.max(256 * 1024);
 
         let mut cands: Vec<(usize, usize, u64, u16)> = Vec::new();
@@ -873,6 +948,9 @@ fn flac_tail_duration_ms(
             if buf[i] == 0xFF && (buf[i + 1] & 0xFE) == 0xF8 {
                 if let Some((hlen, start_sample, bsamples)) = parse_flac_frame_header(&buf[i..], &si) {
                     cands.push((i, hlen, start_sample, bsamples));
+                    if cands.len() > MAX_CANDIDATES {
+                        return None;
+                    }
                 }
             }
             i += 1;
@@ -881,9 +959,8 @@ fn flac_tail_duration_ms(
         // Fast path: check from the last candidate backward for a frame whose CRC-16 ends at EOF (or ID3v1).
         for &(pos, hlen, start_sample, bsamples) in cands.iter().rev() {
             for end in [Some(buf.len()), end_id3].into_iter().flatten() {
-                if pos + hlen + 2 <= end && end - pos <= max_scan && flac_crc16_matches(&buf[pos..end]) {
-                    let total_samples = start_sample.saturating_add(u64::from(bsamples));
-                    return Some(ts_to_ms(total_samples, None, rate));
+                if pos + hlen + 2 <= end && end - pos <= max_scan && sums(&buf[pos..end]) {
+                    return Some(start_sample.saturating_add(u64::from(bsamples)));
                 }
             }
         }
@@ -892,23 +969,26 @@ fn flac_tail_duration_ms(
         // find the latest pair of adjacent frames linked by CRC-16 and sample continuity.
         for w in (0..cands.len()).rev() {
             let (p2, h2, s2, b2) = cands[w];
-            let has_prev = cands[..w].iter().rev().any(|&(p1, h1, s1, b1)| {
-                p2.saturating_sub(p1) <= max_scan
-                    && p1 + h1 + 2 <= p2
-                    && s1.saturating_add(u64::from(b1)) == s2
-                    && flac_crc16_matches(&buf[p1..p2])
-            });
+            let has_prev = cands[..w]
+                .iter()
+                .rev()
+                .take_while(|&&(p1, ..)| p2 - p1 <= max_scan)
+                .any(|&(p1, h1, s1, b1)| {
+                    p1 + h1 + 2 <= p2 && s1.saturating_add(u64::from(b1)) == s2 && sums(&buf[p1..p2])
+                });
             if !has_prev {
                 continue;
             }
             let limit = (p2 + max_scan).min(buf.len());
+            if !may_sum(limit - p2) {
+                return None;
+            }
             let mut crc16 = Crc16Ansi::new(0);
             let body_start = p2 + h2;
             crc16.process_buf_bytes(&buf[p2..body_start]);
             for j in body_start..limit.saturating_sub(1) {
                 if crc16.crc() == u16::from_be_bytes([buf[j], buf[j + 1]]) {
-                    let total_samples = s2.saturating_add(u64::from(b2));
-                    return Some(ts_to_ms(total_samples, None, rate));
+                    return Some(s2.saturating_add(u64::from(b2)));
                 }
                 crc16.process_buf_bytes(&[buf[j]]);
             }
@@ -1486,8 +1566,7 @@ mod tests {
     #[test]
     fn flac_without_total_samples_works_out_duration() {
         let dir = tempfile::tempdir().unwrap();
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ietf-60-mono-audio.flac");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ietf-60-mono-audio.flac");
         let (orig_probe, _) = probe_and_read(&src).unwrap();
         let orig_ms = orig_probe.duration_ms.expect("fixture has duration");
 
@@ -1539,6 +1618,12 @@ mod tests {
     }
 
     fn build_fragmented_alac_mp4(with_fragments: bool) -> Vec<u8> {
+        build_fragmented_alac_mp4_as(with_fragments, 0, 40, false)
+    }
+
+    /// `first_ts`: where its first fragment starts; `mdat`: each fragment's bytes; `sidx`: each
+    /// fragment has an index of its own in front, which names that fragment's length alone.
+    fn build_fragmented_alac_mp4_as(with_fragments: bool, first_ts: u64, mdat: usize, sidx: bool) -> Vec<u8> {
         let mut ftyp_payload = Vec::new();
         ftyp_payload.extend_from_slice(b"isom");
         ftyp_payload.extend_from_slice(&512u32.to_be_bytes());
@@ -1626,7 +1711,7 @@ mod tests {
         for (seq, base_ts, explicit) in [(1u32, 0u64, false), (2u32, 44_100u64, true)] {
             let mfhd = mp4_fullbox(b"mfhd", 0, 0, &seq.to_be_bytes());
             let tfhd = mp4_fullbox(b"tfhd", 0, 0, &1u32.to_be_bytes());
-            let tfdt = mp4_fullbox(b"tfdt", 1, 0, &base_ts.to_be_bytes());
+            let tfdt = mp4_fullbox(b"tfdt", 1, 0, &(first_ts + base_ts).to_be_bytes());
             let trun = if !explicit {
                 mp4_fullbox(b"trun", 0, 0, &10u32.to_be_bytes())
             } else {
@@ -1639,7 +1724,12 @@ mod tests {
             };
             let traf = mp4_box(b"traf", &[tfhd, tfdt, trun].concat());
             let moof = mp4_box(b"moof", &[mfhd, traf].concat());
-            let mdat = mp4_box(b"mdat", &[0u8; 40]);
+            let mdat = mp4_box(b"mdat", &vec![0u8; mdat]);
+            if sidx {
+                let words = [1u32, 44_100, 0, 0, 1, (moof.len() + mdat.len()) as u32, 44_100, 0];
+                let body: Vec<u8> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+                out.extend_from_slice(&mp4_fullbox(b"sidx", 0, 0, &body));
+            }
             out.extend_from_slice(&moof);
             out.extend_from_slice(&mdat);
         }
@@ -1677,6 +1767,217 @@ mod tests {
         let bad_path = dir.path().join("overflow64.m4a");
         std::fs::write(&bad_path, bad64).unwrap();
         assert_eq!(probe_and_read(&bad_path).unwrap().0.duration_ms, None);
+    }
+
+    fn probe_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Option<u64> {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        probe_and_read(&p).unwrap().0.duration_ms
+    }
+
+    fn probe_remote(name: &str, bytes: &[u8]) -> Option<u64> {
+        probe_and_read_from(Path::new(name), &|| {
+            Ok(Box::new(MemRemote(std::io::Cursor::new(bytes.to_vec()))))
+        })
+        .unwrap()
+        .0
+        .duration_ms
+    }
+
+    #[test]
+    fn fragments_cut_out_of_a_stream_count_from_their_first_one() {
+        let dir = tempfile::tempdir().unwrap();
+        // (cut out of a stream that had run for five hours)
+        let cut = build_fragmented_alac_mp4_as(true, 5 * 3600 * 44_100, 40, false);
+        assert_eq!(probe_bytes(dir.path(), "cut.m4a", &cut), Some(2000));
+        assert_eq!(probe_remote("cut.m4a", &cut), Some(2000));
+    }
+
+    #[test]
+    fn a_hole_between_fragments_is_no_sound_and_a_broken_file_has_no_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = build_fragmented_alac_mp4_as(true, 0, 40, false);
+        // (the second fragment an hour later on the file's clock)
+        let mut hole = whole.clone();
+        let at = hole.windows(4).rposition(|w| w == b"tfdt").unwrap();
+        hole[at + 8..at + 16].copy_from_slice(&(3600u64 * 44_100).to_be_bytes());
+        assert_eq!(probe_bytes(dir.path(), "hole.m4a", &hole), Some(2000));
+        // (a box smaller than its own header)
+        let mut broken = whole;
+        broken.extend_from_slice(&[0, 0, 0, 4, b'f', b'r', b'e', b'e', 0, 0, 0, 0]);
+        assert_eq!(probe_bytes(dir.path(), "broken.m4a", &broken), None);
+    }
+
+    #[test]
+    fn a_fragment_cut_off_by_the_end_of_the_file_is_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = build_fragmented_alac_mp4_as(true, 0, 4000, false);
+        assert_eq!(probe_bytes(dir.path(), "whole.m4a", &bytes), Some(2000));
+        bytes.truncate(bytes.len() - 3000);
+        assert_eq!(probe_bytes(dir.path(), "cut-off.m4a", &bytes), Some(1000));
+    }
+
+    #[test]
+    fn an_index_in_front_of_each_fragment_is_not_the_files_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = build_fragmented_alac_mp4_as(true, 0, 40, true);
+        assert_eq!(probe_bytes(dir.path(), "sidx.m4a", &bytes), Some(2000));
+    }
+
+    /// A share that stops answering from `fails_at` on.
+    struct FailingRemote(std::io::Cursor<Vec<u8>>, u64);
+    impl Read for FailingRemote {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let left = self.1.saturating_sub(self.0.position());
+            if left == 0 {
+                return Err(std::io::Error::other("429 Too Many Requests"));
+            }
+            let n = buf.len().min(left as usize);
+            self.0.read(&mut buf[..n])
+        }
+    }
+    impl Seek for FailingRemote {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    impl RemoteRead for FailingRemote {
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.0.get_ref().len() as u64)
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_to_its_end_has_no_length() {
+        let bytes = build_fragmented_alac_mp4_as(true, 0, 400_000, false);
+        assert_eq!(probe_remote("whole.m4a", &bytes), Some(2000));
+        let probe = |fails_at: u64| {
+            probe_and_read_from(Path::new("part.m4a"), &|| {
+                Ok(Box::new(FailingRemote(
+                    std::io::Cursor::new(bytes.clone()),
+                    fails_at,
+                )))
+            })
+            .unwrap()
+            .0
+            .duration_ms
+        };
+        // (the first fragment was read, the second one's request is refused: not 1 s)
+        assert_eq!(probe(300_000), None);
+    }
+
+    /// The fixture FLAC without its length, its frames' places and their first samples.
+    fn flac_frames() -> (Vec<u8>, FlacStreamInfo, Vec<(usize, u64)>, u64) {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ietf-60-mono-audio.flac");
+        let mut bytes = std::fs::read(src).unwrap();
+        let si = FlacStreamInfo::parse(&bytes[8..42]).unwrap();
+        let total = u64::from_be_bytes(bytes[18..26].try_into().unwrap()) & 0xF_FFFF_FFFF;
+        zero_flac_total_samples(&mut bytes);
+        let mut frames: Vec<(usize, u64)> = Vec::new();
+        for i in 42..bytes.len() {
+            if let Some((_, start, _)) = parse_flac_frame_header(&bytes[i..], &si) {
+                if start == frames.last().map_or(0, |f| f.1 + u64::from(si.min_block)) {
+                    frames.push((i, start));
+                }
+            }
+        }
+        assert!(
+            frames.len() > 4 && total > 0,
+            "{} frames of {total}",
+            frames.len()
+        );
+        (bytes, si, frames, total)
+    }
+
+    fn flac_tail_end_of(bytes: &[u8], _si: &FlacStreamInfo) -> Option<u64> {
+        let src = std::io::Cursor::new(bytes.to_vec());
+        let mut mss = MediaSourceStream::new(Box::new(src), Default::default());
+        flac_tail_end(&mut mss, Some(&bytes[8..42]))
+    }
+
+    #[test]
+    fn a_flac_cut_out_of_a_longer_one_counts_from_its_first_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bytes, si, frames, total) = flac_frames();
+        let (at, start) = frames[2];
+        let mut cut = bytes[..frames[0].0].to_vec();
+        cut.extend_from_slice(&bytes[at..]);
+        let want = (total - start) * 1000 / u64::from(si.rate);
+        assert_eq!(probe_bytes(dir.path(), "cut.flac", &cut), Some(want));
+        // (its last frame far from the end, behind junk: added up from its packets, the same way)
+        cut.resize(cut.len() + (5 << 20), 0);
+        assert!(flac_tail_end_of(&cut, &si).is_none(), "the tail doesn't tell");
+        let got = probe_bytes(dir.path(), "cut-junk.flac", &cut).unwrap();
+        let block = u64::from(si.max_block) * 1000 / u64::from(si.rate) + 1;
+        assert!(got <= want && got + block >= want, "{got}, not {want}");
+    }
+
+    #[test]
+    fn a_flac_made_of_false_frame_headers_ends_soon() {
+        let (bytes, si, frames, _) = flac_frames();
+        // Real frame headers one after the other whose frames never add up, thousands of them
+        let (at, _) = frames[1];
+        let (hlen, ..) = parse_flac_frame_header(&bytes[at..], &si).unwrap();
+        let mut file = bytes[..at].to_vec();
+        for n in 1..15_000u32 {
+            let mut h = bytes[at..at + 4].to_vec();
+            let mut utf8 = [0u8; 4];
+            h.extend_from_slice(char::from_u32(n).unwrap().encode_utf8(&mut utf8).as_bytes());
+            h.extend_from_slice(&bytes[at + 5..at + hlen - 1]);
+            let mut crc = Crc8Ccitt::new(0);
+            crc.process_buf_bytes(&h);
+            h.push(crc.crc());
+            assert!(parse_flac_frame_header(&h, &si).is_some());
+            h.resize(130, 0x55);
+            file.extend_from_slice(&h);
+        }
+        let began = std::time::Instant::now();
+        assert_eq!(probe_remote("false.flac", &file), None);
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_remote_file_is_never_read_whole_for_its_length() {
+        struct Counted(
+            std::io::Cursor<Vec<u8>>,
+            std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        );
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        impl RemoteRead for Counted {
+            fn byte_len(&self) -> Option<u64> {
+                Some(self.0.get_ref().len() as u64)
+            }
+        }
+        // A WAV written to a pipe: its sizes were never filled in
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("piped.wav");
+        write_wav(&p, 16, 44_100 * 60);
+        let mut wav = std::fs::read(&p).unwrap();
+        let data = wav.windows(4).position(|w| w == b"data").unwrap();
+        wav[4..8].fill(0xFF);
+        wav[data + 4..data + 8].fill(0xFF);
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (probe, _) = probe_and_read_from(Path::new("piped.wav"), &|| {
+            Ok(Box::new(Counted(std::io::Cursor::new(wav.clone()), read.clone())))
+        })
+        .unwrap();
+        assert_eq!(probe.duration_ms, None);
+        let read = read.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(read < wav.len() / 4, "{read} of {} bytes", wav.len());
+        // (on this machine's own disk it is read through)
+        let local = probe_bytes(dir.path(), "piped-here.wav", &wav).unwrap();
+        assert!((59_900..=60_100).contains(&local), "{local}");
     }
 
     #[test]

@@ -164,6 +164,13 @@ const SWITCHES = [
       check(keptCity.val === 'Zur' && keptCity.dis === false, `${tag} Home Concerts card: half-typed city survives Home redraw (${JSON.stringify(keptCity)})`);
       await p.click('#hdone');
       await p.waitForSelector('[data-city]', { timeout: 5000 });
+      // Drawn again while the box has the focus: the focus and the caret come back too
+      await p.evaluate(() => { const c = document.querySelector('[data-city]'); c.dataset.before = '1'; c.focus(); c.setSelectionRange(1, 2); document.querySelector('#hedit').click(); });
+      await p.waitForSelector('[data-city]:not([data-before])', { timeout: 5000 });
+      const caret = await p.evaluate(() => { const c = document.querySelector('[data-city]'); return [document.activeElement === c, c.selectionStart, c.selectionEnd]; });
+      check(caret.join() === 'true,1,2', `${tag} Home Concerts card: focus and caret survive Home redraw (${caret.join()})`);
+      await p.click('#hdone');
+      await p.waitForSelector('[data-city]', { timeout: 5000 });
       await p.fill('[data-city]', 'Zurich');
       await p.focus('[data-city]');
       await p.keyboard.press('Enter');
@@ -191,7 +198,9 @@ const SWITCHES = [
       holdFirstConcerts = true;
       await fx.go(p, '/');
       await p.waitForSelector('#hedit', { timeout: 5000 });
-      await fx.go(p, '/settings/discover'); await p.waitForSelector('#loccity');
+      for (let i = 0; i < 80 && !releasePreClearConcerts; i++) await sleep(25);
+      // (in the same page: its answer still comes to it)
+      await p.evaluate(() => { history.pushState(null, '', '/settings/discover'); dispatchEvent(new PopStateEvent('popstate')); }); await p.waitForSelector('#loccity');
       await p.fill('#loccity', 'Bern'); await p.press('#loccity', 'Enter');
       for (let i = 0; i < 80 && !cityAsked; i++) await sleep(25);
       await p.evaluate(() => { history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); });
@@ -200,15 +209,15 @@ const SWITCHES = [
       await p.waitForFunction(() => /No concerts near Bern/.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
       const homeNote = await p.evaluate(() => document.querySelector('#h-concerts .hbody')?.textContent.trim() || '');
       check(homeNote === 'No concerts near Bern.', `${tag} Home shows the city Settings was still looking up (${homeNote.slice(0, 60)})`);
-      if (releasePreClearConcerts) releasePreClearConcerts();
-      await sleep(100);
-      const readsBeforeRevisit = concertsReads;
+      const heldRead = !!releasePreClearConcerts;
+      if (heldRead) releasePreClearConcerts();
+      await sleep(300);
       await p.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
       await p.waitForSelector('#main', { timeout: 4000 });
       await p.evaluate(() => { history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); });
       await p.waitForFunction(() => /No concerts near Bern\./.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
       const afterCacheCheck = await p.evaluate(() => document.querySelector('#h-concerts .hbody')?.textContent.trim() || '');
-      check(concertsReads >= readsBeforeRevisit && afterCacheCheck === 'No concerts near Bern.' && !/Stale Old City Gig/.test(afterCacheCheck), `${tag} pre-clear Home read arriving after homeCache.clear() is not cached (${concertsReads}, "${afterCacheCheck.slice(0, 60)}")`);
+      check(heldRead && afterCacheCheck === 'No concerts near Bern.' && !/Stale Old City Gig/.test(afterCacheCheck), `${tag} pre-clear Home read arriving after homeCache.clear() is not cached (${concertsReads}, "${afterCacheCheck.slice(0, 60)}")`);
       await p.unroute('**/v1/home/concerts*'); await p.unroute('**/v1/home/location');
     }
     // No plain checkbox at a Settings row's end on any tab (every panel is in the page)

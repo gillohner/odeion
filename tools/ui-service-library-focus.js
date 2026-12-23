@@ -12,6 +12,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v || Date.now() - t0 > ms) return v; await sleep(40); } };
 const IMG = (n) => `https://resources.tidal.com/images/ab12/cd3${n}/640x640.jpg`;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
@@ -32,7 +33,7 @@ async function setup(browser, w, opts = {}) {
   const phone = w < 600 && !opts.forceNode;
   const r = await fx.create(browser, w, { mobile: w < 600, zone: opts.zone || 'browser' });
   const zones = [{ id: 'z1', name: 'Kitchen', transport: 'stopped', queue: [] }];
-  if (opts.zone === 'z1') {
+  if (opts.zone === 'z1' || opts.live) {
     await r.context.routeWebSocket(/\/v1\/events/, (ws) => {
       ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
       ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
@@ -46,6 +47,10 @@ async function setup(browser, w, opts = {}) {
     delHold: null,
     delFail: false,
     delCount: 0,
+    zoneSent: [],
+    itemReads: 0,
+    itemAnswers: 0,
+    offlineReads: 0,
     stalePollHold: null,
     holdNextGet: false,
     svcVer: 1,
@@ -73,7 +78,8 @@ async function setup(browser, w, opts = {}) {
     if (v === '/library/tracks') return json({ tracks: [], next: null });
     if (v === '/library/home') return json({ played: [], added: [], forgotten: [] });
     if (v === '/play-order') return json({ order: [], services: [] });
-    if (v === '/offline') return json({ offline: false, tracks: [], albums: [], playlists: [], favourites: { track_ids: [] }, bytes: 0 });
+    if (v.startsWith('/zones/z1') && req.method() !== 'GET') { sim.zoneSent.push(`${req.method()} ${v}`); return json({}); }
+    if (v === '/offline') { sim.offlineReads++; return json({ offline: false, tracks: [], albums: [], playlists: [], favourites: { track_ids: [] }, bytes: 0 }); }
     if (v === '/sources/downloads' && req.method() === 'GET') {
       if (sim.holdNextGet) {
         sim.holdNextGet = false;
@@ -81,7 +87,9 @@ async function setup(browser, w, opts = {}) {
         await new Promise((res) => { sim.stalePollHold = res; });
         return json(snap);
       }
-      return json(sim.jobs);
+      const now = sim.jobs.map(({ ending, ...j }) => j);
+      for (const j of sim.jobs) if (j.ending && !--j.ending) j.state = 'cancelled';
+      return json(now);
     }
     if (v === '/sources/tidal/downloads' && req.method() === 'POST') {
       const b = JSON.parse(req.postData() || '{}');
@@ -94,7 +102,10 @@ async function setup(browser, w, opts = {}) {
       const id = v.slice('/sources/downloads/'.length);
       if (sim.delHold) await new Promise((res) => { sim.delHold.push(res); });
       if (sim.delFail) return json({ error: 'Node busy' }, 500);
-      sim.jobs = sim.jobs.filter((j) => j.id !== id);
+      // (as the node and the phone do: a running one ends after the song it is on)
+      const j = sim.jobs.find((x) => x.id === id);
+      if (j && j.state === 'running') { j.ending = 2; return json({ ok: true }); }
+      sim.jobs = sim.jobs.filter((x) => x.id !== id);
       return json({ ok: true });
     }
     if (v.startsWith('/sources/qobuz/')) return json({ error: 'Sign in to Qobuz first' }, 412);
@@ -105,6 +116,7 @@ async function setup(browser, w, opts = {}) {
       if (kind === 'tracks') {
         const items = [{ id: 'track:2', title: 'Fixture Song', creator: 'Band', kind: 'track', duration_ms: 60000, image: IMG(1), uri: 'tidal:track:2' }];
         if (sim.svcVer > 1) items.unshift({ id: 'track:1', title: 'Prepended Song', creator: 'Band', kind: 'track', duration_ms: 55000, image: IMG(2), uri: 'tidal:track:1' });
+        if (sim.svcVer === 3) items.pop(); // (the first song is no longer saved)
         return json({ items });
       }
       if (kind === 'albums') {
@@ -132,7 +144,9 @@ async function setup(browser, w, opts = {}) {
       return json({ source: 'tidal', items, reasons });
     }
     if (v === '/sources/tidal/items/album:5' || v === '/sources/tidal/items/album:1') {
+      sim.itemReads++;
       if (sim.itemDelay) await sleep(sim.itemDelay);
+      sim.itemAnswers++;
       if (sim.itemFail) return json({ error: 'TIDAL item unavailable' }, 500);
       return json({ source: 'tidal', id: 'album:5', title: 'Brand New', creator: 'Band', image: IMG(6), tracks: [{ title: 'Track 1', duration_ms: 60000, url: 'tidal:track:2', artist: 'Band' }] });
     }
@@ -183,7 +197,7 @@ const armGate = (sim, kind) => {
     await p.keyboard.press('Enter');
     await sleep(200);
     sim.jobs.push({ id: 'j3', source: 'tidal', item: 'album:2', title: 'Third Album', total: 2, done: 0, failed: 0, state: 'queued', current: '' });
-    await sleep(2100);
+    await p.waitForSelector('[data-svcdlcancel="j3"]', { timeout: 6000 });
     const busyRedrawn = await p.evaluate(() => {
       const b = document.querySelector('[data-svcdlcancel="j1"]');
       return !!b && b.getAttribute('aria-disabled') === 'true' && b.getAttribute('aria-busy') === 'true' && b.classList.contains('is-busy') && document.activeElement === b;
@@ -272,6 +286,23 @@ const armGate = (sim, kind) => {
     await sleep(200);
     check(await p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')), `${at} svcdl: stale poll does not resurrect cancelled j2`);
 
+    // A held Enter cancels the one it was pressed on, not the next ones the focus goes to
+    if (w === 1280 || phone) {
+      for (const id of ['j5', 'j6']) sim.jobs.push({ id, source: 'tidal', item: 'album:2', title: `More ${id}`, total: 2, done: 0, failed: 0, state: 'queued', current: '' });
+      await p.waitForSelector('[data-svcdlcancel="j6"]', { timeout: 6000 });
+      const dels = sim.delCount;
+      await p.focus('[data-svcdlcancel="j5"]');
+      await p.keyboard.down('Enter');
+      const nextOn = await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j5"]') && document.activeElement?.dataset?.svcdlcancel));
+      for (let i = 0; i < 4; i++) { await p.keyboard.down('Enter'); await sleep(60); }
+      await p.keyboard.up('Enter');
+      await sleep(200);
+      check(nextOn === 'j6' && sim.delCount === dels + 1 && await p.evaluate(() => !!document.querySelector('[data-svcdljob="j6"]')), `${at} svcdl: a held Enter cancels one download (focus ${nextOn}, ${sim.delCount - dels} sent)`);
+      await p.keyboard.press('Enter');
+      await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j6"]')));
+      check(sim.delCount === dels + 2, `${at} svcdl: a new press cancels the next one (${sim.delCount - dels} sent)`);
+    }
+
     // Last Cancel (j3) moves focus forward off document.body cleanly (even with #libupload open above on My music)
     if (!phone) {
       await p.evaluate(() => { const u = document.querySelector('#libupload'); if (u) u.hidden = false; });
@@ -285,7 +316,7 @@ const armGate = (sim, kind) => {
       inMain: !!document.querySelector('#main')?.contains(document.activeElement),
       inUpload: !!document.querySelector('#libupload')?.contains(document.activeElement),
     }));
-    check(afterLast.empty && afterLast.tag !== 'BODY' && afterLast.inMain && !afterLast.inUpload, `${at} svcdl: last Cancel keeps focus in main without jumping backwards (${JSON.stringify(afterLast)})`);
+    check(afterLast.empty && /^H[1-4]$/.test(afterLast.tag) && afterLast.inMain && !afterLast.inUpload, `${at} svcdl: last Cancel keeps focus in main without jumping backwards (${JSON.stringify(afterLast)})`);
 
     // Starting a download from Your TIDAL song ⋯ shows #svcdl immediately without waiting 2 s
     await p.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-smore="0"]');
@@ -296,6 +327,14 @@ const armGate = (sim, kind) => {
     });
     await sleep(250);
     check(await p.evaluate(() => !!document.querySelector('#svcdl [data-svcdljob="j4"]')), `${at} svcdl: starting download from song menu shows #svcdl immediately`);
+    if (phone) {
+      // Cancelled after a song was saved: the phone keeps that song, so My songs is read again
+      sim.jobs = sim.jobs.filter((j) => j.id === 'j4'); Object.assign(sim.jobs[0], { total: 3, done: 1 });
+      await p.waitForFunction(() => /1 of 3/.test(document.querySelector('[data-svcdljob="j4"]')?.textContent || ''), null, { timeout: 6000 });
+      const reads = sim.offlineReads;
+      await p.click('[data-svcdlcancel="j4"]');
+      check(!!(await until(() => sim.offlineReads > reads, 9000)), `${at} svcdl: My songs is drawn again after a Cancel that kept songs (${sim.offlineReads - reads} reads)`);
+    }
     sim.jobs = [];
     await sleep(2100);
 
@@ -316,6 +355,21 @@ const armGate = (sim, kind) => {
       count: document.querySelectorAll('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]').length,
     }), phone ? '[data-smore]' : '[data-sfav]');
     check(keptSong.count === 2 && keptSong.np === 'tidal:track:2' && keptSong.roleMatch, `${at} loadSvcLib(!same): keeps focus on original song control (${JSON.stringify(keptSong)})`);
+
+    // The song the focus is on is gone from the fresh answer: a heading, never another song's Play or heart
+    sim.svcVer = 3;
+    release = armGate(sim, 'tracks');
+    await fx.go(p, '/queue');
+    await sleep(80);
+    await fx.go(p, libPath);
+    const goneSel = `[data-svclib="tidal"] [data-svckind="tracks"] [data-srow][data-np="tidal:track:2"] ${phone ? '[data-smore]' : '[data-sfav]'}`;
+    await p.waitForSelector(goneSel, { timeout: 5000 });
+    await p.focus(goneSel);
+    release();
+    await until(() => p.evaluate(() => !document.querySelector('[data-svclib="tidal"] [data-np="tidal:track:2"]')));
+    await sleep(100);
+    const goneSong = await p.evaluate(() => ({ tag: document.activeElement?.tagName, left: document.querySelectorAll('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]').length }));
+    check(goneSong.left === 1 && /^H[1-4]$/.test(goneSong.tag), `${at} loadSvcLib: the focused song gone, the focus goes to a heading (${JSON.stringify(goneSong)})`);
 
     sim.svcVer = 1;
     await fx.go(p, '/queue');
@@ -451,7 +505,7 @@ const armGate = (sim, kind) => {
       await p.evaluate(() => {
         const orig = window.setTimeout;
         window.__restoreTimeout = () => { window.setTimeout = orig; };
-        window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 20000 ? 200 : ms, ...rest);
+        window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 12000 ? 200 : ms, ...rest);
       });
       await p.click('#hshufmine');
       await sleep(450);
@@ -459,9 +513,27 @@ const armGate = (sim, kind) => {
         if (window.__restoreTimeout) window.__restoreTimeout();
         return [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ');
       });
-      check(/20 seconds/.test(shufMsg) && !/Nothing to shuffle yet/.test(shufMsg), `${at} shuffleAllMine: timeout shows load error instead of empty message (${shufMsg})`);
+      check(/did not load/.test(shufMsg) && !/Nothing to shuffle yet/.test(shufMsg), `${at} shuffleAllMine: a service that is too slow is said, not "nothing to shuffle" (${shufMsg})`);
       relShuf();
       await sleep(100);
+    }
+
+    if (w === 1280) {
+      // Pressed on This browser, then Kitchen picked while the songs are read: Kitchen's queue is left alone
+      const hz = await setup(browser, w, { live: true });
+      hz.sim.itemDelay = 2500;
+      await fx.go(hz.page, homePath);
+      await hz.page.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
+      await hz.page.click('#h-svc-new [data-tileplay="0"]');
+      const readAsked = await until(() => hz.sim.itemReads > 0);
+      await hz.page.click('#zonebtn');
+      await hz.page.click('#zonepop [data-zone="z1"]');
+      const onKitchen = await until(() => hz.page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen'), 1500);
+      const inTime = hz.sim.itemAnswers === 0;
+      await until(() => hz.sim.itemAnswers > 0);
+      await sleep(700);
+      check(readAsked && onKitchen && inTime && !hz.sim.zoneSent.length, `${at} playSvcItem: a play meant for This browser is not sent to the zone picked meanwhile (${readAsked}, ${onKitchen}, ${inTime}, ${hz.sim.zoneSent.join(', ')})`);
+      await hz.context.close();
     }
 
     sim.itemDelay = 0;

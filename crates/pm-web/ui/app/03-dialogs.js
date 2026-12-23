@@ -37,15 +37,15 @@
   // keyboard. Keys pressed on that heading stay in the dialog (Space, the arrows and N don't reach
   // the app's shortcuts behind it); a character typed or pasted there goes to `field`. Desktop and tablet
   // focus `field`. (The heading is focusable before showModal, so the field never has the focus.)
-  const showFieldDialog = (d, field, { described = false, submit = null } = {}) => {
+  const showFieldDialog = (d, field, { described = false, submit = null, select = false } = {}) => {
     const h = shellMode() === 'phone' && $('h2', d);
     if (h) {
       h.tabIndex = -1;
-      h.onkeydown = (e) => { e.stopPropagation(); if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) field.focus(); };
+      h.onkeydown = (e) => { e.stopPropagation(); if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) { if (select && e.key === ' ') e.preventDefault(); field.focus(); if (select) field.select(); } };
     }
     if (submit) $$('input:not([type="hidden"])', d).forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); submit(); } }; });
     nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
-    (h || field).focus();
+    (h || field).focus(); if (select && !h) field.select();
   };
   // Edit a song's tags on the node (the file is not touched)
   // `e`: GET /library/tracks/{id}/edit: the song's edit (in the fields) and what the file says
@@ -170,6 +170,7 @@
     })();
   });
   // `layer`: opened over Now playing, it gets a history entry of its own, so Back closes it alone
+  // `field.select`: what is typed takes the place of the value there now (a name, a number to change)
   const choiceDialog = ({ title, text, choices, field, layer }) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
     d.innerHTML = `<h2>${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}${field ? `<label class="dialog-field"><span class="muted small">${esc(field.label)}</span><input class="input" data-field value="${esc(field.value || '')}" aria-label="${esc(field.label)}"></label>` : ''}<div class="choices">${choices.map((c, i) => `<button class="btn choice ${c.primary ? 'primary' : ''}${c.danger ? ' danger' : ''}" data-ci="${i}"><span class="choice-label">${esc(c.label)}</span>${c.note ? `<span class="choice-note">${esc(c.note)}</span>` : ''}</button>`).join('')}</div><div class="dialog-actions"><button class="btn ghost" data-ci="-1">Cancel</button></div>`;
@@ -182,14 +183,14 @@
     // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
     d.addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); });
     if (field) {
-      showFieldDialog(d, $('[data-field]', d), { described: true, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
+      showFieldDialog(d, $('[data-field]', d), { described: true, select: !!field.select, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
     } else {
       nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
     }
   });
   // Comments (TASK-pinakes-social-ux.md B1): social v1 notes whose parent is the item's link, read
   // from Nexus by parent; reply to one, delete your own. One handler per section, by delegation.
-  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}">${c.replies === 1 ? '1 reply' : countOf(c.replies, 'replies')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
+  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}" data-n="${esc(c.replies)}">${countOf(c.replies, 'replies', 'reply')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
   // (that a comment is public says the box itself, "Add a public comment": the line under every thread
   // that said it is now the boxes' description, read out by a screen reader, not drawn)
   const commentForm = (label) => `<form class="comment-form"><textarea class="input" name="content" rows="2" maxlength="2000" placeholder="${esc(label)}" aria-label="${esc(label)}" aria-describedby="cpublic" required></textarea><button class="btn primary sm" disabled>Post</button></form>`;
@@ -261,9 +262,19 @@
       const box = typing && ($$('form.comment-form', body).find((f) => draftKey(f) === typing.key) || (li ? openReply(li, typing.post) : null));
       if (box) { const ta = box.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
     };
+    // The count beside a comment is the replies listed under it. The node reads 20 at most and leaves
+    // out what is no comment (a rating, a picture), so a longer thread keeps its number
+    const setReplies = (li, n) => {
+      let b = $(':scope > .toolbar [data-creplies]', li);
+      if (!b) { if (!n) return; $(':scope > .toolbar', li).insertAdjacentHTML('afterbegin', `<button class="btn ghost sm" data-creplies="${esc(li.dataset.cpost)}"></button>`); b = $(':scope > .toolbar [data-creplies]', li); }
+      if (!n) { const had = document.activeElement === b; b.remove(); if (had) { const r = $(':scope > .toolbar [data-creply]', li); if (r) r.focus({ preventScroll: true }); } return; }
+      b.dataset.n = String(n); b.textContent = countOf(n, 'replies', 'reply');
+    };
+    const repliesNow = (li) => { const b = $(':scope > .toolbar [data-creplies]', li); return b ? Number(b.dataset.n) || 0 : 0; };
     const replies = async (li, post) => {
       let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
       $('.comment-sub', li).innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
+      if (t.indexed !== false) { const was = repliesNow(li); setReplies(li, was < 20 ? t.comments.length : Math.max(was, t.comments.length)); }
     };
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
@@ -304,7 +315,7 @@
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
         if (!go) return;
         d.disabled = true;
-        try { await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted'); d.closest('li.comment').remove(); } catch (err) { d.disabled = false; toast(err.message, 'error'); }
+        try { await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted'); const li = d.closest('li.comment'); const over = li.parentElement.closest('li.comment'); li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1)); } catch (err) { d.disabled = false; toast(err.message, 'error'); }
       }
     });
     show();

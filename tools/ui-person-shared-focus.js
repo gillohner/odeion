@@ -185,7 +185,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           active: document.activeElement?.id,
         }));
         check(!afterFollow.sk, `${tag}: Follow redraw does not flash whole-page skeleton`);
-        check(Math.abs(afterFollow.top - scrollBefore) <= 2, `${tag}: Follow redraw preserves scroll (${scrollBefore} -> ${afterFollow.top})`);
+        check(scrollBefore > 0 && Math.abs(afterFollow.top - scrollBefore) <= 2, `${tag}: Follow redraw preserves scroll (${scrollBefore} -> ${afterFollow.top})`);
         check(afterFollow.active === 'pfollow', `${tag}: Follow redraw keeps focus on #pfollow (${afterFollow.active})`);
 
         // Retry Collections they share (#pshretry): 44 px on phone, fail keeps focus on #pshretry, succeed opens [data-pshared] by keyboard
@@ -194,10 +194,11 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           const retryRect = await page.locator('#pshretry').boundingBox();
           check(!!retryRect && retryRect.height >= 44, `${tag}: #pshretry touch target >= 44 px (${retryRect && retryRect.height})`);
         }
+        const sharedBefore = sharedCalls;
         await page.focus('#pshretry');
         await page.keyboard.press('Enter');
-        await until(() => Promise.resolve(sharedCalls >= 2));
-        await sleep(100);
+        await until(() => Promise.resolve(sharedCalls > sharedBefore));
+        await until(() => page.evaluate(() => document.querySelector('#pshretry') && document.querySelector('#pshretry').getAttribute('aria-busy') !== 'true'));
         check(await page.evaluate(() => document.activeElement?.id === 'pshretry'), `${tag}: failed shared retry keeps focus on #pshretry`);
         sharedStatus = 200;
         await page.keyboard.press('Enter');
@@ -210,6 +211,30 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(secFocus.inSec && secFocus.tab === '0', `${tag}: succeeded shared retry moves focus to #pshared and rows are keyboard-reachable (${JSON.stringify(secFocus)})`);
         await page.screenshot({ path: path.join(SHOTS, `person-after-${tag}.png`) });
         await fx.cleanCopy(page);
+
+        // A held Enter unfollows once: the button drawn with the answer isn't pressed by the same key
+        const callsHeld = followCalls;
+        await page.focus('#pfollow');
+        await page.keyboard.down('Enter');
+        await until(() => page.evaluate(() => { const b = document.querySelector('#pfollow'); return b && b.getAttribute('aria-pressed') === 'false' && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b; }));
+        for (let i = 0; i < 4; i++) { await page.keyboard.down('Enter'); await sleep(80); }
+        await page.keyboard.up('Enter');
+        await sleep(150);
+        check(followCalls === callsHeld + 1 && !following, `${tag}: a held Enter on Following unfollows once (${followCalls - callsHeld} sent)`);
+        // Left and opened again before Follow is answered: the page then shows what it became
+        const goTo = (id) => page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${id}`);
+        let relBack; followGate = new Promise((res) => { relBack = res; });
+        await page.focus('#pfollow');
+        await page.keyboard.press('Enter');
+        await until(() => Promise.resolve(followCalls === callsHeld + 2));
+        await goTo(PK2);
+        await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'));
+        await goTo(PK1);
+        await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Ada Lovelace' && !!document.querySelector('#pfollow')));
+        relBack(); followGate = null;
+        const backShows = await until(() => page.evaluate(() => document.querySelector('#pfollow')?.getAttribute('aria-pressed') === 'true'), 3000);
+        check(!!backShows, `${tag}: Follow answered after leaving and coming back shows Following`);
+        await page.waitForSelector('#pshared [data-pshared]');
 
         // Navigate to PK2 while Unfollow on PK1 is in flight -> stays on PK2 and fires no extra profile re-fetch
         const homeBtn = mobile ? '#bottomnav [data-bnav="home"]' : '.nav-item[data-view="home"]';
@@ -287,8 +312,11 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.focus('#plshare');
         await page.keyboard.press('Enter');
         await page.waitForSelector('dialog[open] .choice.primary');
-        await page.keyboard.press('Enter');
+        await page.keyboard.down('Enter');
         const toUnshare = await until(() => page.evaluate(() => document.activeElement?.id === 'plunshare'));
+        for (let i = 0; i < 3; i++) { await page.keyboard.down('Enter'); await sleep(80); }
+        await page.keyboard.up('Enter');
+        check(plPublic, `${tag}: Enter held on Share does not make the collection private again`);
         check(!!toUnshare, `${tag}: Share on Pubky via keyboard moves focus to #plunshare (${await page.evaluate(() => document.activeElement?.id)})`);
         await page.keyboard.press('Enter');
         const toShare = await until(() => page.evaluate(() => document.activeElement?.id === 'plshare'));
