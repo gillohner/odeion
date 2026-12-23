@@ -15,7 +15,7 @@ pub const AHEAD_HEADER: &str = "x-pm-ahead";
 pub const PLAYER_HEADER: &str = "x-pm-player";
 pub const SEQ_HEADER: &str = "x-pm-seq";
 
-/// Cancellation token shared between [`AppPlayer`] / `pm_zones` and in-flight [`RangeReader`] HTTP calls.
+/// Cancellation token shared between `AppPlayer` / `pm_zones` and in-flight [`RangeReader`] HTTP calls.
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<CancelInner>);
 

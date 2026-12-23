@@ -139,7 +139,7 @@ thread_local! {
 static OPEN_CANCEL_HOOKS: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
 
 /// Register a callback invoked when an open thread's context is cancelled or promoted from
-/// ahead-of-time (e.g. to wake waiters in [`pm_sources::readahead`]).
+/// ahead-of-time (e.g. to wake waiters in `pm_sources::readahead`).
 pub fn on_open_cancel(f: fn()) {
     let mut hooks = OPEN_CANCEL_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
     if !hooks.iter().any(|&existing| std::ptr::fn_addr_eq(existing, f)) {
