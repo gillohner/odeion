@@ -1736,6 +1736,11 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 .steps { padding-left: 18px; margin: var(--sp-1) 0 var(--sp-2); }
 .roonfile { border-top: 1px solid var(--line); padding: var(--sp-2h) 0 var(--sp-1); }
 .roonfile .name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+/* Phones: Move from Roon's inline retry link reaches 44 px tall without shifting the status line,
+   and keeps clear of Import above and the first file row below */
+html[data-shell="phone"] [data-roonstate]:has([data-roon-again]) { margin-block: var(--sp-4) var(--sp-3); }
+html[data-shell="phone"] [data-roon-again] { position: relative; text-decoration: underline; }
+html[data-shell="phone"] [data-roon-again]::before { content: ''; position: absolute; inset: -14px -6px; }
 .misses { padding-left: 18px; max-height: 240px; overflow: auto; }
 /* Thumb-sized player controls on touch screens (at least 44 px, WCAG target size) */
 @media (pointer: coarse) {

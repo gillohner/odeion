@@ -59,6 +59,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
           if (r.request().method() === 'POST') {
+            if (uploadPhase === 'postHtml502') {
+              return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+            }
             postCount++;
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: `up-${postCount}`, offset: 0, chunk_size: 4 * 1024 * 1024 }) });
           }
@@ -67,6 +70,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await context.route(/\/v1\/library\/uploads\/up-\d+/, (r) => {
           if (r.request().method() === 'PUT') {
             putCount++;
+            if (uploadPhase === 'html502') return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+            if (uploadPhase === 'abort') return r.abort('failed');
             if (uploadPhase === 'fail507') {
               return r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'Not enough space on your homeserver' }) });
             }
@@ -186,6 +191,22 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const lines = await page.evaluate(() => [...document.querySelectorAll('.uplist .upname')].map((x) => x.textContent).sort().join(','));
           check(putCount === 2 && lines === 'one.flac,two.flac', `${at} a failed file chosen again is tried in its own line (${lines}; PUT=${putCount})`);
 
+          // Network drop on chunk PUT says "Can’t reach the node." inline instead of raw browser error
+          uploadPhase = 'abort';
+          await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+          for (let i = 0; i < 80 && putCount < 3; i++) await page.waitForTimeout(50);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const abortMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/Can’t reach the node/.test(abortMsg), `${at} chunk network drop shows "Can’t reach the node." inline (${abortMsg})`);
+
+          // HTML 502 on chunk PUT shows plain status ("The node answered 502"), not HTML or "The service"
+          uploadPhase = 'html502';
+          await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+          for (let i = 0; i < 80 && putCount < 4; i++) await page.waitForTimeout(50);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const htmlChunkMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/The node answered 502/.test(htmlChunkMsg) && !/The service|<html>/i.test(htmlChunkMsg), `${at} chunk HTML 502 shows plain status (${htmlChunkMsg})`);
+
           // Retry failed uploads cleanly
           uploadPhase = 'ok';
           await page.focus('#upretry');
@@ -195,6 +216,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(afterRetry.retryCount === 0 && /2 of 2/.test(afterRetry.text), `${at} Retry failed uploads both files and clears Retry failed`);
           const retryFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
           check(retryFocus === 'updrop', `${at} after Retry failed the focus is on the drop zone, not lost (${retryFocus})`);
+
+          // HTML 502 on upload session POST shows plain status ("The node answered 502"), not raw HTML
+          uploadPhase = 'postHtml502';
+          await page.setInputFiles('#upfiles', [{ name: 'three.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 3) }]);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const htmlPostMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /three\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/The node answered 502/.test(htmlPostMsg) && !/<html>/i.test(htmlPostMsg), `${at} session POST HTML 502 shows plain status (${htmlPostMsg})`);
+          await page.click('#upclear');
 
           // Closing upload card, then choosing Add music -> Upload files also opens and focuses #updrop
           await page.click('#libupclose');
