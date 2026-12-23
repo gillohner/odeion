@@ -1136,7 +1136,8 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 .fmt { display: inline-block; margin-left: var(--sp-1h); padding: 0 5px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: 0.02em; background: var(--surface-3); color: var(--fg-2); vertical-align: 1px; }
 .fmt.hi { background: var(--accent-soft); color: var(--accent-strong); }
 .fmt.lossy { color: var(--muted); }
-.chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-4); }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-4); }
+:is(#tagbody, .hbody, #hsfull) > :is(.list, [data-hgrid]) + :is(.list, [data-hgrid]) { margin-top: var(--sp-5); }
 /* (Search's source chips, and a phone's Filters after them, are the same chips as every other row of them) */
 :is(.chips, .sbar) .chip { cursor: pointer; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg-2); border-radius: var(--r-pill); padding: 5px var(--sp-3); font-size: var(--fs-sm); }
 :is(.chips, .sbar) .chip:hover { border-color: var(--line-strong); color: var(--fg); }
@@ -1692,6 +1693,11 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn { wi
 a.btn { text-decoration: none; }
 .sharelink { font-size: var(--fs-xs); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .eyebrow code { text-transform: none; letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
+#shauthor:hover { text-decoration: underline; }
+#shauthor:hover code { color: var(--fg); }
+html[data-shell="phone"] .hero .eyebrow:has(#shauthor) { margin-bottom: var(--sp-4); }
+html[data-shell="phone"] #shauthor { position: relative; display: inline-flex; align-items: center; }
+html[data-shell="phone"] #shauthor::before { content: ''; position: absolute; left: -4px; right: -4px; top: calc(50% - 22px); height: 44px; }
 .subform { max-width: 520px; margin: var(--sp-3) 0; display: flex; flex-direction: column; gap: var(--sp-2h); }
 /* A node job's progress (copying to the homeserver) */
 /* A running files job: a small chip in the player bar (details in #jobpop) */
