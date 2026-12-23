@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Bookmarks › From other services lets you add to a collection or remove a bookmark right from a row's menu.** Before, you had to open the song's page and come back; removing a bookmark with the keyboard keeps the focus on the remaining rows or the empty page's button. Test: `tools/ui-favourites-count.js`.
+
 ### 2026-12-23
 
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.

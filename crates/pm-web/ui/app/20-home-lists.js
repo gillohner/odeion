@@ -110,7 +110,43 @@
     $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); discoverPlay(items[Number(b.dataset.dplay)], null, b); });
     // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
     $$('[data-view="sources"]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); inAppClick(() => openConnect(a))(e); });
-    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.dmore)]; showMenu(b, [{ title: itemName(it) }, { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }, ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []), ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []), ...it.also_on.filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })), { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }]); });
+    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      const it = items[Number(b.dataset.dmore)];
+      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || it.uri || it.page || null;
+      const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
+      const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
+      const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      showMenu(b, [
+        { title: itemName(it) },
+        { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
+        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
+        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
+          if (it.in_library && it.in_library.id != null) {
+            await readPlaylists();
+            if (signedOut() || accountForgotten) return;
+            return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
+              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
+            });
+          }
+          return uriMenu(b, [it.uri || it.page], itemName(it));
+        } }] : []),
+        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: async () => {
+          const hadFocus = document.activeElement === b;
+          try {
+            if (!(await setFavourite(favRef, !isRowFav))) return;
+            await render();
+            if (hadFocus && state.view === 'favourites' && lostFocus()) {
+              const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
+              if (to) { if (to.tagName === 'H2') to.tabIndex = -1; to.focus({ preventScroll: true }); }
+            }
+          } catch (er) { toast(er.message, 'error'); }
+        } }] : []),
+        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []),
+        ...(it.also_on || []).filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })),
+        { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) },
+      ]);
+    });
   };
   // (action: { view, label } opens a page; { id, label } is a button the page binds itself)
   // (songs: the button depends on whether the library has songs; the box notes the count it was drawn
