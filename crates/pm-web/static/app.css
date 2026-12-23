@@ -2204,9 +2204,9 @@ html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 html[data-shell="phone"] :where(#main) .btn:not(.sm, .hero .actions > *) { min-height: 44px; }
 html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-content: center; }
 /* Phones: a text field or a select is a 44 px tap too, as tall as the buttons beside it (Songs'
-   Filter next to Play all, Add folder's field, a dialog's fields). A textarea keeps its rows, and
-   a tag field stays chip-sized (above). A small button beside a field (city's Save, AcoustID's
-   Check, Use this file) is as tall as it. */
+   Filter next to Play all, Add folder's field, a dialog's fields, and the inline tag field). A
+   textarea keeps its rows. A small button beside a field (city's Save, AcoustID's Check, Use this
+   file) is as tall as it. */
 html[data-shell="phone"] :is(.input, .field input):not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"]) { min-height: 44px; }
 html[data-shell="phone"] :has(> .input:not(textarea, .taginput, [type="checkbox"], [type="radio"], [type="range"])) > .btn.sm { min-height: 44px; }
 html[data-shell="phone"] .porder-grip { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; padding: var(--sp-3); margin: -10px -2px; }
@@ -2220,7 +2220,9 @@ html[data-shell="phone"] .porder-name { grid-row: 1; grid-column: 4; min-width: 
 html[data-shell="phone"] .porder-note { grid-row: 2; grid-column: 4 / -1; margin: -2px 0 var(--sp-0h); }
 html[data-shell="phone"] .porder-dot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* unseen, still read out: "Spotify · plays on …" */
 html[data-shell="phone"] .porder-row [data-odown] { margin-left: var(--sp-0h); } /* the two arrows stay 10 px apart, as their 6 px touch reach was */
-html[data-shell="phone"] .taginput { min-height: 40px; }
+/* Phone: inline tag input stays >= 44 px tall, >= 16 px so mobile browsers do not zoom on focus,
+   and scales with text zoom up to the container width. */
+html[data-shell="phone"] .taginput { min-height: 44px; font-size: var(--fs-lg); width: min(100%, max(160px, 18ch)); }
 @media (pointer: coarse) {
   .chip, .btn.sm, .taginput { min-height: 40px; }
   .track .row-actions .icon-btn { width: 40px; height: 40px; flex: none; }
@@ -3390,6 +3392,12 @@ html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(-
 /* (and a card's Play-sized picture, which stands in Play's place; a cover-sized one stays with the covers) */
 html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
+/* Collection "On this node only" Remove button stays >= 44x44 px on Layout > Phone too and keeps a
+   clear 12 px gap before More without ::before reach overlap between adjacent row buttons. */
+html[data-shell="phone"] .srow > [data-lrm] { width: 44px; height: 44px; flex: none; }
+html[data-shell="phone"] .srow > [data-lrm]::before,
+html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore]::before { content: none; }
+html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore] { margin-left: 0; }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
 html[data-shell="phone"] .list.nums .srow .num { display: block; width: 20px; margin-right: -4px; }
 html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; --list-r: 0px; }
