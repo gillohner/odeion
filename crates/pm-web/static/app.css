@@ -3063,6 +3063,7 @@ html[data-shell="phone"] .libstatus:not(.lsline) .lnk::before { content: ''; pos
 
 /* Log in (signed out): one screen instead of the app. Touch screens open Pubky Ring first,
    computers show the QR code first. */
+body.signedout { overflow-y: auto; }
 body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.signedout .overlay, body.signedout .popover, body.signedout .embedpanel, body.signedout .scrim, body.signedout .selbar { display: none !important; }
 .loginpage { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--sp-6) var(--sp-4); box-sizing: border-box; background: var(--bg); }
 .logincard { width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-3); }
@@ -3091,6 +3092,11 @@ body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.sign
 .logintoken #tokhint { margin: var(--sp-1h) 0 var(--sp-1); }
 .tokwhere summary { cursor: pointer; }
 .tokplaces { margin: var(--sp-1h) 0 0; padding-left: 18px; display: grid; gap: var(--sp-1); overflow-wrap: anywhere; }
+html[data-shell="phone"] :is(#loginring, #loginqrbtn, #loginpassport, #loginretry) { min-height: 44px; }
+html[data-shell="phone"] :is(.logintoken, .tokwhere) > summary { padding-block: var(--sp-3h); }
+html[data-shell="phone"] .logintoken[open] form { margin-top: 0; }
+html[data-shell="phone"] .tokwhere { margin-bottom: var(--sp-2); }
+html[data-shell="phone"] .tokplaces a.lnk { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
 /* The account button: on every shell (Log out is always one tap away) */
 .me-btn.has-face { padding: 0; overflow: hidden; }
 .me-btn .face { width: 100%; height: 100%; border-radius: 50%; }
