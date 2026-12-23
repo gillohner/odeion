@@ -10,3 +10,4 @@
 .install-help .dialog-actions { flex-wrap: wrap; }
 .pwa-notice[hidden] { display: none; }
 .pwa-notice { z-index: 70; }
+html[data-shell="phone"] .install-login { min-height: 44px; }

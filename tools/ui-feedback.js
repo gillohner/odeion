@@ -27,8 +27,7 @@ const HOST = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 <body><header class="topbar" id="top" style="display:flex;justify-content:flex-end;padding:8px 16px"></header><main><p>Test page</p></main>
 <script src="/feedback.js"></script>
 <script src="/__fb-mount.js"></script></body></html>`;
-const MOUNT = `PM_FEEDBACK.mount(document.getElementById('top'), { token: () => window.__fbToken || ${JSON.stringify(TOKEN)}, view: () => 'queue',
-  shell: () => document.documentElement.clientWidth < 600 ? 'phone' : document.documentElement.clientWidth < 1024 ? 'tablet' : 'desktop', version: () => '0.2.3' });`;
+const MOUNT = `(() => { const s = () => document.documentElement.clientWidth < 600 ? 'phone' : document.documentElement.clientWidth < 1024 ? 'tablet' : 'desktop'; document.documentElement.dataset.shell = s(); PM_FEEDBACK.mount(document.getElementById('top'), { token: () => window.__fbToken || ${JSON.stringify(TOKEN)}, view: () => 'queue', shell: s, version: () => '0.2.3' }); })();`;
 let passed = 0;
 const ok = (cond, what) => { assert.ok(cond, what); passed += 1; console.log(`ok ${what}`); };
 
@@ -144,9 +143,18 @@ const afterIntake = async (browser) => {
       if (phone) { const b = await help.boundingBox(); ok(b.height >= 36 && b.width >= 36, `${w} ? is at least 36 px to touch (${b.width}×${b.height})`); }
 
       // The dialog: where it goes, details off, nothing sent empty
-      await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      if (phone) {
+        const mb = await page.locator('.fb-menu .fb-item').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()));
+        ok(mb.length === 2 && mb.every((r) => r.width >= 44 && r.height >= 44), `${w} Help menu items are >= 44 px (${mb.map((r) => `${Math.round(r.width)}×${Math.round(r.height)}`).join(', ')})`);
+      }
+      await page.keyboard.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Report a problem' });
       await dialog.waitFor();
+      if (phone) {
+        const tb = await dialog.locator('.fb-kind, .fb-tick, .dialog-actions .btn').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()));
+        ok(tb.length === 6 && tb.every((r) => r.width >= 44 && r.height >= 44), `${w} dialog targets are >= 44 px (${tb.map((r) => `${Math.round(r.width)}×${Math.round(r.height)}`).join(', ')})`);
+      }
       const text = dialog.getByRole('textbox', { name: 'Description' });
       ok(await text.evaluate((el) => el === document.activeElement), `${w} the description has focus`);
       const share = await dialog.locator('.fb-share').textContent();

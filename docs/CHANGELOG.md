@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, the Help menu, Report a problem and the Log in screen are easier to tap.** In the Help menu, "Report a problem…" and "My reports", the Problem / Idea / Question choices, "Include technical details", and the Log in screen's "Show QR code", "Try again", "Use the node's API token instead", "Where to find it", the troubleshooting link, and "Install app" now take a touch at least 44 px tall without changing how they look on larger screens. Tests: `tools/ui-phone-login-feedback-targets.js`, `tools/ui-feedback.js`.
+
 ### 2026-12-23
 
 - **On a phone, the connection bar says "Offline" when its longer text does not fit.** On a narrow screen or with large text, "Node offline, retrying in 12 s" was cut to a letter or two. The full text is back once there is room; where not even that word fits, the dot and Retry now are left. A screen reader still gets the full text. Test: `tools/ui-phone-connbar-place.js`.
