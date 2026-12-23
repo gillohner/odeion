@@ -49,9 +49,16 @@
   // Play a list of item songs from index k: library tracks, streamed items, or Spotify Connect.
   // (library songs: true once in, false when it failed and said so, as playTracks)
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
+    // (Spotify Connect plays on Spotify's own device: in no zone's turn, with the number of its own press
+    // even when the zone in use has changed since, and not waited for: its device list may take long.
+    // false: nothing went into a queue)
+    if (pf && pf.mode === 'connect') {
+      const on = songs.slice(k).filter((t) => t.uri);
+      if (on.length && (o.shuffle || songs[k].uri)) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), how !== 'replace' && how !== 'now')); return false; }
+    }
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; }
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, how !== 'replace' && how !== 'now') }; }
     // (a node zone's turn first: the library read and the finding wait inside it, and it goes to the
     // zone it was asked on)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
@@ -65,8 +72,6 @@
     }
     const list = songs.slice(k).filter((t) => t.track_id != null || t.uri);
     if (!list.length) { toast('Nothing here plays on your services', 'error'); return false; }
-    // (Spotify plays it on its own device, not in the zone's queue: no turn to hold)
-    if (pf && pf.mode === 'connect') { if (state.starting && state.starting.reads) startDone(); await spotifyPlay((o.shuffle ? shuffleFrom([...list]) : list).map((t) => t.uri).filter(Boolean), anchorEl, { ask: o.ask, browser: onBrowser(o) && how === 'replace' }); return false; }
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)

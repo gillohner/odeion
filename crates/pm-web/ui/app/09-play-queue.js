@@ -252,7 +252,7 @@
     // collection's, Shuffle my music's, a collection's from the list): This browser's changes don't
     // wait for each other, so one asked since that press, an album's Play, an add or that Play again,
     // is the last word and these start nothing. An add always goes)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z); }
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace); }
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
@@ -344,6 +344,7 @@
     if (action.action !== 'toggle') state.startAnchor = null;
     // (with Shuffle my music still reading the library, nothing: its songs are on their way)
     if (steps && !state.browserQueue.length) { if (!zoneBusy.get(BROWSER)) emptyQueue(BROWSER); return; }
+    if (action.action === 'play' || (action.action === 'toggle' && audio.paused)) startedNow();
     // Right after a reload the saved song and place come back when the node's events connect. A
     // press before that (or with the node out of reach) goes on from them: Play plays the saved
     // song from where it was, Next and Previous move from it (before, all three started song 1,
@@ -375,6 +376,7 @@
     // The button says what it does: pause while it shows pause. A toggle pressed twice, or
     // pressed while the shown state was behind, played again instead of pausing
     if (action.action === 'toggle') action = { action: zt.transport === 'playing' ? 'pause' : 'play' };
+    if (action.action === 'play') startedNow();
     if (action.action === 'play' && zt.queue && zt.queue.length) startWait('play', state.zone, zt.now_playing ? zt.now_playing.item.title || '' : '');
     try {
       const st = await api('POST', `/zones/${state.zone}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
@@ -565,9 +567,14 @@
   // (a number is its zone's: one taken for another zone, the zone in use having changed while the songs
   // were fetched, is no number here, and the zone they land on takes its own then: ownAsk. The numbers
   // are one sequence for every zone, so they also tell which came first across zones)
-  const queueAsks = new Map();
+  // (`lastStart`: the last of them, for any zone, that was no add. A Spotify Connect play goes to Spotify's own
+  // device, not into a queue: a song added meanwhile doesn't call it off, a newer Play anywhere does,
+  // also the bar's or a zone card's Play and a song tapped in the queue: startedNow. Next, Previous and a
+  // queue moved to another zone are no Play)
+  const queueAsks = new Map(); let lastStart = 0;
   let askSeq = 0;
-  const askQueue = (zid) => { const n = ++askSeq; queueAsks.set(zid, n); return { zid, n }; };
+  const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) lastStart = n; return { zid, n }; };
+  const startedNow = () => { lastStart = ++askSeq; };
   const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
   // (songs pressed on another zone that land on This browser, the zone in use having changed while they
   // were fetched: when This browser was asked anything after that press, they are not the last word

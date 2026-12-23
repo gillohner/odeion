@@ -173,8 +173,8 @@
       if (!overlay.hidden) renderNowPlaying();
       if (state.view === 'zones') render();
       if (!wasUp) {
-        if (state.mineSt) state.mineSt.next = null;
-        if (state.view === 'library' && (!state.viewArg || state.viewArg === 'mine')) render();
+        // (My music: a list still waited for is asked once more, one that failed is read again)
+        const mm = state.mineSt; if (mm && $('#mmfiles')) { if (mm.next) mm.next.again(); else if (!mm.loaded) { const a = document.activeElement; mm.moreFocus = keyedLast && !!a && a.matches('[data-mmretry]'); mm.load(); } }
       }
       if (libChanged) libraryChangedNow();
       if (downFor > 5000) toast(restarted ? 'Reconnected: the node restarted' : 'Reconnected');

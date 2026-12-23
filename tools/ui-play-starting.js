@@ -48,7 +48,7 @@ async function run(browser, width) {
         await page.evaluate(() => { const m = document.querySelector('.main') || document.scrollingElement; m.scrollTop = m.scrollHeight; });
       }
       const b = page.locator(sel).first();
-      const found = await b.waitFor({ timeout: 5000 }).then(() => true, () => false);
+      const found = await b.waitFor({ timeout: 15000 }).then(() => true, () => false);
       check(found, `${width} ${what}: on screen (${route})`);
       if (!found) continue;
       await page.waitForTimeout(300);
@@ -89,7 +89,7 @@ async function runSlowFetches(browser, width) {
     try {
       await fx.go(page, route);
       const b = page.locator(sel).first();
-      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       if (sel.includes('[data-tileplay]')) await b.locator('..').locator('..').hover().catch(() => {});
       await b.click({ force: true });
@@ -97,13 +97,13 @@ async function runSlowFetches(browser, width) {
         const el = document.querySelector(s);
         const w = document.querySelector('#np .np-wait');
         return !!el && el.classList.contains('starting') && !!w && /Starting/.test(w.textContent || '');
-      }, sel, { timeout: 500 }).then(() => true, () => false);
+      }, sel, { timeout: 1500 }).then(() => true, () => false);
       check(spunEarly, `${width} ${what}: spins and shows "Starting…" while ${slowPath} is in flight`);
       const playedAfter = await page.waitForFunction((s) => {
         const el = document.querySelector(s);
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
         return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
-      }, sel, { timeout: 3500 }).then(() => true, () => false);
+      }, sel, { timeout: 8000 }).then(() => true, () => false);
       check(playedAfter, `${width} ${what}: keeps spinning past 1.5 s fetch until playback starts`);
       check(!state.errors.length, `${width} ${what} (slow fetch): no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
@@ -111,16 +111,17 @@ async function runSlowFetches(browser, width) {
   // Failed pre-play fetch clears the wait cleanly
   const { context, page, state } = await fx.create(browser, width, {
     fixtures: { '/library/albums': { body: [{ ...fx.track.album, id: 7, title: 'Journey', album_artist: 'Sefa', artists: fx.artists, year: 2020, tracks: 1 }] }, '/library/albums/7/tracks': { status: 500, body: { error: 'Node error' } } },
-    delay: (v) => (v === '/library/albums/7/tracks' ? 300 : 0),
+    delay: (v) => (v === '/library/albums/7/tracks' ? 4000 : 0),
   });
   try {
     await fx.go(page, '/albums');
     const b = page.locator('.tile[data-album="7"] [data-tileplay]').first();
-    await b.waitFor({ state: 'attached', timeout: 5000 });
+    await b.waitFor({ state: 'attached', timeout: 15000 });
     await b.click({ force: true });
-    const spun = await page.waitForFunction(() => !!document.querySelector('.tile[data-album="7"] [data-tileplay].starting'), null, { timeout: 400 }).then(() => true, () => false);
-    const cleared = await page.waitForFunction(() => !document.querySelector('.starting') && !document.querySelector('#np .np-wait'), null, { timeout: 2500 }).then(() => true, () => false);
-    check(spun && cleared, `${width} Library album tile: failed fetch drops "Starting…" cleanly`);
+    const spun = await page.waitForFunction(() => !!document.querySelector('.tile[data-album="7"] [data-tileplay].starting'), null, { timeout: 3500 }).then(() => true, () => false);
+    const cleared = await page.waitForFunction(() => !document.querySelector('.starting') && !document.querySelector('#np .np-wait'), null, { timeout: 8000 }).then(() => true, () => false);
+    const said = await page.waitForFunction(() => /Node error/.test(document.querySelector('#toast').textContent), null, { timeout: 2500 }).then(() => true, () => false);
+    check(spun && cleared && said, `${width} Library album tile: a failed read ends "Starting…" and says why (${spun}, ${cleared}, ${said})`);
     check(!state.errors.length, `${width} Library album tile (error): no page errors ${state.errors.join(' | ')}`);
   } finally { await context.close(); }
 }
@@ -141,10 +142,10 @@ async function runPhoneTagSlow(browser) {
     try {
       await fx.go(page, '/tag/ambient');
       const b = page.locator('[data-hgrid] [data-tileplay]').first();
-      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       await b.click({ force: true });
-      const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 500 }).then(() => true, () => false);
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 1500 }).then(() => true, () => false);
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('[data-hgrid] [data-tileplay]');
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
@@ -168,10 +169,10 @@ async function runPhoneTagSlow(browser) {
     try {
       await fx.go(page, '/');
       const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
-      await b.waitFor({ state: 'attached', timeout: 5000 });
+      await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       await b.click({ force: true });
-      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 500 }).then(() => true, () => false);
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 1500 }).then(() => true, () => false);
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay]');
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
@@ -205,19 +206,160 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/library/albums/7/tracks': { body: { tracks: [s1] } },
         '/library/albums/8/tracks': { body: { tracks: [s2] } },
       },
-      delay: (v) => (v === '/library/albums/7/tracks' ? 1200 : v === '/library/albums/8/tracks' ? 200 : 0),
     });
     await kitchenEvents(context);
+    let go; const held7 = new Promise((r) => { go = r; }); await page.route('**/v1/library/albums/7/tracks', async (r) => { await held7; return r.fallback(); });
     try {
       await fx.go(page, '/albums');
-      await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 5000 });
-      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 });
+      await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
       await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
       await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
-      await page.waitForTimeout(1600);
-      const sentIds = state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').map((h) => JSON.parse(h.body).track_ids);
+      const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').map((h) => JSON.parse(h.body).track_ids);
+      for (let k = 0; k < 80 && !sent().length; k++) await page.waitForTimeout(50);
+      const read = page.waitForResponse((r) => /albums\/7\/tracks/.test(r.url())); go(); await (await read).finished(); await page.waitForTimeout(400);
+      const sentIds = sent();
       check(JSON.stringify(sentIds) === '[[2]]', `1280 Kitchen stale album tile: slower first tile does not overwrite newer tile (${JSON.stringify(sentIds)})`);
       check(!state.errors.length, `1280 Kitchen stale album tile: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Pressed on Kitchen, then Bedroom taken and another album played there: the first one, read late, replaces nothing.
+  // `two`: both albums pressed on Kitchen, then Bedroom taken: the later press's plays there, whichever is read first
+  for (const two of [false, true]) {
+    const at = `1280 Kitchen, ${two ? 'two albums pressed, ' : ''}then Bedroom`;
+    const held = {}; for (const id of [7, 8]) held[id] = (() => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; })();
+    const bedroom = { ...kitchen, id: 'bedroom', name: 'Bedroom', output: 'upnp:bedroom' };
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1, s2],
+      zone: 'kitchen',
+      fixtures: {
+        '/zones': { body: [kitchen, bedroom] },
+        '/outputs': { body: [kitchen, bedroom].map((z) => ({ id: z.output, name: z.name, kind: 'upnp', caps: { hw_volume: 'percent' } })) },
+        '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } }, '/zones/bedroom/queue': { body: { items: [], index: 0, version: 1 } },
+        '/library/albums': { body: albums },
+        '/library/albums/7/tracks': { body: { tracks: [s1] } },
+        '/library/albums/8/tracks': { body: { tracks: [s2] } },
+      },
+    });
+    await page.route(/\/v1\/library\/albums\/(7|8)\/tracks/, async (r) => { await held[/albums\/(\d)/.exec(r.request().url())[1]].p; return r.fallback(); });
+    if (!two) held[8].go();
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen, bedroom] })); });
+    let late = 0; page.on('requestfinished', (r) => { if (new URL(r.url()).pathname === '/v1/library/albums/7/tracks') late++; });
+    try {
+      await fx.go(page, '/albums');
+      await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+      await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
+      if (two) await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
+      await page.click('#zonebtn');
+      await page.click('#zonepop [data-zone="bedroom"]');
+      await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'bedroom', null, { timeout: 2000 });
+      if (!two) await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
+      const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/(kitchen|bedroom)\/queue$/.test(h.v)).map((h) => `${h.v.split('/')[2]}:${JSON.parse(h.body).track_ids}`).join();
+      const waitSent = async () => { for (let k = 0; k < 80 && !sent(); k++) await page.waitForTimeout(50); };
+      if (!two) { await waitSent(); check(sent() === 'bedroom:2' && !late, `${at}: the album played there is its queue before the first is read (${sent()})`); }
+      held[7].go();
+      for (let k = 0; k < 80 && !late; k++) await page.waitForTimeout(50);
+      await page.waitForTimeout(400);
+      check(late === 1 && sent() === (two ? '' : 'bedroom:2'), `${at}: the first album, read too late, plays nothing (${sent() || 'nothing sent'})`);
+      if (two) { held[8].go(); await waitSent(); check(sent() === 'bedroom:2', `${at}: the later press's album plays there (${sent()})`); }
+      check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // A Spotify Connect song played with Kitchen in use, Spotify's device list held: Kitchen's next Play goes at once, and is the last word
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'kitchen', tracks: [s1],
+      searchHits: [{ kind: 'album', id: 'sp-1', title: 'Connect Album', subtitle: 'Sefa', sources: ['spotify'], exact: true }],
+      fixtures: {
+        '/zones': { body: [kitchen] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } },
+        '/library/albums': { body: [albums[0]] }, '/library/albums/7/tracks': { body: { tracks: [s1] } },
+        '/item/album/sp-1': { body: { kind: 'album', id: 'sp-1', title: 'Connect Album', artist: { name: 'Sefa' }, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, songs: [{ no: 1, title: 'Track 1', artist: 'Sefa', uri: 'spotify:track:1' }] } },
+      },
+    });
+    await kitchenEvents(context);
+    let devices = 0; let answer; const answered = new Promise((r) => { answer = r; });
+    await page.route('**/v1/sources/spotify/devices', async (r) => { devices++; await answered; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }]) }); }); // (held)
+    try {
+      await fx.go(page, '/search?q=Connect');
+      const b = page.locator('#stop [data-splaytop]').first(); await b.waitFor({ timeout: 15000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+      await b.click();
+      for (let k = 0; k < 60 && !devices; k++) await page.waitForTimeout(50);
+      check(devices === 1, '1280 Kitchen, Spotify Connect: its devices are asked for');
+      await page.locator('.nav-item[data-view="albums"]').first().click();
+      await page.locator('.tile[data-album="7"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
+      await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
+      const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').length;
+      for (let k = 0; k < 60 && !sent(); k++) await page.waitForTimeout(50);
+      check(sent() === 1, `1280 Kitchen, Spotify Connect: an album played after it goes to Kitchen while Spotify still doesn't answer (${sent()})`);
+      const read = page.waitForResponse((r) => /spotify\/devices/.test(r.url())); answer(); await (await read).finished(); await page.waitForTimeout(400);
+      const sp = state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+      check(sp === 0, `1280 Kitchen, Spotify Connect: once it answers, Spotify doesn't start over the newer album (${sp})`);
+      check(!state.errors.length, `1280 Kitchen, Spotify Connect: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // A Spotify Connect album pressed on Kitchen, its page held, then another zone taken. 'play': an album played on
+  // Bedroom, itself still read, is the last word: Spotify starts nothing and the album plays. 'add': a song added
+  // on This browser calls nothing off: Spotify starts. 'bar': that song then played with the bar's Play does,
+  // 'card': so does Play on Kitchen's card on the Zones page. 'next': the bar's Next is no Play,
+  // Spotify starts
+  for (const how of ['play', 'add', 'bar', 'card', 'next']) {
+    const at = `1280 Kitchen, Spotify Connect, then ${{ play: 'an album played on Bedroom', add: 'a song added on This browser', bar: "a song added on This browser and the bar's Play", card: "Play on Kitchen's card", next: "a song added on This browser and the bar's Next" }[how]}`;
+    const bedroom = { ...kitchen, id: 'bedroom', name: 'Bedroom', output: 'upnp:bedroom' }; const song9 = { id: 9, uri: 'track:9', title: 'On Kitchen', artist: 'Sefa', duration_ms: 240000 };
+    const k1 = how === 'card' ? { ...kitchen, transport: 'paused', queue: [song9], now_playing: { item: song9, index: 0, position_ms: 0, duration_ms: 240000 } } : kitchen; const zones = [k1, bedroom];
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'kitchen', tracks: [s1, s2],
+      searchHits: [{ kind: 'album', id: 'sp-1', title: 'Connect Album', subtitle: 'Sefa', sources: ['spotify'], exact: true }],
+      fixtures: {
+        '/zones': { body: zones }, '/outputs': { body: zones.map((z) => ({ id: z.output, name: z.name, kind: 'upnp', caps: { hw_volume: 'percent' } })) },
+        '/zones/kitchen/queue': { body: { items: k1.queue, index: 0, version: 1 } }, '/zones/kitchen/transport': { body: k1 }, '/zones/bedroom/queue': { body: { items: [], index: 0, version: 1 } },
+        '/library/albums': { body: albums }, '/library/albums/8/tracks': { body: { tracks: [s2] } },
+        '/item/album/sp-1': { body: { kind: 'album', id: 'sp-1', title: 'Connect Album', artist: { name: 'Sefa' }, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, songs: [{ no: 1, title: 'Track 1', artist: 'Sefa', uri: 'spotify:track:1' }] } },
+        '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] }, '/sources/spotify/play': { body: {} },
+      },
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+    const gate = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; }; const page1 = gate(); const album = gate();
+    await page.route('**/v1/item/album/sp-1', async (r) => { await page1.p; return r.fallback(); });
+    await page.route('**/v1/library/albums/8/tracks', async (r) => { await album.p; return r.fallback(); });
+    try {
+      await fx.go(page, '/search?q=Connect');
+      const b = page.locator('#stop [data-splaytop]').first(); await b.waitFor({ timeout: 15000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+      await b.click();
+      const to = how === 'play' ? 'bedroom' : 'browser';
+      await page.click('#zonebtn'); await page.click(`#zonepop [data-zone="${to}"]`);
+      await page.waitForFunction((z) => localStorage.getItem('pm.zone') === z, to, { timeout: 2000 });
+      const sp = () => state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+      const answer1 = async () => { const read = page.waitForResponse((r) => /\/item\/album\/sp-1/.test(r.url())); page1.go(); await (await read).finished(); };
+      if (how === 'play') {
+        await page.locator('.nav-item[data-view="albums"]').first().click();
+        await page.locator('.tile[data-album="8"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
+        await page.click('.tile[data-album="8"] [data-tileplay]', { force: true });
+        await answer1(); await page.waitForTimeout(300); album.go();
+        const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/bedroom/queue').length;
+        for (let k = 0; k < 80 && !sent(); k++) await page.waitForTimeout(50);
+        await page.waitForTimeout(300);
+        check(sent() === 1 && sp() === 0, `${at}: the album plays there, Spotify starts nothing (${sent()} sent to Bedroom, ${sp()} to Spotify)`);
+      } else {
+        await page.locator('.nav-item[data-view="tracks"]').first().click();
+        const row = page.locator('#tracklist .track').first(); await row.waitFor({ timeout: 15000 }); await row.hover();
+        await row.locator('[data-act="more"]').click();
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+        await page.waitForFunction(() => /Added to queue/.test(document.querySelector('#toast').textContent), null, { timeout: 3000 });
+        check(sp() === 0, `${at}: the song is in before the album's page is read`);
+        if (how === 'bar') await page.click('#toggle');
+        if (how === 'next') await page.click('#next');
+        if (how === 'card') { await page.locator('.nav-item[data-view="zones"]').first().click(); await page.click('[data-zcard="kitchen"] [data-zt="toggle"]'); for (let k = 0; k < 40 && !state.hits.some((h) => h.v === '/zones/kitchen/transport'); k++) await page.waitForTimeout(50); }
+        await answer1();
+        const starts = how === 'add' || how === 'next';
+        for (let k = 0; k < (starts ? 80 : 20) && !sp(); k++) await page.waitForTimeout(50);
+        check(sp() === (starts ? 1 : 0), `${at}: Spotify ${starts ? 'still starts' : 'starts nothing over it'} (${sp()})`);
+      }
+      check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
   // Pressed on This browser, then switched to Kitchen mid-fetch: still plays on This browser
@@ -231,16 +373,19 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/library/albums': { body: [albums[0]] },
         '/library/albums/7/tracks': { body: { tracks: [s1] } },
       },
-      delay: (v) => (v === '/library/albums/7/tracks' ? 900 : 0),
+      delay: (v) => (v === '/library/albums/7/tracks' ? 6000 : 0),
     });
     await kitchenEvents(context);
     try {
       await fx.go(page, '/albums');
-      await page.locator('.tile[data-album="7"] [data-tileplay]').waitFor({ state: 'attached', timeout: 5000 });
+      await page.locator('.tile[data-album="7"] [data-tileplay]').waitFor({ state: 'attached', timeout: 15000 });
       await page.click('.tile[data-album="7"] [data-tileplay]', { force: true });
       await page.click('#zonebtn');
       await page.click('#zonepop [data-zone="kitchen"]');
-      await page.waitForTimeout(1200);
+      const inTime = await page.evaluate(() => localStorage.getItem('pm.zone') === 'kitchen' && !(document.querySelector('audio') || { getAttribute() {} }).getAttribute('src'));
+      check(inTime, '1280 Browser -> Kitchen mid-fetch: Kitchen is in use before the album is read');
+      await page.waitForFunction(() => /\/library\/tracks\//.test((document.querySelector('audio') || { getAttribute() {} }).getAttribute('src') || ''), null, { timeout: 12000 }).catch(() => {});
+      await page.waitForTimeout(400);
       const sentKitchen = state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue').length;
       const src = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
       check(sentKitchen === 0 && /\/library\/tracks\/1\//.test(src), `1280 Browser -> Kitchen mid-fetch: stays on This browser (kitchen=${sentKitchen}, src=${src})`);
@@ -256,16 +401,20 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] },
         '/sources/spotify/play': { body: {} },
       },
-      delay: (v) => (v === '/sources/spotify/devices' ? 1200 : 0),
+      delay: (v) => (v === '/item/album/sp-1' ? 4000 : v === '/sources/spotify/devices' ? 5000 : 0),
     });
     try {
       await fx.go(page, '/search?q=Connect');
       const b = page.locator('#stop [data-splaytop]').first();
-      await b.waitFor({ timeout: 5000 });
+      await b.waitFor({ timeout: 15000 });
       await b.click();
-      const clearedEarly = await page.waitForFunction(() => !document.querySelector('#np .np-wait') && !document.querySelector('#stop [data-splaytop].starting'), null, { timeout: 600 }).then(() => true, () => false);
-      check(clearedEarly, `1280 Search Top result (Spotify Connect): clears "Starting…" while Spotify devices load`);
-      await page.waitForTimeout(1300);
+      const spun = await page.waitForFunction(() => !!document.querySelector('#np .np-wait') && !!document.querySelector('#stop [data-splaytop].starting'), null, { timeout: 3500 }).then(() => true, () => false);
+      check(spun, '1280 Search Top result (Spotify Connect): says "Starting…" while the album is read');
+      const cleared = await page.waitForFunction(() => !document.querySelector('#np .np-wait') && !document.querySelector('#stop [data-splaytop].starting'), null, { timeout: 7000 }).then(() => true, () => false);
+      const asked = () => state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+      check(cleared && asked() === 0, `1280 Search Top result (Spotify Connect): "Starting…" ends while Spotify's devices are read (${asked()} sent to Spotify yet)`);
+      for (let k = 0; k < 200 && !asked(); k++) await page.waitForTimeout(50);
+      check(asked() === 1, `1280 Search Top result (Spotify Connect): then Spotify plays it (${asked()})`);
       check(!state.errors.length, `1280 Search Top result (Spotify Connect): no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }

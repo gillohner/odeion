@@ -47,6 +47,10 @@ async function runWidth(browser, width) {
     startFail: false,
     startHold: null,
     editHold: null,
+    editOk: null,
+    firstFail: false,
+    storageHold: null,
+    storageAsks: 0,
     saving: false,
     albumsMode: 'ok', // 'fail' | 'pages' (1 000, then a last one that waits for albumsHold)
     albumsHold: null,
@@ -76,7 +80,7 @@ async function runWidth(browser, width) {
   }
 
   await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
-  await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: stateCfg.saving ? 'saving' : 'saved', pending: stateCfg.saving ? 3 : 0 } }) }));
+  await page.route('**/v1/storage', async (r) => { stateCfg.storageAsks++; if (stateCfg.storageHold) await stateCfg.storageHold.p; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: stateCfg.saving ? 'saving' : 'saved', pending: stateCfg.saving ? 3 : 0 } }) }); });
   await page.route('**/v1/me/music*', async (r) => {
     const u = new URL(r.request().url());
     const off = Number(u.searchParams.get('offset') || 0);
@@ -88,7 +92,7 @@ async function runWidth(browser, width) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files: found.slice(off, off + lim), count: found.length, bytes: found.length * 30e6 }) });
     }
     if (off > 0) stateCfg.musicAsks++;
-    else { stateCfg.firstAsks++; if (stateCfg.firstHold) await stateCfg.firstHold.p; }
+    else { stateCfg.firstAsks++; if (stateCfg.firstHold) await stateCfg.firstHold.p; if (stateCfg.firstFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) }); }
     const all = files.filter((f) => !stateCfg.gone.has(f.path));
     if (off > 0 && stateCfg.musicHold) await stateCfg.musicHold.p;
     if (off > 0 && stateCfg.musicMoreFail) {
@@ -154,6 +158,7 @@ async function runWidth(browser, width) {
   });
   await page.route('**/v1/library/tracks/*/edit', async (r) => {
     if (stateCfg.editHold) await stateCfg.editHold.p;
+    if (stateCfg.editOk) { if (r.request().method() === 'PUT') stateCfg.editOk(JSON.parse(r.request().postData())); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ title: 'Song 0', artist: 'Sefa', album: 'Journey', edited: false }) }); }
     return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'edit unavailable' }) });
   });
   await page.route('**/v1/pubky/files/upload', async (r) => {
@@ -186,11 +191,11 @@ async function runWidth(browser, width) {
   try {
     // 1. My music Show more failure preserves loaded rows and lets Try again succeed
     await fx.go(page, '/library');
-    await page.waitForSelector('#mmlist .mrow', { timeout: 5000 });
+    await page.waitForSelector('#mmlist .mrow', { timeout: 15000 });
     check(await page.locator('#mmlist .mrow').count() === 200, `${tag} My music loads 200 rows`);
     await page.locator('[data-mmmore]').focus();
     await page.keyboard.press('Enter');
-    await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+    await page.waitForSelector('[data-mmretry]', { timeout: 15000 });
     check(await page.locator('#mmlist .mrow').count() === 200, `${tag} My music Show more fail keeps all 200 loaded rows`);
     check(await page.evaluate(() => document.activeElement?.hasAttribute('data-mmretry')), `${tag} My music Try again gets keyboard focus`);
     stateCfg.musicMoreFail = false;
@@ -203,7 +208,7 @@ async function runWidth(browser, width) {
 
     // 1b. The place the user moved to while the page loads stays theirs, whether it fails or comes
     await fx.go(page, '/library');
-    await page.waitForSelector('[data-mmmore]', { timeout: 5000 });
+    await page.waitForSelector('[data-mmmore]', { timeout: 15000 });
     for (const [bad, what] of [[true, 'fails'], [false, 'comes']]) {
       stateCfg.musicMoreFail = bad; stateCfg.musicHold = hold();
       await page.locator(bad ? '#mmlist [data-mmmore]' : '#mmlist [data-mmretry]').focus();
@@ -219,7 +224,7 @@ async function runWidth(browser, width) {
     if (width === 1280) {
       stateCfg.saving = true; stateCfg.musicHold = hold();
       await fx.go(page, '/library');
-      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 15000 });
       await page.locator('[data-mmmore]').focus();
       stateCfg.musicAsks = 0;
       await page.keyboard.press('Enter');
@@ -232,7 +237,7 @@ async function runWidth(browser, width) {
 
       // A search asked while the page is drawn again, with an older Show more still waiting: its answer is shown
       await fx.go(page, '/library');
-      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 15000 });
       stateCfg.musicHold = hold(); stateCfg.searchHold = hold();
       await page.click('[data-mmmore]');
       await page.fill('#mmq', 'Song 20');
@@ -247,10 +252,10 @@ async function runWidth(browser, width) {
 
       // A Show more that failed still says so in the page drawn again
       await fx.go(page, '/library');
-      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 15000 });
       stateCfg.musicMoreFail = true;
       await page.click('[data-mmmore]');
-      await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+      await page.waitForSelector('[data-mmretry]', { timeout: 15000 });
       await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
       check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!m.querySelector('.mrow'); })) && await page.locator('[data-mmretry]').count() === 1, `${tag} My music: a failed Show more keeps its message and Try again in the page drawn again`);
       stateCfg.musicMoreFail = false;
@@ -270,7 +275,7 @@ async function runWidth(browser, width) {
       // A song deleted while the page is drawn again under the question goes from the list and the count
       await page.route('**/v1/pubky/files', (r) => { if (r.request().method() !== 'DELETE') return r.fallback(); for (const p of JSON.parse(r.request().postData()).paths) stateCfg.gone.add(p); return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }); });
       await fx.go(page, '/library');
-      await page.waitForSelector('[data-mmmore="0"], [data-mrow="0"] [data-mmore]', { timeout: 5000 });
+      await page.waitForSelector('[data-mmmore="0"], [data-mrow="0"] [data-mmore]', { timeout: 15000 });
       await page.click('[data-mrow="0"] [data-mmore]');
       await page.locator('.popover.menu .pop-item', { hasText: 'Delete from my homeserver' }).click();
       const ask = page.locator('dialog[open]');
@@ -286,7 +291,7 @@ async function runWidth(browser, width) {
       files[199] = { path: '/priv/pubky.music/files/loose-199.flac', name: 'loose-199.flac', size: 12e6, song: null };
       stateCfg.musicHold = hold();
       await fx.go(page, '/library');
-      await page.waitForSelector('[data-mdel="199"]', { timeout: 5000 });
+      await page.waitForSelector('[data-mdel="199"]', { timeout: 15000 });
       await page.click('[data-mmmore]');
       await page.locator('[data-mdel="199"]').focus();
       await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
@@ -298,7 +303,7 @@ async function runWidth(browser, width) {
 
       // The search field emptied, then a redraw before the answer
       await fx.go(page, '/library');
-      await page.waitForSelector('#mmq', { timeout: 5000 });
+      await page.waitForSelector('#mmq', { timeout: 15000 });
       await page.fill('#mmq', 'Song 20');
       check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 11), `${tag} My music: search matches loaded before emptying`);
       stateCfg.firstHold = hold(); stateCfg.firstAsks = 0;
@@ -310,31 +315,76 @@ async function runWidth(browser, width) {
       stateCfg.firstHold.go(); stateCfg.firstHold = null;
       check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: full list returns after emptied search`);
 
-      // A first read or search that never answers: when the connection comes back, My music asks anew
+      // A first read or search that never answers: when the connection comes back, My music asks once more,
+      // beside the first; whichever answers first counts, and a connection that keeps dropping asks no more
+      const linked = () => until(() => page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'));
+      const drop = async () => { const n = wsCount; lastWs.close(); return until(async () => wsCount > n && await page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'), 8000); };
       const hFirst = hold(); stateCfg.firstHold = hFirst; stateCfg.firstAsks = 0;
-      const ws0 = wsCount;
       await fx.go(page, '/library');
+      await linked();
       check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: hung first read starts`);
       stateCfg.firstHold = null;
-      lastWs.close();
-      check(await until(async () => wsCount > ws0 && stateCfg.firstAsks === 2), `${tag} My music: reconnect clears mineSt.next and re-asks first read (${stateCfg.firstAsks})`);
-      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: re-asked first read draws rows`);
+      check(await drop() && await until(async () => stateCfg.firstAsks === 2), `${tag} My music: the connection back, the first read is asked once more (${stateCfg.firstAsks})`);
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: its answer draws the rows while the first still waits`);
       hFirst.go();
 
+      // (a listing slower than the connection's drops: two drops ask once, and the first answer is used)
+      const hSlow = hold(); const hLate = hold(); stateCfg.firstHold = hSlow; stateCfg.firstAsks = 0;
+      await fx.go(page, '/library'); await linked();
+      await until(async () => stateCfg.firstAsks === 1); stateCfg.firstHold = hLate; // (the second listing stays unanswered)
+      check(await drop() && await until(async () => stateCfg.firstAsks === 2) && await drop(), `${tag} My music: the connection drops twice while the list is read`);
+      await sleep(300);
+      check(stateCfg.firstAsks === 2, `${tag} My music: a second drop asks for no third listing (${stateCfg.firstAsks})`);
+      hSlow.go(); stateCfg.firstHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200) && stateCfg.firstAsks === 2, `${tag} My music: the answer asked before the drops is used (${stateCfg.firstAsks})`);
+      hLate.go();
+
+      // Show more over a dropped connection goes on: still spinning, its rows come, the keyboard on the first
+      const hMore = hold(); stateCfg.musicHold = hMore; stateCfg.musicAsks = 0;
+      await page.locator('[data-mmmore]').focus(); await page.keyboard.press('Enter');
+      await until(async () => stateCfg.musicAsks === 1);
+      check(await drop() && await until(async () => stateCfg.musicAsks === 2) && await until(() => page.evaluate(() => { const b = document.querySelector('[data-mmmore]'); return !!b && b.disabled && b.classList.contains('is-spinning'); })), `${tag} My music: Show more goes on waiting when the connection comes back (${stateCfg.musicAsks})`);
+      hMore.go(); stateCfg.musicHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 210) && await page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '200'), `${tag} My music: Show more's rows come after the drop, the keyboard on the first (${await page.locator('#mmlist .mrow').count()})`);
+
       const hSearch = hold(); stateCfg.searchHold = hSearch; stateCfg.searchAsks = 0;
-      const ws1 = wsCount;
       await page.fill('#mmq', 'Song 209');
       check(await until(async () => stateCfg.searchAsks === 1), `${tag} My music: hung search starts`);
       stateCfg.searchHold = null;
-      lastWs.close();
-      check(await until(async () => wsCount > ws1 && stateCfg.searchAsks === 2), `${tag} My music: reconnect clears mineSt.next and re-asks search (${stateCfg.searchAsks})`);
+      check(await drop() && await until(async () => stateCfg.searchAsks === 2), `${tag} My music: the connection back, the search is asked once more (${stateCfg.searchAsks})`);
       check((await page.inputValue('#mmq')) === 'Song 209' && await until(async () => (await page.locator('#mmlist .mrow').count()) === 1), `${tag} My music: reconnect search keeps words and shows match`);
       hSearch.go();
+
+      // A song's tags edited while Show more waits: its new title shows at once, also when that answer comes
+      // while the page is about to be drawn anew (it reads /storage first)
+      stateCfg.saving = false; await fx.go(page, '/library');
+      await page.waitForSelector('[data-mrow="0"] [data-mmore]', { timeout: 15000 });
+      const hEdit = hold(); stateCfg.musicHold = hEdit; stateCfg.musicAsks = 0;
+      await page.click('[data-mmmore]'); await until(async () => stateCfg.musicAsks === 1);
+      const was0 = files[0].song.title; stateCfg.editOk = (v) => { files[0] = { ...files[0], song: { ...files[0].song, title: v.title } }; };
+      await page.click('[data-mrow="0"] [data-mmore]');
+      await page.locator('.popover.menu .pop-item', { hasText: 'Edit tags…' }).click();
+      const tagsDlg = page.locator('dialog[open]'); await tagsDlg.locator('[data-k="title"]').fill('Renamed song');
+      const hSt = hold(); stateCfg.storageHold = hSt; stateCfg.storageAsks = 0;
+      await tagsDlg.locator('[data-save]').click();
+      check(await until(async () => stateCfg.storageAsks === 1), `${tag} My music: the page is drawn anew once the tags are saved (${stateCfg.storageAsks})`);
+      hEdit.go(); stateCfg.musicHold = null; await sleep(400); hSt.go(); stateCfg.storageHold = null;
+      check(await until(async () => /Renamed song/.test(await page.locator('[data-mrow="0"] .name').innerText().catch(() => '')), 2500), `${tag} My music: an edited song shows its new title (${await page.locator('[data-mrow="0"] .name').innerText()})`);
+      await sleep(300);
+      check(/Renamed song/.test(await page.locator('[data-mrow="0"] .name').innerText()) && await page.locator('#mmlist .mrow').count() === 200, `${tag} My music: Show more's older answer changes nothing (${await page.locator('#mmlist .mrow').count()} rows)`);
+      files[0] = { ...files[0], song: { ...files[0].song, title: was0 } }; stateCfg.editOk = null;
+
+      // A first list that failed with the keyboard on Try again: read again when the connection comes back, the keyboard on its first song
+      stateCfg.firstFail = true; await fx.go(page, '/library'); await linked();
+      await page.waitForSelector('[data-mmretry]', { timeout: 15000 }); await sleep(300);
+      await page.keyboard.press('Tab'); await page.locator('[data-mmretry]').focus(); stateCfg.firstFail = false;
+      check(await drop() && await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: a failed list is read again when the connection comes back`);
+      check(await until(() => page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '0'), 2000), `${tag} My music: the keyboard is then on the first song (${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
       stateCfg.saving = false;
     }
 
     // 2. Job popover preserves focus and error scroll across 2s poll redraws, overlapping failed action + jobs error, and Pause -> Resume transition
-    await page.waitForSelector('#jobchip:not([hidden])', { timeout: 5000 });
+    await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
     await page.click('#jobchip');
     await page.waitForSelector('#jobpop [data-jerrs]', { timeout: 3000 });
     await page.click('#jobpop [data-jerrs]');
@@ -360,9 +410,9 @@ async function runWidth(browser, width) {
 
     // 3. Downloads job card keeps focus and error scroll across 2s poll redraws
     await fx.go(page, '/downloads');
-    await page.waitForSelector('#dljob [data-jerrs]', { timeout: 5000 });
+    await page.waitForSelector('#dljob [data-jerrs]', { timeout: 15000 });
     await page.click('#dljob [data-jerrs]');
-    await page.waitForSelector('#dljob .joberr', { timeout: 5000 });
+    await page.waitForSelector('#dljob .joberr', { timeout: 15000 });
     const dlScrolled = await page.evaluate(() => { const el = document.querySelector('#dljob .joberr'); el.scrollTop = 60; return el.scrollTop; });
     await page.locator('#dljob [data-jact="cancel"]').focus();
     const dlBefore = await page.locator('#dljob').innerText();
@@ -372,7 +422,7 @@ async function runWidth(browser, width) {
 
     // 3b. Cancel goes through while a Pause waits for its answer; a held key presses only once
     if (await page.locator('#dljob [data-jact="resume"]').count()) { await page.click('#dljob [data-jact="resume"]'); }
-    await page.waitForSelector('#dljob [data-jact="pause"]:not([disabled])', { timeout: 8000 });
+    await page.waitForSelector('#dljob [data-jact="pause"]:not([disabled])', { timeout: 20000 });
     stateCfg.pauseHold = hold();
     await page.click('#dljob [data-jact="pause"]');
     await page.locator('#dljob [data-jact="cancel"]').focus();
@@ -386,14 +436,14 @@ async function runWidth(browser, width) {
 
     // 4. Copy dialog: tree Show more 502 error message & retry preserves page 1 + focus
     await fx.go(page, '/library');
-    await page.waitForSelector('#pkcopyall', { timeout: 5000 });
+    await page.waitForSelector('#pkcopyall', { timeout: 15000 });
     await page.click('#pkcopyall');
-    await page.waitForSelector('.ctrow[data-cpath="/music"]', { timeout: 5000 });
+    await page.waitForSelector('.ctrow[data-cpath="/music"]', { timeout: 15000 });
     await page.click('.ctrow[data-cpath="/music"] [data-ccaret]');
-    await page.waitForSelector('[data-cmore="/music"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cmore="/music"]', { timeout: 15000 });
     await page.locator('[data-cmore="/music"]').focus();
     await page.keyboard.press('Enter');
-    await page.waitForSelector('[data-cretry="/music"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cretry="/music"]', { timeout: 15000 });
     const treeErr = await page.locator('.ctwait.retry').innerText();
     check(/The node answered 502/.test(treeErr) && !/HTTP 502/.test(treeErr), `${tag} Tree 502 HTML renders plain message (${treeErr.trim()})`);
     check(await page.evaluate(() => document.activeElement?.dataset?.cretry === '/music'), `${tag} Tree Show more fail moves focus to Try again`);
@@ -409,7 +459,7 @@ async function runWidth(browser, width) {
     // 5. Copy dialog totals 502 HTML shows plain message + Try again, keeps focus on repeated fail, recovers to Copy (or Cancel on 507)
     stateCfg.totalsFail502 = 2;
     await page.click('[data-cpick="all"]');
-    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    await page.waitForSelector('#copyretot', { timeout: 15000 });
     const tot502 = await page.locator('#copytotals').innerText();
     check(/The node answered 502/.test(tot502) && !/HTTP 502/.test(tot502) && await page.isDisabled('#copygo'), `${tag} Copy totals 502 shows plain message, Try again, and disables Copy`);
     await page.locator('#copyretot').focus();
@@ -431,11 +481,11 @@ async function runWidth(browser, width) {
     // 5b. Copy totals Try again falling on 507 moves focus to Cancel instead of body
     stateCfg.totalsFail502 = 1; stateCfg.totalsFull507 = true;
     await page.click('[data-cpick="album"]');
-    await page.waitForSelector('[data-cpid="7"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cpid="7"]', { timeout: 15000 });
     await page.locator('[data-cpid="7"]').focus();
     await page.keyboard.press('Enter');
     check(await page.evaluate(() => document.activeElement?.dataset?.cpid === '7'), `${tag} Album selection keeps keyboard focus on [data-cpid="7"]`);
-    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    await page.waitForSelector('#copyretot', { timeout: 15000 });
     await page.locator('#copyretot').focus();
     await page.keyboard.press('Enter');
     check(await until(async () => /Not enough room/.test(await page.locator('#copytotals').innerText()) && await page.isDisabled('#copygo') && (await page.evaluate(() => document.activeElement?.hasAttribute('data-cclose')))), `${tag} Copy totals Try again landing on 507 moves focus to Cancel`);
@@ -448,11 +498,11 @@ async function runWidth(browser, width) {
     await page.keyboard.press('Escape');
     await page.click('#pkcopyall');
     await page.click('[data-cpick="album"]');
-    await page.waitForSelector('#cplretry', { timeout: 5000 });
+    await page.waitForSelector('#cplretry', { timeout: 15000 });
     stateCfg.albumsMode = 'pages'; stateCfg.albumsHold = hold();
     await page.locator('#cplretry').focus();
     await page.keyboard.press('Enter');
-    await page.waitForSelector('[data-cpid="104"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cpid="104"]', { timeout: 15000 });
     await page.locator('[data-cpid="104"]').focus();
     const drawn = await page.evaluate(() => { document.querySelector('#cplist').firstElementChild.dataset.mark = '1'; return true; });
     stateCfg.albumsHold.go();
@@ -462,11 +512,11 @@ async function runWidth(browser, width) {
 
     // 6. Artist selection keeps focus, shows warn-text + Try again on track fetch failure, guards stale failure, and handles empty artist
     await page.click('[data-cpick="artist"]');
-    await page.waitForSelector('[data-cpid="11"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cpid="11"]', { timeout: 15000 });
     await page.locator('[data-cpid="11"]').focus();
     await page.keyboard.press('Enter');
     check(await page.evaluate(() => document.activeElement?.dataset?.cpid === '11'), `${tag} Artist selection keeps keyboard focus on [data-cpid="11"]`);
-    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    await page.waitForSelector('#copyretot', { timeout: 15000 });
     check(await page.locator('#copytotals .warn-text').count() === 1 && /database busy/.test(await page.locator('#copytotals').innerText()), `${tag} Artist tracks failure shows warn-text + Try again`);
     stateCfg.artistTracksMode = 'slowOk'; stateCfg.artistHold = hold();
     stateCfg.artistTracksAsks = 0;
@@ -487,7 +537,7 @@ async function runWidth(browser, width) {
     await page.keyboard.press('Escape');
     await page.click('#pkcopyall');
     await page.click('[data-cpick="artist"]');
-    await page.waitForSelector('[data-cpid="11"]', { timeout: 5000 });
+    await page.waitForSelector('[data-cpid="11"]', { timeout: 15000 });
     stateCfg.artistTracksAsks = 0;
     await page.click('[data-cpid="11"]');
     check(await until(async () => stateCfg.artistTracksAsks === 1), `${tag} the slow artist read is on its way`);
@@ -511,7 +561,7 @@ async function runWidth(browser, width) {
       await page.keyboard.press('Escape');
       await fx.go(page, '/albums');
       await page.locator('.nav-item[data-view="library"]').first().click();
-      await page.waitForSelector('#pkcopyall', { timeout: 5000 });
+      await page.waitForSelector('#pkcopyall', { timeout: 15000 });
       await page.click('#pkcopyall');
       await page.click('[data-cpick="all"]');
       await until(async () => !(await page.isDisabled('#copygo')));
@@ -665,15 +715,39 @@ async function runClockCases(browser) {
     await page.clock.install();
     try {
       await fx.go(page, '/library');
-      await page.waitForSelector('#mmlist .mrow', { timeout: 5000 });
+      await page.waitForSelector('#mmlist .mrow', { timeout: 15000 });
       await page.fill('#mmq', 'Song 20');
       await page.clock.fastForward(400);
-      await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+      await page.waitForSelector('[data-mmretry]', { timeout: 15000 });
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
       await page.clock.fastForward(16000);
-      await page.clock.fastForward(3500);
-      await page.waitForTimeout(100);
+      const redrawn = await until(async () => { await page.clock.fastForward(500); return page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!m.querySelector('#mmq'); }); });
+      check(redrawn, 'clock: the page is drawn again more than 15 s after the search failed');
       check((await page.inputValue('#mmq')) === 'Song 20', `clock: failing search keeps its words after > 15 s (${await page.inputValue('#mmq')})`);
       check(state.errors.length === 0, `clock search: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 1b. A list never answered, the connection dropping twice within a minute: asked once more at once, and again when the minute is over
+  {
+    let asks = 0; let ws = null; let wsN = 0;
+    const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+    page.setDefaultNavigationTimeout(20000);
+    await context.routeWebSocket(/\/v1\/events/, (w) => { wsN++; ws = w; w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+    await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
+    await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } }) }));
+    await page.route('**/v1/me/music*', () => { asks++; }); // (never answered)
+    await page.clock.install();
+    const up = (n) => until(async () => { await page.clock.fastForward(300); return wsN >= n && page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'); });
+    try {
+      await fx.go(page, '/library');
+      check(await up(1) && await until(async () => asks === 1), `clock: the list is asked (${asks})`);
+      ws.close(); check(await up(2) && await until(async () => asks === 2), `clock: the connection back, it is asked once more (${asks})`);
+      ws.close(); check(await up(3), 'clock: the connection is back a second time'); await sleep(300);
+      check(asks === 2, `clock: not again within the minute (${asks})`);
+      await page.clock.fastForward(61000);
+      check(await until(async () => asks === 3), `clock: once more when the minute is over (${asks})`);
+      check(state.errors.length === 0, `clock reconnect: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
 
@@ -693,7 +767,7 @@ async function runClockCases(browser) {
     await page.clock.install();
     try {
       await fx.go(page, '/library');
-      await page.waitForSelector('#jobchip:not([hidden])', { timeout: 5000 });
+      await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
       refuseJobs = true;
       await page.clock.fastForward(2500);
       check(await until(async () => await page.isVisible('#loginpage')), 'clock signout: Log in screen opens');

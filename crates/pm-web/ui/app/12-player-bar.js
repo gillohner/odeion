@@ -449,15 +449,21 @@
   const readAndPlay = async (title, load, play) => {
     const ask = pressAsk();
     const browser = ask.zid === BROWSER;
-    const turn = browser ? { zid: BROWSER, open: true, signal: null } : null;
+    const turn = browser ? hereTurn() : null;
     const rw = readWait(ask.zid, title || '');
     const ac = rw.signal ? null : new AbortController();
     let cut = null;
     if (ac) { ac.signal.why = new Error('The songs did not load in 20 seconds'); cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }
-    const stale = () => (browser ? !lastAsked(BROWSER, ask) : isBrowser() ? (queueAsks.get(BROWSER) || 0) > ask.n : !lastAsked(ask.zid, ask));
+    // (something newer was asked where they would land: this browser when pressed here, else the zone in use
+    // by now, so an album read too late never replaces a queue started on another speaker meanwhile. Or, on
+    // a speaker, where they were pressed: of two albums pressed there only the later one goes on to the next
+    // speaker. On This browser, taken meanwhile, only what was asked there counts: see ownAsk)
+    const newer = (zid) => (queueAsks.get(zid) || 0) > ask.n;
+    const stale = () => (browser || isBrowser() ? newer(BROWSER) : newer(state.zone) || newer(ask.zid));
     try {
       const data = await load(rw.signal || ac.signal);
-      if (stale()) return false;
+      // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
+      if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
       rw.keep();
       return await play(data, ask, turn);
     } catch (er) {

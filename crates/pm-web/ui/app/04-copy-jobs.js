@@ -371,7 +371,7 @@
         if (closed) return;
         const msg = r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload');
         if (gen !== tot.gen) { toast(msg, 'error'); return; }
-        totals.innerHTML = `<span class="warn-text">${esc(msg)}</span>`; go.disabled = false;
+        totals.innerHTML = `<span class="warn-text">${esc(msg)}</span>`; go.disabled = t.busy; // (a folder being ticked: its count turns it on)
         if (had && document.activeElement === document.body) go.focus({ preventScroll: true });
         return;
       }
@@ -416,7 +416,9 @@
     // (a read on its way is waited for only by the page drawn again: one opened again asks anew, so an
     // answer that never comes doesn't hold it. No limit of its own: the node lists every file for each
     // page, which may take minutes)
+    // (drawn again after more than 15 s with nothing on its way: the words typed stay, the files are read anew)
     const was = state.mineSt; if (was && !redrawing('library:mine')) was.next = null;
+    if (was && !was.next && Date.now() - was.at >= 15000) { was.loaded = false; was.local = null; }
     const kept = was && (redrawing('library:mine') || was.next || Date.now() - was.at < 15000) ? was : null;
     const st = kept || { q: '', files: [], count: 0, bytes: 0, gen: 0, local: null, at: 0, loaded: false };
     state.mineSt = st;
@@ -487,7 +489,20 @@
       const qs = new URLSearchParams({ offset: String(more ? st.files.length : 0), limit: String(MINE_PAGE) }); if (st.q) qs.set('q', st.q);
       const url = `/me/music?${qs}`;
       if (!(again && st.next && st.next.url === url)) {
-        const nx = st.next = { url, more: !!more, p: api('GET', url).finally(() => { if (st.next === nx) st.next = null; }) };
+        // (`again`: the connection dropped and came back while this one waits, so its answer may never come:
+        // asked once more beside it, and the first answer counts. Once a minute at most, or a connection
+        // that keeps dropping would have the node list every file again and again)
+        const nx = st.next = { url, more: !!more, left: 0, at: 0 };
+        nx.p = new Promise((ok, no) => {
+          const ask = () => { nx.left++; api('GET', url).then(ok, (e) => { if (!--nx.left) no(e); }); };
+          nx.again = () => {
+            if (st.next !== nx || state.mineSt !== st || !$('#mmfiles')) return;
+            clearTimeout(nx.t); const wait = nx.at ? nx.at + 60000 - Date.now() : 0;
+            if (wait > 0) { nx.t = setTimeout(nx.again, wait); return; }
+            nx.at = Date.now(); ask();
+          };
+          ask();
+        }).finally(() => { clearTimeout(nx.t); if (st.next === nx) st.next = null; });
       }
       let r; try { r = await st.next.p; } catch (e) {
         if (gen !== st.gen || !box.isConnected) return;

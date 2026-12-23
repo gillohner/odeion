@@ -138,6 +138,7 @@ const clean = async (page, state, where) => {
             const h1El = document.elementFromPoint(midX, h1.top + 1);
             return { topHit: topEl === a || a.contains(topEl), botHit: botEl === a || a.contains(botEl), h1Clear: h1El !== a && !a.contains(h1El) && r.bottom <= h1.top + 1 };
           });
+          assert.match(await page.evaluate(() => getComputedStyle(document.querySelector('#shauthor code')).textDecorationLine), /underline/, `${at}: the sharer's key reads as a link`);
           assert.ok(hit.topHit && hit.botHit && hit.h1Clear, `${at}: #shauthor reaches >= 44 px vertically without overlapping heading (${JSON.stringify(hit)})`);
         }
         await author.click();

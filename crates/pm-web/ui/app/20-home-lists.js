@@ -102,10 +102,10 @@
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
   const discoverPlay = async (it, v, anchor, o = {}) => {
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, !!o.how && o.how !== 'replace' && o.how !== 'now') }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
     if (!o.turn) {
       if (!isBrowser()) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
-      o = { ...o, turn: { zid: BROWSER, open: true, signal: null } };
+      o = { ...o, turn: hereTurn() };
     }
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
@@ -115,8 +115,9 @@
       const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
       let plan;
       try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error'); return false; }
-      if (stale()) return false;
       const pf = plan.plays_from;
+      // (nor does its picker open over what a later press started; a Spotify Connect play asks by itself: spotifyPlay)
+      if (!(pf && pf.mode === 'connect') && stale()) return false;
       if (pf && pf.service === 'library') {
         try {
           const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, sig ? { signal: sig } : {}).then((t) => { if (rw) rw.read(); return t; })));
@@ -128,8 +129,8 @@
         }
       }
       if (pf && pf.mode === 'connect') {
-        if (rw) rw.drop();
-        await spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, { ask: o.ask, browser: onBrowser(o) && (replace || at === 'now') });
+        // (Spotify plays it on its own device: not waited for, so it holds no zone's turn)
+        spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask);
         return false;
       }
       // "Playing from <service>" once the songs found start in place of the queue or now: not before a

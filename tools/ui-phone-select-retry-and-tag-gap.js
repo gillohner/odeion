@@ -73,7 +73,7 @@ const fixtures = {
           const pr = pfr.getBoundingClientRect();
           const cx = pr.left + pr.width / 2;
           const cy = pr.top + pr.height / 2;
-          const pts = [[-20, 0], [20, 0], [0, -20], [0, 20]].map(([dx, dy]) => {
+          const pts = [[-21.5, 0], [21.5, 0], [0, -21.5], [0, 21.5]].map(([dx, dy]) => {
             const h = document.elementFromPoint(cx + dx, cy + dy);
             return !!h && (h === pfr || pfr.contains(h));
           });
@@ -105,7 +105,7 @@ const fixtures = {
             const sr = sel.getBoundingClientRect();
             const rr = row.getBoundingClientRect();
             const mr = more.getBoundingClientRect();
-            const hitRow = document.elementFromPoint(mr.left + mr.width / 2, rr.top + 4);
+            const hitRow = document.elementFromPoint(mr.left + mr.width / 2, rr.top + 1.5);
             const hitMoreTop = document.elementFromPoint(mr.left + mr.width / 2, mr.top - 5);
             return {
               selH: sr.height,
@@ -137,6 +137,7 @@ const fixtures = {
 
         await fx.go(page, '/');
         await page.waitForSelector('#h-trending-songs .hbody [data-hgrid] + .list');
+        if (cfg.zoom !== 100) await textZoom(page, cfg.zoom);
         const homeGap = await page.evaluate(() => {
           const l1 = document.querySelector('#h-trending-songs .hbody > .list');
           const g = document.querySelector('#h-trending-songs .hbody > [data-hgrid]');

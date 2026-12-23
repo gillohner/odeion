@@ -209,7 +209,7 @@
     const tracker = fromPop ? trackAct() : null;
     // (a new queue there and none here, whichever way it moves: a late start asked on either zone
     // before the move's write starts nothing; a move refused before it writes changes nothing)
-    const moved = () => { askQueue(target); askQueue(from); };
+    const moved = () => { askQueue(target, true); askQueue(from, true); };
     moving = true; moveTarget = target;
     $$('[data-move]', zonePop).forEach((b) => { b.disabled = true; if (b.dataset.move === target) b.innerHTML = '<span class="spin"></span> Moving…'; });
     if (fromPop) zonePop.focus({ preventScroll: true });

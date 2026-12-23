@@ -72,7 +72,7 @@
     const v = await editTagsDialog(cur); if (!v) return;
     try {
       if (v.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, v);
-      toast(v.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.view === 'library') render();
+      toast(v.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
     } catch (e) { toast(e.message, 'error'); }
   };
   // (anchor: the ⋯ it was chosen from; on a search result, the focus goes on to the next result's ⋯
