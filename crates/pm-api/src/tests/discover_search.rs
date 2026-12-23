@@ -2401,7 +2401,9 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // 6. Too many duplicate tags is refused cleanly before feed_tags dedup, and unplayable play -> 422
+    // 6. Too many duplicate tags is refused cleanly before feed_tags dedup, 6 tags ok on "me",
+    //    tagging ONLY a TIDAL URL merges with the library track via Pinakes group_id & preserves also_on,
+    //    and unplayable play -> 422.
     let dup_tags: Vec<&str> = std::iter::repeat_n("night", 25).collect();
     let (st, _) = send(
         "POST",
@@ -2411,6 +2413,40 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"reach": "me", "tags": ["a", "b", "c", "d", "e", "f"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    s.library
+        .lock()
+        .unwrap()
+        .add_tag("t6", tidal_url, "tidalonlytag", 7)
+        .unwrap();
+    let (st, merged) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"reach": "me", "tags": ["tidalonlytag"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{merged}");
+    assert_eq!(merged["items"].as_array().unwrap().len(), 1, "{merged}");
+    assert_eq!(
+        merged["items"][0]["track_id"],
+        lib_track.id.unwrap().0,
+        "Pinakes group links library track even when only TIDAL URL was tagged: {merged}"
+    );
+    let srcs: Vec<&str> = merged["items"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["service"].as_str())
+        .collect();
+    assert!(srcs.contains(&"library") && srcs.contains(&"tidal"), "{srcs:?}");
     let (st, unplay) = send(
         "POST",
         "/v1/smart".into(),

@@ -152,10 +152,11 @@
       const openMore = moreOpen !== null ? moreOpen : usesDetailedRules();
       const reach = cur.reach || 'me';
       const tags = cur.tags || [];
+      const tagDraft = focusSel === '#smtagq' ? '' : ($('#smtagq', main)?.value || '');
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
-            <div class="chips" id="smtags">${tags.map((tg, i) => tagChip(tg, { own: true, del: `data-smtagrm="${i}"`, title: tg })).join('')}<input class="input sm" id="smtagq" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag" style="min-width:160px"><select class="input sm" id="smtagmatch" aria-label="Tag match">${tags.length > 1 ? '' : ''}<option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
+            <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag" style="min-width:160px"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
           </div>
           <div class="field smreach"><span>Tagged by</span>
@@ -224,8 +225,9 @@
         if (!clean) return;
         sync();
         if ((cur.tags || []).includes(clean)) { $('#smtagq').value = ''; return; }
-        if (cur.match === 'all' && cur.tags.length >= 3) {
-          toast('Up to 3 tags when matching all', 'error');
+        const maxTags = cur.reach !== 'me' ? (cur.match === 'all' ? 3 : 5) : 20;
+        if (cur.tags.length >= maxTags) {
+          toast(`Up to ${maxTags} tags${cur.reach !== 'me' && cur.match === 'all' ? ' when matching all' : ''}`, 'error');
           return;
         }
         cur.tags = [...cur.tags, clean];
@@ -253,7 +255,8 @@
           tagTimer = setTimeout(async () => {
             try {
               const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
-              if (!$('#smtaghits')) return;
+              const live = $('#smtagq', main);
+              if (!$('#smtaghits') || !live || live.value.trim().replace(/^#+/, '') !== q) return;
               const mine = (res.mine || []).map((t) => ({ label: t.label, note: `Your tag · ${t.count}`, own: true }));
               const others = (res.others || []).filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
               const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
@@ -285,7 +288,8 @@
         st = setTimeout(async () => {
           try {
             const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
-            if (!$('#smseedhits')) return;
+            const live = $('#smseedq', main);
+            if (!$('#smseedhits') || !live || live.value.trim() !== q) return;
             const cands = [
               ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
               ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),

@@ -1071,6 +1071,18 @@ fn saved_hit_url(src: &str, hit: &pm_sources::types::SourceHit) -> String {
     }
 }
 
+fn service_version(u: &str) -> Option<pm_sources::types::Version> {
+    let l = crate::discover::service_link(u, true)?;
+    (l.kind == "track").then(|| pm_sources::types::Version {
+        source: l.service.to_string(),
+        id: format!("{}:{}", l.kind, l.id),
+        label: service_label(l.service),
+        url: u.to_string(),
+        uri: crate::discover::playable_uri(u),
+        page: None,
+    })
+}
+
 fn add_non_library_annotations(
     pool: &mut PoolBuilder,
     tag_rows: &[pm_library::db::TagRow],
@@ -1151,7 +1163,7 @@ fn add_non_library_annotations(
             site: crate::discover::service_link(&tr.uri, true).map(|l| service_label(l.service)),
             page: tr.uri.starts_with("http").then(|| tr.uri.clone()),
             playable: crate::discover::playable_uri(&tr.uri),
-            also_on: Vec::new(),
+            also_on: service_version(&tr.uri).into_iter().collect(),
         };
         if !enrich(&tr.uri, &mut entry, &mut keys) {
             continue;
@@ -1186,8 +1198,8 @@ fn add_non_library_annotations(
             plays: (0, 0),
             site: crate::discover::service_link(&br.uri, false).map(|l| service_label(l.service)),
             page: br.uri.starts_with("http").then(|| br.uri.clone()),
-            playable: None,
-            also_on: Vec::new(),
+            playable: crate::discover::playable_uri(&br.uri),
+            also_on: service_version(&br.uri).into_iter().collect(),
         };
         if !enrich(&br.uri, &mut entry, &mut keys) {
             continue;
@@ -1296,8 +1308,16 @@ fn add_non_library_annotations(
             plays: (0, 0),
             site: net.site.clone(),
             page: net.page.clone(),
-            playable: None,
-            also_on: Vec::new(),
+            playable: crate::discover::playable_uri(&net.uri),
+            also_on: service_version(&net.uri)
+                .into_iter()
+                .chain(
+                    net.page
+                        .as_deref()
+                        .filter(|p| norm_url(p) != norm_url(&net.uri))
+                        .and_then(service_version),
+                )
+                .collect(),
         };
         if !enrich(&net.uri, &mut entry, &mut keys) {
             continue;
@@ -1498,7 +1518,7 @@ async fn evaluate_pool(
             push_cand(saved_hit_url(src, hit));
         }
     }
-    let described: HashMap<String, DiscoverItem> = if describe_candidates.is_empty() {
+    let mut described: HashMap<String, DiscoverItem> = if describe_candidates.is_empty() {
         HashMap::new()
     } else {
         let res = crate::discover::describe_uris(s, &describe_candidates).await;
@@ -1510,17 +1530,54 @@ async fn evaluate_pool(
         map
     };
 
+    if r.seeds.is_empty() && described.values().any(|d| d.group_id.is_some()) {
+        let mut lib_cands: Vec<String> = Vec::new();
+        let mut seen_lib: HashSet<String> = HashSet::new();
+        {
+            let lib = s.library.lock().expect("library poisoned");
+            let mut after = None;
+            loop {
+                let page = lib.list_tracks(after, 1000)?;
+                if page.is_empty() || lib_cands.len() >= 500 {
+                    break;
+                }
+                after = page.last().and_then(|t| t.id);
+                for t in page {
+                    if let Some(u) = t.publishable_uri().map(|p| p.to_url()) {
+                        let n = norm_url(&u);
+                        if !described.contains_key(&n) && seen_lib.insert(n) {
+                            lib_cands.push(u);
+                            if lib_cands.len() >= 500 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !lib_cands.is_empty() {
+            let res = crate::discover::describe_uris(s, &lib_cands).await;
+            for (req_u, d) in lib_cands.iter().zip(res) {
+                described.insert(norm_url(req_u), d.clone());
+                described.insert(norm_url(&d.uri), d);
+            }
+        }
+    }
+
     let mut pool = PoolBuilder::new();
     if let Some(tracks) = seed_lib_tracks {
         // Seed-based playlist keeps the library seed neighborhood as its pool, then annotates it.
         let seed_ids: HashSet<i64> = tracks.iter().filter_map(|t| t.id.map(|i| i.0)).collect();
         for t in tracks {
             let id = t.id.map(|i| i.0).unwrap_or_default();
-            let keys = track_keys(&t);
+            let mut keys = track_keys(&t);
             let uri = t
                 .publishable_uri()
                 .map(|u| u.to_url())
                 .unwrap_or_else(|| format!("library:track:{id}"));
+            if let Some(gid) = described.get(&norm_url(&uri)).and_then(|d| d.group_id.as_ref()) {
+                keys.push(format!("pg:{gid}"));
+            }
             let plays = pool_facts.plays.get(&id).copied().unwrap_or((0, 0));
             let mut utags = HashSet::new();
             if let Some(lbls) = pending_tags.get(&id) {
@@ -1551,7 +1608,7 @@ async fn evaluate_pool(
                 keys,
             );
         }
-        // Merge matching tags/bookmarks onto seed entries only.
+        // Merge matching tags/bookmarks/network hits onto seed entries only.
         for tr in &tag_rows {
             let mut tr_keys = Vec::new();
             keys_for_uri(&tr.uri, &mut tr_keys);
@@ -1564,10 +1621,18 @@ async fn evaluate_pool(
                 add_non_library_annotations(&mut pool, std::slice::from_ref(tr), &[], &[], &[], &described);
             }
         }
-    } else {
-        if needs_external {
-            add_non_library_annotations(&mut pool, &tag_rows, &bookmark_rows, &saved, &network, &described);
+        for net in &network {
+            let mut n_keys = Vec::new();
+            keys_for_uri(&net.uri, &mut n_keys);
+            if let Some(p) = &net.page {
+                keys_for_uri(p, &mut n_keys);
+            }
+            if n_keys.iter().any(|k| pool.keys.contains_key(k)) {
+                add_non_library_annotations(&mut pool, &[], &[], &[], std::slice::from_ref(net), &described);
+            }
         }
+    } else {
+        add_non_library_annotations(&mut pool, &tag_rows, &bookmark_rows, &saved, &network, &described);
         let lib = s.library.lock().expect("library poisoned");
         let mut after = None;
         loop {

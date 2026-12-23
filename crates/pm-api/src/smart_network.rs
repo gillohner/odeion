@@ -83,9 +83,10 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     if r.tags.len() > 20 {
         return Err(ApiError::bad_request("Up to 20 tags"));
     }
-    if pubky_music_specs::feed_tags(&r.tags)
-        .map_err(ApiError::bad_request)?
-        .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
+    if r.reach != "me"
+        && pubky_music_specs::feed_tags(&r.tags)
+            .map_err(ApiError::bad_request)?
+            .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
     {
         return Err(ApiError::bad_request("Up to 5 tags"));
     }
