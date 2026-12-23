@@ -49,7 +49,7 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
       const choosers = []; page.on('filechooser', (c) => choosers.push(c));
       await page.route('**/v1/import/roon*', async (r) => {
         const q = new URL(r.request().url()).searchParams; const file = q.get('file');
-        calls.push({ tags: q.get('tags'), dry: q.get('dry_run'), fav: q.get('favourites'), file });
+        calls.push({ tags: q.get('tags'), dry: q.get('dry_run'), fav: q.get('favourites'), id: q.get('import_id'), file });
         if (calls.length === 1) await new Promise((res) => setTimeout(res, 1200)); // the first check is slow
         if (q.get('dry_run') === 'false') await new Promise((res) => setTimeout(res, 500)); // and the import takes a moment
         if (net.slow) await new Promise((res) => setTimeout(res, net.slow));
@@ -220,6 +220,10 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
           check(!!lost && calls.length === n + 1 && lost.s === 'It isn’t clear whether this was imported. Try again' && /look in Collections and Bookmarks before you try again/.test(lost.e) && !/Nothing was imported/.test(lost.s), `${width}: an import whose answer never came (${mode}) says it may be in (${JSON.stringify(lost)})`);
         }
 
+        // Sent again after a lost answer, the import has the id it had, so the node makes no second collection; a check has none.
+        { const ids = calls.slice(-3).map((c) => (c.dry === 'false' ? c.id : `check:${c.id}`));
+          const [one, two] = calls.filter((c) => c.dry === 'false' && c.file === path.basename(SAME)).map((c) => c.id);
+          check(/^[0-9a-f]{32}$/.test(one || '') && one === two && calls.every((c) => c.dry === 'false' || c.id === null), `${width}: an import sent again keeps its id (${JSON.stringify(ids)})`); }
         // An option changed then checks the file again: it still says that the import may have gone through.
         n = calls.length; net.mode = 'ok';
         await page.uncheck('#roonfav');
@@ -254,6 +258,13 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         await page.click('#roonout [data-roon-again]');
         await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
         check(calls.length === n + 1 && calls[n].dry === 'false', `${width}: Try again retries Import directly (${calls.length - n} calls)`);
+        // Answered, the file is done with: chosen again, it is a new import.
+        { const was = calls[n].id; await page.locator('#roonfiles').setInputFiles(SAME);
+          await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+          n = calls.length; await page.click('#roongo');
+          await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+          const first = calls.filter((c) => c.dry === 'false' && c.file === path.basename(SAME))[0].id;
+          check(was === first && /^[0-9a-f]{32}$/.test(calls[n].id || '') && calls[n].id !== was, `${width}: an import that was answered gives the file a new id (${was}, ${calls[n].id})`); }
 
         // A file moved or deleted since it was chosen can't be read: that is said, not "Can’t reach the node".
         { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roon-')); const p = path.join(dir, 'gone.xlsx'); fs.writeFileSync(p, 'PK fixture');
