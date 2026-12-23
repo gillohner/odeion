@@ -299,10 +299,24 @@ pub struct PagePlayer {
     pub duration_ms: u64,
     pub paused: bool,
     pub native: bool,
+    /// The lengths the page knows, in ms by URL: of the song in its player and of the one handed
+    /// ahead. `None` from a page that says only `duration_ms`.
+    pub lengths: Option<Vec<(String, u64)>>,
     pub handlers: Vec<String>,
 }
 
 impl PagePlayer {
+    /// How long the page says the native engine's `url` is; 0 when it doesn't know. By URL: the
+    /// engine goes on to the next song while the page sleeps, and hears of a new one before the
+    /// page says more about it.
+    fn native_length(&self, url: &str) -> u64 {
+        match &self.lengths {
+            Some(l) => l.iter().find(|(u, _)| u == url).map_or(0, |(_, ms)| *ms),
+            None if self.native => self.duration_ms,
+            None => 0,
+        }
+    }
+
     pub fn playing(&self) -> bool {
         !self.paused && !self.title.is_empty()
     }
@@ -339,21 +353,23 @@ pub fn session_for_page(p: &PagePlayer, zone_name: &str) -> Session {
 
 /// Native timing is authoritative even when the DOM audio element remains paused, or the
 /// WebView is suspended. Metadata and next/previous handlers still belong to the page's queue.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct NativePlayback {
+    pub url: String,
     pub playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
 
-pub fn session_for_native(p: &PagePlayer, n: NativePlayback, volume: &Value) -> Session {
+pub fn session_for_native(p: &PagePlayer, n: &NativePlayback, volume: &Value) -> Session {
     let mut page = p.clone();
     page.paused = !n.playing;
     page.position_ms = n.position_ms;
     // (a stream that doesn't say its length, as TIDAL's: the page knows the song's)
-    if n.duration_ms > 0 || !p.native {
-        page.duration_ms = n.duration_ms;
-    }
+    page.duration_ms = match n.duration_ms {
+        0 => p.native_length(&n.url),
+        ms => ms,
+    };
     let mut s = session_for_page(&page, "This phone");
     s.can_seek = s.active && page.duration_ms > 0;
     s.volume = match volume.get("kind").and_then(Value::as_str) {
@@ -578,12 +594,19 @@ pub fn parse_page(data: &str) -> Option<PageMsg> {
                 .and_then(|m| m.get("artwork"))
                 .and_then(Value::as_array)
                 .and_then(|a| a.iter().find_map(|x| web_url(Some(x))));
-            let secs = |k: &str| {
-                v.get(k)
-                    .and_then(Value::as_f64)
+            let ms = |v: Option<&Value>| {
+                v.and_then(Value::as_f64)
                     .filter(|x| x.is_finite() && *x >= 0.0)
                     .map_or(0, |x| (x * 1000.0) as u64)
             };
+            let secs = |k: &str| ms(v.get(k));
+            let lengths = v.get("lengths").and_then(Value::as_object).map(|l| {
+                l.iter()
+                    .filter(|(url, _)| url.len() <= 4096)
+                    .take(4)
+                    .map(|(url, s)| (url.clone(), ms(Some(s))))
+                    .collect()
+            });
             let handlers = v
                 .get("handlers")
                 .and_then(Value::as_array)
@@ -606,6 +629,7 @@ pub fn parse_page(data: &str) -> Option<PageMsg> {
                 duration_ms: secs("dur"),
                 paused: v.get("paused").and_then(Value::as_bool).unwrap_or(true),
                 native: v.get("native").and_then(Value::as_bool).unwrap_or(false),
+                lengths,
                 handlers,
             }))
         }
@@ -809,14 +833,15 @@ pub fn focus_action(change: i64, ducks: bool) -> FocusAction {
 /// `setMediaVolume(value, kind?)`, over the app's message port (`OdeionAndroidPort`, which Android puts
 /// in the main frame of the node's page); and the page's own Media Session API mirrored to the
 /// app (metadata, state, which actions it handles, the `<audio>` element's play, pause, seek and
-/// duration, or native engine timing, with the length the page gives for a stream that doesn't say
-/// its own), as Chrome does for a site. The app's buttons come back as `pmdesktop:media` and call
+/// duration, or native engine timing, with the lengths the page gives for streams that don't say
+/// their own: `setPositionState`'s `lengths`, seconds by URL, of this song and the next), as Chrome
+/// does for a site. The app's buttons come back as `pmdesktop:media` and call
 /// the page's own action handlers. Nothing else crosses. Android's WebView has no Media Session
 /// API (`navigator.mediaSession` and `MediaMetadata` are missing): there the script puts in a
 /// stand-in that only keeps what the page sets, so the page's calls reach the app all the same (in
 /// the page's own frame only: the app takes the main frame's messages, and an embedded player in a
 /// frame keeps seeing no API, as before).
-pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null,pd=0;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),dur:ns?(ns.duration_ms/1000||pd):(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});var sp=ms.setPositionState;ms.setPositionState=function(o){if(sp)sp.call(ms,o);pd=o&&o.duration>0&&isFinite(o.duration)?o.duration:0;soon();};if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
+pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null,pd=0,pl=null;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),lengths:pl,dur:ns?(ns.duration_ms/1000||(pl?pl[ns.url]||0:pd)):(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});var sp=ms.setPositionState;ms.setPositionState=function(o){if(sp)sp.call(ms,o);pl=o&&o.lengths||null;pd=o&&o.duration>0&&isFinite(o.duration)?o.duration:0;soon();};if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
 
 /// `{base}/v1/zones/{id}/{what}`, the id as one path segment.
 pub fn zone_url(base: &str, id: &str, what: &str) -> Option<String> {
@@ -856,6 +881,7 @@ mod tests {
             ..Default::default()
         };
         let n = NativePlayback {
+            url: "/a".into(),
             playing: true,
             position_ms: 42_000,
             duration_ms: 180_000,
@@ -871,24 +897,47 @@ mod tests {
                 muted: false,
             }),
         );
-        let s = session_for_native(&p, n, &volume);
+        let s = session_for_native(&p, &n, &volume);
         assert_eq!(
             (s.state, s.position_ms, s.duration_ms, s.speed),
             ("playing", 42_000, 180_000, 1.0)
         );
         assert!(s.active && s.can_next && s.can_prev && s.can_seek);
         assert_eq!(s.volume, SessionVolume::Remote { max: 60, current: 36 });
-        // A stream that doesn't say its length (TIDAL's) has the one the page knows, if any
+        // A stream that doesn't say its length (TIDAL's) has the one the page knows, if any: from an
+        // older page the one it last said
+        let unsaid = |url: &str| NativePlayback {
+            url: url.into(),
+            duration_ms: 0,
+            ..n.clone()
+        };
         for (length, native, want) in [(200_000, true, 200_000), (0, true, 0), (200_000, false, 0)] {
             let page = PagePlayer {
                 duration_ms: length,
                 native,
                 ..p.clone()
             };
-            let s = session_for_native(&page, NativePlayback { duration_ms: 0, ..n }, &Value::Null);
+            let s = session_for_native(&page, &unsaid("/a"), &Value::Null);
             assert_eq!((s.duration_ms, s.can_seek), (want, want > 0));
         }
-        let paused = session_for_native(&p, NativePlayback { playing: false, ..n }, &Value::Null);
+        // By URL otherwise: the next song's once the engine is on it, also while the page sleeps and
+        // its last word is of the song before; a station has none, whatever played before it
+        let Some(PageMsg::Player(page)) = parse_page(
+            r#"{"t":"session","meta":{"title":"A"},"native":true,"dur":200,"lengths":{"/a":200,"/b":180.5},"handlers":["seekto"]}"#,
+        ) else {
+            panic!("a session message");
+        };
+        for (url, want) in [("/a", 200_000), ("/b", 180_500), ("/radio", 0)] {
+            let s = session_for_native(&page, &unsaid(url), &Value::Null);
+            assert_eq!((s.duration_ms, s.can_seek), (want, want > 0), "{url}");
+        }
+        let said = session_for_native(&page, &n, &Value::Null);
+        assert_eq!(said.duration_ms, 180_000, "the stream's own comes first");
+        let stopped = NativePlayback {
+            playing: false,
+            ..n.clone()
+        };
+        let paused = session_for_native(&p, &stopped, &Value::Null);
         assert_eq!(
             (paused.state, paused.speed, paused.position_ms),
             ("paused", 0.0, 42_000)
@@ -973,6 +1022,7 @@ mod tests {
             ..Default::default()
         };
         let n = NativePlayback {
+            url: "/a".into(),
             playing: true,
             position_ms: 0,
             duration_ms: 1_000,
@@ -990,7 +1040,7 @@ mod tests {
             }),
         );
         assert_eq!(
-            session_for_native(&p, n, &unit).volume,
+            session_for_native(&p, &n, &unit).volume,
             SessionVolume::Remote { max: 60, current: 20 },
             "Exclusive USB: the DAC's unit"
         );
@@ -1002,13 +1052,13 @@ mod tests {
             }),
         );
         assert_eq!(
-            session_for_native(&p, n, &media).volume,
+            session_for_native(&p, &n, &media).volume,
             SessionVolume::Local,
             "Android's bit-perfect: Android's media volume"
         );
         let fixed = phone_volume_value(None, None);
         assert_eq!(fixed, Value::Null, "no slider");
-        assert_eq!(session_for_native(&p, n, &fixed).volume, SessionVolume::Fixed);
+        assert_eq!(session_for_native(&p, &n, &fixed).volume, SessionVolume::Fixed);
         // The node's view of the phone's own zone says the same
         let scale = Scale::Db {
             min: -60.0,
