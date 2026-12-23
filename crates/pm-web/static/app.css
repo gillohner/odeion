@@ -936,7 +936,9 @@ html[data-shell="phone"] .zone-card .zc-now > [data-zsel], html[data-shell="phon
   .main { padding: 18px var(--sp-3h) calc(28px + var(--connbar-room, 0px)); }
   .quality .qtext { display: none; }
   .zone-btn span { max-width: 120px; }
-  .hero { grid-template-columns: 1fr; }
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .hero > div:not(.art) { min-width: 0; }
+  .hero :is(h1, .eyebrow, .sub, .blurb, p.muted) { overflow-wrap: anywhere; }
   .hero .art { width: 180px; }
   .main > .back + .hero, .main > .pagebar + .hero { margin-top: var(--sp-2); }
   /* Phones (second review #22): two covers per row (Search's Artists and Albums above its songs are a
@@ -2404,6 +2406,14 @@ html[data-shell="phone"] .page-head > .actions:has(> #filter) { flex: 1 1 120px;
 html[data-shell="phone"] .page-head > .actions > #filter { flex: 0 1 200px; width: auto; min-width: 0; }
 html[data-shell="phone"] .page-head > .actions:has(> #filter):has(> .btn) { flex-basis: auto; }
 html[data-shell="phone"] .page-head > .actions:has(> .btn) > #filter { flex: 1 1 120px; max-width: 360px; }
+/* Bookmarks with a filter and Play songs / Shuffle: keep Play songs and Shuffle side by side on
+   row 1 and give the filter its own full-width row below instead of stranding Shuffle on row 2. */
+html[data-shell="phone"] .page-head > .actions:has(> #favplay):has(> #filter) { flex-basis: 100%; justify-content: flex-start; }
+html[data-shell="phone"] .page-head > .actions:has(> #favplay) > #filter { order: 3; flex: 1 0 100%; max-width: none; }
+@media not all and (max-width: 720px) {
+  html[data-shell="phone"] .hero > div:not(.art) { min-width: 0; }
+  html[data-shell="phone"] .hero :is(h1, .eyebrow, .sub, .blurb, p.muted) { overflow-wrap: anywhere; }
+}
 /* A file button with a long label (Playlists' Import) wraps rather than running off the screen at a
    large font size */
 html[data-shell="phone"] #main .btn.file-btn { white-space: normal; max-width: 100%; }
@@ -3816,6 +3826,14 @@ html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-sa
   html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-save]) { min-height: 44px; min-width: 44px; }
   html[data-shell="phone"] .list-row[data-st-row] > a.icon-btn { grid-column: 4; grid-row: 2; justify-self: start; width: 44px; height: 44px; }
   html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-play], [data-st-del], [data-st-save], a.icon-btn)::before { content: none; }
+}
+
+/* Phone wrapped chip rows sit 8 px apart (6 px in Display switches): keep >= 44 px height while
+   leaving room between chips so a lower or later chip never steals taps from an earlier one.
+   .zc-ways keeps the default -8px -4px reach so zone way chips keep >= 48 px / 5 px vertical reach. */
+@media (pointer: coarse) {
+  html[data-shell="phone"] .chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win, .facets, .zc-ways) .chip::before { inset: -4px; }
+  html[data-shell="phone"] .chips:is(.layoutswitch, .themeswitch) .chip::before { inset: -3px; }
 }
 
 /* ---- skip link ---- */
