@@ -4,10 +4,19 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **On a phone, the Help menu, Report a problem and the Log in screen are easier to tap.** In the Help menu, "Report a problem…" and "My reports", the Problem / Idea / Question choices, "Include technical details", and the Log in screen's "Show QR code", "Try again", "Use the node's API token instead", "Where to find it", the troubleshooting link, and "Install app" now take a touch at least 44 px tall without changing how they look on larger screens. Tests: `tools/ui-phone-login-feedback-targets.js`, `tools/ui-feedback.js`.
-
 ### 2026-12-23
 
+- **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
+- **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
+- **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.
+- **Stop and next work at once after a move that failed while paused.** In the Android app and in the node's zones. On a slow connection they could wait a few seconds for the song's server.
+- **On a phone, Help, Report a problem and the Log in screen are easier to tap.** The Help menu, the choices in Report a problem, and on the Log in screen Show QR code, Try again, the API token's lines, its help link and Install app now take a tap 44 px high. With large text a long button there wraps instead of running off the screen. Tests: `tools/ui-phone-login-feedback-targets.js`, `tools/ui-feedback.js`.
+- **The Log in screen scrolls when it is taller than the window.** With the API token's help open, or in a low window, its last lines could not be reached. Test: `tools/ui-phone-login-feedback-targets.js`.
+- **Your library › Import says plainly what went wrong, and a file that failed can be tried again.** Move from Roon keeps the files whose import failed, with Try again beside the result. When the node's answer never came, it says the file may be in and where to look first. A file changed since you chose it is said as such. With all three options off, Import waits and says why. Tests: `tools/ui-roon-import.js`, `tools/ui-roon-announce.js`, `tools/ui-playlist-file-import.js`.
+- **Uploads and file imports no longer show a web page's code when something between you and the node fails.** They say "The node answered 502" or "Can’t reach the node." Test: `tools/ui-library-add-steady.js`.
+- **When a homeserver does not answer, the message says whose.** "Their homeserver" for a collection someone shares, "Your homeserver" for your own; both read "The service" before. Test: `tools/ui-failed-reads.js`.
+- **On a phone, the sound settings of a zone are easier to tap and read.** In Settings › Zones and outputs, DSP, Remove, Add band and Remove band take a tap 44 px high, as Ungroup does in Zones. Each EQ band names its Type, Hz, dB and Q, on a computer too, and a line parts the bands where they take two rows. Test: `tools/ui-phone-dsp-targets.js`.
+- **On a phone, the connection bar over Now playing leaves TIDAL's Close free.** It gets a little narrower while TIDAL's player is open there. Test: `tools/ui-phone-connbar-place.js`.
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.
 - **Node library keeps an AcoustID key you are typing, and what Check said.** During a scan or an Identify run the key, the answer and the focus stay, also on Save key and Check, and "Scanning…" ends with the scan. Test: `tools/ui-library-add-steady.js`.
 - **My music keeps your place while it saves.** The scroll, the focus, what you typed and an opened "Copy between this node and your homeserver" stay; a copy speed limit is saved when you leave its box. Test: `tools/ui-library-add-steady.js`.
