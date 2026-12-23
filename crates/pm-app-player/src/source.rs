@@ -82,6 +82,9 @@ pub struct UrlSource {
     at: u64,
     /// The stream being opened again for a seek; `inner` stays as it was until it is there.
     seeking: Option<Seeking>,
+    /// A seek in `inner` broke off half way: its reader is somewhere else than `at`, and only the
+    /// stream opened again there goes on.
+    lost: bool,
     /// How often the stream broke off on the way to `at`: once, it is asked for again.
     broke: u8,
     /// Keeps the reader of `inner` going, when a seek opened it (see [`Seeking::wanted`]).
@@ -91,6 +94,10 @@ pub struct UrlSource {
 /// A seek's stream on its way.
 struct Seeking {
     answer: mpsc::Receiver<Result<Reopened, String>>,
+    /// The place it was asked for, in ms.
+    to: u64,
+    /// No seek of the listener's: back to where the song was, after one that lost its place.
+    back: bool,
     /// Let go (another seek, a stop), the stream's reader stops at its next read.
     wanted: Arc<()>,
 }
@@ -106,6 +113,10 @@ struct Reopened {
 /// How long one [`UrlSource::next_block`] waits for a seek under way, or goes on leaving out
 /// blocks: then the zone looks for a stop, a pause or another seek.
 const ONE_TURN: Duration = Duration::from_millis(50);
+
+/// How much shorter than the place asked for a stream opened again may be: a drag to the end of a
+/// song whose length is stated a little long still ends it.
+const SHORTER_BY_MS: u64 = 5_000;
 
 /// `ms` in frames of `format`.
 fn frames_at(format: AudioFormat, ms: u64) -> u64 {
@@ -145,6 +156,7 @@ impl UrlSource {
     /// up to `ms`.
     fn reopen_at(&mut self, ms: u64) -> Result<(), SourceError> {
         self.seeking = None;
+        let no_length = self.inner.duration_ms().is_none();
         let (client, url, format) = (self.client.clone(), self.url.clone(), self.inner.format());
         let (tx, answer) = mpsc::channel();
         let wanted = Arc::new(());
@@ -155,6 +167,11 @@ impl UrlSource {
                 let opened = open_stream(&client, &url, Some(weak)).and_then(|(mut inner, _, seekable)| {
                     if inner.format() != format {
                         return Err("the stream changed its format".into());
+                    }
+                    // (a preview in the song's place: a seek past its end would end the song)
+                    let short = |d: u64| no_length && d.saturating_add(SHORTER_BY_MS) < ms;
+                    if inner.duration_ms().is_some_and(short) {
+                        return Err("the stream is a shorter one now".into());
                     }
                     let at = frames_at(format, ms);
                     if seekable {
@@ -171,7 +188,22 @@ impl UrlSource {
                 let _ = tx.send(opened);
             })
             .map_err(|e| SourceError::Seek(e.to_string()))?;
-        self.seeking = Some(Seeking { answer, wanted });
+        self.seeking = Some(Seeking {
+            answer,
+            to: ms,
+            back: false,
+            wanted,
+        });
+        Ok(())
+    }
+
+    /// Open the URL again at `ms`, where the song was: a seek in `inner` broke off half way.
+    fn go_back(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.lost = true;
+        self.reopen_at(ms)?;
+        if let Some(s) = self.seeking.as_mut() {
+            s.back = true;
+        }
         Ok(())
     }
 }
@@ -204,10 +236,18 @@ impl FrameSource for UrlSource {
                     self.seekable = new.seekable;
                     self.skip = new.skip;
                     self.at = new.at;
+                    self.lost = false;
                     self._wanted = Some(seeking.wanted);
                 }
+                // Not there again either: the stream broke off here
+                Err(why) if seeking.back => return Err(SourceError::Decode(why)),
                 // (`inner` goes on: from where it is, or to an earlier seek's place)
-                Err(why) => return Err(SourceError::Seek(why)),
+                Err(why) => {
+                    if self.lost {
+                        self.go_back(self.place())?;
+                    }
+                    return Err(SourceError::Seek(why));
+                }
             }
         }
         loop {
@@ -250,21 +290,38 @@ impl FrameSource for UrlSource {
             return self.reopen_at(ms);
         }
         self.seeking = None;
-        FrameSource::seek_ms(&mut self.inner, ms)?;
+        if let Err(e) = self.inner.seek_ms(ms) {
+            // (the reader looks for the place by reading: a read that failed left it anywhere)
+            if self.lost || matches!(e, pm_audio::AudioError::Io(_)) {
+                self.go_back(self.place())?;
+            }
+            return Err(SourceError::Seek(e.to_string()));
+        }
+        self.lost = false;
         self.skip = 0;
         self.at = at;
         Ok(())
     }
     /// A stream without ranges goes on from what is read of it: asked for again, it would be read
     /// from its start for the moment the output held at the pause.
-    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        if self.seeking.is_some() || (!self.seekable && frames_at(self.format(), ms) <= self.at) {
-            return Ok(());
+    fn resume_ms(&mut self, ms: u64) -> Result<u64, SourceError> {
+        if let Some(Seeking { to, back, .. }) = &self.seeking {
+            if !back || ms >= *to {
+                return Ok(*to);
+            }
+            // (on the way back anyway: to what was heard last)
+            return self.go_back(ms).map(|()| ms);
         }
-        self.seek_ms(ms)
+        if !self.seekable && frames_at(self.format(), ms) <= self.at {
+            return Ok(self.place());
+        }
+        self.seek_ms(ms).map(|()| ms)
     }
     fn place_ms(&self) -> Option<u64> {
         Some(self.place())
+    }
+    fn seeking(&self) -> bool {
+        self.seeking.is_some()
     }
     fn finalize(&mut self) -> Option<bool> {
         FrameSource::finalize(&mut self.inner)
@@ -385,6 +442,7 @@ impl UrlSources {
             skip: 0,
             at: 0,
             seeking: None,
+            lost: false,
             broke: 0,
             _wanted: None,
         }))

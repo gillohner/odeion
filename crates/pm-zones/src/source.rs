@@ -73,11 +73,14 @@ impl FrameSource for WithReplayGain {
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
         self.inner.seek_ms(ms)
     }
-    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+    fn resume_ms(&mut self, ms: u64) -> Result<u64, SourceError> {
         self.inner.resume_ms(ms)
     }
     fn place_ms(&self) -> Option<u64> {
         self.inner.place_ms()
+    }
+    fn seeking(&self) -> bool {
+        self.inner.seeking()
     }
     fn finalize(&mut self) -> Option<bool> {
         self.inner.finalize()
@@ -102,8 +105,7 @@ pub struct SkipFrames {
     pub inner: Box<dyn FrameSource>,
     /// Frames still to leave out.
     left: u64,
-    /// A seek may be under way (in a source that keeps count of its place; any other is there at
-    /// once): what was left before it, and where `inner` was.
+    /// While `inner` says a seek is under way: what was left before it, and where `inner` was.
     held: Option<(u64, u64)>,
 }
 
@@ -165,31 +167,36 @@ impl FrameSource for SkipFrames {
         }
     }
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        let place = self.inner.place_ms();
-        // (an earlier seek has worked: what was left before it is over, also when this one goes back)
-        if self.held.is_some_and(|(_, at)| Some(at) != place) {
+        // (an earlier seek has worked: what was left before it is over)
+        if !self.inner.seeking() {
             self.held = None;
         }
+        let place = self.inner.place_ms();
         if let Err(e) = self.inner.seek_ms(ms) {
             self.put_back();
             return Err(e);
         }
-        if self.held.is_none() {
+        if !self.inner.seeking() {
+            self.held = None;
+        } else if self.held.is_none() {
             self.held = place.map(|at| (self.left, at));
         }
         self.left = 0;
         Ok(())
     }
-    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+    fn resume_ms(&mut self, ms: u64) -> Result<u64, SourceError> {
         // (nothing was given yet since that place)
         if self.left > 0 {
-            return Ok(());
+            return Ok(self.place_ms().unwrap_or(ms));
         }
         self.inner.resume_ms(ms)
     }
     fn place_ms(&self) -> Option<u64> {
         let left = self.left * 1000 / u64::from(self.format().frames_per_second().max(1));
         self.inner.place_ms().map(|at| at + left)
+    }
+    fn seeking(&self) -> bool {
+        self.inner.seeking()
     }
     /// Not the whole stream was played: no whole-file check.
     fn finalize(&mut self) -> Option<bool> {
@@ -222,13 +229,19 @@ pub trait FrameSource: Send {
     /// Accurate seek: the next block starts at `ms`.
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError>;
     /// Play goes on after a pause at `ms`, at most what an output holds behind the next block.
-    /// A source for which a seek costs a lot may go on from its next block instead.
-    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        self.seek_ms(ms)
+    /// A source for which a seek costs a lot may go on from its next block instead. Answers the
+    /// place it goes on from.
+    fn resume_ms(&mut self, ms: u64) -> Result<u64, SourceError> {
+        self.seek_ms(ms).map(|()| ms)
     }
     /// Where the next block with audio starts, when the source keeps count.
     fn place_ms(&self) -> Option<u64> {
         None
+    }
+    /// Whether the last seek is still on its way: it may yet turn out not to work (see
+    /// [`Self::next_block`]).
+    fn seeking(&self) -> bool {
+        false
     }
     /// Codec verification once the end was reached (FLAC MD5); `None` when
     /// the codec has none.
@@ -353,9 +366,18 @@ mod skip_tests {
         assert_eq!(b.samples, pm_model::Samples::PcmI32((1000..1010).collect()));
     }
 
-    /// [`Count`], whose every seek fails a block later; one to an even second has worked by then.
-    /// One that doesn't know its place (`2`: false) is there at once instead.
-    struct Refusing(Count, u8, bool);
+    /// [`Count`], whose every seek fails a block later, but one to an even second, which is there at
+    /// once (an empty block first, too), and one to 7000, which gets there a block later. One that doesn't know its place (`2`: false) says neither.
+    struct Refusing(Count, Turn, bool);
+
+    #[derive(PartialEq)]
+    enum Turn {
+        Block,
+        There,
+        Lands,
+        Waits,
+        Fails,
+    }
 
     impl FrameSource for Refusing {
         fn format(&self) -> AudioFormat {
@@ -365,32 +387,44 @@ mod skip_tests {
             None
         }
         fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
-            self.1 = self.1.saturating_sub(1);
-            match self.1 {
-                2 => Ok(Some(AudioBlock::pcm_i32(self.format(), Vec::new()))),
-                1 => Err(SourceError::Seek("no".into())),
-                _ => self.0.next_block(),
-            }
+            let (now, then) = match self.1 {
+                Turn::Block => return self.0.next_block(),
+                Turn::Fails => (Err(SourceError::Seek("no".into())), Turn::Block),
+                Turn::Waits => (Ok(Vec::new()), Turn::Fails),
+                Turn::Lands => (Ok(Vec::new()), Turn::There),
+                Turn::There => (Ok(Vec::new()), Turn::Block),
+            };
+            self.1 = then;
+            now.map(|none| Some(AudioBlock::pcm_i32(self.format(), none)))
         }
         fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
             if ms > 9000 {
                 return Err(SourceError::Seek("no".into()));
             }
-            if ms.is_multiple_of(2000) {
+            let there = ms.is_multiple_of(2000) || ms == 7000;
+            if there {
                 self.0 .0 = ms;
             }
-            self.1 = if self.2 { 3 } else { 0 };
+            self.1 = match (self.2, there) {
+                (false, _) => Turn::Block,
+                (true, true) if ms == 7000 => Turn::Lands,
+                (true, true) => Turn::There,
+                (true, false) => Turn::Waits,
+            };
             Ok(())
         }
         fn place_ms(&self) -> Option<u64> {
             self.2.then_some(self.0 .0)
+        }
+        fn seeking(&self) -> bool {
+            matches!(self.1, Turn::Lands | Turn::Waits | Turn::Fails)
         }
     }
 
     /// A seek during the skip that fails a moment later: the skip goes on, to the same place.
     #[test]
     fn a_seek_that_fails_leaves_the_skip_as_it_was() {
-        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 1000);
+        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), Turn::Block, true)), 1000);
         assert!(s.next_block().unwrap().unwrap().is_empty());
         // (paused and on again meanwhile: nothing was given yet)
         s.resume_ms(1000).unwrap();
@@ -413,7 +447,7 @@ mod skip_tests {
     /// There and back to where the skip was, then one that fails: it goes on from there.
     #[test]
     fn a_seek_that_fails_after_a_way_there_and_back_leaves_nothing_out() {
-        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 5000);
+        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), Turn::Block, true)), 5000);
         for _ in 0..3 {
             assert!(s.next_block().unwrap().unwrap().is_empty());
         }
@@ -427,11 +461,33 @@ mod skip_tests {
         assert_eq!(s.place_ms(), Some(2000));
     }
 
+    /// To exactly where the stream stood, then one that fails: the first one worked, so nothing is
+    /// left out any more.
+    #[test]
+    fn a_seek_to_where_the_stream_stood_ends_the_skip() {
+        for (to, turn_between) in [(2000, false), (2000, true), (7000, true)] {
+            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), Turn::Block, true)), 5000);
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+            s.inner.seek_ms(to).unwrap();
+            s.seek_ms(to).unwrap();
+            if turn_between {
+                assert!(s.next_block().unwrap().unwrap().is_empty());
+            }
+            s.seek_ms(5000).unwrap();
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+            assert!(matches!(s.next_block(), Err(SourceError::Seek(_))));
+            assert_eq!(s.place_ms(), Some(to));
+            let b = s.next_block().unwrap().unwrap();
+            let to = to as i32;
+            assert_eq!(b.samples, pm_model::Samples::PcmI32((to..to + 10).collect()));
+        }
+    }
+
     /// The same in a source that doesn't say where it is: its seeks work or fail at once.
     #[test]
     fn a_seek_refused_at_once_in_a_source_without_a_place() {
         let skipping = || {
-            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, false)), 1000);
+            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), Turn::Block, false)), 1000);
             assert!(s.next_block().unwrap().unwrap().is_empty());
             s
         };
@@ -450,13 +506,12 @@ mod skip_tests {
     #[test]
     fn a_seek_that_fails_after_one_that_worked_goes_on_from_that() {
         for refused_at_once in [false, true] {
-            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 1000);
+            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), Turn::Block, true)), 1000);
             assert!(s.next_block().unwrap().unwrap().is_empty());
             s.seek_ms(4000).unwrap();
             assert!(s.next_block().unwrap().unwrap().is_empty());
             if refused_at_once {
                 assert!(s.seek_ms(10_000).is_err());
-                s.next_block().unwrap_err();
             } else {
                 s.seek_ms(5000).unwrap();
                 assert!(s.next_block().unwrap().unwrap().is_empty());

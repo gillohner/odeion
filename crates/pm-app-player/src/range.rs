@@ -309,6 +309,10 @@ pub(crate) mod tests {
         pub refuse: AtomicBool,
         /// How many of its next answers for a song on its way break off half way.
         pub cut: AtomicUsize,
+        /// How many of its next asks it closes without an answer.
+        pub gone: AtomicUsize,
+        /// Another file in this one's place.
+        pub instead: Mutex<Option<Vec<u8>>>,
     }
 
     impl Now {
@@ -371,7 +375,19 @@ pub(crate) mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(mode.delay_ms));
                     let mut w = s;
+                    let body = mode
+                        .now
+                        .and_then(|n| n.instead.lock().unwrap().clone())
+                        .unwrap_or(body);
                     let len = body.len();
+                    let one_of = |f: fn(&Now) -> &AtomicUsize| {
+                        mode.now.is_some_and(|n| {
+                            f(n).load(Ordering::SeqCst) > 0 && f(n).fetch_sub(1, Ordering::SeqCst) > 0
+                        })
+                    };
+                    if one_of(|n| &n.gone) {
+                        return;
+                    }
                     let now =
                         |f: fn(&Now) -> &AtomicBool| mode.now.is_some_and(|n| f(n).load(Ordering::SeqCst));
                     while now(|n| &n.hold) {
@@ -382,11 +398,7 @@ pub(crate) mod tests {
                         return;
                     }
                     let on_its_way = now(|n| &n.on_its_way);
-                    let cut = |n: &Now| {
-                        let left = n.cut.load(Ordering::SeqCst);
-                        left > 0 && n.cut.fetch_sub(1, Ordering::SeqCst) > 0
-                    };
-                    if on_its_way && mode.now.is_some_and(cut) {
+                    if on_its_way && one_of(|n| &n.cut) {
                         // (chunked, as the node and the app send it: its end is not to be missed)
                         let _ = write!(w, "HTTP/1.1 200 OK\r\ncontent-type: {ct}\r\ntransfer-encoding: chunked\r\n\r\n{len:x}\r\n");
                         let _ = w.write_all(&body[..len / 2]);

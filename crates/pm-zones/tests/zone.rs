@@ -13,7 +13,7 @@ use pm_zones::{
     SourceError, SourceFactory, Transport, Zone, ZoneEvent, ZoneId, Zones,
 };
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -31,6 +31,9 @@ struct Gate {
     taken: AtomicU64,
     /// For `hang`: threads that ran a `hang:` open and have exited (see [`OpenThreadEnd`]).
     ended: AtomicU64,
+    /// For `hang`: the flag of the first open of a `turn-` item (its account's turn to download),
+    /// which ends once it is given up. A `slowagain-turn-` item opens again only after that.
+    given_up: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// Counts a thread that ran a `hang:` open once it has exited. Thread-local destructors run
@@ -196,6 +199,73 @@ impl FrameSource for PatternSource {
     }
 }
 
+/// A stream that keeps count of its place (a `placed-` item). A seek takes a few empty blocks to
+/// get there; one to 90 ms or later is refused at once, and ends the one under way. After a pause
+/// it goes back to what was heard last if it can (`ranges`), else on from its next block.
+struct PlacedSource {
+    fmt: AudioFormat,
+    total: u64,
+    pos: u64,
+    gate: Arc<Gate>,
+    ranges: bool,
+    under_way: Option<(u64, u8)>,
+}
+
+impl PlacedSource {
+    fn per_ms(&self) -> u64 {
+        u64::from(self.fmt.rate_hz) / 1000
+    }
+}
+
+impl FrameSource for PlacedSource {
+    fn format(&self) -> AudioFormat {
+        self.fmt
+    }
+    fn duration_ms(&self) -> Option<u64> {
+        None
+    }
+    fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+        if let Some((ms, turns)) = self.under_way.take() {
+            if turns == 0 {
+                self.pos = ms * self.per_ms();
+            } else {
+                self.under_way = Some((ms, turns - 1));
+                return Ok(Some(AudioBlock::pcm_i32(self.fmt, Vec::new())));
+            }
+        }
+        if self.pos >= self.total {
+            return Ok(None);
+        }
+        self.gate.take();
+        let from = self.pos;
+        self.pos = (from + BLOCK).min(self.total);
+        Ok(Some(AudioBlock::pcm_i32(self.fmt, frames(from, self.pos))))
+    }
+    fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.under_way = None;
+        if ms >= 90 {
+            return Err(SourceError::Seek("not there".into()));
+        }
+        self.under_way = Some((ms, 3));
+        Ok(())
+    }
+    fn resume_ms(&mut self, ms: u64) -> Result<u64, SourceError> {
+        if let Some((to, _)) = self.under_way {
+            return Ok(to);
+        }
+        if self.ranges {
+            self.pos = ms * self.per_ms();
+        }
+        Ok(self.pos / self.per_ms())
+    }
+    fn place_ms(&self) -> Option<u64> {
+        Some(self.pos / self.per_ms())
+    }
+    fn seeking(&self) -> bool {
+        self.under_way.is_some()
+    }
+}
+
 struct Identity(AudioFormat, SignalPath);
 
 impl Processor for Identity {
@@ -216,7 +286,8 @@ impl Processor for Identity {
 struct Factory {
     tracks: BTreeMap<String, (AudioFormat, u64)>,
     gate: Arc<Gate>,
-    /// Opens of `hang:` items wait for a permit here (a stream slow to answer), then fail.
+    /// Opens of `hang:` items wait for a permit here (a stream slow to answer), then fail. So do
+    /// those of a `slowagain-` item once it has played; they fail only with `gone` in its name.
     hang: Arc<Gate>,
 }
 
@@ -232,6 +303,32 @@ impl SourceFactory for Factory {
                 uri: item.uri.clone(),
                 reason: "no answer".into(),
             });
+        }
+        if item.uri.starts_with("turn-") {
+            let (flag, _) = pm_zones::open_context().expect("an open of the zone's");
+            let first = self.hang.given_up.lock().unwrap().replace(flag.clone()).is_none();
+            // (not for good: a zone that never gives it up fails the test, not hangs it)
+            let since = Instant::now();
+            while first && !flag.load(Ordering::SeqCst) && since.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        if item.uri.starts_with("slowagain-turn-") {
+            let waits = self.hang.given_up.lock().unwrap().clone();
+            if waits.is_some_and(|flag| !flag.load(Ordering::SeqCst)) {
+                return Err(SourceError::Open {
+                    uri: item.uri.clone(),
+                    reason: "the next track has the turn".into(),
+                });
+            }
+        } else if item.uri.starts_with("slowagain-") && self.gate.taken.load(Ordering::SeqCst) > 0 {
+            self.hang.take();
+            if item.uri.contains("gone") {
+                return Err(SourceError::Open {
+                    uri: item.uri.clone(),
+                    reason: "no answer".into(),
+                });
+            }
         }
         if item.uri == "flaky-b" {
             match FLAKY_B_OPENS.fetch_add(1, Ordering::SeqCst) {
@@ -252,6 +349,16 @@ impl SourceFactory for Factory {
             uri: item.uri.clone(),
             reason: "no such track".into(),
         })?;
+        if item.uri.starts_with("placed-") {
+            return Ok(Box::new(PlacedSource {
+                fmt: *fmt,
+                total: *total,
+                pos: 0,
+                gate: self.gate.clone(),
+                ranges: item.uri.contains("ranges"),
+                under_way: None,
+            }));
+        }
         Ok(Box::new(PatternSource {
             fmt: *fmt,
             total: *total,
@@ -331,6 +438,8 @@ struct Recorder {
     flush_gone: std::sync::atomic::AtomicBool,
     /// Gones the zone said it heard
     gone_reported: Mutex<u64>,
+    /// The sink holds up to this many frames not heard yet, until it is flushed.
+    holds: AtomicU64,
 }
 
 struct RecOutput {
@@ -371,6 +480,7 @@ impl Output for RecOutput {
             fmt,
             rec: self.rec.clone(),
             written: 0,
+            flushed: 0,
         }))
     }
     async fn set_volume(&self, _v: Volume) -> Result<(), SinkError> {
@@ -382,6 +492,8 @@ struct RecSink {
     fmt: AudioFormat,
     rec: Arc<Recorder>,
     written: u64,
+    /// `written` at the last flush.
+    flushed: u64,
 }
 
 impl AudioSink for RecSink {
@@ -411,13 +523,15 @@ impl AudioSink for RecSink {
         Ok(())
     }
     fn buffer_level(&self) -> BufferLevel {
+        let holds = self.rec.holds.load(Ordering::SeqCst);
         BufferLevel {
-            queued_frames: 0,
-            capacity_frames: 0,
+            queued_frames: holds.min(self.written - self.flushed),
+            capacity_frames: holds,
         }
     }
     fn flush(&mut self) -> Result<(), SinkError> {
         *self.rec.flushes.lock().unwrap() += 1;
+        self.flushed = self.written;
         if self.rec.flush_gone.load(Ordering::SeqCst) {
             return Err(SinkError::Gone(
                 OutputId::new("rec", ""),
@@ -1115,6 +1229,168 @@ async fn a_seek_the_stream_cannot_follow_keeps_the_track_playing() {
             "stopped".into(),
         ]);
         assert_eq!(evs, expect, "{uri}");
+    }
+}
+
+/// While the stream is opened again after a seek it couldn't follow, the zone takes commands: a pause
+/// and a seek count at once, a stop doesn't wait for it, and one that doesn't open ends the track.
+#[tokio::test]
+async fn a_stream_opened_again_after_a_seek_does_not_hold_up_the_zone() {
+    let why = "decode error: isomp4: out-of-bounds seek for a non-seekable stream";
+    let cannot = format!("error:this stream cannot seek ({why})");
+    for (what, uri) in [
+        ("paused", "slowagain-brokenseek"),
+        ("sought", "slowagain-brokenseek"),
+        ("stopped", "slowagain-brokenseek"),
+        ("gone", "slowagain-gone-brokenseek"),
+    ] {
+        let mut r = rig(&[(uri, RATE, 1000), ("b", RATE, 300)]);
+        r.zone
+            .enqueue(vec![QueueItem::new(uri), QueueItem::new("b")], Insert::End);
+        r.zone.play();
+        r.gate.allow(3);
+        wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+        r.gate.blocked().await;
+        r.zone.seek_ms(70);
+        r.gate.allow(1);
+        // Its server doesn't answer: the zone does
+        r.hang.blocked().await;
+        r.zone.pause();
+        let mut w = r.zone.watch();
+        w.wait_for(|s| s.transport == Transport::Paused).await.unwrap();
+        assert_eq!(r.zone.state().now_playing.unwrap().position_ms, 70, "{what}");
+        let mut expect = vec![format!("start:{uri}:false"), "seek:70".into(), "pause:70".into()];
+        let mut want = frames(0, 400);
+        if what == "stopped" {
+            r.zone.stop();
+            w.wait_for(|s| s.transport == Transport::Stopped).await.unwrap();
+            r.gate.allow(1000);
+            r.hang.allow(1);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            expect.push("stopped".into());
+        } else {
+            r.zone.play();
+            w.wait_for(|s| s.transport == Transport::Playing).await.unwrap();
+            expect.push("resume".into());
+            if what == "sought" {
+                r.zone.seek_ms(20);
+                wait_for(|| r.zone.state().now_playing.is_some_and(|n| n.position_ms == 20)).await;
+                expect.push("seek:20".into());
+            }
+            r.gate.allow(1000);
+            // (the seek made meanwhile fails in the new stream too)
+            r.hang.allow(2);
+            assert_eq!(r.zone.wait_stopped().await.error, None, "{what}");
+            if what == "gone" {
+                expect.push(format!("error:decode: {why}"));
+            } else {
+                want = frames(0, 1000);
+                expect.extend(["seek:40".to_string(), cannot.clone()]);
+                if what == "sought" {
+                    expect.extend(["seek:20".to_string(), "seek:40".into(), cannot.clone()]);
+                }
+            }
+            want.extend(frames(0, 300));
+            expect.extend([
+                format!("end:{uri}"),
+                "start:b:true".into(),
+                "end:b".into(),
+                "stopped".into(),
+            ]);
+        }
+        assert_eq!(*r.rec.samples.lock().unwrap(), want, "{what}");
+        assert_eq!(kinds(&drain_events(&mut r.events)), expect, "{what}");
+    }
+}
+
+/// The next track's open, waiting for the account's turn to download, is given up before the stream
+/// is opened again after a seek: it would get the turn first, and this track would wait for it.
+#[tokio::test]
+async fn a_stream_opened_again_comes_before_the_next_track() {
+    let uri = "slowagain-turn-brokenseek";
+    let mut r = rig(&[(uri, RATE, 1000), ("turn-b", RATE, 300)]);
+    r.zone
+        .enqueue(vec![QueueItem::new(uri), QueueItem::new("turn-b")], Insert::End);
+    r.zone.play();
+    r.gate.allow(3);
+    wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+    r.gate.blocked().await;
+    r.zone.seek_ms(70);
+    r.gate.allow(1000);
+    assert_eq!(r.zone.wait_stopped().await.error, None);
+    let mut want = frames(0, 1000);
+    want.extend(frames(0, 300));
+    assert_eq!(*r.rec.samples.lock().unwrap(), want);
+    assert!(kinds(&drain_events(&mut r.events)).contains(&"end:turn-b".to_string()));
+}
+
+/// Play after a pause in a stream without ranges goes on from its next block: what the output held
+/// at the pause is left out, and the clock says so. (It stayed behind the sound by that much, a
+/// little more with each pause.)
+#[tokio::test]
+async fn the_clock_stays_with_the_sound_over_pauses() {
+    let r = rig(&[("placed-a", RATE, 2000)]);
+    r.rec.holds.store(BLOCK, Ordering::SeqCst);
+    r.zone.enqueue(vec![QueueItem::new("placed-a")], Insert::End);
+    r.zone.play();
+    let mut w = r.zone.watch();
+    r.gate.allow(2);
+    for n in 1..=3 {
+        // (one more block, whose sound is still in the output when the pause comes)
+        let read = 300 * n;
+        wait_for(|| r.rec.samples.lock().unwrap().len() as u64 == read - 100).await;
+        r.gate.blocked().await;
+        r.zone.pause();
+        r.gate.allow(1);
+        w.wait_for(|s| s.transport == Transport::Paused).await.unwrap();
+        assert_eq!(r.zone.state().now_playing.unwrap().position_ms, (read - 100) / 10);
+        r.zone.play();
+        w.wait_for(|s| s.transport == Transport::Playing).await.unwrap();
+        assert_eq!(r.zone.state().now_playing.unwrap().position_ms, read / 10);
+        r.gate.allow(2);
+    }
+    r.gate.allow(1000);
+    assert_eq!(r.zone.wait_stopped().await.error, None);
+    assert_eq!(*r.rec.samples.lock().unwrap(), frames(0, 2000));
+}
+
+/// A seek refused at once while paused: Play goes on from what was heard last (with what the output
+/// held at the pause), or from where an earlier seek was going, and the clock says so.
+#[tokio::test]
+async fn a_seek_refused_while_paused_leaves_the_pause_where_it_was() {
+    for (sought, at) in [(None, 30), (Some(70), 70)] {
+        let mut r = rig(&[("placed-ranges", RATE, 1000)]);
+        r.rec.holds.store(BLOCK, Ordering::SeqCst);
+        r.zone.enqueue(vec![QueueItem::new("placed-ranges")], Insert::End);
+        r.zone.play();
+        let mut w = r.zone.watch();
+        r.gate.allow(3);
+        wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+        r.gate.blocked().await;
+        r.zone.pause();
+        r.gate.allow(1);
+        w.wait_for(|s| s.transport == Transport::Paused).await.unwrap();
+        let mut expect = vec!["start:placed-ranges:false".to_string(), "pause:30".into()];
+        if let Some(ms) = sought {
+            r.zone.seek_ms(ms);
+            expect.push(format!("seek:{ms}"));
+        }
+        r.zone.seek_ms(95);
+        r.zone.play();
+        w.wait_for(|s| s.transport == Transport::Playing).await.unwrap();
+        assert_eq!(r.zone.state().now_playing.unwrap().position_ms, at);
+        r.gate.allow(1000);
+        assert_eq!(r.zone.wait_stopped().await.error, None);
+        let mut want = frames(0, 400);
+        want.extend(frames(at * 10, 1000));
+        assert_eq!(*r.rec.samples.lock().unwrap(), want, "{sought:?}");
+        expect.extend([
+            "error:this stream cannot seek (seek failed: not there)".into(),
+            "resume".into(),
+            "end:placed-ranges".into(),
+            "stopped".into(),
+        ]);
+        assert_eq!(kinds(&drain_events(&mut r.events)), expect);
     }
 }
 
