@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, links inside sentences keep normal line spacing, TIDAL's player stays clear of the bottom tabs with safe-area insets, and People dialogs keep the keyboard closed until you type.** Links in Get started, AcoustID, and service sign-in steps keep their 44 px tap area without stretching lines apart or jumping onto their own line, TIDAL's player uses the exact head height so short screens with or without insets stay clear above the tabs, and Rename / Storage limit in Settings › People open on their heading like other text-field dialogs on phones. Tests: `tools/ui-phone-link-targets.js`, `tools/ui-phone-tidal-fit.js`, `tools/ui-phone-connbar-place.js`, `tools/ui-phone-settings-targets.js`, `tools/ui-people-access.js`.
+
 ### 2026-12-23
 
 - **Selected songs are not added twice when the page changes underneath.** When the library changes while songs go to the queue, to a collection or get a tag, the bar's button stays busy and keeps the focus. Test: `tools/ui-genre-select.js`.

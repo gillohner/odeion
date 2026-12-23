@@ -331,14 +331,17 @@ const atLoopback = async (context) => {
         assert.deepEqual(calls(n, `PATCH /people/${DI}`).map((c) => c.body), [{ music: true }], 'sent once');
         assert.equal(await dialog.count(), 0);
 
-        // Rename: a field with the focus; Enter saves
+        // Rename: heading on a phone (typing moves focus to the field), field on desktop; Enter saves
         await person(BO).locator('[data-prename]').click();
-        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.matches('dialog [data-field]')), true, 'the field has the focus');
-        await page.keyboard.type('Bo'); await page.keyboard.press('Enter');
+        assert.equal(await page.evaluate((p) => document.activeElement && document.activeElement.matches(p ? 'dialog h2[tabindex="-1"]' : 'dialog [data-field]'), phone), true, phone ? 'the heading has the focus on phone' : 'the field has the focus');
+        await page.keyboard.type('Bo');
+        if (phone) assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.matches('dialog [data-field]')), true, 'typing on the heading moves focus to the field');
+        await page.keyboard.press('Enter');
         await until(async () => (await person(BO).locator('.set-name').innerText()) === 'Bo', 'the new name');
         assert.deepEqual(calls(n, `PATCH /people/${BO}`).map((c) => c.body), [{ name: 'Bo' }]);
         // The storage limit: emptying the field is not "no limit"; "No limit" is its own choice
         await person(BO).locator('[data-pquota]').click();
+        assert.equal(await page.evaluate((p) => document.activeElement && document.activeElement.matches(p ? 'dialog h2[tabindex="-1"]' : 'dialog [data-field]'), phone), true, phone ? 'storage limit opens on heading on phone' : 'storage limit opens on field');
         assert.deepEqual(await dialog.locator('.choice-label').allInnerTexts(), ['Set this limit', 'No limit', 'The homeserver’s usual limit']);
         assert.doesNotMatch(await dialog.innerText(), /is not a limit|No limit was typed/);
         await dialog.locator('[data-field]').fill('');

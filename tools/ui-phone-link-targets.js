@@ -117,26 +117,32 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
   const items = targets.map((el) => {
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
     const b = el.getBoundingClientRect();
-    const cx = b.left + b.width / 2;
-    const cy = b.top + b.height / 2;
+    const rects = [...el.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
     const on = (x, y) => {
       if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
       const h = document.elementFromPoint(x, y);
       return !!h && (h === el || el.contains(h));
     };
-    const out = (sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+    const out = (cx, cy, sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+    const frags = (rects.length ? rects : [b]).map((r) => {
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      return { rw: +(out(cx, cy, -1, 0) + out(cx, cy, 1, 0)).toFixed(1), rh: +(out(cx, cy, 0, -1) + out(cx, cy, 0, 1)).toFixed(1) };
+    });
     const cs = getComputedStyle(el);
     const card = el.closest('.setup-card, .set-rows');
     const cb = card ? card.getBoundingClientRect() : null;
     return {
       text: el.textContent.trim(),
       id: el.id || '',
+      inline: cs.display === 'inline',
+      inParagraph: !el.closest('.toolbar') && !!el.closest('p, li'),
       lines: el.getClientRects().length,
       fontSize: parseFloat(cs.fontSize),
       boxW: +b.width.toFixed(1),
       boxH: +b.height.toFixed(1),
-      reachW: +(out(-1, 0) + out(1, 0)).toFixed(1),
-      reachH: +(out(0, -1) + out(0, 1)).toFixed(1),
+      reachW: Math.max(...frags.map((f) => f.rw)),
+      reachH: Math.min(...frags.map((f) => f.rh)),
       underlined: cs.textDecorationLine.includes('underline'),
       fitsCard: !cb || (b.left >= cb.left - 0.5 && b.right <= cb.right + 0.5),
     };
@@ -181,8 +187,10 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           check(m.items.length === 3, `${at} Get started: all 3 links drawn (${m.items.length})`);
           for (const it of m.items) {
             check(it.underlined && it.fitsCard, `${at} Get started "${it.text}": underlined and inside card`);
-            if (phone) check(it.reachW >= 44 && it.reachH >= 44, `${at} Get started "${it.text}": >= 44 px reach (${it.reachW}×${it.reachH}, box ${it.boxW}×${it.boxH})`);
-            else check(it.boxH < 44, `${at} Get started "${it.text}": compact on desktop (${it.boxH} px)`);
+            if (phone) {
+              check(it.reachW >= 44 && it.reachH >= 44, `${at} Get started "${it.text}": >= 44 px reach (${it.reachW}×${it.reachH}, box ${it.boxW}×${it.boxH})`);
+              if (it.inParagraph) check(it.inline, `${at} Get started "${it.text}": stays inline inside sentence`);
+            } else check(it.boxH < 44, `${at} Get started "${it.text}": compact on desktop (${it.boxH} px)`);
           }
           if (phone) {
             const hide = await measureAll(page, '#setuphide');
@@ -246,7 +254,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           check(m.items.length === 1, `${at} Node library AcoustID (${acidState}): shown`);
           if (m.items[0]) {
             check(m.items[0].underlined && m.items[0].fitsCard, `${at} Node library AcoustID (${acidState}): underlined and inside card`);
-            if (phone) check(m.items[0].reachW >= 44 && m.items[0].reachH >= 44, `${at} Node library AcoustID (${acidState}): >= 44 px reach (${m.items[0].reachW}×${m.items[0].reachH})`);
+            if (phone) check(m.items[0].inline && m.items[0].reachW >= 44 && m.items[0].reachH >= 44, `${at} Node library AcoustID (${acidState}): inline with >= 44 px reach (${m.items[0].reachW}×${m.items[0].reachH})`);
             else check(m.items[0].boxH < 44, `${at} Node library AcoustID (${acidState}): compact on desktop (${m.items[0].boxH} px)`);
           }
           check(!m.stolen.length, `${at} Node library AcoustID (${acidState}): no stolen taps (${m.stolen.join('; ')})`);
@@ -276,8 +284,10 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           for (const it of m.items) {
             check(it.underlined && it.fitsCard, `${at} ${tag}: underlined and inside card`);
             if (sel.includes('docs/guides')) check(it.lines === 1, `${at} ${tag}: Guide stays single line`);
-            if (phone) check(it.reachW >= 44 && it.reachH >= 44, `${at} ${tag}: >= 44 px reach (${it.reachW}×${it.reachH})`);
-            else check(it.boxH < 44, `${at} ${tag}: compact on desktop (${it.boxH} px)`);
+            if (phone) {
+              check(it.reachW >= 44 && it.reachH >= 44, `${at} ${tag}: >= 44 px reach (${it.reachW}×${it.reachH})`);
+              if (it.inParagraph && !sel.includes('docs/guides')) check(it.inline, `${at} ${tag}: stays inline inside sentence`);
+            } else check(it.boxH < 44, `${at} ${tag}: compact on desktop (${it.boxH} px)`);
           }
           check(!m.stolen.length, `${at} ${tag}: no stolen taps (${m.stolen.join('; ')})`);
           check(m.overflow <= 0, `${at} ${tag}: no sideways overflow (${m.overflow})`);

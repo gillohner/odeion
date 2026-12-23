@@ -340,7 +340,7 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.evaluate(() => { document.querySelector('#ytpanel').hidden = false; });
-      await sleep(300);
+      await until(async () => { const r = await roomRead(page); return r.lift > 0 && near(r.room, r.want, 1) ? r : null; }, 3000);
       const m = await measure(page);
       const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
       check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
