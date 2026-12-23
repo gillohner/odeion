@@ -736,6 +736,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/smart/{id}"),
             (Delete, "/smart/{id}"),
             (Get, "/smart/{id}/tracks"),
+            (Post, "/smart/{id}/play"),
             (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),

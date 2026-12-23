@@ -67,6 +67,7 @@ pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinake
         site: c.site.clone(),
         pinakes_id: Some(c.id.clone()),
         group_size: c.group.as_ref().map(|g| g.size),
+        group_id: c.group.as_ref().map(|g| g.id.clone()),
         playable: None,
         also_on: also_on_rows(&c.also_on),
         page: Some(c.uri.clone()),
@@ -116,6 +117,7 @@ fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem 
         site: d.card.site.clone(),
         pinakes_id: Some(d.card.id.clone()),
         group_size: d.card.group.as_ref().map(|g| g.size),
+        group_id: d.card.group.as_ref().map(|g| g.id.clone()),
         playable: playable_uri(&d.card.uri),
         also_on: also_on_rows(&d.card.also_on),
         page: Some(d.card.uri.clone()),
@@ -211,6 +213,7 @@ pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
     }
     let service = match host {
         "tidal.com" => "tidal",
+        "qobuz.com" => "qobuz",
         "deezer.com" => "deezer",
         "spotify.com" => "spotify",
         "jamendo.com" => "jamendo",
@@ -261,13 +264,16 @@ pub(crate) struct ServiceAccess {
     audius: Access,
     jamendo: Access,
     tidal: Access,
+    qobuz: Access,
     spotify: Access,
     deezer: Access,
     /// The services switched off on Sources (bits in `OFF_IDS` order).
     off: u8,
 }
 
-const OFF_IDS: [&str; 6] = ["tidal", "spotify", "jamendo", "deezer", "archive", "audius"];
+const OFF_IDS: [&str; 7] = [
+    "tidal", "qobuz", "spotify", "jamendo", "deezer", "archive", "audius",
+];
 
 /// Whether `service` is switched off on Sources.
 pub(crate) fn turned_off(acc: &ServiceAccess, service: &str) -> bool {
@@ -306,6 +312,14 @@ pub(crate) fn service_access(s: &NodeState) -> ServiceAccess {
                 Access::No
             },
         ),
+        qobuz: on(
+            "qobuz",
+            if crate::qobuz::ready(s, &crate::accounts::asking()).is_ok() {
+                Access::Full
+            } else {
+                Access::No
+            },
+        ),
         spotify: on(
             "spotify",
             if crate::spotify::load_user(s, &crate::accounts::asking()).is_some() {
@@ -320,6 +334,7 @@ pub(crate) fn service_access(s: &NodeState) -> ServiceAccess {
 pub(crate) fn access(acc: &ServiceAccess, service: &str) -> Access {
     match service {
         "tidal" => acc.tidal,
+        "qobuz" => acc.qobuz,
         "jamendo" => acc.jamendo,
         "deezer" => acc.deezer,
         "spotify" => acc.spotify,
@@ -333,6 +348,7 @@ pub(crate) fn access(acc: &ServiceAccess, service: &str) -> Access {
 pub(crate) fn service_title(id: &str) -> String {
     match id {
         "tidal" => "TIDAL".into(),
+        "qobuz" => "Qobuz".into(),
         "deezer" => "Deezer".into(),
         "spotify" => "Spotify".into(),
         "archive" => "Internet Archive".into(),
@@ -346,6 +362,7 @@ pub(crate) fn service_title(id: &str) -> String {
 pub(crate) fn service_name(id: &str) -> &'static str {
     match id {
         "tidal" => "TIDAL",
+        "qobuz" => "Qobuz",
         "deezer" => "Deezer",
         "spotify" => "Spotify",
         "jamendo" => "Jamendo",
@@ -731,6 +748,7 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
                 site: site_of(u),
                 pinakes_id: None,
                 group_size: None,
+                group_id: None,
                 playable: None,
                 also_on: Vec::new(),
                 page: Some(u.clone()),
@@ -773,6 +791,7 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
     let acc = service_access(s);
     let svc: Box<dyn StreamingService> = match (l.service, access(&acc, l.service)) {
         ("tidal", Access::Full) => Box::new(crate::tidal::Tidal),
+        ("qobuz", Access::Full) => Box::new(crate::qobuz::Qobuz),
         ("jamendo", Access::Full) => Box::new(crate::jamendo::Jamendo),
         ("archive", Access::Full) => Box::new(crate::archive::InternetArchive),
         ("audius", Access::Full) => Box::new(crate::audius::Audius),
@@ -801,6 +820,7 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
         site: site_of(u),
         pinakes_id: None,
         group_size: None,
+        group_id: None,
         playable: playable_uri(u),
         also_on: Vec::new(),
         page: Some(u.to_string()),
@@ -1824,6 +1844,7 @@ fn bare_item(u: &str) -> DiscoverItem {
         site: site_of(u),
         pinakes_id: None,
         group_size: None,
+        group_id: None,
         playable: playable_uri(u),
         also_on: Vec::new(),
         page: Some(u.to_string()),
@@ -1902,6 +1923,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
         site: r.card.site.clone(),
         pinakes_id: Some(r.card.id.clone()),
         group_size: r.card.group.as_ref().map(|g| g.size),
+        group_id: r.card.group.as_ref().map(|g| g.id.clone()),
         playable: playable_uri(&r.card.uri),
         also_on: also_on_rows(r.also_on()),
         page: Some(r.card.uri.clone()),
@@ -1925,7 +1947,8 @@ pub(crate) fn playable_uri(url: &str) -> Option<String> {
     let host = u
         .host_str()?
         .trim_start_matches("www.")
-        .trim_start_matches("listen.");
+        .trim_start_matches("listen.")
+        .trim_start_matches("open.");
     let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
     let after = |key: &str| {
         segs.iter()
@@ -1936,6 +1959,7 @@ pub(crate) fn playable_uri(url: &str) -> Option<String> {
     };
     match host {
         "tidal.com" => after("track").map(|id| crate::tidal::track_uri(&id)),
+        "qobuz.com" | "play.qobuz.com" => after("track").map(|id| crate::qobuz::track_uri(&id)),
         "deezer.com" => after("track").map(|id| crate::deezer::track_uri(&id)),
         "jamendo.com" => after("track").map(|id| crate::jamendo::track_uri(&id)),
         _ => None,
@@ -2143,6 +2167,7 @@ mod archive_links {
             audius: Access::Full,
             jamendo: Access::No,
             tidal: Access::No,
+            qobuz: Access::No,
             spotify: Access::No,
             deezer: Access::Preview,
             off: 0,

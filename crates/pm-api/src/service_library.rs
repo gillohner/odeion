@@ -149,6 +149,80 @@ async fn page_from(
     })
 }
 
+/// Saved tracks on the asking person's connected services (`tidal`, `qobuz`), cached 5 minutes
+/// per `(service, person, account)` so smart collection previews stay fast. Returns `(service, hit)`.
+pub(crate) async fn saved_tracks(s: &NodeState) -> Vec<(String, SourceHit)> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+    const MAX_PAGES: usize = 2;
+    const PAGE_SIZE: u32 = 100;
+    let who = asking();
+    let mut out = Vec::new();
+    for src in ["tidal", "qobuz"] {
+        if !s.source_enabled(src) {
+            continue;
+        }
+        let Some(account) = signed_in_account(s, &who, src).await else {
+            continue;
+        };
+        let key = format!("{src}|{}|{account}", who.tag());
+        if let Some((at, cached)) = saved_cache().lock().expect("saved cache").get(&key) {
+            if at.elapsed() < TTL {
+                out.extend(cached.iter().cloned().map(|h| (src.to_string(), h)));
+                continue;
+            }
+        }
+        let mut items = Vec::new();
+        let mut offset = 0u32;
+        let mut ok = true;
+        for _ in 0..MAX_PAGES {
+            let q = PageQuery {
+                offset: Some(offset),
+                limit: Some(PAGE_SIZE),
+            };
+            match page_from(s, &who, src, Kind::Tracks, &q).await {
+                Ok(p) => {
+                    let next = p.next;
+                    items.extend(p.items);
+                    match next {
+                        Some(n) if n > offset => offset = n,
+                        _ => break,
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!(source = src, "saved_tracks: {}", e.message);
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        {
+            let lib = s.library.lock().expect("library poisoned");
+            for h in &mut items {
+                crate::streaming::mark_library(&lib, h);
+            }
+        }
+        if ok || !items.is_empty() {
+            let mut cache = saved_cache().lock().expect("saved cache");
+            cache.retain(|_, (at, _)| at.elapsed() < TTL);
+            cache.insert(key, (std::time::Instant::now(), items.clone()));
+        }
+        out.extend(items.into_iter().map(|h| (src.to_string(), h)));
+    }
+    out
+}
+
+type SavedCache = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<SourceHit>)>>;
+
+fn saved_cache() -> &'static SavedCache {
+    static C: std::sync::OnceLock<SavedCache> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_saved_tracks_cache() {
+    saved_cache().lock().expect("saved cache").clear();
+}
+
 /// How long new releases are kept per person and service.
 const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 

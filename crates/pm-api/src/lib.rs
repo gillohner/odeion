@@ -468,6 +468,7 @@ fn v1_routes() -> access::Routes {
             axum::routing::put(smart::update).delete(smart::delete),
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
+        .route("/smart/{id}/play", post(smart::play))
         .route("/home/{section}", get(home::section))
         .route("/item/{kind}/{id}", get(item::page))
         .route("/item/{kind}/{id}/extras", get(item::page_extras))

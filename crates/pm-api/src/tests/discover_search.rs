@@ -1991,9 +1991,8 @@ async fn smart_playlists_take_tags_from_the_network() {
         r["network_note"].as_str().unwrap().contains("Sign in with Pubky"),
         "{r}"
     );
-    // Refused: tags with "just me", a network reach without tags, every one of four tags
+    // Refused: a network reach without tags, every one of four tags, an unknown reach
     for bad in [
-        serde_json::json!({"reach": "me", "tags": ["techno"], "rules": [{"field": "genre", "op": "contains", "value": "x"}]}),
         serde_json::json!({"reach": "friends"}),
         serde_json::json!({"reach": "all", "tags": ["a", "b", "c", "d"], "match": "all"}),
         serde_json::json!({"reach": "nearby", "tags": ["a"]}),
@@ -2004,6 +2003,19 @@ async fn smart_playlists_take_tags_from_the_network() {
             "{bad}"
         );
     }
+    // "Just me" with tags is allowed and looks at your own tagged music without calling Pinakes
+    let (st, just_me) = call(
+        &app,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({"reach": "me", "tags": ["techno"], "rules": [{"field": "genre", "op": "contains", "value": "x"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{just_me}");
+    assert!(
+        just_me.get("network").is_none() && just_me.get("network_note").is_none(),
+        "{just_me}"
+    );
     // A plain smart playlist is as before: no network, nothing new in its answer
     let (st, plain) = call(
         &app,
@@ -2127,6 +2139,266 @@ async fn a_network_smart_playlist_is_a_music_feed() {
     let (st, _) = call(&app, "DELETE", &format!("/v1/smart/{id}"), None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(read(fid4).await.is_none());
+}
+
+#[tokio::test]
+async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
+    crate::service_library::clear_saved_tracks_cache();
+    let rec_mbid = "833f00e1-781f-4edd-90e4-e52712618862";
+    let canonical = format!("https://musicbrainz.org/recording/{rec_mbid}");
+    let tidal_url = "https://tidal.com/browse/track/50850120";
+    let qobuz_url = "https://open.qobuz.com/track/90850120";
+    let stream_only_url = "https://tidal.com/track/777777";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new().route(
+        "/v1/resources/lookup",
+        post(move || async move {
+            Json(serde_json::json!([
+                {
+                    "id": "card-canon",
+                    "uri": "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862",
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "name": "Same Song",
+                    "description": "Same Artist",
+                    "site": "musicbrainz.org",
+                    "group": {"id": "grp-1", "size": 3}
+                },
+                {
+                    "id": "card-tidal",
+                    "uri": "https://tidal.com/browse/track/50850120",
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "name": "Same Song",
+                    "description": "Same Artist",
+                    "site": "TIDAL",
+                    "group": {"id": "grp-1", "size": 3}
+                },
+                {
+                    "id": "card-qobuz",
+                    "uri": "https://open.qobuz.com/track/90850120",
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "name": "Same Song",
+                    "description": "Same Artist",
+                    "site": "Qobuz",
+                    "group": {"id": "grp-1", "size": 3}
+                },
+                {
+                    "id": "card-stream",
+                    "uri": "https://tidal.com/track/777777",
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "name": "Stream Only",
+                    "description": "Stream Artist",
+                    "site": "TIDAL"
+                }
+            ]))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let app = router(s.clone());
+    let send = |method: &'static str, uri: String, tok: Option<String>, body: Option<serde_json::Value>| {
+        let app = app.clone();
+        async move {
+            let mut b = Request::builder().method(method).uri(uri);
+            if let Some(t) = tok {
+                b = b.header("authorization", format!("Bearer {t}"));
+            }
+            if body.is_some() {
+                b = b.header("content-type", "application/json");
+            }
+            let req = b
+                .body(
+                    body.map(|v| Body::from(v.to_string()))
+                        .unwrap_or_else(Body::empty),
+                )
+                .unwrap();
+            let r = app.oneshot(req).await.unwrap();
+            let st = r.status();
+            let bytes = r.into_body().collect().await.unwrap().to_bytes();
+            (
+                st,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+
+    // Seed one library track with ISRC + canonical MBID + Ambient genre.
+    let lib_track = {
+        let lib = s.library.lock().unwrap();
+        let mut t = pm_model::Track {
+            id: None,
+            title: "Same Song".into(),
+            artists: vec![pm_model::Artist {
+                id: None,
+                name: "Same Artist".into(),
+                mbid: None,
+            }],
+            album: Some(pm_model::Album {
+                id: None,
+                title: "Same Album".into(),
+                album_artist: None,
+                release_mbid: None,
+                release_group_mbid: None,
+                year: Some(2022),
+                upc: None,
+                total_discs: None,
+            }),
+            track_no: Some(1),
+            disc_no: None,
+            duration_ms: Some(180_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("same.flac"),
+                size_bytes: 1234,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(180_000),
+            },
+            recording_mbid: Some(pm_model::Mbid::parse(rec_mbid).unwrap()),
+            isrc: Some(pm_model::Isrc::parse("USRC10000001").unwrap()),
+            acoustid: None,
+            canonical: Some((
+                pm_model::MusicUri::parse(&canonical).unwrap(),
+                pm_model::Confidence::TaggedMbid,
+            )),
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec!["Ambient".into()],
+        };
+        let tid = lib.upsert_track(&t).unwrap();
+        t.id = Some(tid);
+        // Tag both canonical, TIDAL URL, and Qobuz URL with "night" -> must dedupe into 1 entry
+        lib.add_tag("t1", &canonical, "night", 1).unwrap();
+        lib.add_tag("t2", tidal_url, "night", 2).unwrap();
+        lib.add_tag("t3", qobuz_url, "night", 3).unwrap();
+        // Also tag a second stream-only song with "night"
+        lib.add_tag("t4", stream_only_url, "night", 4).unwrap();
+        // Bookmark Qobuz URL -> visible to bookmark rule too
+        lib.add_bookmark("b1", qobuz_url, 5).unwrap();
+        t
+    };
+
+    // 1. Old saved rule still picks library track
+    let (st, r) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"rules": [{"field": "genre", "op": "contains", "value": "amb"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["matched"], 1, "{r}");
+    assert_eq!(r["tracks"][0]["id"], lib_track.id.unwrap().0);
+
+    // 2. "reach: me" + tag "night" merges canonical + TIDAL + Qobuz into ONE entry, plus stream-only
+    let (st, r) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"reach": "me", "tags": ["night"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "deduped library+tidal+qobuz + stream-only: {r}");
+    let lib_item = items.iter().find(|it| it["track_id"].is_number()).unwrap();
+    assert_eq!(lib_item["plays_from"]["service"], "library", "{lib_item}");
+    let sites: Vec<&str> = lib_item["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        sites.contains(&"Library") && sites.contains(&"TIDAL") && sites.contains(&"Qobuz"),
+        "{sites:?}"
+    );
+
+    // 3. Uncheckable rule ("genre" = Ambient) leaves out the stream-only song and sets unchecked=1
+    let (st, r) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"reach": "me", "tags": ["night"], "rules": [{"field": "genre", "value": "ambient"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["matched"], 1, "{r}");
+    assert_eq!(r["unchecked"], 1, "{r}");
+
+    // 4. Bookmark rule picks the merged song via its Qobuz bookmark as well
+    let (st, r) = send(
+        "POST",
+        "/v1/smart/preview".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"rules": [{"field": "bookmark", "value": true}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["matched"], 1, "{r}");
+
+    // 5. Create smart collection, play on default zone, check owner vs listener vs guest access
+    let (st, zones) = send("GET", "/v1/zones".into(), Some("s3cret".into()), None).await;
+    assert_eq!(st, StatusCode::OK, "{zones}");
+    let zid = zones.as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    let (st, made) = send(
+        "POST",
+        "/v1/smart".into(),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"name": "Night", "reach": "me", "tags": ["night"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let sid = made["id"].as_str().unwrap().to_string();
+    let (st, played) = send(
+        "POST",
+        format!("/v1/smart/{sid}/play"),
+        Some("s3cret".into()),
+        Some(serde_json::json!({"zone": zid})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{played}");
+    assert_eq!(played["queued"], 1, "{played}");
+    assert_eq!(played["missing"].as_array().unwrap().len(), 1, "{played}");
+
+    // Listener and guest are refused from owner smart collection play
+    let key = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": key, "access": "music", "music_enabled": true, "added_at": 1}]}).to_string(),
+        )
+        .unwrap();
+    let ltok = accounts::mint(&s, key).unwrap();
+    let (st, _) = send(
+        "POST",
+        format!("/v1/smart/{sid}/play"),
+        Some(ltok),
+        Some(serde_json::json!({"zone": zid})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send(
+        "POST",
+        format!("/v1/smart/{sid}/play"),
+        None,
+        Some(serde_json::json!({"zone": zid})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 /// About from open sources (F2–F5): the artist's "Also on" from MusicBrainz's links, its

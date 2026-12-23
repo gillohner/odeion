@@ -1428,6 +1428,8 @@ pub struct DiscoverItem {
     /// How many services carry the same thing (the Pinakes group).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     /// Queue URI when the node can stream the card's own page (TIDAL, Deezer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable: Option<String>,

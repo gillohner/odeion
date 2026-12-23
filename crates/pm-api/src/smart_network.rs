@@ -75,11 +75,6 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     if !REACHES.contains(&r.reach.as_str()) {
         return Err(ApiError::bad_request("Tags from: me, following, friends or all"));
     }
-    if r.reach == "me" && !r.tags.is_empty() {
-        return Err(ApiError::bad_request(
-            "With your own tags only, use a tag rule; tags go with people you follow, friends or everyone",
-        ));
-    }
     if r.reach != "me" && r.tags.is_empty() {
         return Err(ApiError::bad_request(
             "Tags from the network need at least one tag",
@@ -94,7 +89,7 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     if !matches!(r.tags_match.as_str(), "any" | "all") {
         return Err(ApiError::bad_request("match is any or all"));
     }
-    if r.tags_match == "all" && r.tags.len() > 3 {
+    if r.reach != "me" && r.tags_match == "all" && r.tags.len() > 3 {
         return Err(ApiError::bad_request("Every tag at once works with up to 3 tags"));
     }
     if r.network_limit.is_some_and(|n| n == 0 || n > 100) {

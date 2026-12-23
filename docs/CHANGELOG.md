@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Smart collections start from tags and draw on your library and saved music in your own service order.** The editor opens on *Songs tagged* (any or all) and *Tagged by* (*me*, *people I follow*, *friends* or *everyone*), with detailed rules folded below unless already in use; a tag page also offers *Make a collection*. Songs pull from your library files, tagged and bookmarked streaming songs, and TIDAL or Qobuz bookmarks (deduplicated across services while keeping distinct library files), played in your own service order (`library` first by default). Uncheckable rules leave a streamed song out and say when items were skipped. Test: `tools/ui-collections-from-tags.js`.
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
 - **In the Android app, the lock screen keeps the right length when the next song starts.** With the screen off, a TIDAL song that doesn't say how long it is could show the length of the song before it, and so could a radio station for a moment. Test: `tools/ui-native-player.js`.
 - **In the Android app, a song opened mid-way says when it can't start there.** It played from its start without a word when another song was on before it. Test: `tools/ui-native-player.js`.

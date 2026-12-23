@@ -143,6 +143,7 @@ fn link_candidate(l: ServiceLink, a: Access, it: &DiscoverItem) -> Candidate {
     };
     let queue_uri = match l.service {
         "tidal" => Some(crate::tidal::track_uri(&l.id)),
+        "qobuz" => Some(crate::qobuz::track_uri(&l.id)),
         "jamendo" => Some(crate::jamendo::track_uri(&l.id)),
         _ => None,
     };
@@ -250,7 +251,7 @@ pub(crate) struct Resolved {
     pub queue: Option<pm_zones::QueueItem>,
 }
 
-fn resolve_item(
+pub(crate) fn resolve_item(
     acc: &ServiceAccess,
     order: &[String],
     index: usize,
