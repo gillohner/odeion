@@ -473,6 +473,7 @@
         // Picked cards (web pages, posts) don't play: the songs among the picked ones do
         const songsPicked = picked.filter((t) => !t.card);
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
+        if (what === 'tag' && !songsPicked.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
         if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
         if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
         if (what === 'playlist') {
@@ -486,10 +487,24 @@
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const r = await choiceDialog({ title: `Tag ${countOf(picked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
-            if (!r || !r.text) return;
-            let n = 0; for (const t of picked) { const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.id) ? { uri: t.page || uriOf('song', t.id) } : null; if (!ref) continue; try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch { /* skip that one */ } }
-            toast(`Tagged ${countOf(n, 'songs')} #${r.text.toLowerCase()}`); closeSame(job);
+            const r = await choiceDialog({ title: `Tag ${countOf(songsPicked.length, 'songs')}`, text: 'One Pubky tag on each of them (public). Songs not matched yet keep it until they are.', field: { label: 'Tag', value: '' }, choices: [{ label: 'Tag them', value: true, primary: true }] });
+            if (!r || !r.value) return;
+            if (!r.text) { toast('Type a tag first', 'error'); return; }
+            const tag = r.text.toLowerCase();
+            let n = 0; let noRef = 0; let fail = 0; let err = null;
+            for (const t of songsPicked) {
+              const uri = t.track_id != null ? null : (t.page || (typeof t.id === 'string' ? uriOf('song', t.id) : null));
+              const ref = t.track_id != null ? { track_id: t.track_id } : uri ? { uri } : null;
+              if (!ref) { noRef++; continue; }
+              try { await api('PUT', '/tags', { ...ref, label: r.text }); n++; } catch (er) { fail++; if (!err) err = er; }
+            }
+            if (!n) { toast(err ? err.message : 'None of these songs can be tagged yet', 'error'); return; }
+            if (Array.isArray(tagLabels.mine) && !tagLabels.mine.includes(tag)) tagLabels.mine.push(tag);
+            const parts = [];
+            if (fail) parts.push(`${countOf(fail, 'songs')} failed (${err.message})`);
+            if (noRef) parts.push(`${countOf(noRef, 'songs')} skipped`);
+            toast(parts.length ? `Tagged ${countOf(n, 'songs')} #${tag}; ${parts.join(', ')}` : `Tagged ${countOf(n, 'songs')} #${tag}`, err ? 'error' : undefined);
+            closeSame(job);
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather

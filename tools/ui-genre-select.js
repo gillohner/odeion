@@ -63,8 +63,11 @@ const genreBody = (ts, suffix = '') => ({
           addedToCol = JSON.parse(r.request().postData() || '{}');
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
         });
+        let tagMode = 'ok';
         await context.route('**/v1/tags', (r) => {
           if (r.request().method() === 'PUT') {
+            if (tagMode === 'failAll') return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Homeserver unavailable' }) });
+            if (tagMode === 'failSecond' && tagged.length >= 1) return r.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Rate limited' }) });
             tagged.push(JSON.parse(r.request().postData() || '{}'));
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
           }
@@ -152,6 +155,35 @@ const genreBody = (ts, suffix = '') => ({
             const m1 = await on();
             check(m0 === '3:identify' && m1 === '3:song', `${at}: a song matched meanwhile keeps the focus on its row (${m0} -> ${m1})`);
           }
+          if (width === 1280) {
+            const mbid = '00000000-0000-4000-9000-000000000099';
+            await context.route('**/v1/library/tracks/3/candidates*', (r) => r.fulfill({
+              status: 200, contentType: 'application/json',
+              body: JSON.stringify({ suggestions: [{ id: 77, recording_mbid: mbid, title: 'Genre Song 3', artist: 'Sefa', release_title: 'Journey', score: 0.98 }] }),
+            }));
+            await context.route('**/v1/library/suggestions/77/accept*', (r) => r.fulfill({
+              status: 200, contentType: 'application/json',
+              body: JSON.stringify({ ...tracks[2], canonical: [{ kind: 'recording', mbid }] }),
+            }));
+            await draw(' Unmatched-act', tracks.map(noId));
+            await page.focus('.track[data-tid="3"] [data-act="identify"]');
+            await page.keyboard.press('Enter');
+            await page.waitForSelector('dialog[open]', { timeout: 3000 });
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
+            const afterCancel = await on();
+            check(afterCancel === '3:identify', `${at}: cancelling Match returns keyboard focus to Match (${afterCancel})`);
+            await page.keyboard.press('Enter');
+            await page.waitForSelector('dialog[open] .choice.primary', { timeout: 3000 });
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.track[data-tid="3"] [data-act="identify"]'), null, { timeout: 3000 });
+            const afterMatch = await page.evaluate(() => {
+              const a = document.activeElement;
+              const link = document.querySelector('.track[data-tid="3"] [data-act="song"]');
+              return { on: `${a.closest('.track')?.dataset.tid || a.tagName}:${a.dataset.act || ''}`, href: link ? new URL(link.href).pathname : '' };
+            });
+            check(afterMatch.on === '3:song' && afterMatch.href === `/song/mb-${mbid}`, `${at}: accepting Match updates song href and moves keyboard focus to the song link (${JSON.stringify(afterMatch)})`);
+          }
           await page.evaluate(() => document.querySelector('.track[data-tid="3"] [data-act="song"]').focus());
           await draw(' Moved', [{ ...tracks[0], id: 99, title: 'Genre Song 0', canonical_uri: null }, ...tracks]);
           const m2 = await on();
@@ -169,6 +201,60 @@ const genreBody = (ts, suffix = '') => ({
           answer = { name: ' Newer', songs: tracks };
 
           await page.screenshot({ path: path.join(SHOTS, `genre-select-${width}.png`) });
+
+          // Tag… edge cases: empty submit warns and keeps Select open; all-failing PUT /tags keeps
+          // Select open with its checkboxes and error toast (never "Tagged 0 songs"); partial failure
+          // reports the error alongside the tagged count
+          if (width === 1280) {
+            await page.focus('.selbar [data-sel="tag"]');
+            await page.keyboard.press('Enter');
+            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
+            const emptyState = await page.evaluate(() => ({
+              bar: !!document.querySelector('.selbar'),
+              c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
+              toast: document.querySelector('#toast')?.textContent || '',
+              err: document.querySelector('#toast')?.classList.contains('error'),
+              focusSel: document.activeElement?.dataset?.sel || null,
+            }));
+            check(emptyState.bar && emptyState.c === '2 songs selected' && /Type a tag first/i.test(emptyState.toast) && emptyState.err && emptyState.focusSel === 'tag', `${at}: empty Tag… submit warns and keeps Select open + focus (${JSON.stringify(emptyState)})`);
+
+            tagMode = 'failAll';
+            await page.keyboard.press('Enter');
+            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+            await page.fill('dialog[open] input', 'late-night');
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]') && /homeserver unavailable/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
+            const failState = await page.evaluate(() => ({
+              bar: !!document.querySelector('.selbar'),
+              c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
+              toast: document.querySelector('#toast')?.textContent || '',
+              err: document.querySelector('#toast')?.classList.contains('error'),
+              focusSel: document.activeElement?.dataset?.sel || null,
+            }));
+            check(failState.bar && failState.c === '2 songs selected' && !/Tagged 0/.test(failState.toast) && failState.err && failState.focusSel === 'tag', `${at}: failed PUT /tags keeps Select open with error toast and focus (${JSON.stringify(failState)})`);
+
+            tagMode = 'failSecond';
+            await page.keyboard.press('Enter');
+            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+            await page.fill('dialog[open] input', 'late-night');
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+            const partState = await page.evaluate(() => ({
+              toast: document.querySelector('#toast')?.textContent || '',
+              err: document.querySelector('#toast')?.classList.contains('error'),
+            }));
+            check(tagged.length === 1 && /Tagged 1 song #late-night; 1 song failed \(The service is busy/.test(partState.toast) && partState.err, `${at}: partial Tag… failure reports tagged + failed (${JSON.stringify(partState)})`);
+            tagged.length = 0;
+            tagMode = 'ok';
+
+            // Re-open Select with 2 songs ticked for the happy-path Tag… test below
+            await page.click('#gsongs [data-selstart]');
+            await page.waitForSelector('.selbar', { timeout: 4000 });
+            await page.click('#gsongs .track[data-i="1"] .selbox input');
+            await page.click('#gsongs .track[data-i="3"] .selbox input');
+          }
 
           // Tag…
           await page.click('.selbar [data-sel="tag"]');

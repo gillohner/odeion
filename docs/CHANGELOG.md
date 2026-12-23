@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Tagging selected songs no longer claims success when saving fails, and Match and Genres keep keyboard focus.** Tagging songs from Select warns when no tag is typed, keeps your selection open with the error when tagging fails, reports partial failures and skipped songs, and skips links or posts that cannot be tagged. Matching an unmatched song row updates its song link and moves keyboard focus there, and retrying unreadable Pubky tags on Genres keeps focus on the heading when no tags or publish switch are shown. Tests: `tools/ui-genre-select.js`, `tools/ui-genres-publish.js`, `tools/ui-select-one-row.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

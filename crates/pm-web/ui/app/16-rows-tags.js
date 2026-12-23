@@ -239,7 +239,21 @@
       // (the album, in its column or the artist line, is a real link, inline in the line so a long name
       // ends in "…": Ctrl or middle click opens a new tab)
       if (act === 'album') { if (btn.tagName === 'A') { if (opensElsewhere(e)) return; e.preventDefault(); } if (phoneMode() && !offers('library')) { setView('item', { kind: 'album', id: 'lib-' + btn.dataset.album }); return; } setView('album', Number(btn.dataset.album)); return; }
-      if (act === 'identify') { const t = tracks[i]; if (!t) return; const done = await whichSong(t); if (done) { tracks[i] = done; btn.remove(); toast(`Identified: ${songTitle(done)}`); } return; }
+      if (act === 'identify') {
+        const t = tracks[i]; if (!t) return;
+        const done = await whichSong(t);
+        if (done) {
+          tracks[i] = done;
+          const songLink = row && $('[data-act="song"]', row);
+          if (songLink) songLink.href = pathFor('item', { kind: 'song', id: trackPageId(done) });
+          btn.remove();
+          if (keyedLast && lostFocus() && songLink && songLink.isConnected) songLink.focus({ preventScroll: true });
+          toast(`Identified: ${songTitle(done)}`);
+        } else if (keyedLast && lostFocus() && btn.isConnected) {
+          btn.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (act === 'song') {
         // A real link (Tab reaches it, Enter opens it); Ctrl or middle click opens the page in a new tab
         if (opensElsewhere(e)) return;
