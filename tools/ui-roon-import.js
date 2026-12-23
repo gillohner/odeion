@@ -37,18 +37,23 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const width of [1280, 1024, 768]) {
-      const { page, context, state } = await fx.create(browser, width, {});
-      const calls = []; const net = { fail: false, slow: 0 };
+    for (const width of [1280, 1024, 768, 360]) {
+      const { page, context, state } = await fx.create(browser, width, { mobile: width < 600 });
+      const calls = []; const net = { fail: false, slow: 0, mode: 'ok' };
       // Listen for the file picker from the start: Playwright turns its interception on without
       // waiting, so a listener added together with the Enter press can lose that race on a slow
       // runner and the picker that did open is never seen.
       const choosers = []; page.on('filechooser', (c) => choosers.push(c));
       await page.route('**/v1/import/roon*', async (r) => {
-        const q = new URL(r.request().url()).searchParams; calls.push({ tags: q.get('tags'), dry: q.get('dry_run'), fav: q.get('favourites') });
+        const q = new URL(r.request().url()).searchParams; const file = q.get('file');
+        calls.push({ tags: q.get('tags'), dry: q.get('dry_run'), fav: q.get('favourites'), file });
         if (calls.length === 1) await new Promise((res) => setTimeout(res, 1200)); // the first check is slow
         if (q.get('dry_run') === 'false') await new Promise((res) => setTimeout(res, 500)); // and the import takes a moment
         if (net.slow) await new Promise((res) => setTimeout(res, net.slow));
+        if (net.mode === 'abort') return r.abort('failed');
+        if (net.mode === 'html502') return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+        if (net.mode === 'importFail' && q.get('dry_run') === 'false') return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver timed out' }) });
+        if (net.mode === 'partialDry' && q.get('dry_run') === 'true' && file === 'b.xlsx') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'corrupt workbook' }) });
         if (net.fail) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The node is busy' }) });
         await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(q)) });
       });
@@ -140,6 +145,85 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         await page.locator('#roonout [data-roon-again]').click({ timeout: 2000 }).catch(() => {});
         await page.waitForFunction(() => /matched this library/.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 }).catch(() => {});
         check(calls.length === n + 1 && calls[n].dry === 'true' && !(await page.locator('#roongo').isDisabled()), `${width}: Check again checks once more and Import is ready (${calls.length - n} calls)`);
+
+        // HTML 502 and network drop show plain words (never raw SyntaxError or Failed to fetch) and keep keyboard focus on retry.
+        net.mode = 'html502';
+        await page.locator('#roonfiles').setInputFiles(FILE);
+        await page.waitForSelector('#roonout [data-roon-again]', { timeout: 5000 });
+        const htmlErr = await page.evaluate(() => document.querySelector('#roonout .joberr')?.textContent || '');
+        check(/The node answered 502/.test(htmlErr) && !/Unexpected token|SyntaxError/.test(htmlErr), `${width}: HTML 502 shows plain status without JSON SyntaxError (${htmlErr})`);
+        if (width < 600) {
+          const hit = await page.evaluate(() => {
+            const b = document.querySelector('#roonout [data-roon-again]');
+            const r = b.getBoundingClientRect();
+            const bf = getComputedStyle(b, '::before');
+            const top = r.top + parseFloat(bf.top || '0');
+            const h = r.height - parseFloat(bf.top || '0') - parseFloat(bf.bottom || '0');
+            return { h: Math.round(h), topHit: document.elementFromPoint(r.left + r.width / 2, top + 2) === b, botHit: document.elementFromPoint(r.left + r.width / 2, top + h - 2) === b };
+          });
+          check(hit.h >= 44 && hit.topHit && hit.botHit, `${width}: phone retry link has >= 44 px hit area (${JSON.stringify(hit)})`);
+        }
+        net.mode = 'abort';
+        await page.focus('#roonout [data-roon-again]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => /Can’t reach the node/.test(document.querySelector('#roonout .joberr')?.textContent || ''), null, { timeout: 5000 });
+        const abortFocus = await page.evaluate(() => ({ err: document.querySelector('#roonout .joberr')?.textContent || '', againFocused: document.activeElement?.hasAttribute('data-roon-again') }));
+        check(/Can’t reach the node/.test(abortFocus.err) && abortFocus.againFocused, `${width}: network drop says Can’t reach the node and keeps focus on Check again (${JSON.stringify(abortFocus)})`);
+        net.mode = 'ok';
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        check(await page.evaluate(() => document.activeElement?.id === 'roongo'), `${width}: Check again move focus to Import once ready`);
+
+        // Failed Import keeps the file for 1-click Try again (and keeps Import enabled), never leaving a dead end.
+        net.mode = 'importFail'; n = calls.length;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#roonout [data-roon-again]', { timeout: 5000 });
+        const impFail = await page.evaluate(() => ({
+          again: document.querySelector('#roonout [data-roon-again]')?.textContent || '',
+          goDisabled: document.querySelector('#roongo')?.disabled,
+          err: document.querySelector('#roonout .joberr')?.textContent || '',
+          focused: document.activeElement?.id === 'roongo' || document.activeElement?.hasAttribute('data-roon-again'),
+        }));
+        check(impFail.again === 'Try again' && !impFail.goDisabled && /Your homeserver took too long to answer/.test(impFail.err) && impFail.focused, `${width}: failed Import offers Try again, keeps Import enabled and keeps focus (${JSON.stringify(impFail)})`);
+        if (width < 600) {
+          const clear = await page.evaluate(() => {
+            const g = document.querySelector('#roongo'); const r = g.getBoundingClientRect();
+            const a = document.querySelector('#roonout [data-roon-again]'); const ar = a.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 2);
+            return { goBotHit: hit === g || g.contains(hit), againTop: Math.round(ar.top - r.bottom) };
+          });
+          check(clear.goBotHit, `${width}: phone Try again does not overlap Import bottom edge (${JSON.stringify(clear)})`);
+        }
+        net.mode = 'ok'; n = calls.length;
+        await page.click('#roonout [data-roon-again]');
+        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+        check(calls.length === n + 1 && calls[n].dry === 'false', `${width}: Try again retries Import directly (${calls.length - n} calls)`);
+
+        // Two files where b.xlsx failed dry check and a.xlsx fails Import: neither file is dropped on Check them again.
+        net.mode = 'partialDry';
+        await page.locator('#roonfiles').setInputFiles([
+          { ...FILE, name: 'a.xlsx' },
+          { ...FILE, name: 'b.xlsx' },
+        ]);
+        await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        net.mode = 'importFail';
+        await page.click('#roongo');
+        await page.waitForSelector('#roonout [data-roon-again]', { timeout: 5000 });
+        net.mode = 'ok'; n = calls.length;
+        await page.click('#roonout [data-roon-again]');
+        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+        const rechecked = calls.slice(n).map((c) => c.file).sort().join(',');
+        check(rechecked === 'a.xlsx,b.xlsx', `${width}: Check them again keeps both the failed-Import file and failed-check file (${rechecked})`);
+
+        // Unchecking all three options disables Import with a clear note; re-ticking enables it.
+        await page.uncheck('#roonfav');
+        await page.uncheck('#roonpl');
+        await page.uncheck('#roontags');
+        await page.waitForFunction(() => /Tick Bookmarks, collections or tags/.test(document.querySelector('#roonout').textContent), null, { timeout: 5000 });
+        check(await page.locator('#roongo').isDisabled(), `${width}: Import stays disabled when all three options are unticked`);
+        await page.check('#roonfav');
+        await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        check(!(await page.locator('#roongo').isDisabled()), `${width}: re-ticking an option re-enables Import`);
 
         const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         check(o <= 0, `${width}: nothing wider than the screen (${o})`);

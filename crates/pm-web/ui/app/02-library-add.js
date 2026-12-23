@@ -29,10 +29,12 @@
       id = r.id; offset = r.offset || 0; chunk = r.chunk_size || chunk; upSet(key, id);
     }
     for (;;) {
-      const res = await fetch(`/v1/library/uploads/${encodeURIComponent(id)}?offset=${offset}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: f.slice(offset, offset + chunk) });
+      let res;
+      try { res = await fetch(`/v1/library/uploads/${encodeURIComponent(id)}?offset=${offset}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: f.slice(offset, offset + chunk) }); }
+      catch { throw new Error("Can’t reach the node."); }
       const j = await res.json().catch(() => ({}));
       if (res.status === 409 && j.offset != null) { offset = j.offset; continue; }
-      if (!res.ok) throw Object.assign(new Error(humanError(j.error || `the node answered ${res.status}`, '/library/uploads')), { status: res.status });
+      if (!res.ok) throw Object.assign(new Error(j.error ? humanError(j.error, '/library/uploads') : `The node answered ${res.status}`), { status: res.status });
       offset = j.offset; u.done = Math.min(offset, f.size); drawUploads();
       if (j.state === 'failed') throw new Error(j.error || 'the homeserver did not take it');
       if (j.state === 'stored' || j.state === 'storing' || offset >= f.size) break;
@@ -191,8 +193,9 @@
     const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), PL_IMPORT_LIMIT);
     try {
       const j = await (async () => {
-        const r = await fetch('/v1/playlists/import/file?file=' + encodeURIComponent(f.name), { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() });
-        const b = await r.json().catch(() => ({})); if (!r.ok || !b.id) throw new Error(b.error || `The node answered ${r.status}`);
+        const r = await fetch('/v1/playlists/import/file?file=' + encodeURIComponent(f.name), { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() })
+          .catch((e) => { if (ac.signal.aborted) throw e; throw new Error("Can’t reach the node."); });
+        const b = await r.json().catch(() => ({})); if (!r.ok || !b.id) throw new Error(b.error ? humanError(b.error) : `The node answered ${r.status}`);
         libWrote(); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
@@ -249,18 +252,22 @@
       // A screen reader hears #roonsay only: what started, then one line with the outcome, not
       // every "Checking 2 of 3…" or the whole list of files.
       let roonSeq = 0; let roonFiles = []; let roonOk = []; let roonDone = false;
+      const roonMatches = new WeakMap();
       // (Emptied first and filled a frame later, so the same words twice are read twice.)
       let roonSaid = 0;
       const roonSay = (s, t) => { if (!s || !s.isConnected) return; const n = ++roonSaid; s.textContent = ''; if (t) requestAnimationFrame(() => { if (n === roonSaid) s.textContent = t; }); };
       const roonCtl = () => ['#roonfiles', '#roonfav', '#roonpl', '#roontags'].map((q) => $(q)).filter(Boolean);
       const roonRun = pageAct(async (dry) => {
         const files = dry ? roonFiles : roonOk; const out = $('#roonout'); const go = $('#roongo');
+        const hadFocus = document.activeElement && (document.activeElement.id === 'roongo' ? 'go' : document.activeElement.hasAttribute('data-roon-again') ? 'again' : null);
         // (this run's own status line and controls: a run left behind by leaving Import says nothing
         // over a newer one and frees none of its controls)
         const sayEl = $('#roonsay'); const tell = (t) => { if (out.isConnected) roonSay(sayEl, t); }; const ctl = roonCtl();
         const seq = ++roonSeq; go.disabled = true;
         if (!files.length) { out.innerHTML = ''; tell(''); return; }
-        const opts = `favourites=${$('#roonfav').checked}&playlist=${$('#roonpl').checked}&tags=${$('#roontags').checked}&dry_run=${dry}`;
+        const favOn = $('#roonfav').checked; const plOn = $('#roonpl').checked; const tagsOn = $('#roontags').checked;
+        const anyOpt = favOn || plOn || tagsOn;
+        const opts = `favourites=${favOn}&playlist=${plOn}&tags=${tagsOn}&dry_run=${dry}`;
         // What it is doing goes on the first line; the last results stay, dimmed, so the page keeps its height
         const say = (html) => { $$('.roonfile', out).forEach((e) => e.classList.add('stale')); const s = $('[data-roonstate]', out); if (s) s.outerHTML = html; else out.insertAdjacentHTML('afterbegin', html); };
         const parts = []; const ok = []; let matched = 0; let rows = 0; let failed = false;
@@ -271,9 +278,14 @@
           for (const [i, f] of files.entries()) {
             say(`<p class="muted small" data-roonstate><span class="spin"></span> ${dry ? 'Checking' : 'Importing'}${files.length > 1 ? ` ${i + 1} of ${files.length}` : ''}…</p>`);
             try {
-              const res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() });
-              const r = await res.json(); if (!res.ok) throw new Error(r.error || res.status);
+              let res;
+              try { res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() }); }
+              catch { throw new Error("Can’t reach the node."); }
+              const r = await res.json().catch(() => null);
+              if (!res.ok) throw new Error(r && r.error ? humanError(r.error) : `The node answered ${res.status}`);
+              if (!r || typeof r !== 'object') throw new Error('The node sent an unreadable answer.');
               if (!dry) libWrote();
+              if (dry) roonMatches.set(f, r.matched || 0);
               const kind = { tracks: 'Tracks', albums: 'Albums', playlist: `Playlist “${r.name || f.name}”` }[r.kind] || r.kind;
               const did = [r.favourites ? `${r.favourites} bookmark${r.favourites === 1 ? '' : 's'}${dry ? ' to add' : ' added'}` : '', r.tags_added ? `${r.tags_added} tag${r.tags_added === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ' put on Pubky'}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
               const row = `<div class="roonfile"><div class="name">${esc(f.name)} <span class="muted small">${esc(kind)}</span></div><p class="small">${fmtCount(r.matched)} of ${fmtCount(r.rows)} matched this library${did ? ' · ' + esc(did) : ''}</p>`
@@ -285,22 +297,37 @@
             if (dry && seq !== roonSeq) return; // (a newer check is on its way)
           }
         } finally { if (!dry) ctl.forEach((e) => { e.disabled = false; }); }
-        // (files whose check failed, not sent by Import: they stay chosen, for Check again)
-        const left = dry ? 0 : roonFiles.length - files.length;
-        if (dry) roonOk = ok; else if (left) roonFiles = roonFiles.filter((f) => !files.includes(f)); else roonDone = true;
+        // (files whose check or import failed are kept for retry; only files that succeeded are done)
+        const importFailed = dry ? [] : files.filter((f) => !ok.includes(f));
+        const dryFailed = dry ? [] : roonFiles.filter((f) => !files.includes(f));
+        const remaining = dry ? [] : roonFiles.filter((f) => !ok.includes(f));
+        const left = dryFailed.length;
+        if (dry) roonOk = ok;
+        else if (remaining.length) { roonFiles = remaining; roonOk = importFailed; roonDone = false; }
+        else roonDone = true;
+        const retryMatched = !dry && importFailed.reduce((s, f) => s + (roonMatches.get(f) || 0), 0);
         const leftWords = left === 1 ? ' The file whose check failed was left out.' : left ? ` The ${fmtCount(left)} files whose check failed were left out.` : '';
+        const againWord = dryFailed.length ? `Check ${remaining.length === 1 ? 'it' : 'them'} again` : retryMatched ? 'Try again' : 'Check again';
         out.innerHTML = (dry ? `<p class="muted small" data-roonstate>${failed ? 'Not every file could be checked; nothing changed yet. <button class="lnk" data-roon-again>Check again</button>' : 'Checked: nothing changed yet.'}</p>`
-          : `<p class="small" data-roonstate>${matched ? 'Imported.' : 'Nothing was imported.'}${leftWords}${left ? ` <button class="lnk" data-roon-again>Check ${left === 1 ? 'it' : 'them'} again</button>` : ''}</p>`) + parts.join('');
-        const again = $('[data-roon-again]', out); if (again) again.onclick = () => roonRun(true);
-        go.disabled = !dry || !matched || roonDone;
+          : `<p class="small" data-roonstate>${matched ? 'Imported.' : 'Nothing was imported.'}${leftWords}${remaining.length ? ` <button class="lnk" data-roon-again>${againWord}</button>` : ''}</p>`) + parts.join('');
+        const again = $('[data-roon-again]', out); if (again) again.onclick = () => roonRun(dry || dryFailed.length > 0 || !retryMatched);
+        go.disabled = !anyOpt || (dry ? (!matched || roonDone) : !retryMatched);
         const nothing = dry && !matched && !failed;
         if (nothing) out.insertAdjacentHTML('afterbegin', '<p class="small">Nothing in these files matched this library yet: scan your music folders first (Your library › Node library), then choose the files again.</p>');
+        else if (dry && !anyOpt && matched) out.insertAdjacentHTML('afterbegin', '<p class="small">Tick Bookmarks, collections or tags to import.</p>');
         const tally = `${fmtCount(matched)} of ${fmtCount(rows)} matched this library`;
         tell(nothing ? 'Checked: nothing in these files matched this library yet. Scan your music folders first, then choose the files again.'
-          : dry ? (failed ? `Not every file could be checked${matched ? `; in the others, ${tally}` : ''}. Nothing changed yet.${matched ? ' Import is ready for those.' : ''} Check again is above the results.`
-            : `Checked: ${tally}. Nothing changed yet${roonDone ? '' : '; Import is ready'}.`)
+          : dry ? (failed ? `Not every file could be checked${matched ? `; in the others, ${tally}` : ''}. Nothing changed yet.${matched && anyOpt ? ' Import is ready for those.' : ''} Check again is above the results.`
+            : `Checked: ${tally}. Nothing changed yet${roonDone ? '' : !anyOpt ? '; tick an option to import' : '; Import is ready'}.`)
             : (!matched ? (failed ? 'Nothing was imported. The results say why.' : 'Nothing was imported: nothing in these files matched this library.')
               : !failed ? `Imported: ${tally}.` : `Imported what matched (${tally}), but not every file could be imported. The results say which.`) + leftWords + (left ? ' Check again is above the results.' : ''));
+        if (hadFocus && out.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+          const target = (hadFocus === 'again' && $('[data-roon-again]', out))
+            || (!go.disabled && go)
+            || $('[data-roon-again]', out)
+            || $('#roonfiles');
+          if (target) target.focus({ preventScroll: true });
+        }
         if (!dry) { state.playlists = await api('GET', '/playlists').catch(() => state.playlists); }
       });
       $('#roonfiles').onchange = (e) => { roonFiles = [...(e.target.files || [])]; e.target.value = ''; roonDone = false; roonRun(true); };

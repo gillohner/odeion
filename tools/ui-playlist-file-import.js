@@ -35,6 +35,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
         await page.route('**/v1/import/roon*', async (r) => { roon++; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'tracks', name: null, rows: 3, matched: 2, unmatched: 1, not_identified: 0, favourites: 0, tags_added: 0, playlist: null, tags_found: [], misses: [], dry: true }) }); });
         await page.route('**/v1/playlists/import/file*', async (r) => {
           sent++; await sleep(net.wait);
+          if (net.abort) return r.abort('failed');
           if (net.status === 200) state.collections = [fx.summary];
           await r.fulfill(typeof net.body === 'string' ? { status: net.status, contentType: 'text/html', body: net.body } : { status: net.status, contentType: 'application/json', body: JSON.stringify(net.body) });
         });
@@ -89,6 +90,12 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           const was = sent; await page.locator(pl.input).setInputFiles(FILE);
           check(await until(() => sent === was + 1, 3000), `${tag}: the same file can be chosen again right after a failure`);
           await sleep(500);
+          // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
+          net.abort = true; net.wait = 100;
+          await page.locator(pl.input).setInputFiles(FILE);
+          const netMsg = await until(() => page.evaluate((at) => /Can’t reach the node/.test((at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent) || ''), pl.at), 4000);
+          check(netMsg, `${tag}: network drop shows "Can’t reach the node."`);
+          net.abort = false;
           // 4. Gone to another page meanwhile: stay there; the toast offers Open.
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
           net.status = 200; net.body = ANSWER; net.wait = 1200;
