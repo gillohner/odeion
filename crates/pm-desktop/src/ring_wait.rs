@@ -21,6 +21,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 static AWAY: AtomicBool = AtomicBool::new(false);
@@ -182,6 +183,15 @@ const RELAY_5XX_PAUSE: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+/// How long the exchange of an approval may take: it isn't cut off by a Cancel, and the Pubky client
+/// has no limit of its own. (A check that finds no approval returns at once.)
+const EXCHANGE_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(60)
+};
+/// The error of a sign-in whose exchange got no answer in [`EXCHANGE_LIMIT`].
+const NO_ANSWER: &str = "Your homeserver didn’t answer. Sign in again.";
 /// The error of a sign-in that ran out of time ([`DEADLINE`]).
 pub const TIMED_OUT: &str = "Pubky Ring did not answer within 10 minutes. Sign in again.";
 
@@ -191,10 +201,11 @@ static ACTIVE_SIGNIN: AtomicU64 = AtomicU64::new(0);
 static CANCELLED_SIGNIN: AtomicU64 = AtomicU64::new(0);
 static ERRORED_SIGNIN: AtomicU64 = AtomicU64::new(0);
 
-/// When a sign-in stops waiting: its deadline, the user's Cancel, or Ring returning an error.
+/// When a sign-in stops: its deadline, the user's Cancel, a newer sign-in, or Ring returning an
+/// error. One for the whole sign-in, both of its approvals and what runs between them.
 pub struct Stop {
     id: u64,
-    deadline: tokio::time::Instant,
+    deadline: Mutex<tokio::time::Instant>,
 }
 
 impl Drop for Stop {
@@ -204,23 +215,32 @@ impl Drop for Stop {
 }
 
 impl Stop {
-    /// A new sign-in that waits at most `within`; it replaces any earlier one for [`cancel`].
+    /// A new sign-in that waits at most `within`; it ends any earlier one.
     pub fn begin(within: Duration) -> Self {
         let id = SIGNIN.fetch_add(1, Ordering::AcqRel) + 1;
-        ACTIVE_SIGNIN.store(id, Ordering::Release);
+        // (two that begin at once: the newer one stays)
+        ACTIVE_SIGNIN.fetch_max(id, Ordering::AcqRel);
         Stop {
             id,
-            deadline: tokio::time::Instant::now() + within,
+            deadline: Mutex::new(tokio::time::Instant::now() + within),
         }
+    }
+
+    /// The same sign-in asks for its next approval: `within` from now for that one.
+    pub fn next(&self, within: Duration) {
+        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = tokio::time::Instant::now() + within;
     }
 
     /// Why the sign-in stops now, if it does.
     pub(crate) fn reason(&self) -> Option<&'static str> {
-        if CANCELLED_SIGNIN.load(Ordering::Acquire) == self.id {
+        if CANCELLED_SIGNIN.load(Ordering::Acquire) == self.id
+            || ACTIVE_SIGNIN.load(Ordering::Acquire) != self.id
+        {
             Some(CANCELLED)
         } else if ERRORED_SIGNIN.load(Ordering::Acquire) == self.id {
             Some(RING_ERROR)
-        } else if tokio::time::Instant::now() >= self.deadline {
+        } else if tokio::time::Instant::now() >= *self.deadline.lock().unwrap_or_else(PoisonError::into_inner)
+        {
             Some(TIMED_OUT)
         } else {
             None
@@ -228,14 +248,54 @@ impl Stop {
     }
 }
 
-/// Whether a sign-in started by this app is currently waiting.
-pub fn is_active() -> bool {
-    ACTIVE_SIGNIN.load(Ordering::Acquire) != 0
+/// How many sign-ins and tries of the saved node began so far: a higher number later means the
+/// person went on to something else.
+pub fn begun() -> u64 {
+    SIGNIN.load(Ordering::Acquire)
 }
 
-/// The Cancel button (or Ring returning via `x-cancel` while a sign-in is active): the running
-/// sign-in stops before its next check (an exchange already under way finishes first; it is never
-/// cut off halfway). Ignored when no sign-in is waiting.
+/// What the return links of sign-in `id` end in: nobody outside this process can guess it, so only
+/// an answer to that very request ends the sign-in, not a web page's link and not Ring's late
+/// answer to an older request.
+fn key_of(id: u64) -> String {
+    use std::hash::BuildHasher;
+    static KEYS: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    format!("{:016x}", KEYS.get_or_init(Default::default).hash_one(id))
+}
+
+/// The running sign-in's [`key_of`], for the links of the request Ring is opened with; `None` when
+/// none runs (the node's own Log in page opens Ring too).
+pub fn return_key() -> Option<String> {
+    let id = ACTIVE_SIGNIN.load(Ordering::Acquire);
+    (id != 0).then(|| key_of(id))
+}
+
+/// Pubky Ring came back through `odeion://ring/<what>`: a cancel or an error with the running
+/// sign-in's key ends that sign-in. Without a sign-in of the app's own and without a key it was the
+/// Log in page's request: the event for that page. Anything else is ignored.
+pub fn returned(what: &str) -> Option<&'static str> {
+    let (kind, key) = what.split_once('/').unwrap_or((what, ""));
+    match (return_key(), key) {
+        (Some(k), key) if k == key => {
+            match kind {
+                "cancel" => cancel(),
+                "error" => ring_error(),
+                _ => {}
+            }
+            None
+        }
+        (None, "") => match kind {
+            "cancel" => Some("pmdesktop:ring-cancel"),
+            "error" => Some("pmdesktop:ring-error"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The Cancel button (or Ring's cancel for this sign-in): the running sign-in stops before its next
+/// check (an exchange already under way finishes first; it is never cut off halfway). Ignored when
+/// no sign-in runs.
 pub fn cancel() {
     let id = ACTIVE_SIGNIN.load(Ordering::Acquire);
     if id != 0 {
@@ -243,9 +303,8 @@ pub fn cancel() {
     }
 }
 
-/// Ring returned via `x-error` while a sign-in is active: ends the wait with [`RING_ERROR`].
-/// Ignored when no sign-in is waiting.
-pub fn ring_error() {
+/// Ring's error for this sign-in: ends it with [`RING_ERROR`]. Ignored when no sign-in runs.
+fn ring_error() {
     let id = ACTIVE_SIGNIN.load(Ordering::Acquire);
     if id != 0 {
         ERRORED_SIGNIN.store(id, Ordering::Release);
@@ -286,20 +345,13 @@ pub async fn until_ready(
     }
 }
 
-/// Waits for Ring's approval and exchanges the grant only while the app is on screen and online.
-/// `since_trip` is [`trips`] when `flow`'s relay listener started; `relay` is the relay host (the
-/// network check connects to it on `port`, 443 in the app); `stop` ends the wait (deadline,
-/// Cancel); `state` updates the page.
-///
-/// A relay listener that stopped before it read an approval listens again once per trip away
-/// (the network was cut), and once if the relay answered 5xx. Nothing is retried after a grant
-/// was sent.
-/// `fut`, unless the sign-in is cancelled or runs out of time first (checked every 250 ms).
-async fn unless_stopped<T>(stop: &Stop, fut: impl std::future::Future<Output = T>) -> Result<T, String> {
+/// `fut`, unless the sign-in is cancelled or runs out of time first (checked every 250 ms, and
+/// once more when `fut` is done).
+pub async fn unless_stopped<T>(stop: &Stop, fut: impl std::future::Future<Output = T>) -> Result<T, String> {
     tokio::pin!(fut);
     loop {
         tokio::select! {
-            r = &mut fut => return Ok(r),
+            r = &mut fut => return stop.reason().map_or(Ok(r), |why| Err(why.to_string())),
             _ = tokio::time::sleep(Duration::from_millis(250)) => {
                 if let Some(r) = stop.reason() {
                     return Err(r.to_string());
@@ -309,14 +361,23 @@ async fn unless_stopped<T>(stop: &Stop, fut: impl std::future::Future<Output = T
     }
 }
 
+/// Waits for Ring's approval and exchanges the grant only while the app is on screen and online.
+/// `since_trip` is [`trips`] when `flow`'s relay listener started; `relay` is the relay host (the
+/// network check connects to it on `port`, 443 in the app); `stop` ends the wait (deadline,
+/// Cancel); `state` updates the page.
+///
+/// A relay listener that stopped before it read an approval listens again once per trip away
+/// (the network was cut), and once if the relay answered 5xx. Nothing is retried after a grant
+/// was sent.
 pub async fn approval<F: Pending>(
     mut flow: F,
     since_trip: u64,
     relay: &str,
     port: u16,
-    stop: Stop,
+    stop: impl std::borrow::Borrow<Stop>,
     mut state: impl FnMut(&'static str),
 ) -> Result<F::Done, String> {
+    let stop = stop.borrow();
     // Trips away already covered by the current relay listener.
     let mut listening_since = since_trip;
     // Whether the one listen-again for a relay 5xx was used.
@@ -335,7 +396,7 @@ pub async fn approval<F: Pending>(
         // The app can leave between this check and the poll: an exchange then starts within the few
         // seconds Android still leaves it the network.
         if GATED && (!on_screen() || ready_after != Some(trips())) {
-            until_ready(relay, port, &stop, &mut state)
+            until_ready(relay, port, stop, &mut state)
                 .await
                 .map_err(str::to_string)?;
             ready_after = Some(trips());
@@ -343,11 +404,14 @@ pub async fn approval<F: Pending>(
         }
         if fresh_due {
             fresh_due = false;
-            unless_stopped(&stop, flow.returned()).await??;
+            unless_stopped(stop, flow.returned()).await??;
             // Cancel, the deadline, the screen and a trip away are all checked again before the poll
             continue;
         }
-        match flow.poll().await {
+        let polled = tokio::time::timeout(EXCHANGE_LIMIT, flow.poll())
+            .await
+            .unwrap_or_else(|_| Err(Failed::Final(NO_ANSWER.into())));
+        match polled {
             Ok(Some(done)) => return Ok(done),
             Ok(None) => {}
             Err(Failed::Relay { .. }) if trips() > listening_since => {
@@ -731,16 +795,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn ring_cancel_and_error_only_affect_an_active_signin() {
         let _one = SERIAL.lock().await;
-        assert!(!is_active());
+        assert_eq!(return_key(), None);
         // With no active sign-in, cancel() and ring_error() are ignored and do not poison the next one.
         cancel();
         ring_error();
         let port = relay_port().await;
         let stop = Stop::begin(Duration::from_secs(10));
-        assert!(is_active());
+        assert!(return_key().is_some());
         assert_eq!(stop.reason(), None);
         drop(stop);
-        assert!(!is_active());
+        assert_eq!(return_key(), None);
 
         // When a sign-in is active, ring_error() ends it with RING_ERROR.
         let task = tokio::spawn(approval(Silent, trips(), "127.0.0.1", port, soon(), |_| {}));
@@ -751,6 +815,111 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(r, Err(RING_ERROR.to_string()));
-        assert!(!is_active());
+        assert_eq!(return_key(), None);
+    }
+
+    /// A homeserver that takes the exchange and never answers.
+    struct Stuck;
+
+    impl Pending for Stuck {
+        type Done = ();
+        async fn poll(&self) -> Result<Option<()>, Failed> {
+            std::future::pending().await
+        }
+        fn resume(&self) -> Result<Self, String> {
+            Ok(Stuck)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exchange_that_gets_no_answer_ends() {
+        let _one = SERIAL.lock().await;
+        let port = relay_port().await;
+        let wait = approval(Stuck, trips(), "127.0.0.1", port, soon(), |_| {});
+        let r = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the wait ends");
+        assert_eq!(r, Err(NO_ANSWER.to_string()));
+    }
+
+    /// Ring's links carry the key of the request they belong to: a web page's plain link, and a
+    /// late answer to an older request, never end the sign-in that runs now.
+    #[tokio::test]
+    async fn a_return_link_ends_only_the_sign_in_it_belongs_to() {
+        let _one = SERIAL.lock().await;
+        let before = begun();
+        let first = soon();
+        assert!(begun() > before);
+        let old = return_key().unwrap();
+        // (the older one ends when a new one starts)
+        let now = soon();
+        assert_eq!(first.reason(), Some(CANCELLED));
+        let key = return_key().unwrap();
+        assert_ne!(old, key);
+        assert!(key.len() == 16 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        for stray in ["cancel", "error", "done"] {
+            assert_eq!(returned(stray), None);
+            assert_eq!(returned(&format!("{stray}/{old}")), None);
+        }
+        assert_eq!(returned(&format!("done/{key}")), None);
+        assert_eq!(now.reason(), None, "none of these was an answer to this request");
+        // Dropping the older one leaves the new one running
+        drop(first);
+        assert_eq!(now.reason(), None);
+        assert_eq!(returned(&format!("error/{key}")), None);
+        assert_eq!(now.reason(), Some(RING_ERROR));
+        drop(now);
+        let now = soon();
+        let key = return_key().unwrap();
+        assert_eq!(returned(&format!("cancel/{key}")), None);
+        assert_eq!(now.reason(), Some(CANCELLED));
+        drop(now);
+        // No sign-in of the app's own: the Log in page's request (no key) is told, a late one isn't
+        assert_eq!(returned("cancel"), Some("pmdesktop:ring-cancel"));
+        assert_eq!(returned("error"), Some("pmdesktop:ring-error"));
+        assert_eq!(returned("done"), None);
+        assert_eq!(returned(&format!("cancel/{key}")), None);
+    }
+
+    /// Cancel also stops what runs between the two approvals (a homeserver or a node that never
+    /// answers), and the second approval has its own time.
+    #[tokio::test]
+    async fn cancel_stops_the_work_between_two_approvals() {
+        let _one = SERIAL.lock().await;
+        let stop = Stop::begin(Duration::from_millis(100));
+        stop.next(Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            unless_stopped(&stop, async { 1 }).await,
+            Ok(1),
+            "time for the second approval"
+        );
+        let never = unless_stopped(&stop, std::future::pending::<()>());
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel();
+        };
+        let (r, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(never, press) })
+            .await
+            .expect("the wait ends");
+        assert_eq!(r, Err(CANCELLED.to_string()));
+        // An answer that arrives together with the Cancel isn't taken either
+        assert_eq!(
+            unless_stopped(&stop, async { 1 }).await,
+            Err(CANCELLED.to_string())
+        );
+        drop(stop);
+        // A newer sign-in ends the wait of an older one (a saved node that is slow), not its own
+        let slow = soon();
+        let never = unless_stopped(&slow, std::future::pending::<()>());
+        let newer = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            soon()
+        };
+        let (r, newer) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(never, newer) })
+            .await
+            .expect("the older wait ends");
+        assert_eq!(r, Err(CANCELLED.to_string()));
+        assert_eq!(newer.reason(), None);
     }
 }

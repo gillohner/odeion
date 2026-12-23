@@ -20,6 +20,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buffer.from('#EXTM3U\n/music/a.flac\n/music/b.flac\nhttps://example.com/x\n') };
 const ANSWER = { id: 'c1', name: 'Music and notes', parsed: 3, imported: 1, kept: 1, unresolved: [{ title: 'Lost song' }] };
 const PLACES = [{ at: '/library/import', input: '#libplimport', word: 'Choose a playlist file' }, { at: '/playlists', input: '#plimport', word: 'Import M3U, CSV or Roon export' }];
+// (a held answer comes when the test says so, however slow the machine: hold() before the choice, then answer())
+const gate = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
 
@@ -31,10 +33,12 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
         const tag = `${width} ${pl.at}`;
         const { page, context, state } = await fx.create(browser, width, {});
         const net = { status: 200, wait: 900, body: ANSWER }; let sent = 0; const ids = [];
+        const hold = () => { net.held = gate(); }; const answer = () => { net.held.go(); net.held = null; };
+        const offered = () => until(() => page.evaluate(() => [...document.querySelectorAll('#toast .toast-act')].some((b) => b.textContent === 'Open collection')));
         let roon = 0;
         await page.route('**/v1/import/roon*', async (r) => { roon++; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'tracks', name: null, rows: 3, matched: 2, unmatched: 1, not_identified: 0, favourites: 0, tags_added: 0, playlist: null, tags_found: [], misses: [], dry: true }) }); });
         await page.route('**/v1/playlists/import/file*', async (r) => {
-          sent++; ids.push(new URL(r.request().url()).searchParams.get('import_id')); await sleep(net.wait);
+          sent++; ids.push(new URL(r.request().url()).searchParams.get('import_id')); await (net.held ? net.held.p : sleep(net.wait));
           if (net.abort) return r.abort('failed');
           if (net.status === 200) state.collections = [fx.summary];
           await r.fulfill(typeof net.body === 'string' ? { status: net.status, contentType: 'text/html', body: net.body } : { status: net.status, contentType: 'application/json', body: JSON.stringify(net.body) });
@@ -44,7 +48,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await page.waitForSelector(pl.input, { state: 'attached', timeout: 8000 });
           const lab = page.locator(`label.file-btn:has(${pl.input})`);
           // 1. Choosing a file: the button says Importing… until the node answers, and takes no other file.
-          net.wait = 2500;
+          hold();
           await page.focus(pl.input);
           await page.locator(pl.input).setInputFiles(FILE);
           await sleep(300);
@@ -67,6 +71,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await page.locator(pl.input).setInputFiles(FILE); await sleep(150);
           const third = await page.evaluate((q) => document.querySelector(q).value, pl.input);
           check(sent === 1 && third === '', `${tag}: a file on the button drawn again is not sent either (${sent} requests, input "${third}")`);
+          answer();
           // 2. The new playlist opens, with what matched said once in a toast. One click: the choice itself.
           const opened = await until(() => page.evaluate(() => location.pathname === '/playlist/c1' && /Music and notes/.test(document.querySelector('#main h1')?.textContent || '')));
           const t = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
@@ -92,7 +97,16 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           const was = sent; await page.locator(pl.input).setInputFiles(SAME);
           check(await until(() => sent === was + 1, 3000), `${tag}: the same file can be chosen again right after a failure`);
           // (sent again it has the id it had, so the node makes no second collection if the first got there; once answered, a new one)
-          check(ids.length === was + 1 && ids.every((x) => /^[0-9a-f]{32}$/.test(x || '')) && ids[was] === ids[was - 1] && ids[0] !== ids[was], `${tag}: a file sent again after a failure keeps its import's id, one that is in doesn't (${ids.join(' ')})`);
+          check(ids.length === was + 1 && ids.every((x) => /^[0-9a-f]{32}$/.test(x || '')) && ids[was] === ids[was - 1], `${tag}: a file sent again after a failure keeps its import's id (${ids.join(' ')})`);
+          await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
+          // (the same file, now answered, then chosen once more in the same visit: wanted twice)
+          net.status = 200; net.body = ANSWER; net.wait = 100;
+          await page.locator(pl.input).setInputFiles(SAME);
+          const isIn = await until(() => page.evaluate(() => location.pathname === '/playlist/c1'));
+          await page.goBack(); await page.waitForSelector(pl.input, { state: 'attached' });
+          await page.locator(pl.input).setInputFiles(SAME);
+          check(isIn && await until(() => sent === was + 3) && ids[was + 1] === ids[was] && ids[was + 2] !== ids[was], `${tag}: a file that is in, chosen again, is a new import (${ids.slice(was).join(' ')})`);
+          await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
           await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
           // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
           net.abort = true; net.wait = 100;
@@ -116,12 +130,12 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           }
           // 4. Gone to another page meanwhile: stay there; the toast offers Open.
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-          net.status = 200; net.body = ANSWER; net.wait = 1200;
+          net.status = 200; net.body = ANSWER; hold();
           await page.locator(pl.input).setInputFiles(FILE);
           await sleep(200);
           await page.evaluate(() => document.querySelector('#nav [data-view="tracks"], [data-view="tracks"]')?.click());
-          await until(() => page.evaluate(() => location.pathname === '/tracks'), 2000);
-          await sleep(1500);
+          await until(() => page.evaluate(() => location.pathname === '/tracks'));
+          answer(); await offered(); await sleep(100);
           const away = await page.evaluate(() => ({ path: location.pathname, toast: document.querySelector('#toast')?.textContent || '', open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
           check(away.path === '/tracks' && /Imported “Music and notes”/.test(away.toast) && away.open.includes('Open collection'), `${tag}: someone who moved on stays on ${away.path}; the toast says it is in, with ${JSON.stringify(away.open)}`);
           if (away.open.includes('Open collection')) {
@@ -131,38 +145,41 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           // 5. Typing in the page meanwhile (Playlists' name box): stay; the toast offers Open playlist.
           if (pl.at === '/playlists') {
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            net.wait = 900; await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
             await page.locator('#plname').fill('Road');
-            await sleep(1300);
+            answer(); await offered(); await sleep(100);
             const typing = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(typing.path === '/playlists' && typing.name === 'Road' && typing.open.includes('Open collection'), `${tag}: someone typing a name meanwhile stays (${typing.path}, "${typing.name}"), with ${JSON.stringify(typing.open)}`);
             // 6. A name typed and left (the box lost the keyboard): stay, the name is kept.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            net.wait = 900; await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
             await page.locator('#plname').fill('Road'); await page.evaluate(() => document.activeElement && document.activeElement.blur());
-            await sleep(1300);
+            answer(); await offered(); await sleep(100);
             const leftName = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, focus: document.activeElement === document.body, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(leftName.path === '/playlists' && leftName.name === 'Road' && leftName.focus && leftName.open.includes('Open collection'), `${tag}: a name typed and left meanwhile keeps them there (${leftName.path}, "${leftName.name}"), with ${JSON.stringify(leftName.open)}`);
             // 7. Create pressed meanwhile (the page is drawn again, the box empty): stay; the toast offers Open playlist.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            net.wait = 900; await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
             await page.locator('#plname').fill('Road'); await page.click('#plcreate');
-            await sleep(1300);
+            await until(() => page.evaluate(() => document.querySelector('#plname')?.value === ''));
+            answer(); await offered(); await sleep(100);
             const created = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(created.path === '/playlists' && created.name === '' && created.open.includes('Open collection'), `${tag}: Create pressed meanwhile keeps them there (${created.path}, box "${created.name}"), with ${JSON.stringify(created.open)}`);
           } else {
             // 6. A Move from Roon check started meanwhile: stay, with its results; the toast offers Open playlist.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            net.wait = 900; await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
             const r0 = roon; await page.locator('#roonfiles').setInputFiles({ name: 'roon-tracks.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('PK fixture') });
             await page.evaluate(() => document.activeElement && document.activeElement.blur());
-            await sleep(1300);
+            await until(() => page.evaluate(() => /matched this library/.test(document.querySelector('#roonout')?.textContent || '')));
+            answer(); await offered(); await sleep(100);
             const moved = await page.evaluate(() => ({ path: location.pathname, roon: document.querySelector('#roonout')?.textContent || '', open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(roon === r0 + 1 && moved.path === pl.at && /2 of 3 matched this library/.test(moved.roon) && moved.open.includes('Open collection'), `${tag}: a Move from Roon check started meanwhile keeps them there with its results (${moved.path}, ${roon - r0} checks), with ${JSON.stringify(moved.open)}`);
             // 7. Nothing else done, the keyboard on the page's body: the new playlist still opens.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            net.wait = 600; await page.locator(pl.input).setInputFiles(FILE); await sleep(100);
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(100);
             await page.evaluate(() => document.activeElement && document.activeElement.blur());
+            answer();
             check(await until(() => page.evaluate(() => location.pathname === '/playlist/c1')), `${tag}: with nothing else started, the new collection opens`);
           }
           check(!state.errors.length, `${tag}: no page errors (${state.errors.join('; ')})`);

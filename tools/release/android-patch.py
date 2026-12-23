@@ -282,6 +282,8 @@ if "pubky-music: insets" not in atext:
 }
 """
     activity.write_text(atext)
+if "RingReturn.handle(intent)" not in activity.read_text():
+    die(f"{activity} was patched by an older android-patch.py (no RingReturn): generate the project again")
 
 # 8. the crash report: its Application class, and the player notification's icon
 crash_kt = (Path(__file__).parent / "android" / "CrashReport.kt").read_text()

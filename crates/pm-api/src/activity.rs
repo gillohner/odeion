@@ -188,13 +188,13 @@ pub(crate) fn names_for(s: &NodeState, lines: usize) -> Result<Option<FileNames>
 /// Said for a list with nothing to keep in it.
 pub(crate) const NO_SONGS: &str = "none of the lines names a song";
 
-/// The refusal of a list with more lines than a collection holds.
+/// The refusal of a list of which more songs would go in than a collection holds.
 pub(crate) fn too_long(items: usize) -> Option<ApiError> {
     let most = pm_pubky::schemas::limits::PLAYLIST_ITEMS_MAX;
     (items > most).then(|| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("This list has {items} songs. A collection holds up to {most}: split it into parts."),
+            format!("{items} songs of this list would go in. A collection holds up to {most}: split the list into parts."),
         )
     })
 }

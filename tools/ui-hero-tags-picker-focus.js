@@ -38,10 +38,10 @@ const tidalSong = () => ({
       const mobile = width < 600;
       const at = `${width}px`;
       let own = {
-        [SONG]: [{ label: 'alpha', synced: true }, { label: 'beta', synced: true }],
+        [SONG]: [{ label: 'alpha', synced: true }, { label: 'beta', synced: true }, { label: 'delta', synced: true }],
         [LINK]: [{ label: 'cut1', synced: true }, { label: 'cut2', synced: true }],
       };
-      let pubStatus = 200; let pubGate = null; let pubAsks = []; let pubTags = [['gamma', 4]]; let putGate = null; let putStatus = 200; let delGate = null; let delStatus = 200;
+      let pubStatus = 200; let pubGate = null; let pubAsks = []; let pubTags = [['gamma', 4]]; let putGate = null; let putStatus = 200; let delGate = null; let delStatus = 200; let puts = 0; let dels = 0;
       let curReview = null; let plsStatus = 200; let pls = [];
       const created = []; const added = [];
       const { context, page, state } = await fx.create(browser, width, {
@@ -57,6 +57,7 @@ const tidalSong = () => ({
         const req = r.request(); const m = req.method(); const q = Object.fromEntries(new URL(req.url()).searchParams);
         const k = q.uri || (m === 'PUT' ? req.postDataJSON().uri : q.track_id ? `track:${q.track_id}` : '');
         if (m === 'PUT') {
+          puts++;
           if (putGate) await putGate.p;
           if (putStatus !== 200) return r.fulfill({ status: putStatus, json: { error: 'homeserver busy' } });
           const b = req.postDataJSON();
@@ -64,6 +65,7 @@ const tidalSong = () => ({
           return r.fulfill({ json: { uri: b.uri, tags: own[b.uri] } });
         }
         if (m === 'DELETE') {
+          dels++;
           if (delGate) await delGate.p;
           if (delStatus !== 200) return r.fulfill({ status: delStatus, json: { error: 'homeserver busy' } });
           own[k] = (own[k] || []).filter((t) => t.label !== q.label);
@@ -128,12 +130,14 @@ const tidalSong = () => ({
       await page.waitForSelector('input[data-htag-add="song"]');
       await page.fill('input[data-htag-add="song"]', 'melodic');
       // IME composition Enter (keyCode 229) must not submit
-      await page.evaluate(() => {
+      // (a sent one disables the input at once)
+      const typing = await page.evaluate(() => {
         const inp = document.querySelector('input[data-htag-add="song"]');
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+        return inp.isConnected && !inp.disabled;
       });
       await page.waitForTimeout(150);
-      check(!!(await page.$('input[data-htag-add="song"]')) && !(own[SONG] || []).some((t) => t.label === 'melodic'), `${at}: hero add ignores IME Enter (keyCode 229)`);
+      check(typing && puts === 0, `${at}: hero add ignores IME Enter (keyCode 229) (${puts} sent)`);
 
       await page.keyboard.press('Enter');
       await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
@@ -144,16 +148,28 @@ const tidalSong = () => ({
       // Expand any folded rows on narrow widths before testing individual ×/move buttons
       await expandAll();
 
-      // Delete first tag (alpha) -> focus moves to next × in song group
-      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
-      await page.keyboard.press('Enter');
-      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]'));
+      // Delete the second of four tags with Enter held down -> focus moves to the × that took its place,
+      // and the held key's repeats don't press that one
+      const xs = () => page.evaluate(() => [...document.querySelectorAll('#htags [data-htag-del="song"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.label));
+      const before = await xs(); const gone = before[1];
+      await page.focus(`#htags [data-htag-del="song"][data-label="${gone}"]`);
+      delGate = gate();
+      await page.keyboard.down('Enter');
+      // (a repeat while the answer is on its way isn't the person going elsewhere)
+      await page.keyboard.down('Enter');
+      delGate.go(); delGate = null;
+      await page.waitForFunction((l) => !document.querySelector(`#htags [data-htag-del="song"][data-label="${l}"]`), gone);
       await page.waitForFunction(() => document.activeElement?.dataset?.htagDel === 'song', null, { timeout: 3000 }).catch(() => {});
-      a = await active();
-      check(a !== 'BODY' && a.del === 'song', `${at}: hero delete moves focus to next × in group (${JSON.stringify(a)})`);
+      a = await active(); const rest = await xs();
+      check(before.length === 4 && a !== 'BODY' && a.del === 'song' && a.label === rest[Math.min(1, rest.length - 1)] && (width !== 1280 || rest.length === 3), `${at}: hero delete moves focus to the × that took its place (${before} -> ${rest}: ${JSON.stringify(a)})`);
+      await page.keyboard.down('Enter'); await page.keyboard.down('Enter');
+      await page.waitForTimeout(150);
+      await page.keyboard.up('Enter');
+      check(dels === 1 && own[SONG].length === 3, `${at}: Enter held on × removes one tag (${dels} removed)`);
 
       // Delete remaining tags in song group -> focus falls onto group +
-      for (const lbl of ['beta', 'melodic']) {
+      for (const lbl of own[SONG].map((t) => t.label)) {
+        await expandAll();
         await page.focus(`#htags [data-htag-del="song"][data-label="${lbl}"]`);
         await page.keyboard.press('Enter');
         await page.waitForFunction((l) => !document.querySelector(`#htags [data-htag-del="song"][data-label="${l}"]`), lbl);
@@ -247,6 +263,16 @@ const tidalSong = () => ({
       check(draftCheck.fresh && draftCheck.val === 'retryme' && draftCheck.focused, `${at}: failed add after disconnected redraw keeps draft and focus (${JSON.stringify(draftCheck)})`);
 
       // 3. User clicking #notesbtn while PUT /tags fails is respected (tr.active() guard)
+      // (Enter still held when the refusal comes doesn't send the tag again)
+      putStatus = 500; const sentBefore = puts;
+      await page.focus('input[data-htag-add="song"]');
+      await page.keyboard.down('Enter');
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled === false && document.activeElement?.dataset?.htagAdd === 'song', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(100);
+      await page.keyboard.down('Enter');
+      await page.waitForTimeout(100);
+      await page.keyboard.up('Enter');
+      check(puts === sentBefore + 1, `${at}: Enter held in the tag box sends a refused tag once (${puts - sentBefore})`);
       putGate = gate(); putStatus = 500;
       await page.focus('input[data-htag-add="song"]');
       await page.keyboard.press('Enter');
@@ -299,9 +325,14 @@ const tidalSong = () => ({
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
         await page.waitForSelector('dialog[open] #ppq');
         // Empty #ppq + Enter focuses first collection row (does NOT create a duplicate)
-        const cBefore = created.length;
-        await page.keyboard.press('Enter');
+        // (nor does the held key's repeat press the row it moved to)
+        const cBefore = created.length; const aBefore = added.length;
+        await page.keyboard.down('Enter');
         a = await active();
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(150);
+        await page.keyboard.up('Enter');
+        check(added.length === aBefore && !!(await page.$('dialog[open] #ppq')), `${at}: picker Enter held down adds to no collection (${JSON.stringify(added)})`);
         check(created.length === cBefore && a.ppi === '0', `${at}: picker empty Enter with existing collections moves focus to first row (${JSON.stringify(a)})`);
         // ArrowUp from first collection row goes to New collection, ArrowUp again returns to #ppq, ArrowDown returns to New collection
         await page.keyboard.press('ArrowUp');
@@ -310,6 +341,9 @@ const tidalSong = () => ({
         await page.keyboard.press('ArrowUp');
         a = await active();
         check(a.id === 'ppq', `${at}: picker ArrowUp from New collection returns to #ppq (${JSON.stringify(a)})`);
+        await page.evaluate(() => document.querySelector('dialog[open] #ppq').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 229, bubbles: true, cancelable: true })));
+        a = await active();
+        check(a.id === 'ppq', `${at}: an input method's ArrowDown stays in #ppq (${JSON.stringify(a)})`);
         await page.keyboard.press('ArrowDown');
         a = await active();
         check(a.ppnew === true, `${at}: picker ArrowDown from #ppq moves to New collection (${JSON.stringify(a)})`);

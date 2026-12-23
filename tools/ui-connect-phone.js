@@ -23,6 +23,8 @@ const STUB = (answers) => {
       invoke: (cmd, args) => {
         window.__calls.push(cmd);
         window.__args.push(args || null);
+        if (cmd === 'open_saved' && answers.saved_late) return new Promise((resolve, reject) => { window.__savedFails = reject; });
+        if (cmd === 'sign_in' && answers.sign_in_once && window.__calls.filter((c) => c === 'sign_in').length > 1) return new Promise(() => {});
         if (cmd === 'sign_in' && answers.sign_in_outcome) return Promise.resolve(answers.sign_in_outcome);
         if (cmd === 'sign_in' && answers.sign_in_error) return Promise.reject(answers.sign_in_error);
         if (cmd === 'retry_sign_in' && answers.retry_outcome) return Promise.resolve(answers.retry_outcome);
@@ -40,6 +42,8 @@ const STUB = (answers) => {
             }, 30);
           });
         }
+        // A Try again whose answer comes when the test says so
+        if (cmd === 'retry_sign_in' && answers.retry_late) return new Promise((resolve) => { window.__retryDone = resolve; });
         if (cmd === 'retry_sign_in' && answers.retry_error) return Promise.reject(answers.retry_error);
         if (cmd === 'use_phone_for_now' && answers.phone_now_outcome) return Promise.resolve(answers.phone_now_outcome);
         const notice = answers[`${cmd}_notice`];
@@ -125,7 +129,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await ctx.close();
   }
 
-  // 3. Outcome 3: node found but unreachable -> Try again + Use on this phone for now
+  // 3. Outcome 3: node found but unreachable -> Try again + Use on this phone
   {
     const { ctx, page } = await open(browser, {
       sign_in_outcome: {
@@ -140,10 +144,10 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await page.tap('#ring');
     await page.waitForTimeout(100);
     check(await visible(page, '#node-down'), 'node unreachable screen shows');
-    check(await visible(page, '#node-down-retry') && await visible(page, '#node-down-phone'), 'offers Try again and Use on this phone for now');
+    check(await visible(page, '#node-down-retry') && await visible(page, '#node-down-phone'), 'offers Try again and Use on this phone');
     await page.tap('#node-down-phone');
     await page.waitForTimeout(50);
-    check((await calls(page)).includes('use_phone_for_now'), 'Use on this phone for now calls use_phone_for_now');
+    check((await calls(page)).includes('use_phone_for_now'), 'Use on this phone calls use_phone_for_now');
     await ctx.close();
   }
 
@@ -172,6 +176,47 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     check(!reset.disabled && reset.text === 'Sign in with Pubky Ring' && reset.ringOutHidden && reset.errHidden,
       `Step 2 cancel after retry resets connect UI cleanly (${JSON.stringify(reset)})`);
     await ctx.close();
+  }
+
+  // 3c. Back while Try again still runs: it is told to end, and its late answer changes nothing
+  for (const kind of ['node-down', 'record-err']) {
+    const down = { outcome: 'node_unreachable', node_name: 'Living room', node_url: 'http://192.168.1.20:7788', message: "Can't reach http://192.168.1.20:7788", phone_available: true };
+    const { ctx, page } = await open(browser, { sign_in_outcome: kind === 'node-down' ? down : { outcome: 'record_failed', message: 'network timed out' }, retry_late: true, sign_in_once: true });
+    await page.tap('#ring');
+    await page.waitForSelector(`#${kind}:not([hidden])`);
+    await page.tap(`#${kind}-retry`);
+    await page.waitForFunction(() => !!window.__retryDone);
+    await page.tap(`#${kind}-back`);
+    check(await visible(page, '#connect') && (await calls(page)).includes('clear_sign_in'), `${kind}: Back during Try again shows the start and ends it`);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'ring', `${kind}: Back puts the focus on Sign in with Pubky Ring`);
+    // A new sign-in runs when the old answer comes: it stays
+    // (a request of the ended Try again, on its way when Back was pressed: not shown, nothing disabled)
+    const late = { url: plainReq, qr_svg: '<svg></svg>', passport_url: plainPassport, step: 'Step 2 of 2', auto_open: true };
+    await page.evaluate((p) => window.__emit('ring-url', p), late);
+    check(!(await visible(page, '#ring-out')) && await page.isEnabled('#ring') && await page.isEnabled('#passport'), `${kind}: a request of the ended sign-in disables nothing`);
+    await page.tap('#ring');
+    await page.evaluate((late) => { window.__retryDone(late); return new Promise((r) => setTimeout(r, 50)); }, down);
+    const now = await page.evaluate(() => ({ text: document.getElementById('ring').textContent, off: document.getElementById('ring').disabled }));
+    check(await visible(page, '#connect') && !(await visible(page, '#node-down')) && now.off && now.text === 'Starting…', `${kind}: the late answer leaves the new sign-in alone (${JSON.stringify(now)})`);
+    await ctx.close();
+  }
+
+  // 3d. The saved node is slow; Connect to another node, then its request for a sign-in comes late
+  {
+    const { ctx, page } = await open(browser, { saved: { node_url: 'http://192.168.1.20:7788' }, saved_late: true });
+    await page.waitForSelector('#other:not([hidden])', { timeout: 9000 });
+    // (while the page waits for it, such a request is shown: the node refused this device)
+    await page.evaluate((p) => window.__emit('ring-url', p), { url: plainReq, qr_svg: '<svg></svg>', passport_url: plainPassport });
+    check(await visible(page, '#ring-out') && await page.isDisabled('#ring'), 'saved node: its request for a new sign-in is shown while the page waits');
+    await ctx.close();
+    const two = await open(browser, { saved: { node_url: 'http://192.168.1.20:7788' }, saved_late: true });
+    await two.page.waitForSelector('#other:not([hidden])', { timeout: 9000 });
+    await two.page.tap('#other');
+    await two.page.waitForSelector('#connect:not([hidden])');
+    await two.page.evaluate((p) => window.__emit('ring-url', p), { url: plainReq, qr_svg: '<svg></svg>', passport_url: plainPassport });
+    await two.page.evaluate(() => { window.__savedFails('Sign-in cancelled'); return new Promise((r) => setTimeout(r, 50)); });
+    check((await calls(two.page)).includes('forget') && await visible(two.page, '#connect') && !(await visible(two.page, '#ring-out')) && await two.page.isEnabled('#ring') && await two.page.isEnabled('#passport'), 'saved node left: its late request shows nothing and both sign-ins stay enabled');
+    await two.ctx.close();
   }
 
   // 4. Outcome 4: no node on desktop -> short node setup page + Connect to a node by address

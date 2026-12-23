@@ -21,6 +21,11 @@
   let usedRingOpen = false;
   let usedPassport = false;
   let pendingAutoOpen = false;
+  // Raised by Back and by every new sign-in: an answer that belongs to an older one is dropped
+  let signing = 0;
+  // Whether a sign-in the page still waits for runs: a `ring-url` on its way when it ended (Back,
+  // Connect to another node) is dropped, or it would disable the buttons with nothing to end that
+  let asking = false;
 
   const show = (id, on = true) => { $(id).hidden = !on; };
   const fail = (e) => { $('err').textContent = String(e); show('err'); $('err').scrollIntoView({ block: 'nearest' }); };
@@ -47,6 +52,14 @@
     resetRingUi();
     showOnly('connect');
     searchLan();
+  }
+  // Back to the start: a Try again that still runs ends (clear_sign_in) and isn't heard any more
+  function backToStart() {
+    signing++;
+    asking = false;
+    invoke('clear_sign_in').catch(() => {});
+    connectView();
+    $('ring').focus();
   }
 
   // Nodes on the LAN (mDNS and SSDP). A node without a token connects at once; one with a token
@@ -177,12 +190,14 @@
         show('other');
       }, SLOW_MS);
       try {
+        asking = true;
         await invoke('open_saved');
         clearTimeout(slow);
         return;
       } catch (e) {
         clearTimeout(slow);
         if (mine !== attempt) return;
+        asking = false;
         if (askMoved(e, nodeUrl)) return;
         // Away from the node with music on this device: play it now; the app comes back to the
         // node by itself when it answers (open_offline)
@@ -220,7 +235,7 @@
     const s = await invoke('saved');
     if (s) reconnect(s.node_url); else connectView();
   };
-  $('other').onclick = async () => { attempt++; await invoke('forget'); connectView(); };
+  $('other').onclick = async () => { attempt++; asking = false; await invoke('forget'); connectView(); };
 
   function openPassport(url) {
     if (!url) return;
@@ -239,6 +254,7 @@
   window.addEventListener('pmdesktop:resumed', tryAutoOpenRing);
 
   listen('ring-url', (ev) => {
+    if (!asking) return;
     // Also while reconnecting: a node that refused this device's sign-in asks for a new one
     showOnly('connect');
     const p = ev.payload || {};
@@ -297,7 +313,9 @@
     show('ring-out', false);
     showOnly('node-down');
     const name = res.node_name ? `${res.node_name} (${res.node_url})` : res.node_url;
-    const msg = `${name} didn’t answer. ${res.message || ''}`.trim();
+    // (a node, or what stands before it, that answers with an error did answer)
+    const why = res.message || '';
+    const msg = why.startsWith('The node answered') ? `${name}: ${why}` : `${name} didn’t answer. ${why}`.trim();
     $('node-down-msg').textContent = msg;
     show('node-down-phone', !!res.phone_available);
     announce(msg);
@@ -334,6 +352,7 @@
   async function startSignIn(mode) {
     clearErr();
     if ($('ring').disabled) return;
+    const mine = ++signing;
     usedRingOpen = false;
     usedPassport = mode === 'passport';
     pendingAutoOpen = false;
@@ -342,13 +361,14 @@
     $('ring').disabled = true;
     $('passport').disabled = true;
     $('ring').textContent = 'Starting…';
+    asking = true;
     try {
       const res = await invoke('sign_in');
-      handleOutcome(res);
+      if (mine === signing) handleOutcome(res);
     } catch (e) {
-      if (String(e) !== 'Sign-in cancelled' && !askMoved(e)) fail(e);
+      if (mine === signing && String(e) !== 'Sign-in cancelled' && !askMoved(e)) fail(e);
     } finally {
-      resetRingUi();
+      if (mine === signing) { asking = false; resetRingUi(); }
     }
   }
 
@@ -377,20 +397,32 @@
     invoke('ring_cancel').catch(fail);
   };
 
-  $('node-down-retry').onclick = async () => {
-    clearErr();
-    $('node-down-retry').disabled = true;
-    $('node-down-phone').disabled = true;
-    $('node-down-retry').textContent = 'Trying again…';
+  // Try again with the approval at hand (retry_sign_in): its answer, unless Back was pressed since
+  async function trySignInAgain() {
+    const mine = ++signing;
+    asking = true;
     try {
-      handleOutcome(await invoke('retry_sign_in'));
+      const res = await invoke('retry_sign_in');
+      if (mine === signing) { asking = false; handleOutcome(res); }
     } catch (e) {
+      if (mine !== signing) return;
+      asking = false;
       if (String(e) === 'Sign-in cancelled') {
         connectView();
       } else if (!askMoved(e)) {
         connectView();
         fail(e);
       }
+    }
+  }
+
+  $('node-down-retry').onclick = async () => {
+    clearErr();
+    $('node-down-retry').disabled = true;
+    $('node-down-phone').disabled = true;
+    $('node-down-retry').textContent = 'Trying again…';
+    try {
+      await trySignInAgain();
     } finally {
       $('node-down-retry').disabled = false;
       $('node-down-phone').disabled = false;
@@ -399,22 +431,22 @@
   };
   $('node-down-phone').onclick = async () => {
     clearErr();
-    $('node-down-phone').disabled = true;
-    $('node-down-retry').disabled = true;
+    // (phone mode opens by itself from here on: Back would only seem to stop it)
+    const off = (on) => ['node-down-phone', 'node-down-retry', 'node-down-back'].forEach((id) => { $(id).disabled = on; });
+    off(true);
+    const mine = ++signing;
     try {
-      handleOutcome(await invoke('use_phone_for_now'));
+      const res = await invoke('use_phone_for_now');
+      if (mine === signing) handleOutcome(res);
     } catch (e) {
+      if (mine !== signing) return;
       connectView();
       fail(e);
     } finally {
-      $('node-down-phone').disabled = false;
-      $('node-down-retry').disabled = false;
+      off(false);
     }
   };
-  $('node-down-back').onclick = () => {
-    invoke('clear_sign_in').catch(() => {});
-    connectView();
-  };
+  $('node-down-back').onclick = backToStart;
 
   $('no-node-address').onclick = () => {
     connectView();
@@ -422,30 +454,20 @@
     $('url').focus();
     $('manual-box').scrollIntoView({ block: 'nearest' });
   };
-  $('no-node-back').onclick = () => connectView();
+  $('no-node-back').onclick = backToStart;
 
   $('record-err-retry').onclick = async () => {
     clearErr();
     $('record-err-retry').disabled = true;
     $('record-err-retry').textContent = 'Trying again…';
     try {
-      handleOutcome(await invoke('retry_sign_in'));
-    } catch (e) {
-      if (String(e) === 'Sign-in cancelled') {
-        connectView();
-      } else if (!askMoved(e)) {
-        connectView();
-        fail(e);
-      }
+      await trySignInAgain();
     } finally {
       $('record-err-retry').disabled = false;
       $('record-err-retry').textContent = 'Try again';
     }
   };
-  $('record-err-back').onclick = () => {
-    invoke('clear_sign_in').catch(() => {});
-    connectView();
-  };
+  $('record-err-back').onclick = backToStart;
 
   $('manual').onsubmit = async (ev) => {
     ev.preventDefault();

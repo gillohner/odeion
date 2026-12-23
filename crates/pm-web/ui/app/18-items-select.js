@@ -143,7 +143,8 @@
     $('[data-ppclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
     d.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      // (the arrows of an input method choose its word)
+      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.isComposing || e.keyCode === 229) return;
       const inp = $('#ppq', d);
       const list = [...(!$('#ppfail', d).hidden ? [$('[data-ppretry]', d)].filter(Boolean) : []), ...$$('#pplist button', d)];
       if (!list.length) return;

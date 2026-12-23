@@ -248,6 +248,14 @@ impl ClientTunnel {
     }
 }
 
+/// One let go of without [`ClientTunnel::close`] (a dial given up halfway) stops listening too:
+/// dropping the task's handle alone would leave it running for good.
+impl Drop for ClientTunnel {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 fn route(conn: &Connection) -> Route {
     let paths = conn.paths();
     let selected = paths.iter().find(|p| p.is_selected());

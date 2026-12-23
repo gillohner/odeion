@@ -449,8 +449,8 @@ pub fn share_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Read and clear any pending Pubky Ring return kind (`""`, `"done"`, `"cancel"`, `"error"`)
-/// recorded by `RingReturn.handle` in `MainActivity.onNewIntent`. Never reads or logs query
+/// Read and clear any pending Pubky Ring return (`""`, or `done`, `cancel` or `error`, with `/` and
+/// the sign-in's key after it when the link had one; `ring_wait::returned`) recorded by `RingReturn.handle` in `MainActivity.onNewIntent`. Never reads or logs query
 /// parameters or `errorMessage`.
 pub fn take_ring_return(app: &tauri::AppHandle, on_outcome: impl FnOnce(String) + Send + 'static) {
     use tauri::Manager;

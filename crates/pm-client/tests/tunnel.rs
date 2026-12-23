@@ -94,3 +94,23 @@ fn the_node_key_is_kept() {
         );
     }
 }
+
+/// A dial that is given up halfway (the app's Cancel, or another node chosen) leaves no tunnel behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_dropped_while_it_dials_stops_listening() {
+    // (a key nobody answers for, and no way to look it up)
+    let client = ClientTunnel::start(SecretKey::generate().public(), &Relays::Off)
+        .await
+        .unwrap();
+    let local = client.local_addr();
+    assert!(tokio::net::TcpStream::connect(local).await.is_ok());
+    let dial = async move { client.connect().await.map(|_| ()) };
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(50), dial).await;
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(local).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the dropped tunnel still listens");
+}

@@ -145,7 +145,7 @@ const box = (page) => page.evaluate(() => {
           const media = await run.page.evaluate(() => {
             const out = [];
             const walk = (rules, coarse) => { for (const r of rules) {
-              if (r instanceof CSSMediaRule) walk(r.cssRules, coarse || /pointer:\s*coarse/.test(r.conditionText)) ;
+              if (r instanceof CSSMediaRule) walk(r.cssRules, coarse || (/pointer:\s*coarse/.test(r.conditionText) && !/^not all and \(pointer/.test(r.conditionText))) ;
               else if (coarse && r.selectorText && r.selectorText.includes('.scopechips') && r.parentRule instanceof CSSMediaRule && /width/.test(r.parentRule.conditionText)) out.push(r.parentRule.conditionText.replace(/\s+/g, ' '));
             } };
             for (const sh of document.styleSheets) { try { walk(sh.cssRules, false); } catch { /* another origin's sheet */ } }

@@ -1966,9 +1966,10 @@ async fn a_roon_import_that_fails_halfway_leaves_nothing() {
 #[tokio::test]
 async fn a_list_longer_than_a_collection_is_refused_in_words() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _) = node_with(dir.path(), None, &[("Tagged", Some(MB))]).await;
+    let (s, _) = node_with(dir.path(), None, &[("Tagged", Some(MB)), ("Plain", None)]).await;
     let app = router(s);
-    let mut list = "Title,Track Artist,Album,Length\n".to_string();
+    // (one more line, a song without an id yet, which wouldn't go in: not counted as if it did)
+    let mut list = "Title,Track Artist,Album,Length\nPlain,Tester,Lists,0:01\n".to_string();
     for n in 0..10_001 {
         list += &format!("Lost {n},Nobody,Lists,0:01\n");
     }
@@ -1980,7 +1981,8 @@ async fn a_list_longer_than_a_collection_is_refused_in_words() {
         let (st, r) = upload(&app, uri, list.clone().into()).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {r}");
         assert_eq!(
-            r["error"], "This list has 10001 songs. A collection holds up to 10000: split it into parts.",
+            r["error"],
+            "10001 songs of this list would go in. A collection holds up to 10000: split the list into parts.",
             "{uri}"
         );
     }

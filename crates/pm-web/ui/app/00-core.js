@@ -71,7 +71,9 @@
   // Return links added only where Pubky Ring is opened on this same device ("Open in Pubky Ring");
   // the QR code, Copy link and Passport keep the plain request. Inside the Android app, Ring
   // returns to `odeion://ring/...` (older apps ignore the unknown scheme in Ring and still finish
-  // by polling); in a plain browser, Ring returns to this page's address.
+  // by polling); in a plain browser, Ring returns to this page's address, with RING_GAVE_UP after a
+  // cancel or an error (05-login.js takes it off again).
+  const RING_GAVE_UP = '#ring-cancel';
   const ringOpenUrl = (u) => {
     const raw = ringUrl(u);
     if (!/^pubky(auth|ring):\/\//i.test(raw)) return raw;
@@ -79,7 +81,7 @@
     if (appPlatform() === 'android') ret = ['odeion://ring/done', 'odeion://ring/error', 'odeion://ring/cancel'];
     else if (!appPlatform() && (location.protocol === 'http:' || location.protocol === 'https:')) {
       const here = location.origin + location.pathname + location.search;
-      ret = [here, here, here];
+      ret = [here, here + RING_GAVE_UP, here + RING_GAVE_UP];
     } else return raw;
     const [head, q = ''] = raw.split('?');
     const kept = q ? q.split('&').filter((p) => p && !/^(x-success|x-error|x-cancel)=/i.test(p)) : [];

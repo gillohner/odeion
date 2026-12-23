@@ -498,7 +498,7 @@
   // focus unless the user acted elsewhere or left the page meanwhile.
   const trackHeroFocus = (el, page) => {
     const had = document.activeElement === el; const gen = navGen; const sig = navCtl.signal;
-    let acted = false; const mine = () => { acted = true; };
+    let acted = false; const mine = (e) => { if (!e.repeat) acted = true; }; // (a key still held is not a new press)
     if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: sig });
     const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
     const active = () => had && !acted && gen === navGen;
@@ -521,7 +521,7 @@
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
     inp.onkeydown = async (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return;
+      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return; // (held down, it would send a refused tag again and again)
       const label = inp.value.trim(); const tr = trackHeroFocus(inp, ht.page);
       inp.disabled = true; heroDrafts.set(dk, inp.value); heroSending.add(dk);
       try {
@@ -714,7 +714,7 @@
     const stars = $('#stars'); if (!stars) return;
     const save = async (rating, text, fromNotes = false) => {
       const nbSave = $('#notessave'); const had = fromNotes && nbSave && document.activeElement === nbSave;
-      const gen = navGen; const sig = navCtl.signal; let acted = false; const mine = () => { acted = true; };
+      const gen = navGen; const sig = navCtl.signal; let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
       if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: sig });
       const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
       try { if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString()); else await api('PUT', '/reviews', { ...ref, rating, text }); toast('Review saved'); } catch (e) { clear(); toast(e.message, 'error'); return; }

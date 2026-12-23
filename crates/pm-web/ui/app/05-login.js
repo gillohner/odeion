@@ -10,7 +10,8 @@
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
   const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin'];
   // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
-  // polls the same sign-in instead of starting another (never put in the address).
+  // polls the same sign-in instead of starting another (never put in the address). Kept only once
+  // Ring was opened from here: a page loaded again before that shows every way to log in.
   const PENDING_KEY = 'pm.pendingLogin';
   const PENDING_TTL_MS = 10 * 60 * 1000;
   const readPending = () => {
@@ -29,6 +30,15 @@
       if (v && v.id === id) localStorage.removeItem(PENDING_KEY);
     } catch { /* no storage */ }
   };
+  // Back from Ring in a new tab after a cancel or an error (ringOpenUrl): nothing is waiting any
+  // more, so this page starts anew. The mark goes from the address before the app reads it
+  const ringGaveUp = () => {
+    if (!location.hash.startsWith(RING_GAVE_UP)) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    clearPending();
+  };
+  ringGaveUp();
+  window.addEventListener('hashchange', ringGaveUp);
   // The auth middleware's answer to a missing or wrong token (lib.rs `auth`)
   const NODE_REFUSED = 'missing or wrong bearer token';
   // Set once the page forgot the account (log out, session ended): the page is about to reload,
@@ -100,7 +110,7 @@
     $('#loginbody').innerHTML = ringFirst()
       ? `${open('primary loginmain')}${lg.showQr ? qr : ''}<button class="btn ghost sm" type="button" id="loginqrbtn" aria-expanded="${lg.showQr}">${lg.showQr ? 'Hide QR code' : 'Show QR code'}</button>${passport('loginmain')}${wait}${renew}`
       : `${qr}<p class="muted">Scan with Pubky Ring on your phone.</p>${open('ghost sm')}${passport('')}${wait}${renew}`;
-    const rb = $('#loginring'); if (rb) rb.onclick = () => { lg.openedRing = true; };
+    const rb = $('#loginring'); if (rb) rb.onclick = () => { lg.openedRing = true; writePending(f.id); };
     const qb = $('#loginqrbtn'); if (qb) qb.onclick = () => { lg.showQr = !lg.showQr; drawLoginFlow(); };
     const pb = $('#loginpassport'); if (pb) pb.onclick = openPassport;
   };
@@ -129,7 +139,7 @@
       + `<p class="loginmsg" id="loginrefused" role="alert">${msg}</p>`
       + (p.reason === 'no_access' ? '' : `<p class="muted small">To listen here as ${esc(them.name)}, ask ${esc(owner.name)} to give you access.</p>`)
       + '<button class="btn primary loginmain" type="button" id="loginagain">Try again</button>';
-    $('#loginagain').onclick = () => { $('#loginwhy').hidden = true; loginStart(); };
+    $('#loginagain').onclick = () => { $('#loginwhy').hidden = true; loginStart(true); };
     $('#loginagain').focus();
   };
   const loginPoll = (gen, wait = 2000) => {
@@ -183,11 +193,11 @@
         $('#logintoken').open = true; return;
       }
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-      lg.flow = j; writePending(j.id); drawLoginFlow(); loginPoll(gen);
+      lg.flow = j; drawLoginFlow(); loginPoll(gen);
     } catch (e) {
       if (gen !== lg.gen) return;
       $('#loginbody').innerHTML = `<p class="muted">Can’t start a log in: ${esc(e.message)}</p><button class="btn primary" type="button" id="loginretry">Try again</button>`;
-      $('#loginretry').onclick = () => loginStart();
+      $('#loginretry').onclick = () => loginStart(true);
     }
   };
   // Back from Pubky Ring: ask at once instead of waiting for the next tick (phones pause timers)
@@ -198,8 +208,8 @@
   });
   window.addEventListener('storage', (e) => { if (signedOut() && e.key === 'pm.token' && e.newValue) adoptStoredToken(); });
   // Return from Ring on Android via x-cancel / x-error: only re-show a wait this page opened.
-  window.addEventListener('pmdesktop:ring-cancel', () => { if (!signedOut() || !lg.flow || !lg.openedRing) return; lg.openedRing = false; if (!lg.flow.pendingOnly) drawLoginFlow(); });
-  window.addEventListener('pmdesktop:ring-error', () => { if (!signedOut() || !lg.flow || !lg.openedRing) return; lg.openedRing = false; if (!lg.flow.pendingOnly) drawLoginFlow(); });
+  // (nothing waits in Ring any more, so the page loaded again doesn't say so either)
+  for (const back of ['pmdesktop:ring-cancel', 'pmdesktop:ring-error']) window.addEventListener(back, () => { if (!signedOut() || !lg.flow || !lg.openedRing) return; lg.openedRing = false; clearPending(lg.flow.id); if (!lg.flow.pendingOnly) drawLoginFlow(); });
   const showLogin = (why) => {
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;

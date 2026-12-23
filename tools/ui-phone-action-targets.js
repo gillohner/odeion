@@ -87,7 +87,8 @@ async function measureReach(page, selector, index = 0) {
       midOk: on(cx, cy),
       topOk: !!topHit && (topHit === el || el.contains(topHit)),
       botOk: !!botHit && (botHit === el || el.contains(botHit)),
-      overflow: document.documentElement.scrollWidth - innerWidth,
+      // (the page scrolls inside #main or Now playing; a phone's innerWidth grows with a page too wide)
+      overflow: Math.max(...[document.documentElement, document.getElementById('main'), document.getElementById('nowplaying')].filter((n) => n && n.clientWidth).map((n) => n.scrollWidth - n.clientWidth)),
     };
   }, [selector, index]);
 }
@@ -214,6 +215,11 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
         await page.locator('.zone-card[data-zcard="living"] [data-zsel="living"]').click();
         await page.locator('#np').click();
         await page.waitForSelector('#nowplaying:not([hidden]) .np-dock [data-npsheet="queue"]');
+        // A low window: Play down to its bottom edge is Play's, not the volume slider's under it
+        await page.setViewportSize({ width, height: 540 });
+        await page.waitForTimeout(100);
+        okReach(await measureReach(page, '.np-transport [data-npt="toggle"]'), `${at} Now playing Play, 540 px tall`);
+        await page.setViewportSize({ width, height: 740 });
         await page.locator('.np-dock [data-npsheet="queue"]').click();
         await page.waitForSelector('#npqfull');
         await page.locator('#npqfull').click();
