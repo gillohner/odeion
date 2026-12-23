@@ -1,14 +1,19 @@
 // Safari / mobile browser gapless next-song preload, single-<audio> swap, memory limits, and
-// Media Session state checks (Part 2). Real audio elements with WAV fixtures, zero node/network.
+// Media Session state checks (Part 2). Served from a real local Node HTTP server (no mocked
+// audio routes) so progressive streaming, chunked aborts, Content-Type/empty-body guards, and
+// history posts run over real HTTP.
 //   node tools/ui-safari-playback.js [repo] [shots] [--engine chromium|webkit]
 const pw = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const fx = require('./ui-fixture');
+const ui = require('./ui-src');
 
 const args = process.argv.slice(2);
 const engineIdx = args.indexOf('--engine');
 const ENGINE = engineIdx >= 0 ? args.splice(engineIdx, 2)[1] : (process.env.PM_PW_ENGINE || 'chromium');
+const ROOT = path.resolve(args[0] || path.join(__dirname, '..'));
+const STATIC = path.join(ROOT, 'crates/pm-web/static');
 const SHOTS = path.resolve(args[1] || path.join(process.env.TMPDIR || '.', 'safari-playback-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -27,15 +32,15 @@ const until = async (fn, ms = 8000) => {
       const v = await fn();
       if (v) return v;
     } catch { /* ignore */ }
-    await sleep(50);
+    await sleep(40);
   }
   return null;
 };
 
-function makeWav(sec = 0.8, freq = 220) {
-  const rate = 8000;
+function makeWav(sec = 0.8, freq = 220, padBytes = 0, rate = 8000) {
   const n = Math.round(rate * sec);
-  const b = Buffer.alloc(44 + n * 2);
+  const dataBytes = n * 2 + padBytes;
+  const b = Buffer.alloc(44 + dataBytes);
   b.write('RIFF', 0);
   b.writeUInt32LE(b.length - 8, 4);
   b.write('WAVEfmt ', 8);
@@ -47,252 +52,702 @@ function makeWav(sec = 0.8, freq = 220) {
   b.writeUInt16LE(2, 32);
   b.writeUInt16LE(16, 34);
   b.write('data', 36);
-  b.writeUInt32LE(n * 2, 40);
+  b.writeUInt32LE(dataBytes, 40);
   for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin((i * 2 * Math.PI * freq) / rate) * 1200), 44 + i * 2);
   return b;
 }
 
 const wavShort = makeWav(0.8, 220);
 const wavNext = makeWav(0.8, 330);
+const wavHoldLong = makeWav(5.0, 220, 0, 44100);
 const wavLong = makeWav(5.0, 440);
 
-const makeTracks = () => [
-  { ...fx.track, id: 1, title: 'Track One', duration_ms: 800 },
-  { ...fx.track, id: 2, title: 'Track Two', duration_ms: 800 },
-  { ...fx.track, id: 3, title: 'Track Three Huge', duration_ms: 800 },
-  { ...fx.track, id: 4, title: 'Track Four Long', duration_ms: 5000 },
+const tracks = [
+  { id: 1, title: 'Track One', artists: [{ id: 11, name: 'Sefa' }], album: { id: 7, title: 'Journey' }, duration_ms: 800 },
+  { id: 2, title: 'Track Two', artists: [{ id: 11, name: 'Sefa' }], album: { id: 7, title: 'Journey' }, duration_ms: 800 },
+  { id: 3, title: 'Track Three Huge', artists: [{ id: 11, name: 'Sefa' }], album: { id: 7, title: 'Journey' }, duration_ms: 800 },
+  { id: 4, title: 'Track Four Long', artists: [{ id: 11, name: 'Sefa' }], album: { id: 7, title: 'Journey' }, duration_ms: 5000 },
 ];
+
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const zone1 = { id: 'z1', name: 'Kitchen', output: 'squeeze:1', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: null, now_playing: null };
+
+function createLocalNode() {
+  const state = {
+    hits: [],
+    historyPosts: [],
+    holdTrack1Tail: false,
+    releaseTrack1Tail: null,
+    oversizedT3: false,
+    oversizedT3Aborted: false,
+    t3BytesSent: 0,
+    stream5Aborted: false,
+    stream5BytesSent: 0,
+    head15mAborted: false,
+    head15mBytesSent: 0,
+    holdHttpTrack8: false,
+    releaseHttpTrack8: null,
+    corruptHttpStarted: false,
+    abortedPreloads: [],
+    aheadMode: new Map(), // trackId -> 'html' | 'empty' | 'corrupt' | 'head15m' | 'wav20m' | 'slow'
+  };
+  const sendJson = (res, status, body) => {
+    const data = JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) });
+    res.end(data);
+  };
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const p = u.pathname;
+    if (!p.startsWith('/v1/')) {
+      const target = p === '/' || !path.extname(p) ? 'index.html' : p.slice(1);
+      const base = path.basename(target);
+      const f = path.join(STATIC, target);
+      if (ui.has(STATIC, base) && (fs.existsSync(f) || p === '/app.js')) {
+        const body = ui.read(STATIC, base);
+        res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'content-length': body.length });
+        res.end(body);
+        return;
+      }
+      res.writeHead(404);
+      res.end('');
+      return;
+    }
+    const v = p.slice(3);
+    if (v === '/library/history' && req.method === 'POST') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        let parsed = null;
+        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+        state.historyPosts.push({ at: Date.now(), body: parsed });
+        sendJson(res, 200, { ok: true });
+      });
+      return;
+    }
+    if (v === '/info') return sendJson(res, 200, { name: 'Fixture node', offline: false, library: { tracks: tracks.length, albums: 1, artists: 1, files: 1, missing_files: 0 } });
+    if (v === '/me') return sendJson(res, 200, { role: 'owner', key: null, zones: null });
+    if (v === '/zones') return sendJson(res, 200, [zone1]);
+    if (v === '/zones/z1') return sendJson(res, 200, zone1);
+    if (['/outputs', '/sources', '/presence', '/smart', '/library/albums', '/library/artists', '/library/genres', '/playlists', '/library/folders', '/library/webdav', '/library/hidden'].includes(v)) return sendJson(res, 200, []);
+    if (v === '/library/tracks') return sendJson(res, 200, { tracks, next: null });
+    if (v === '/bookmarks' || v === '/favourites') return sendJson(res, 200, { uris: [], tracks: [], albums: [], artists: [], other: [] });
+    if (v === '/node/settings') return sendJson(res, 200, { contact: '', discovery: false, token_replaceable: true });
+    if (v === '/me/prefs') return sendJson(res, 200, {});
+    if (v === '/play-order') return sendJson(res, 200, { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] });
+    if (v === '/storage') return sendJson(res, 200, { homeserver: { mode: 'none' } });
+    if (v === '/pubky') return sendJson(res, 200, { user: null });
+
+    const mTrack = /^\/library\/tracks\/(\d+)\/file$/.exec(v);
+    const mTidal = /^\/sources\/tidal\/stream\/(\d+)$/.exec(v);
+    if (mTrack || mTidal) {
+      const ahead = req.headers['x-pm-ahead'] || null;
+      const player = req.headers['x-pm-player'] || null;
+      state.hits.push({
+        path: p,
+        ahead,
+        player,
+        range: req.headers.range || null,
+        pmp: u.searchParams.get('pmp') || null,
+        pms: u.searchParams.get('pms') || null,
+      });
+      const tid = mTrack ? Number(mTrack[1]) : 999;
+
+      // Progressive track 1 stream: stream 44.1 kHz 5 s WAV in 24 KiB chunks/15 ms up to EOF-1 KiB (holding back last ~1 KiB)
+      // so buffered reaches the end check while networkState stays continuously 2 in both Chromium and WebKit
+      if (tid === 1 && state.holdTrack1Tail) {
+        const buf = wavHoldLong;
+        let pos = 0;
+        const cap = buf.length - 1024;
+        const cap2 = buf.length - 512;
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(buf.length), 'accept-ranges': 'none' });
+        const drip = setInterval(() => {
+          if (res.destroyed || res.writableEnded) { clearInterval(drip); return; }
+          if (pos < cap) {
+            const n = Math.min(24576, cap - pos);
+            res.write(buf.subarray(pos, pos + n));
+            pos += n;
+          } else if (pos < cap2) {
+            const n = Math.min(32, cap2 - pos);
+            res.write(buf.subarray(pos, pos + n));
+            pos += n;
+          } else {
+            clearInterval(drip);
+          }
+        }, 15);
+        const stopDrip = () => clearInterval(drip);
+        req.on('close', stopDrip);
+        res.on('close', stopDrip);
+        state.releaseTrack1Tail = () => {
+          clearInterval(drip);
+          state.releaseTrack1Tail = null;
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(buf.subarray(pos));
+            res.end();
+          }
+        };
+        return;
+      }
+
+      if (tid === 5 && ahead === '1') {
+        // Real Transfer-Encoding: chunked without Content-Length (>32 MiB) in 512 KiB / 25 ms pieces
+        // so WebKit reader cancellation fires before all 48 MiB drains into the kernel buffer
+        res.writeHead(200, { 'content-type': 'audio/wav' });
+        const chunk = Buffer.alloc(512 * 1024);
+        const totalCap = 48 * 1024 * 1024;
+        let sent = 0;
+        let stopped = false;
+        const onStop = () => {
+          if (stopped) return;
+          stopped = true;
+          if (!res.writableEnded && sent < totalCap) state.stream5Aborted = true;
+          state.stream5BytesSent = sent;
+        };
+        req.on('close', onStop);
+        res.on('close', onStop);
+        const pump = () => {
+          if (stopped || res.destroyed || res.writableEnded || sent >= totalCap) {
+            if (!res.writableEnded && !res.destroyed) res.end();
+            state.stream5BytesSent = sent;
+            return;
+          }
+          sent += chunk.length;
+          state.stream5BytesSent = sent;
+          res.write(chunk, () => {
+            if (!stopped && !res.destroyed) setTimeout(pump, 25);
+          });
+        };
+        pump();
+        return;
+      }
+
+      const mode = ahead === '1' ? state.aheadMode.get(tid) : null;
+      if (mode === 'slow') {
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(wavLong.length) });
+        res.write(wavLong.subarray(0, 4096));
+        let endedSlow = false;
+        const onAbort = () => {
+          if (endedSlow) return;
+          endedSlow = true;
+          if (!res.writableEnded) state.abortedPreloads.push(tid);
+        };
+        req.on('close', onAbort);
+        res.on('close', onAbort);
+        return;
+      }
+      if (tid === 8 && ahead !== '1' && state.holdHttpTrack8) {
+        state.corruptHttpStarted = true;
+        state.releaseHttpTrack8 = () => {
+          state.releaseHttpTrack8 = null;
+          if (!res.destroyed && !res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(wavShort.length) });
+            res.end(wavShort);
+          }
+        };
+        return;
+      }
+      if (mode === 'html') {
+        const html = Buffer.from('<html><body>Proxy login</body></html>');
+        res.writeHead(200, { 'content-type': 'text/html', 'content-length': String(html.length) });
+        res.end(html);
+        return;
+      }
+      if (mode === 'empty') {
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': '0' });
+        res.end();
+        return;
+      }
+      if (mode === 'corrupt') {
+        const bad = Buffer.from('not-a-valid-wav-payload');
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(bad.length) });
+        res.end(bad);
+        return;
+      }
+      if (mode === 'head15m') {
+        const total11 = 15 * 1024 * 1024;
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(total11) });
+        const chunk11 = Buffer.alloc(512 * 1024);
+        let sent11 = 0;
+        let stopped11 = false;
+        const stop11 = () => {
+          if (stopped11) return;
+          stopped11 = true;
+          if (!res.writableEnded && sent11 < total11) state.head15mAborted = true;
+          state.head15mBytesSent = sent11;
+        };
+        req.on('close', stop11);
+        res.on('close', stop11);
+        const pump11 = () => {
+          if (stopped11 || res.destroyed || res.writableEnded || sent11 >= total11) {
+            if (!res.writableEnded && !res.destroyed) res.end();
+            state.head15mBytesSent = sent11;
+            return;
+          }
+          const n = Math.min(chunk11.length, total11 - sent11);
+          sent11 += n;
+          state.head15mBytesSent = sent11;
+          res.write(chunk11.subarray(0, n), () => {
+            if (!stopped11 && !res.destroyed) setTimeout(pump11, 10);
+          });
+        };
+        pump11();
+        return;
+      }
+      if (mode === 'wav20m') {
+        // 20 MiB playable WAV (~0.8s audio + padded data) to exercise activeBlobBytes tracking
+        const bigWav = makeWav(0.8, 330, 20 * 1024 * 1024);
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(bigWav.length) });
+        res.end(bigWav);
+        return;
+      }
+      if (tid === 3 && ahead === '1' && state.oversizedT3) {
+        const total3 = 40 * 1024 * 1024;
+        res.writeHead(200, { 'content-type': 'audio/flac', 'content-length': String(total3) });
+        const chunk3 = Buffer.alloc(512 * 1024);
+        let sent3 = 0;
+        let stopped3 = false;
+        const stop3 = () => {
+          if (stopped3) return;
+          stopped3 = true;
+          if (!res.writableEnded && sent3 < total3) state.oversizedT3Aborted = true;
+          state.t3BytesSent = sent3;
+        };
+        req.on('close', stop3);
+        res.on('close', stop3);
+        const pump3 = () => {
+          if (stopped3 || res.destroyed || res.writableEnded || sent3 >= total3) {
+            if (!res.writableEnded && !res.destroyed) res.end();
+            state.t3BytesSent = sent3;
+            return;
+          }
+          const n = Math.min(chunk3.length, total3 - sent3);
+          sent3 += n;
+          state.t3BytesSent = sent3;
+          res.write(chunk3.subarray(0, n), () => {
+            if (!stopped3 && !res.destroyed) setTimeout(pump3, 15);
+          });
+        };
+        pump3();
+        return;
+      }
+
+      const body = tid === 4 ? wavLong : (tid === 2 || tid === 999 ? wavNext : wavShort);
+      const rm = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ''));
+      if (rm && Number(rm[1]) > 0) {
+        const start = Number(rm[1]);
+        const end = rm[2] ? Math.min(Number(rm[2]), body.length - 1) : body.length - 1;
+        if (start >= body.length || start > end) {
+          res.writeHead(416, { 'content-range': `bytes */${body.length}` });
+          res.end();
+          return;
+        }
+        const slice = body.subarray(start, end + 1);
+        res.writeHead(206, {
+          'content-type': 'audio/wav',
+          'accept-ranges': 'bytes',
+          'cache-control': 'private, no-store',
+          'content-range': `bytes ${start}-${end}/${body.length}`,
+          'content-length': String(slice.length),
+        });
+        res.end(slice);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'private, no-store', 'content-length': String(body.length) });
+      res.end(body);
+      return;
+    }
+
+    sendJson(res, 404, { error: 'not found' });
+  });
+  return { server, state };
+}
 
 (async () => {
   const browserType = pw[ENGINE] || pw.chromium;
   const browser = await browserType.launch();
+  const { server, state: srv } = createLocalNode();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const ORIGIN = `http://127.0.0.1:${server.address().port}`;
+
+  const openPage = async (width, height, opts = {}) => {
+    const isWebkit = browser.browserType && browser.browserType().name() === 'webkit';
+    const context = await browser.newContext({
+      viewport: { width, height },
+      locale: 'en-US',
+      reducedMotion: 'reduce',
+      hasTouch: !!opts.mobile,
+      ...(opts.mobile ? { ...(isWebkit ? {} : { isMobile: true }), deviceScaleFactor: 2.625 } : {}),
+    });
+    await context.addInitScript(() => {
+      localStorage.setItem('pm.token', 'fixture-owner');
+      localStorage.setItem('pm.zone', 'browser');
+      window.__playEvents = [];
+      document.addEventListener('play', (e) => {
+        if (e.target instanceof HTMLMediaElement) {
+          e.target.muted = true;
+          e.target.volume = 0;
+          window.__playEvents.push({ src: e.target.getAttribute('src') || e.target.src || '', time: e.target.currentTime, at: Date.now() });
+        }
+      }, true);
+      window.__blobUrlsCreated = [];
+      window.__blobUrlsRevoked = [];
+      const origCreate = URL.createObjectURL.bind(URL);
+      const origRevoke = URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL = (b) => {
+        const u = origCreate(b);
+        window.__blobUrlsCreated.push({ u, size: b ? b.size : 0 });
+        return u;
+      };
+      URL.revokeObjectURL = (u) => {
+        window.__blobUrlsRevoked.push(u);
+        return origRevoke(u);
+      };
+      window.__extraAudioCount = 0;
+      const OrigAudio = window.Audio;
+      if (OrigAudio) {
+        window.Audio = function (...a) { window.__extraAudioCount++; return new OrigAudio(...a); };
+        window.Audio.prototype = OrigAudio.prototype;
+      }
+      const origCreateEl = document.createElement.bind(document);
+      document.createElement = function (tag, ...rest) {
+        if (String(tag).toLowerCase() === 'audio') window.__extraAudioCount++;
+        return origCreateEl(tag, ...rest);
+      };
+      window.__msUpdates = [];
+      window.__audioCtxCreated = false;
+      const origAC = window.AudioContext || window.webkitAudioContext;
+      if (origAC) {
+        const Wrap = function (...a) { window.__audioCtxCreated = true; return new origAC(...a); };
+        window.AudioContext = Wrap;
+        window.webkitAudioContext = Wrap;
+      }
+      if (navigator.mediaSession) {
+        const origSetPos = navigator.mediaSession.setPositionState?.bind(navigator.mediaSession);
+        navigator.mediaSession.setPositionState = (s) => {
+          window.__msUpdates.push({ t: Date.now(), arg: s || null });
+          if (origSetPos) return origSetPos(s);
+        };
+      }
+      window.__toastsSeen = [];
+      window.addEventListener('DOMContentLoaded', () => {
+        const t = document.querySelector('#toast');
+        if (t) new MutationObserver(() => { if (t.textContent) window.__toastsSeen.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true });
+      });
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone1] }));
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.setDefaultTimeout(7000);
+    return { context, page, errors };
+  };
+
   try {
-    // 1) Preload gating while current track still fetching -> preload on completion -> single-<audio> synchronous swap on ended + Media Session + cap + invalidation
+    // 1) Progressive Track 1 gating (real progress while networkState === 2) -> preload -> sync swap -> valid Media Session -> end-of-queue -> caps -> c3 -> repeat-one -> invalidations -> TIDAL
     {
-      const tracks = makeTracks();
-      const hits = [];
-      let blockTrack1 = false;
-      let releaseTrack1 = null;
-      const oversizedHead = new Map();
-      const { context, page, state } = await fx.create(browser, 390, {
-        mobile: true,
-        realAudio: true,
-        zone: 'browser',
-        tracks,
-        fixtures: {
-          '/zones': { body: [{ id: 'z1', name: 'Kitchen', output: 'squeeze:1', transport: 'stopped', queue: [] }] },
-          '/zones/z1': { body: { id: 'z1', name: 'Kitchen', output: 'squeeze:1', transport: 'stopped', queue: [] } },
-        },
-      });
-      await context.routeWebSocket(/\/v1\/events/, (ws) => {
-        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
-        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [{ id: 'z1', name: 'Kitchen', output: 'squeeze:1', transport: 'stopped', queue: [] }] }));
-      });
-
-      await context.addInitScript(() => {
-        window.__blobUrlsCreated = [];
-        window.__blobUrlsRevoked = [];
-        const origCreate = URL.createObjectURL.bind(URL);
-        const origRevoke = URL.revokeObjectURL.bind(URL);
-        URL.createObjectURL = (b) => {
-          const u = origCreate(b);
-          window.__blobUrlsCreated.push({ u, size: b ? b.size : 0 });
-          return u;
-        };
-        URL.revokeObjectURL = (u) => {
-          window.__blobUrlsRevoked.push(u);
-          return origRevoke(u);
-        };
-        window.__msUpdates = [];
-        window.__audioCtxCreated = false;
-        const origAC = window.AudioContext || window.webkitAudioContext;
-        if (origAC) {
-          const Wrap = function (...a) { window.__audioCtxCreated = true; return new origAC(...a); };
-          window.AudioContext = Wrap;
-          window.webkitAudioContext = Wrap;
-        }
-        if (navigator.mediaSession) {
-          const origSetPos = navigator.mediaSession.setPositionState?.bind(navigator.mediaSession);
-          navigator.mediaSession.setPositionState = (s) => {
-            window.__msUpdates.push({ t: Date.now(), ...s });
-            if (origSetPos) return origSetPos(s);
-          };
-        }
-      });
-
-      await context.route(/\/v1\/(?:library\/tracks\/\d+\/file|sources\/tidal\/stream\/\d+)/, async (r) => {
-        const req = r.request();
-        const u = new URL(req.url());
-        const hdrs = req.headers();
-        hits.push({
-          path: u.pathname,
-          ahead: hdrs['x-pm-ahead'] || null,
-          range: hdrs.range || null,
-          pms: u.searchParams.get('pms') || null,
-        });
-        if (u.pathname === '/v1/library/tracks/1/file') {
-          if (blockTrack1) {
-            await new Promise((res) => { releaseTrack1 = res; });
-          }
-          return r.fulfill({
-            status: 200,
-            contentType: 'audio/wav',
-            headers: { 'content-length': String(wavShort.length) },
-            body: wavShort,
-          });
-        }
-        if (u.pathname === '/v1/library/tracks/2/file') {
-          return r.fulfill({
-            status: 200,
-            contentType: 'audio/wav',
-            headers: { 'content-length': String(wavNext.length) },
-            body: wavNext,
-          });
-        }
-        if (u.pathname === '/v1/library/tracks/3/file') {
-          if (hdrs['x-pm-ahead'] === '1' && oversizedHead.get('t3')) {
-            return r.fulfill({
-              status: 200,
-              contentType: 'audio/flac',
-              headers: { 'content-length': String(40 * 1024 * 1024) },
-              body: wavShort,
-            });
-          }
-          return r.fulfill({
-            status: 200,
-            contentType: 'audio/wav',
-            headers: { 'content-length': String(wavShort.length) },
-            body: wavShort,
-          });
-        }
-        if (u.pathname === '/v1/library/tracks/4/file') {
-          return r.fulfill({
-            status: 200,
-            contentType: 'audio/wav',
-            headers: { 'content-length': String(wavLong.length) },
-            body: wavLong,
-          });
-        }
-        if (u.pathname === '/v1/library/tracks/5/file') {
-          if (hdrs['x-pm-ahead'] === '1') {
-            return r.fulfill({
-              status: 200,
-              contentType: 'audio/wav',
-              body: Buffer.alloc(33 * 1024 * 1024),
-            });
-          }
-          return r.fulfill({
-            status: 200,
-            contentType: 'audio/wav',
-            headers: { 'content-length': String(wavShort.length) },
-            body: wavShort,
-          });
-        }
-        return r.fulfill({
-          status: 200,
-          contentType: 'audio/wav',
-          headers: { 'content-length': String(wavNext.length) },
-          body: wavNext,
-        });
-      });
-
-      await page.setViewportSize({ width: 390, height: 844 });
-      await fx.go(page, '/tracks');
+      const { context, page, errors } = await openPage(390, 844, { mobile: true });
+      await page.goto(`${ORIGIN}/tracks`);
       await page.waitForSelector('#zonename', { state: 'attached' });
 
-      // Case A: Track 1 still fetching (simulated incomplete range / held response) -> Track 2 MUST NOT preload yet
-      blockTrack1 = true;
+      // c4 #1 + d2: Hold back only last 1 KiB of 5 s Track 1 so buffered passes end check and networkState === 2 alone blocks preload
+      srv.holdTrack1Tail = true;
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        window.__t1ProgressSeen = false;
+        window.__t1NetStateAtProgress = null;
+        window.__swapInSameEndedTurn = null;
+        const noteProg = () => {
+          if (window.pmPlayer.now().index === 0) {
+            const dur = a.duration;
+            const bufReady = Number.isFinite(dur) && dur > 1 && a.buffered && a.buffered.length && a.buffered.end(a.buffered.length - 1) >= dur - 0.5;
+            if (bufReady && a.networkState === 2) {
+              window.__t1ProgressSeen = true;
+              window.__t1NetStateAtProgress = a.networkState;
+            }
+          }
+        };
+        a.addEventListener('progress', noteProg);
+        a.addEventListener('canplaythrough', noteProg);
+        a.addEventListener('timeupdate', noteProg);
+        // Listener registered after app's own ended handler checks same-turn sync swap on natural ended
+        a.addEventListener('ended', () => {
+          if (window.pmPlayer.now().index === 1) {
+            window.__swapInSameEndedTurn = { src: a.src, paused: a.paused };
+          }
+        });
+      });
       await page.evaluate((q) => window.pmPlayer.play(q), [
-        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
       ]);
-      await sleep(300);
-      const t2WhileLoading = hits.filter((h) => h.path === '/v1/library/tracks/2/file');
-      check(t2WhileLoading.length === 0, `Part 2 [${ENGINE}]: next track is NOT preloaded while current track is still fetching`);
+      const progSeen = await until(() => page.evaluate(() => window.__t1ProgressSeen && window.__t1NetStateAtProgress === 2), 4000);
+      await sleep(150);
+      const t1NetState = await page.evaluate(() => window.__t1NetStateAtProgress);
+      const t2WhileDownloading = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file');
+      check(!!progSeen && t1NetState === 2 && t2WhileDownloading.length === 0,
+        `Part 2 [${ENGINE}]: next track NOT preloaded while networkState === 2 (state=${t1NetState}, t2Hits=${t2WhileDownloading.length})`);
 
-      // Release Track 1 -> Track 1 buffers -> Track 2 preloads automatically with x-pm-ahead: 1 into a blob: URL
-      blockTrack1 = false;
-      if (releaseTrack1) releaseTrack1();
-      const preloadedBlob = await until(async () => page.evaluate(() => window.__blobUrlsCreated.length > 0));
-      const t2HitsBeforeEnd = hits.filter((h) => h.path === '/v1/library/tracks/2/file');
-      check(!!preloadedBlob && t2HitsBeforeEnd.length === 1 && t2HitsBeforeEnd[0].ahead === '1',
-        `Part 2 [${ENGINE}]: next track preloaded with x-pm-ahead: 1 once Track 1 finished fetching (${t2HitsBeforeEnd.length} fetch)`);
+      // Finish Track 1 stream -> Track 2 preloads automatically with x-pm-ahead: 1 & x-pm-player
+      srv.holdTrack1Tail = false;
+      if (srv.releaseTrack1Tail) srv.releaseTrack1Tail();
+      const preloadedBlob = await until(async () => page.evaluate(() => window.__blobUrlsCreated.length > 0), 5000);
+      const t2HitsBeforeEnd = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file');
+      check(!!preloadedBlob && t2HitsBeforeEnd.length === 1 && t2HitsBeforeEnd[0].ahead === '1' && !!t2HitsBeforeEnd[0].player,
+        `Part 2 [${ENGINE}]: next track preloaded with x-pm-ahead: 1 and x-pm-player once Track 1 finished fetching (${t2HitsBeforeEnd.length} fetch)`);
 
-      // Wait for natural ended -> swaps single <audio> synchronously onto preloaded blob: URL and plays with 0 extra fetch!
+      // Wait for natural ended -> swaps single <audio> synchronously onto preloaded blob: URL in the same ended turn
       const swappedToTrack2 = await until(async () => page.evaluate(() => {
         const a = document.querySelector('#browser');
         const n = window.pmPlayer.now();
-        return n.index === 1 && a && a.src.startsWith('blob:') && !a.paused ? a.src : null;
-      }), 5000);
-      const t2HitsAfterEnd = hits.filter((h) => h.path === '/v1/library/tracks/2/file');
-      const domAudioStats = await page.evaluate(() => ({
-        count: document.querySelectorAll('audio').length,
-        noWebAudio: !window.__audioCtxCreated,
-        msTitle: navigator.mediaSession?.metadata?.title || '',
-        msPositions: window.__msUpdates.length,
-      }));
-      check(!!swappedToTrack2 && t2HitsAfterEnd.length === 1,
-        `Part 2 [${ENGINE}]: ended swaps single <audio> to preloaded blob: (${swappedToTrack2 ? 'blob' : 'none'}) without 2nd fetch (fetches=${t2HitsAfterEnd.length})`);
-      check(domAudioStats.count === 1 && domAudioStats.noWebAudio,
-        `Part 2 [${ENGINE}]: strictly 1 <audio> element (${domAudioStats.count}) and no Web Audio API (${domAudioStats.noWebAudio})`);
-      check(domAudioStats.msTitle === 'Track Two' && domAudioStats.msPositions >= 1,
-        `Part 2 [${ENGINE}]: Media Session metadata ("${domAudioStats.msTitle}") and setPositionState (${domAudioStats.msPositions} updates) active`);
+        return n.index === 1 && a && a.src.startsWith('blob:') && !a.paused && window.__swapInSameEndedTurn ? a.src : null;
+      }), 8000);
+      const swapSameTurn = await page.evaluate(() => window.__swapInSameEndedTurn);
+      const t2HitsAfterEnd = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file');
+      const domAudioStats = await page.evaluate(() => {
+        const validPos = window.__msUpdates
+          .map((u) => u.arg)
+          .filter((s) => s && typeof s.duration === 'number' && Number.isFinite(s.duration) && s.duration > 0 && typeof s.position === 'number' && s.position >= 0 && s.position <= s.duration);
+        return {
+          count: document.querySelectorAll('audio').length,
+          extraAudio: window.__extraAudioCount,
+          noWebAudio: !window.__audioCtxCreated,
+          msTitle: navigator.mediaSession?.metadata?.title || '',
+          validPos,
+        };
+      });
+      check(!!swappedToTrack2 && t2HitsAfterEnd.length === 1 && !!swapSameTurn?.src?.startsWith('blob:') && swapSameTurn?.paused === false,
+        `Part 2 [${ENGINE}]: ended swaps single <audio> to preloaded blob: synchronously in ended turn without 2nd fetch (fetches=${t2HitsAfterEnd.length}, sameTurn=${JSON.stringify(swapSameTurn)})`);
+      check(domAudioStats.count === 1 && domAudioStats.extraAudio === 0 && domAudioStats.noWebAudio,
+        `Part 2 [${ENGINE}]: strictly 1 <audio> element (${domAudioStats.count}, extra=${domAudioStats.extraAudio}) and no Web Audio API (${domAudioStats.noWebAudio})`);
+      // c4 #4: Verify non-empty valid setPositionState with expected Track 2 duration (~0.8s)
+      const hasValidT2Pos = await until(() => page.evaluate(() => {
+        const validPos = window.__msUpdates
+          .map((u) => u.arg)
+          .filter((s) => s && typeof s.duration === 'number' && Number.isFinite(s.duration) && s.duration > 0 && typeof s.position === 'number' && s.position >= 0 && s.position <= s.duration);
+        return validPos.some((s) => Math.abs(s.duration - 0.8) < 0.15 && s.position <= s.duration) ? validPos.length : 0;
+      }), 3000);
+      check(domAudioStats.msTitle === 'Track Two' && !!hasValidT2Pos,
+        `Part 2 [${ENGINE}]: Media Session metadata ("${domAudioStats.msTitle}") and valid Track 2 setPositionState (${hasValidT2Pos} valid updates) active`);
 
-      // When the last track (playing from a preloaded blob:) ends, active blob: is revoked cleanly
-      // and pressing Play afterward replays it over HTTP without erroring on a revoked blob: URL.
+      // c4: End-of-queue revokes active blob and replays over HTTP cleanly without double-counting history
       const endRevoked = await until(async () => page.evaluate((bUrl) => {
         const a = document.querySelector('#browser');
         return !a.getAttribute('src') && window.__blobUrlsRevoked.includes(bUrl);
       }, swappedToTrack2), 4000);
       check(!!endRevoked, `Part 2 [${ENGINE}]: end-of-queue revokes last preloaded blob: and clears <audio src>`);
+      const histBeforeBlobEndReplay = srv.historyPosts.filter((h) => h.body?.track_id === 2).length;
       await page.click('#toggle');
       const replayedAfterEnd = await until(async () => page.evaluate(() => {
         const a = document.querySelector('#browser');
         return !a.paused && /\/v1\/library\/tracks\/2\/file/.test(a.getAttribute('src') || '');
       }), 4000);
-      check(!!replayedAfterEnd, `Part 2 [${ENGINE}]: Play after preloaded end-of-queue replays via HTTP cleanly`);
+      await sleep(100);
+      const histAfterBlobEndReplay = srv.historyPosts.filter((h) => h.body?.track_id === 2).length;
+      check(!!replayedAfterEnd && histAfterBlobEndReplay === histBeforeBlobEndReplay,
+        `Part 2 [${ENGINE}]: Play after preloaded end-of-queue replays via HTTP without extra history count (${histBeforeBlobEndReplay}->${histAfterBlobEndReplay})`);
 
-      // Case B: Oversized track (> 32 MiB on phone) rejects Content-Length AND streaming chunks without Content-Length
-      oversizedHead.set('t3', true);
+      // c4 low: seek after queue end (empty src) must NOT move the next song's start time
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        window.__playEvents = [];
+        const q = window.pmPlayer;
+        // Simulate seeking to 2.0 s while queue sits at end with no src
+        a.currentTime = 2.0;
+        q.play([{ id: 4, uri: 'track:4', track_id: 4, title: 'Fresh Start', duration_ms: 5000 }]);
+      });
+      const freshPlayEvt = await until(() => page.evaluate(() => window.__playEvents.find((e) => /\/v1\/library\/tracks\/4\/file/.test(e.src)) || null), 4000);
+      check(!!freshPlayEvt && freshPlayEvt.time < 0.5,
+        `Part 2 c4 [${ENGINE}]: seek after queue end does not carry into next song start (startAt=${freshPlayEvt?.time})`);
+
+      // Case B1 (c1 + d3/d4): Oversized Content-Length (>32 MiB on phone) rejected on headers before streaming body, plays via HTTP (real play event)
+      srv.oversizedT3 = true;
+      srv.oversizedT3Aborted = false;
+      srv.t3BytesSent = 0;
       const blobsBeforeHuge = await page.evaluate(() => window.__blobUrlsCreated.length);
+      await page.evaluate(() => { window.__playEvents = []; });
       await page.evaluate((q) => window.pmPlayer.play(q), [
-        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 3, uri: 'track:3', track_id: 3, title: 'Track Three Huge', duration_ms: 800 },
       ]);
-      await until(() => hits.some((h) => h.path === '/v1/library/tracks/3/file' && h.ahead === '1'), 3000);
-      await sleep(150);
+      const t3Aborted = await until(() => srv.oversizedT3Aborted, 4000);
+      await sleep(100);
       const blobsAfterHuge = await page.evaluate(() => window.__blobUrlsCreated.length);
-      check(blobsAfterHuge === blobsBeforeHuge,
-        `Part 2 [${ENGINE}]: >32 MiB track on phone rejected from preload buffer (blobs ${blobsBeforeHuge} -> ${blobsAfterHuge})`);
+      check(!!t3Aborted && blobsAfterHuge === blobsBeforeHuge && srv.t3BytesSent <= 16 * 1024 * 1024,
+        `Part 2 [${ENGINE}]: >32 MiB Content-Length on phone aborted on headers (aborted=${!!t3Aborted}, bytes=${srv.t3BytesSent}, blobs ${blobsBeforeHuge} -> ${blobsAfterHuge})`);
       const fellBackToHttp = await until(async () => page.evaluate(() => {
         const n = window.pmPlayer.now();
-        return n.index === 1 && !n.src.startsWith('blob:') && /\/v1\/library\/tracks\/3\/file/.test(n.src);
-      }), 5000);
-      check(!!fellBackToHttp, `Part 2 [${ENGINE}]: oversized unpreloaded track still plays seamlessly via HTTP fallback on ended`);
+        return n.index === 1 && !n.src.startsWith('blob:') && window.__playEvents.some((e) => /\/v1\/library\/tracks\/3\/file/.test(e.src));
+      }), 8000);
+      check(!!fellBackToHttp, `Part 2 [${ENGINE}]: oversized unpreloaded track plays via HTTP fallback with real play event on ended`);
 
+      // Case B2 (c1 + c4 #3): Real Transfer-Encoding: chunked >32 MiB while long track 4 plays -> ~32 MiB transferred and server sees abort!
+      srv.stream5Aborted = false;
+      srv.stream5BytesSent = 0;
       const blobsBeforeStreamCap = await page.evaluate(() => window.__blobUrlsCreated.length);
       await page.evaluate((q) => window.pmPlayer.play(q), [
-        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 5, uri: 'track:5', track_id: 5, title: 'Track Five Streamed Huge', duration_ms: 800 },
       ]);
-      await until(() => hits.some((h) => h.path === '/v1/library/tracks/5/file' && h.ahead === '1'), 4000);
-      await sleep(250);
+      const t5Aborted = await until(() => srv.stream5Aborted, 7000);
+      await sleep(100);
       const blobsAfterStreamCap = await page.evaluate(() => window.__blobUrlsCreated.length);
-      check(blobsAfterStreamCap === blobsBeforeStreamCap,
-        `Part 2 [${ENGINE}]: streaming >32 MiB chunks without Content-Length aborted (blobs ${blobsBeforeStreamCap} -> ${blobsAfterStreamCap})`);
+      check(!!t5Aborted && srv.stream5Aborted && srv.stream5BytesSent >= 32 * 1024 * 1024 && srv.stream5BytesSent < 48 * 1024 * 1024 && blobsAfterStreamCap === blobsBeforeStreamCap,
+        `Part 2 [${ENGINE}]: chunked >32 MiB stream without Content-Length aborted on server (aborted=${srv.stream5Aborted}, bytes=${srv.stream5BytesSent}, blobs=${blobsBeforeStreamCap}->${blobsAfterStreamCap})`);
 
-      // Case C: Invalidations (shuffle, repeat-one, queue remove) clear/revoke preloaded blob
+      // Case B3 (c1 + c2 + c6): Use 5 s Track 4 while 20 MiB Track 10 preloads; active playing blob counts toward 32 MiB phone cap in landscape (844x390), and server sees Track 11 aborted
+      await page.setViewportSize({ width: 844, height: 390 });
+      srv.aheadMode.set(10, 'wav20m');
+      srv.aheadMode.set(11, 'head15m');
+      srv.head15mAborted = false;
+      srv.head15mBytesSent = 0;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 10, uri: 'track:10', track_id: 10, title: 'Track Ten 20M', duration_ms: 800 },
+        { id: 11, uri: 'track:11', track_id: 11, title: 'Track Eleven 15M', duration_ms: 800 },
+      ]);
+      const t10Swapped = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return window.pmPlayer.now().index === 1 && a && a.src.startsWith('blob:');
+      }), 8000);
+      const blobsAtT10Swap = await page.evaluate(() => window.__blobUrlsCreated.length);
+      const t11Asked = await until(() => srv.hits.some((h) => h.path === '/v1/library/tracks/11/file' && h.ahead === '1'), 4000);
+      const t11Aborted = await until(() => srv.head15mAborted, 4000);
+      const blobsAfterT11 = await page.evaluate(() => window.__blobUrlsCreated.length);
+      check(!!t10Swapped && !!t11Asked && !!t11Aborted && blobsAfterT11 === blobsAtT10Swap,
+        `Part 2 [${ENGINE}]: 20 MiB active blob + 15 MiB next track aborts on phone cap in landscape (swapped=${!!t10Swapped}, asked=${!!t11Asked}, aborted=${!!t11Aborted}, bytes11=${srv.head15mBytesSent}, blobs=${blobsAtT10Swap}->${blobsAfterT11})`);
+      await page.setViewportSize({ width: 390, height: 844 });
+
+      // Case C3 (c1 + d4): Bad 200 preload responses (use 5 s Track 4 first so preload is never raced by short track end)
+      srv.aheadMode.set(6, 'html');
+      const blobsBeforeHtml = await page.evaluate(() => window.__blobUrlsCreated.length);
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 6, uri: 'track:6', track_id: 6, title: 'Track Six HTML', duration_ms: 800 },
+      ]);
+      const t6Asked = await until(() => srv.hits.some((h) => h.path === '/v1/library/tracks/6/file' && h.ahead === '1'), 4000);
+      await sleep(120);
+      const blobsAfterHtml = await page.evaluate(() => window.__blobUrlsCreated.length);
+      check(!!t6Asked && blobsAfterHtml === blobsBeforeHtml, `Part 2 [${ENGINE}]: text/html 200 preload rejected without creating blob (asked=${!!t6Asked})`);
+
+      srv.aheadMode.set(7, 'empty');
+      const blobsBeforeEmpty = await page.evaluate(() => window.__blobUrlsCreated.length);
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 7, uri: 'track:7', track_id: 7, title: 'Track Seven Empty', duration_ms: 800 },
+      ]);
+      const t7Asked = await until(() => srv.hits.some((h) => h.path === '/v1/library/tracks/7/file' && h.ahead === '1'), 4000);
+      await sleep(120);
+      const blobsAfterEmpty = await page.evaluate(() => window.__blobUrlsCreated.length);
+      check(!!t7Asked && blobsAfterEmpty === blobsBeforeEmpty, `Part 2 [${ENGINE}]: 0-byte empty 200 preload rejected without creating blob (asked=${!!t7Asked})`);
+
+      // d1 unplayable corrupt blob: hold HTTP track 8 answer until first history POST arrives so api() dedupe cannot mask it
+      srv.aheadMode.set(8, 'corrupt');
+      srv.holdHttpTrack8 = true;
+      srv.corruptHttpStarted = false;
+      const blobsBeforeCorrupt = await page.evaluate(() => window.__blobUrlsCreated.length);
+      await page.evaluate(() => {
+        window.__toastsSeen = [];
+        window.__corruptSrcs = [];
+        const a = document.querySelector('#browser');
+        window.__corruptListener = () => window.__corruptSrcs.push(a.getAttribute('src') || '');
+        a.addEventListener('play', window.__corruptListener);
+      });
+      const histBeforeCorrupt = srv.historyPosts.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 8, uri: 'track:8', track_id: 8, title: 'Track Eight Corrupt Blob', duration_ms: 800 },
+      ]);
+      await until(() => srv.corruptHttpStarted && srv.historyPosts.slice(histBeforeCorrupt).some((h) => h.body?.track_id === 8), 5000);
+      await sleep(100);
+      if (srv.releaseHttpTrack8) srv.releaseHttpTrack8();
+      srv.holdHttpTrack8 = false;
+      const t8HttpFallback = await until(async () => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const n = window.pmPlayer.now();
+        return n.index === 1 && a && /\/v1\/library\/tracks\/8\/file/.test(a.getAttribute('src') || '') && !a.paused;
+      }), 5000);
+      await sleep(150);
+      const corruptInfo = await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        if (window.__corruptListener) a.removeEventListener('play', window.__corruptListener);
+        return {
+          toasts: window.__toastsSeen,
+          blobsCreated: window.__blobUrlsCreated.length,
+          blobPlayed: window.__corruptSrcs.some((s) => s.startsWith('blob:')),
+        };
+      });
+      const histForCorrupt = srv.historyPosts.slice(histBeforeCorrupt).filter((h) => h.body?.track_id === 8).length;
+      check(!!t8HttpFallback && corruptInfo.blobsCreated > blobsBeforeCorrupt && corruptInfo.blobPlayed && !corruptInfo.toasts.some((t) => /did not start/i.test(t)) && histForCorrupt === 1,
+        `Part 2 [${ENGINE}]: unplayable preloaded blob created/tried (${corruptInfo.blobsCreated > blobsBeforeCorrupt}/${corruptInfo.blobPlayed}) and fell back to HTTP without toast or double history (hist=${histForCorrupt})`);
+
+      // c2 (FIX7 #5): corrupt preloaded blob + pause before decode failure leaves activeBlobUrl & audio.error -> Play resumes via HTTP cleanly (not silent)
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const pauseOnCorruptLoad = () => {
+          if (window.pmPlayer.now().index === 1 && String(a.getAttribute('src') || '').startsWith('blob:')) {
+            a.removeEventListener('loadstart', pauseOnCorruptLoad);
+            document.querySelector('#toggle').click();
+          }
+        };
+        a.addEventListener('loadstart', pauseOnCorruptLoad);
+      });
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 8, uri: 'track:8', track_id: 8, title: 'Track Eight Pause Race', duration_ms: 800 },
+      ]);
+      const readyWithError = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return a && a.paused && !!a.error && String(a.getAttribute('src') || '').startsWith('blob:');
+      }), 5000);
+      await page.click('#toggle');
+      const resumedHttpAfterPause = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return a && !a.paused && /\/v1\/library\/tracks\/8\/file/.test(a.getAttribute('src') || '');
+      }), 4000);
+      check(!!readyWithError && !!resumedHttpAfterPause,
+        `Part 2 c2 [${ENGINE}]: Play after pause on unplayable preloaded blob resumes over HTTP instead of staying silent`);
+
+      // c3 + d4: preloaded 5 s Track 4 breaks mid-song -> picks up from HTTP URL, and browserSeek during due pickup also switches off blob: to HTTP URL
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+      ]);
+      const t4BlobForErr = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return window.pmPlayer.now().index === 1 && a && a.src.startsWith('blob:') && !a.paused && a.readyState >= 1 ? a.src : null;
+      }), 5000);
+      const t4HitsBeforeErr = srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length;
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        try { a.currentTime = 0.2; } catch {}
+        a.dispatchEvent(new Event('error'));
+      });
+      // Immediately seek while midRetry pickup is pending -> browserSeek switches off blob: to HTTP URL
+      const seekBox = await page.locator('#npseek').boundingBox();
+      await page.mouse.click(seekBox.x + seekBox.width * 0.3, seekBox.y + seekBox.height / 2);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      const errRecoveredHttp = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return a && !a.src.startsWith('blob:') && /\/v1\/library\/tracks\/4\/file/.test(a.getAttribute('src') || '');
+      }), 4000);
+      const t4HitsAfterErr = await until(() => srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length > t4HitsBeforeErr, 3000);
+      check(!!t4BlobForErr && !!errRecoveredHttp && !!t4HitsAfterErr,
+        `Part 2 [${ENGINE}]: mid-song error + seek on preloaded blob retries via HTTP URL (${t4BlobForErr ? 'had-blob' : 'no-blob'}, http=${!!errRecoveredHttp})`);
+
+      // Case C: Invalidations (queue remove, shuffle, repeat-one + history + fallback, zone switch)
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
         { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
       ]);
-      const createdForC = await until(async () => {
-        const c = await page.evaluate(() => window.__blobUrlsCreated.length);
-        return c > blobsAfterStreamCap ? c : null;
-      }, 4000);
-      check(!!createdForC, `Part 2 [${ENGINE}]: long queue preloaded next song cleanly`);
-      // Queue edit (Remove row 1) revokes stale Track 2 blob and preloads Track 1 instead!
+      const blobsBeforeQEdit = await page.evaluate(() => window.__blobUrlsCreated.length);
+      const qEditBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, blobsBeforeQEdit), 4000);
       await page.click('#np');
       await page.waitForSelector('.np-dockbtn[data-npsheet="queue"]');
       await page.click('.np-dockbtn[data-npsheet="queue"]');
@@ -303,12 +758,12 @@ const makeTracks = () => [
       await page.click('[data-qmore="1"]');
       await page.waitForSelector('.popover.menu:not([hidden])');
       await page.click('.popover.menu .pop-item:has-text("Remove")');
-      await until(() => hits.some((h) => h.path === '/v1/library/tracks/1/file' && h.ahead === '1'), 4000);
+      const t1PreloadedAfterRemove = await until(() => srv.hits.some((h) => h.path === '/v1/library/tracks/1/file' && h.ahead === '1'), 4000);
       const revokedAfterQEdit = await page.evaluate(() => window.__blobUrlsRevoked.length);
-      check(revokedAfterQEdit > revokedBeforeQEdit,
+      check(!!qEditBlobReady && !!t1PreloadedAfterRemove && revokedAfterQEdit > revokedBeforeQEdit,
         `Part 2 [${ENGINE}]: queue remove revokes stale preload (${revokedBeforeQEdit} -> ${revokedAfterQEdit}) and preloads new next track`);
 
-      // Toggle shuffle -> clears and revokes previously preloaded blob!
+      // Toggle shuffle -> revokes preload
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="shuffle"]');
       await page.evaluate((q) => window.pmPlayer.play(q), [
@@ -317,78 +772,208 @@ const makeTracks = () => [
         { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
       ]);
       const createdBeforeShuf = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforeShuf), 4000);
+      const shufBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforeShuf), 4000);
       const revokedBeforeShuffle = await page.evaluate(() => window.__blobUrlsRevoked.length);
       await page.click('#nowplaying [data-npt="shuffle"]');
       await sleep(120);
       const revokedAfterShuffle = await page.evaluate(() => window.__blobUrlsRevoked.length);
-      check(revokedAfterShuffle > revokedBeforeShuffle,
+      check(!!shufBlobReady && revokedAfterShuffle > revokedBeforeShuffle,
         `Part 2 [${ENGINE}]: toggling shuffle revokes stale preloaded blob (${revokedBeforeShuffle} -> ${revokedAfterShuffle})`);
 
-      // Cycle repeat to 'one' on track 1 -> clears preload and repeat-one replays cleanly
+      // Cycle repeat to 'one' -> c2 + c4 #2: observe actual second play event AND /library/history post
       await page.click('#nowplaying [data-npt="repeat"]'); // all
       await page.click('#nowplaying [data-npt="repeat"]'); // one
+      const histBeforeRepeat = srv.historyPosts.length;
+      const hitsBeforeRepeatOne = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file').length;
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        window.__repeatPlays = 0;
+        window.__repeatEnds = 0;
+        a.addEventListener('play', () => { window.__repeatPlays++; });
+        a.addEventListener('ended', () => { window.__repeatEnds++; });
+      });
+      const t1BeforePlay = srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length;
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
       ]);
-      const hitsBeforeRepeatOne = hits.filter((h) => h.path === '/v1/library/tracks/2/file').length;
-      await sleep(1300);
-      const hitsAfterRepeatOne = hits.filter((h) => h.path === '/v1/library/tracks/2/file').length;
+      const t1StartedRepeat = await until(() => srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length > t1BeforePlay, 2000);
+      const t1HitsAtStart = srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length;
+      const repeated = await until(() => page.evaluate(() => window.__repeatEnds >= 1 && window.__repeatPlays >= 2), 4000);
+      await sleep(100);
+      const hitsAfterRepeatOne = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file').length;
+      const t1HitsAfterRepeat = srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length;
+      const repeatHistoryCount = srv.historyPosts.slice(histBeforeRepeat).filter((h) => h.body?.track_id === 1).length;
       const stayedOnTrack0 = await page.evaluate(() => window.pmPlayer.now().index === 0);
-      check(stayedOnTrack0 && hitsAfterRepeatOne === hitsBeforeRepeatOne,
-        `Part 2 [${ENGINE}]: repeat-one replays Track 1 without fetching or advancing to Track 2`);
+      check(!!t1StartedRepeat && !!repeated && stayedOnTrack0 && hitsAfterRepeatOne === hitsBeforeRepeatOne && t1HitsAfterRepeat === t1HitsAtStart && repeatHistoryCount >= 2,
+        `Part 2 [${ENGINE}]: repeat-one replays Track 1 from buffer via ended->play (${repeatHistoryCount} history posts, t1=${t1HitsAtStart}->${t1HitsAfterRepeat}) without fetching Track 2`);
+
+      // c2 + d1 + d4: if audio.play() rejects ~300 ms AFTER first history post answered, wait networkState !== 2 first; falls back without double history count
+      const t4BeforeRefused = srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length;
+      const histBeforeRefusedRep = srv.historyPosts.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
+      ]);
+      const t4Started = await until(() => srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length > t4BeforeRefused, 3000);
+      const canPlayLong = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const dur = a && a.duration;
+        return a && !a.paused && a.networkState !== 2 && Number.isFinite(dur) && dur > 1 && a.buffered && a.buffered.length && a.buffered.end(a.buffered.length - 1) >= dur - 0.5;
+      }), 4000);
+      await until(() => srv.historyPosts.slice(histBeforeRefusedRep).some((h) => h.body?.track_id === 4), 2000);
+      await sleep(100);
+      const histBeforeRefusedEnd = srv.historyPosts.length;
+      const hitsBeforeRefusedRep = srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length;
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const origPlay = a.play.bind(a);
+        let once = true;
+        a.play = () => {
+          if (once) {
+            once = false;
+            return new Promise((_, rej) => setTimeout(() => rej(new DOMException('blocked', 'NotAllowedError')), 300));
+          }
+          return origPlay();
+        };
+        a.dispatchEvent(new Event('ended'));
+      });
+      const fallbackFetched = await until(() => srv.hits.filter((h) => h.path === '/v1/library/tracks/4/file').length > hitsBeforeRefusedRep, 4000);
+      await sleep(150);
+      const histAfterRefusedRep = srv.historyPosts.slice(histBeforeRefusedEnd).filter((h) => h.body?.track_id === 4).length;
+      const fallbackPlaying = await page.evaluate(() => !document.querySelector('#browser').paused);
+      check(!!t4Started && !!canPlayLong && !!fallbackFetched && fallbackPlaying && histAfterRefusedRep === 1,
+        `Part 2 [${ENGINE}]: repeat-one play() delayed rejection falls back to browserPlay with single history count (fetched=${!!fallbackFetched}, playing=${fallbackPlaying}, hist=${histAfterRefusedRep})`);
+
       await page.click('#nowplaying [data-npt="repeat"]'); // off
       await page.keyboard.press('Escape');
-      await sleep(150);
-      // Switching zone away from "This browser" clears/revokes preloaded blob
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+
+      // Clear on pause + mid-preload reader cancel/abort checks (FIX7 #4 & #11): skip, pause, and zone change during in-flight slow preload
+      srv.aheadMode.set(2, 'slow');
+      // 1) Pause mid-preload
+      srv.abortedPreloads.length = 0;
+      const hitsBeforePauseAbort = srv.hits.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Slow', duration_ms: 800 },
+      ]);
+      const midPauseAsked = await until(() => srv.hits.slice(hitsBeforePauseAbort).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      await page.click('#toggle'); // Pause mid-preload
+      const abortedOnPause = await until(() => srv.abortedPreloads.includes(2), 3000);
+      check(!!midPauseAsked && !!abortedOnPause, `Part 2 [${ENGINE}]: Pause mid-preload cancels reader/request on server`);
+
+      // 2) Skip mid-preload
+      srv.abortedPreloads.length = 0;
+      const hitsBeforeSkip = srv.hits.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Slow', duration_ms: 800 },
+      ]);
+      await until(() => srv.hits.slice(hitsBeforeSkip).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      await page.evaluate((q) => window.pmPlayer.play(q), [{ id: 1, uri: 'track:1', track_id: 1, title: 'Skip Song', duration_ms: 800 }]);
+      const abortedOnSkip = await until(() => srv.abortedPreloads.includes(2), 3000);
+      check(!!abortedOnSkip, `Part 2 [${ENGINE}]: Skip mid-preload cancels reader/request on server`);
+
+      // 3) Zone switch mid-preload (navigate to Zones first so clicking [data-zsel="z1"] hits directly without navigation delay)
+      srv.abortedPreloads.length = 0;
+      await page.click('.bnav[data-bnav="zones"]');
+      await page.waitForSelector('[data-zsel="z1"]');
+      const hitsBeforeZoneAbort = srv.hits.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Slow', duration_ms: 800 },
+      ]);
+      await until(() => srv.hits.slice(hitsBeforeZoneAbort).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      const pickZoneCard = async (id) => {
+        const picked = await until(() => page.evaluate((z) => {
+          const b = document.querySelector(`[data-zsel="${z}"]`);
+          if (b) { b.scrollIntoView({ block: 'center' }); b.click(); }
+          return !document.querySelector(`[data-zsel="${z}"]`) && !!document.querySelector('[data-zsel]');
+        }, id), 4000);
+        if (!picked) throw new Error(`pickZoneCard(${id}) failed`);
+      };
+      await pickZoneCard('z1');
+      const abortedOnZone = await until(() => srv.abortedPreloads.includes(2), 3000);
+      check(!!abortedOnZone, `Part 2 [${ENGINE}]: Zone change mid-preload cancels reader/request on server`);
+      srv.aheadMode.delete(2);
+      await pickZoneCard('browser');
+      await sleep(100);
+
+      // Pause clears already-ready preloaded blob too (and identity check at ended replaces item safely)
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
+      ]);
+      const createdBeforePause = await page.evaluate(() => window.__blobUrlsCreated.length);
+      const pauseBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforePause), 4000);
+      const revokedBeforePause = await page.evaluate(() => window.__blobUrlsRevoked.length);
+      await page.click('#toggle');
+      await sleep(120);
+      const revokedAfterPause = await page.evaluate(() => window.__blobUrlsRevoked.length);
+      check(!!pauseBlobReady && revokedAfterPause > revokedBeforePause,
+        `Part 2 [${ENGINE}]: Pause revokes ready preloaded blob (${revokedBeforePause} -> ${revokedAfterPause})`);
+
+      // Switching zone away from "This browser" revokes ready preloaded blob
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
       ]);
       const createdBeforeZone = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforeZone), 4000);
+      const zoneBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforeZone), 4000);
       const revokedBeforeZone = await page.evaluate(() => window.__blobUrlsRevoked.length);
       await page.click('.bnav[data-bnav="zones"]');
-      await page.waitForSelector('[data-zsel="z1"]');
-      await page.click('[data-zsel="z1"]');
+      await pickZoneCard('z1');
       await sleep(120);
       const revokedAfterZone = await page.evaluate(() => window.__blobUrlsRevoked.length);
-      check(revokedAfterZone > revokedBeforeZone,
+      check(!!zoneBlobReady && revokedAfterZone > revokedBeforeZone,
         `Part 2 [${ENGINE}]: switching zone away from browser clears/revokes preloaded blob (${revokedBeforeZone} -> ${revokedAfterZone})`);
-      await page.click('[data-zsel="browser"]');
+      await pickZoneCard('browser');
       await sleep(100);
 
-      // Case D: TIDAL streaming track preload carries x-pm-ahead: 1 without interactive pms bump
-      const hitsBeforeTidal = hits.length;
+      // Identity check at ended (FIX7 #11): if next queue entry differs from the preloaded item, takePreloadedBlob rejects & revokes it and plays the current next item over HTTP
       await page.evaluate((q) => window.pmPlayer.play(q), [
-        { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Identity', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Prepared', duration_ms: 800 },
+      ]);
+      const createdBeforeIdentity = await page.evaluate(() => window.__blobUrlsCreated.length);
+      const idBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, createdBeforeIdentity), 4000);
+      const revokedBeforeIdentity = await page.evaluate(() => window.__blobUrlsRevoked.length);
+      const t1HitsBeforeIdentity = srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length;
+      await page.evaluate(() => {
+        window.pmPlayer.queue()[1] = { id: 1, uri: 'track:1', track_id: 1, title: 'Track One Replaced', duration_ms: 800 };
+        document.querySelector('#browser').dispatchEvent(new Event('ended'));
+      });
+      const idSwitchedHttp = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const src = String((a && a.getAttribute('src')) || '');
+        return window.pmPlayer.now().index === 1 && !src.startsWith('blob:') && src.includes('/v1/library/tracks/1/file');
+      }), 3000);
+      const t1FetchedOnIdentity = await until(() => srv.hits.filter((h) => h.path === '/v1/library/tracks/1/file').length > t1HitsBeforeIdentity, 2000);
+      const revokedAfterIdentity = await page.evaluate(() => window.__blobUrlsRevoked.length);
+      check(!!idBlobReady && !!idSwitchedHttp && !!t1FetchedOnIdentity && revokedAfterIdentity > revokedBeforeIdentity,
+        `Part 2 [${ENGINE}]: ended identity check rejects & revokes mismatched preloaded blob (${revokedBeforeIdentity} -> ${revokedAfterIdentity}) and plays HTTP replacement`);
+
+      // Case D (FIX7 #4): TIDAL streaming track preload carries x-pm-ahead: 1 & x-pm-player matching webStreamUrl pmp, without pms
+      const hitsBeforeTidal = srv.hits.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'tidal:track:444', title: 'TIDAL Now', duration_ms: 5000 },
         { id: 99, uri: 'tidal:track:999', title: 'TIDAL Next', duration_ms: 800 },
       ]);
-      const tidalPreload = await until(() => hits.slice(hitsBeforeTidal).find((h) => h.path === '/v1/sources/tidal/stream/999'), 4000);
-      check(!!tidalPreload && tidalPreload.ahead === '1' && tidalPreload.pms === null,
-        `Part 2 [${ENGINE}]: streaming preload sends x-pm-ahead: 1 without interactive pms sequence (${JSON.stringify(tidalPreload)})`);
+      const tidalActive = await until(() => srv.hits.slice(hitsBeforeTidal).find((h) => h.path === '/v1/sources/tidal/stream/444'), 4000);
+      const tidalPreload = await until(() => srv.hits.slice(hitsBeforeTidal).find((h) => h.path === '/v1/sources/tidal/stream/999'), 6000);
+      check(!!tidalActive && !!tidalPreload && tidalPreload.ahead === '1' && tidalPreload.player === tidalActive.pmp && tidalPreload.pms === null,
+        `Part 2 [${ENGINE}]: streaming preload sends x-pm-ahead: 1 and x-pm-player matching webStreamUrl pmp without pms (${JSON.stringify(tidalPreload)})`);
 
-      check(state.errors.length === 0, `Part 2 [${ENGINE}]: zero page errors (${state.errors.join('; ')})`);
+      check(errors.length === 0, `Part 2 [${ENGINE}]: zero page errors (${errors.join('; ')})`);
       await page.screenshot({ path: path.join(SHOTS, 'safari-playback-end.png') });
       await context.close();
     }
 
-    // 2) Restored paused browser queue after reload MUST NOT preload next track while paused
+    // 2) Restored paused browser queue after reload does not auto-play or preload next track (paused-while-buffered guard is tested right below)
     {
-      const tracks = makeTracks();
-      const hits = [];
-      const { context, page } = await fx.create(browser, 390, {
-        mobile: true,
-        realAudio: true,
-        zone: 'browser',
-        tracks,
-      });
-      await context.route(/\/v1\/library\/tracks\/\d+\/file/, (r) => {
-        const u = new URL(r.request().url());
-        hits.push(u.pathname);
-        return r.fulfill({ status: 200, contentType: 'audio/wav', headers: { 'content-length': String(wavLong.length) }, body: wavLong });
-      });
+      const { context, page } = await openPage(390, 844, { mobile: true });
+      const hitsBefore = srv.hits.length;
       await context.addInitScript(() => {
         localStorage.setItem('pm.browserQueue', JSON.stringify([
           { id: 10, uri: 'track:4', track_id: 4, title: 'Restored Track', duration_ms: 5000 },
@@ -396,15 +981,41 @@ const makeTracks = () => [
         ]));
         localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 10, pos: 2 }));
       });
-      await fx.go(page, '/');
+      await page.goto(`${ORIGIN}/`);
       await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Restored Track');
-      await sleep(700);
-      const t2Prefetched = hits.filter((p) => p === '/v1/library/tracks/2/file');
-      check(t2Prefetched.length === 0, `Part 2 [${ENGINE}]: paused/restored queue does NOT preload next track (${t2Prefetched.length})`);
+      await sleep(500);
+      const restoredPaused = await page.evaluate(() => { const a = document.querySelector('#browser'); return a && a.paused; });
+      const t2Prefetched = srv.hits.slice(hitsBefore).filter((h) => h.path === '/v1/library/tracks/2/file');
+      check(!!restoredPaused && t2Prefetched.length === 0, `Part 2 [${ENGINE}]: paused/restored queue does NOT play or preload next track (paused=${!!restoredPaused}, fetches=${t2Prefetched.length})`);
+
+      // Pause while buffered to end (with repeat one -> pause -> repeat off) must NOT preload next track (tests audioEl.paused guard directly)
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="repeat"]');
+      await page.click('#nowplaying [data-npt="repeat"]'); // all
+      await page.click('#nowplaying [data-npt="repeat"]'); // one
+      const hitsBeforePausedBuf = srv.hits.length;
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Buffered', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Wait', duration_ms: 800 },
+      ]);
+      const bufReady = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const dur = a && a.duration;
+        return a && !a.paused && a.networkState !== 2 && Number.isFinite(dur) && dur > 1 && a.buffered && a.buffered.length && a.buffered.end(a.buffered.length - 1) >= dur - 0.5;
+      }), 5000);
+      await page.click('#nowplaying [data-npt="toggle"]'); // Pause while fully buffered
+      await page.waitForFunction(() => document.querySelector('#browser')?.paused === true);
+      await page.click('#nowplaying [data-npt="repeat"]'); // off -> calls clearPreload(); maybePreloadNext() while paused & buffered
+      await sleep(250);
+      const t2WhilePausedBuf = srv.hits.slice(hitsBeforePausedBuf).filter((h) => h.path === '/v1/library/tracks/2/file');
+      check(!!bufReady && t2WhilePausedBuf.length === 0,
+        `Part 2 [${ENGINE}]: paused fully-buffered track does NOT preload next track (buffered=${!!bufReady}, fetches=${t2WhilePausedBuf.length})`);
+      await page.close().catch(() => {});
       await context.close();
     }
   } finally {
     await browser.close();
+    await new Promise((r) => server.close(r));
   }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

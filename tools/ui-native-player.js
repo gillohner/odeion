@@ -253,7 +253,10 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const mirrored = () => p.evaluate(() => window.__media.filter((m) => m.t === 'session').at(-1));
       await p.evaluate((q) => window.pmPlayer.play(q), queue(1));
       const got = await waitFor(async () => { const m = await mirrored(); return !!m && m.native && m.dur === 240; }, 3000);
-      check(got, `${at}: a song whose stream says no length has the page's on the lock screen (${JSON.stringify(await mirrored())})`);
+      await sleep(300);
+      const afterMirror = await mirrored();
+      const wipedDur = await p.evaluate(() => window.__media.some((m) => m.t === 'session' && m.meta && m.meta.title === 'Song 1' && m.dur === 0));
+      check(got && !wipedDur && afterMirror && afterMirror.dur === 240, `${at}: a song whose stream says no length keeps the page's length on the lock screen (${JSON.stringify(afterMirror)}, wiped=${wipedDur})`);
       await watchToasts(p);
       await p.evaluate(() => { window.__missSeek = true; window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'seekto', seekTime: 100 } })); });
       await sleep(900);

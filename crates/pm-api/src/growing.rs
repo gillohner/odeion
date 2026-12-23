@@ -2553,4 +2553,131 @@ mod tests {
         assert!(!f_new.given_up());
         drop(active_rxs);
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn player_preload_without_seq_does_not_end_current_and_is_ended_at_once_by_newer_choice() {
+        let streams = Streams::default();
+        let go_a = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let go_b = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _rel_a = Release(go_a.clone());
+        let _rel_b = Release(go_b.clone());
+        let ga2 = go_a.clone();
+        let gb2 = go_b.clone();
+
+        // 1) Active track "a" played by "web-1" with seq=1.
+        let (fa, _rxa) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("web-1"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/a")
+                },
+                move |f| {
+                    f.set_total(Some(1000));
+                    f.push(&[1u8; 500]);
+                    while !ga2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    f.push(&[1u8; 500]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        // 2) Preload "b" by the same player WITHOUT a seq (ahead=true): must NOT end "a".
+        let (fb, _rxb) = streams
+            .join_or_start(
+                Ask {
+                    ahead: true,
+                    player: Some("web-1"),
+                    seq: None,
+                    ..ask("ann", "ann/b")
+                },
+                move |f| {
+                    f.set_total(Some(1000));
+                    f.push(&[2u8; 500]);
+                    while !gb2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    f.push(&[2u8; 500]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(!fa.given_up(), "preload without seq must not cancel active track");
+
+        // 3) Track "b" starting naturally via webStreamUrl (seq=2) joins its preload instead of replacing it.
+        let (fb_join, _rxj) = streams
+            .join_or_start(
+                Ask {
+                    ahead: false,
+                    player: Some("web-1"),
+                    seq: Some(2),
+                    ..ask("ann", "ann/b")
+                },
+                |_| unreachable!("live ask for b must join running preload"),
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&fb, &fb_join), "same key joins existing preload");
+        assert!(!fb.given_up(), "joining preload keeps it alive");
+
+        // 4) Preload "c" by "web-1" without seq, then a newer choice "d" (seq=3) from "web-1" ends "c" at once.
+        let go_c = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _rel_c = Release(go_c.clone());
+        let gc2 = go_c.clone();
+        let (fc, _rxc) = streams
+            .join_or_start(
+                Ask {
+                    ahead: true,
+                    player: Some("web-1"),
+                    seq: None,
+                    ..ask("ann", "ann/c")
+                },
+                move |f| {
+                    f.set_total(Some(1000));
+                    f.push(&[3u8; 500]);
+                    while !gc2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        let go_d = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _rel_d = Release(go_d.clone());
+        let gd2 = go_d.clone();
+        let (fd, _rxd) = streams
+            .join_or_start(
+                Ask {
+                    ahead: false,
+                    player: Some("web-1"),
+                    seq: Some(3),
+                    ..ask("ann", "ann/d")
+                },
+                move |f| {
+                    f.set_total(Some(1000));
+                    f.push(&[4u8; 500]);
+                    while !gd2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(
+            fc.given_up(),
+            "newer choice of the same player must end its running preload at once"
+        );
+        assert!(!fd.given_up());
+    }
 }

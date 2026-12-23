@@ -246,7 +246,8 @@
         if (held && src === u) call('native_pause').catch(() => {});
       },
       pause() { external = null; want = false; held = true; if (live) call('native_pause').catch(() => {}); },
-      stop() { external = null; want = false; adopt = false; done = false; opening = false; if (live || src) call('native_stop').catch(() => {}); live = false; src = ''; at = 0; ahead = null; sayLength(); },
+      stop() { external = null; want = false; adopt = false; done = false; opening = false; if (live || src) call('native_stop').catch(() => {}); live = false; src = ''; at = 0; ahead = null; sayLength(); shownLengths = ''; },
+      resetLength() { shownLengths = ''; },
       // What follows what plays now (the page's next song), for a gapless join
       // (`ms`: its length, for the lock screen)
       ahead(u, ms) { const a = u ? abs(u) : null; if (a === ahead) return; ahead = a; aheadMs = ms || 0; if (live) call('native_ahead', { url: a }).catch(() => {}); sayLength(); },
@@ -272,11 +273,12 @@
   // one it already couldn't play
   const nativeFor = (it, url) => { if (!nativeOk() || !it || it.nativeNo || ytOf(it.uri)) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
   let activeBlobUrl = null;
+  let activeBlobBytes = 0;
   const revokeBlobUrl = (u) => { if (u && u.startsWith('blob:')) try { URL.revokeObjectURL(u); } catch {} };
-  const releaseActiveBlob = () => { const u = activeBlobUrl; activeBlobUrl = null; if (u) revokeBlobUrl(u); };
+  const releaseActiveBlob = () => { const u = activeBlobUrl; activeBlobUrl = null; activeBlobBytes = 0; if (u) revokeBlobUrl(u); };
   const useNative = (on) => {
     if (on === !!state.natOn) return;
-    if (on) { if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } releaseActiveBlob(); } else nat.stop();
+    if (on) { if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } releaseActiveBlob(); nat.resetLength(); } else nat.stop();
     state.natOn = on;
   };
   // The page's player on a queue item: its engine, then its URL. When playing through browser <audio>,
@@ -287,16 +289,18 @@
     webPlaySeq += 1;
     return `${u}${u.includes('?') ? '&' : '?'}pmp=${webPlayId}&pms=${webPlaySeq}`;
   };
-  const browserSrc = (it, blobUrl = null) => {
+  const browserSrc = (it, blobUrl = null, blobBytes = 0) => {
     const u = itemUrl(it);
     useNative(nativeFor(it, u));
     const prevBlob = activeBlobUrl;
     if (blobUrl && !state.natOn) {
       activeBlobUrl = blobUrl;
+      activeBlobBytes = blobBytes > 0 ? blobBytes : 0;
       audio.src = blobUrl;
     } else {
       if (blobUrl) revokeBlobUrl(blobUrl);
       activeBlobUrl = null;
+      activeBlobBytes = 0;
       audio.src = webStreamUrl(u);
     }
     if (prevBlob && prevBlob !== activeBlobUrl) revokeBlobUrl(prevBlob);

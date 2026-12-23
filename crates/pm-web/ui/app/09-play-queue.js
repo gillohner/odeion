@@ -1,6 +1,16 @@
   const hitItem = (h, album) => ({ uri: h.uri || `${h.source || 'tidal'}:track:${h.id.replace(/^track:/, '')}`, title: h.title, artist: h.creator || '', album: album || '', duration_ms: h.duration_ms || null, image: h.image || null });
   // (`press`: a Play press starts it; a song ending, a skip, a retry or a queue change starts none)
-  const browserPlay = (i, startAt = 0, press = false, preloadedBlobUrl = null) => {
+  const isAudioMime = (ct) => /^audio\/|octet-stream|mpegurl|video\/mp2t/i.test(String(ct || '').split(';')[0].trim());
+  const recordBrowserListen = (it) => {
+    // A song moved in from a zone was counted there already
+    if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});
+    // Phone mode: a streaming song is a listen too (the phone writes it to the person's homeserver)
+    else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
+    it.moved = false;
+  };
+  const browserPlay = (i, startAt = 0, press = false, preloaded = null) => {
+    const preloadedBlobUrl = preloaded && typeof preloaded === 'object' ? preloaded.url : preloaded;
+    const preloadedBytes = preloaded && typeof preloaded === 'object' ? (preloaded.bytes || 0) : 0;
     const it = state.browserQueue[i];
     state.restoredAt = null;
     // A pick-up still due for a song that broke off mid-song is off: this play is the one on. A
@@ -18,13 +28,19 @@
       useNative(false);
       state.ytOn = true; ytPanel(it);
       yt.open(yid).catch((e) => toast(e.message, 'error'));
+      if (hasMediaSession && typeof navigator.mediaSession.setPositionState === 'function') {
+        try { navigator.mediaSession.setPositionState(); } catch {}
+      }
       mediaSessionUpdate(it); renderBar(); queueShown();
       return;
     }
     if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
     if (/^deezer:/.test(it.uri || '') && !state.previewNoted) { state.previewNoted = true; toast('Deezer plays a 30-second preview of each song without a Deezer partner account'); }
     if (!preloadedBlobUrl) clearPreload();
-    browserSrc(it, preloadedBlobUrl);
+    const usedBlob = !!(preloadedBlobUrl && !nativeFor(it, itemUrl(it)));
+    // Clearing a previous ended blob leaves <audio> without a src; clear any stale seek before setting the next src.
+    if (!audioEl.getAttribute('src')) { try { audioEl.currentTime = 0; } catch {} }
+    browserSrc(it, preloadedBlobUrl, preloadedBytes);
     // (a retry opens the song where it was)
     if (startAt > 0) audio.currentTime = startAt;
     if (state.browserRetry && state.browserRetry.asking) { state.browserRetry.asking.stopped = true; state.browserRetry.asking.ac.abort(); state.browserRetry.asking = null; }
@@ -41,6 +57,13 @@
     audio.play().catch(async (e) => {
       // (the app's own player says its failures through its events: nativefailed, nativerefused)
       if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads && (audio.paused || state.ytOn)) startDone(); return; }
+      if (usedBlob) {
+        if (state.browserQueue[state.browserIndex] === it) {
+          it.moved = true;
+          browserPlay(state.browserIndex, startAt, press, null);
+        }
+        return;
+      }
       // (the bar says it in the message's plain words, not the browser's "Failed to load because
       // no supported source was found"; each step below puts its words there too)
       let why = `its source sent no audio ${hereName().toLowerCase()} can play`;
@@ -69,7 +92,7 @@
           let msg = '';
           if (/json/i.test(ct)) { try { const j = await r.json(); if (j && typeof j.error === 'string') msg = j.error.trim().replace(/\.$/, ''); } catch { /* ignore */ } }
           why = msg || `the node answered ${r.status}${r.status >= 500 ? ' (busy or not reachable just now)' : ''}`;
-        } else if (!/^audio\/|octet-stream|mpegurl|video\/mp2t/.test(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
+        } else if (!isAudioMime(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
       } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
       if (mine.stopped || !still()) return;
       if (state.browserRetry.n < 1) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(state.browserIndex, mine.at); } }, 2000); return; }
@@ -79,11 +102,7 @@
       barSays(`Can’t play here: ${why}`);
       toast(`“${itemName(it)}” can't play here: ${why}.${it.track_id != null || /^Too many songs are open at once/i.test(why) ? '' : ' Try another version on the song\u2019s page.'}`, 'error');
     });
-    // A song moved in from a zone was counted there already
-    if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});
-    // Phone mode: a streaming song is a listen too (the phone writes it to the person's homeserver)
-    else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
-    it.moved = false;
+    recordBrowserListen(it);
     mediaSessionUpdate(it);
     renderBar();
     queueShown();
@@ -93,7 +112,14 @@
   // ---- Safari single-<audio> gapless preload & Media Session state (Part 2) ----
   const PRELOAD_MAX_PHONE = 32 * 1024 * 1024;
   const PRELOAD_MAX_DESKTOP = 64 * 1024 * 1024;
-  const preloadMaxBytes = () => (typeof shellMode === 'function' && shellMode() === 'phone' ? PRELOAD_MAX_PHONE : PRELOAD_MAX_DESKTOP);
+  const isPhoneDevice = () => {
+    if (appPlatform() === 'android') return true;
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPod/i.test(ua)) return true;
+    if (/Android/i.test(ua) && /Mobile/i.test(ua)) return true;
+    return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width || 9999, screen.height || 9999) < 600);
+  };
+  const preloadMaxBytes = () => (isPhoneDevice() ? PRELOAD_MAX_PHONE : PRELOAD_MAX_DESKTOP);
   const preloadItemKey = (it) => (it ? `${it.id ?? ''}|${it.uri || ''}|${itemUrl(it)}` : '');
   let nextPreload = null;
   let lastPosUpdateAt = 0;
@@ -101,7 +127,12 @@
     if (!nextPreload) return;
     const p = nextPreload;
     nextPreload = null;
-    if (p.ac) try { p.ac.abort(); } catch {}
+    const target = p.reader || p.body;
+    if (target && target.cancel) {
+      Promise.resolve(target.cancel()).catch(() => {}).finally(() => { if (p.ac) try { p.ac.abort(); } catch {} });
+    } else if (p.ac) {
+      try { p.ac.abort(); } catch {}
+    }
     if (p.blobUrl) revokeBlobUrl(p.blobUrl);
   };
   const takePreloadedBlob = (it) => {
@@ -109,7 +140,7 @@
     const p = nextPreload;
     if (p.key !== preloadItemKey(it) || !p.blobUrl) { clearPreload(); return null; }
     nextPreload = null;
-    return p.blobUrl;
+    return { url: p.blobUrl, bytes: p.bytes || 0 };
   };
   const sleepBeforeEnd = () => {
     const at = state.sleepAt[BROWSER];
@@ -124,11 +155,14 @@
     if (!src) return false;
     if (src.startsWith('blob:')) return true;
     // Only preload after the active <audio> download finishes so slow links don't contend on one track.
-    if (audioEl.networkState === 2) return false;
+    if (audioEl.networkState === 2 && !audioEl.ended) return false;
     const dur = audioEl.duration;
+    const cur = audioEl.currentTime || 0;
     if (Number.isFinite(dur) && dur > 0 && audioEl.buffered && audioEl.buffered.length) {
-      const end = audioEl.buffered.end(audioEl.buffered.length - 1);
-      if (end >= (dur <= 1 ? dur * 0.95 : dur - 0.5)) return true;
+      const target = dur <= 1 ? dur * 0.95 : dur - 0.5;
+      for (let k = 0; k < audioEl.buffered.length; k++) {
+        if (audioEl.buffered.start(k) <= cur + 0.5 && audioEl.buffered.end(k) >= target) return true;
+      }
     }
     return false;
   };
@@ -161,29 +195,40 @@
     const key = preloadItemKey(nextIt);
     if (nextPreload && nextPreload.key === key) return;
     clearPreload();
+    const cap = Math.max(0, preloadMaxBytes() - activeBlobBytes);
+    if (cap <= 0) return;
     const ac = new AbortController();
-    const cap = preloadMaxBytes();
-    const entry = { key, url, ac, blobUrl: null, state: 'loading', bytes: 0 };
+    const entry = { key, url, ac, body: null, reader: null, blobUrl: null, state: 'loading', bytes: 0 };
     nextPreload = entry;
-    const headers = { 'x-pm-ahead': '1', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) };
+    const headers = { 'x-pm-ahead': '1', 'x-pm-player': webPlayId, ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) };
+    const cancelResp = async (obj) => {
+      try { await (obj && obj.cancel && obj.cancel()); } catch {}
+      ac.abort();
+    };
     fetch(url, { headers, signal: ac.signal }).then(async (resp) => {
-      if (nextPreload !== entry || !resp.ok || !resp.body) { ac.abort(); throw new Error('preload skipped'); }
-      const cl = Number(resp.headers.get('content-length') || 0);
-      if (cl > cap) { ac.abort(); throw new Error('preload exceeds memory cap'); }
+      if (nextPreload !== entry || !resp.ok || !resp.body) { await cancelResp(resp.body); throw new Error('preload skipped'); }
+      entry.body = resp.body;
       const rawCt = resp.headers.get('content-type');
       const ct = rawCt ? rawCt.split(';')[0].trim() : '';
+      if (!isAudioMime(ct)) { await cancelResp(resp.body); throw new Error('preload non-audio type'); }
+      const cl = Number(resp.headers.get('content-length') || 0);
+      if (cl > cap) { await cancelResp(resp.body); throw new Error('preload exceeds memory cap'); }
       const reader = resp.body.getReader();
+      entry.reader = reader;
       const chunks = [];
       let total = 0;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (nextPreload !== entry) { try { reader.cancel(); } catch {} return; }
+        if (nextPreload !== entry) { await cancelResp(reader); return; }
         total += value.byteLength;
-        if (total > cap) { ac.abort(); throw new Error('preload exceeds memory cap'); }
+        if (total > cap) { await cancelResp(reader); throw new Error('preload exceeds memory cap'); }
         chunks.push(value);
       }
+      entry.reader = null;
+      entry.body = null;
       if (nextPreload !== entry) return;
+      if (total <= 0) throw new Error('preload empty body');
       const blobUrl = URL.createObjectURL(ct ? new Blob(chunks, { type: ct }) : new Blob(chunks));
       if (nextPreload !== entry) { revokeBlobUrl(blobUrl); return; }
       entry.blobUrl = blobUrl;
@@ -198,7 +243,7 @@
     });
   };
   const mediaSessionPosition = (force = false) => {
-    if (!hasMediaSession || !isBrowser() || state.ytOn || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    if (!hasMediaSession || state.natOn || state.ytOn || typeof navigator.mediaSession.setPositionState !== 'function') return;
     const now = Date.now();
     if (!force && now - lastPosUpdateAt < 900) return;
     const dur = audioEl.duration;
@@ -238,19 +283,37 @@
     const r = browserRepeat();
     if (r === 'one') {
       const cur = state.browserQueue[state.browserIndex];
-      if (cur && !state.natOn && !state.ytOn && currentTrackBuffered()) {
+      const dur = audioEl.duration;
+      const b = audioEl.buffered;
+      const target = Number.isFinite(dur) && dur > 0 ? (dur <= 1 ? dur * 0.95 : dur - 0.5) : 0;
+      const fullRangeZero = (() => {
+        if (!cur || !Number.isFinite(dur) || dur <= 0 || !b) return false;
+        for (let k = 0; k < b.length; k++) {
+          if (b.start(k) <= 0.05 && b.end(k) >= target) return true;
+        }
+        return false;
+      })();
+      if (cur && !state.natOn && !state.ytOn && (String(audioEl.getAttribute('src') || '').startsWith('blob:') || fullRangeZero)) {
+        if (state.midRetry) { clearTimeout(state.midRetry.timer); state.midRetry = null; }
+        recordBrowserListen(cur);
         audio.currentTime = 0;
-        audio.play().catch(() => {});
         mediaSessionUpdate(cur);
         renderBar();
+        audio.play().catch((e) => {
+          if (e && e.name === 'AbortError') return;
+          if (state.browserQueue[state.browserIndex] === cur) {
+            cur.moved = true;
+            browserPlay(state.browserIndex);
+          }
+        });
         return;
       }
       return browserPlay(state.browserIndex);
     }
     const nextIdx = r === 'all' && state.browserIndex + 1 >= state.browserQueue.length ? 0 : state.browserIndex + 1;
     const nextIt = state.browserQueue[nextIdx];
-    const blobUrl = nextIt ? takePreloadedBlob(nextIt) : null;
-    browserPlay(nextIdx, 0, false, blobUrl);
+    const pre = nextIt ? takePreloadedBlob(nextIt) : null;
+    browserPlay(nextIdx, 0, false, pre);
   });
   // A stream that breaks off mid-song (a dropped connection) picks up where it was, once
   audio.addEventListener('error', () => {
@@ -267,7 +330,9 @@
     mine.n++;
     // (only while this play is still the one on: a song started meanwhile keeps playing; songs
     // taken out or moved before it in the queue meanwhile don't matter)
-    mine.src = audio.src; mine.at = at; mine.timer = setTimeout(() => { mine.timer = null; if (state.browserQueue[state.browserIndex] !== it || (state.natOn && nat.held)) return; audio.src = mine.src; audio.currentTime = at; audio.play().catch(() => {}); }, 1500);
+    mine.src = String(audio.src || '').startsWith('blob:') ? webStreamUrl(itemUrl(it)) : audio.src;
+    mine.at = at;
+    mine.timer = setTimeout(() => { mine.timer = null; if (state.browserQueue[state.browserIndex] !== it || (state.natOn && nat.held)) return; if (!String(mine.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = mine.src; audio.currentTime = at; audio.play().catch(() => {}); }, 1500);
   });
   // A pick-up still due is off when the listener pauses (the bar, a media key, the sleep timer, a
   // Move): before, 1.5 s later the song went back to where it broke off and played. A seek or
@@ -276,7 +341,7 @@
   const browserPause = () => { clearPreload(); if (cancelPickUp()) state.midRetry = null; audio.pause(); };
   // (a song brought back that hasn't opened, or one that couldn't play here: a seek moves the
   // place Play starts it from)
-  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) audio.src = m.src; audio.currentTime = t; if (up) audio.play().catch(() => {}); };
+  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } audio.currentTime = t; if (up) audio.play().catch(() => {}); };
   // Play on a song whose stream broke off opens it again where it was: at once when its pick-up is
   // still due (before, Play went on and the pick-up opened it a second time 1.5 s later), and when
   // the pick-up is off or used (a Pause or a failed Move in the wait: before, Play went on with the
@@ -302,13 +367,15 @@
     const g = state.browserRetry;
     if (it && g && g.it === it && g.asking) { const at = g.asking.at; g.asking.stopped = true; g.asking.ac.abort(); g.asking = null; it.moved = true; browserPlay(i, at, press); return; }
     if (it && g && g.it === it && g.gaveUp && audio.error && audio.error.code === 4) { const at = g.gaveUp.at; g.gaveUp = null; it.moved = true; browserPlay(i, at, press); return; }
+    // A prepared blob that could not decode while paused mid-open leaves activeBlobUrl + audio.error: fall back to HTTP cleanly.
+    if (it && activeBlobUrl && audio.error) { it.moved = true; browserPlay(i, audio.currentTime || 0, press); return; }
     const at = m && m.it === it ? m.at : audio.error && audio.error.code !== 4 ? audio.currentTime : null;
     if (it && at != null) { it.moved = true; browserPlay(i, at, press); return; }
-    if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { browserPlay(i, 0, press); return; }
+    if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { it.moved = true; browserPlay(i, 0, press); return; }
     audio.play().catch(() => {});
   };
-  // For tests (tools/ui-youtube.js): queue items in the current zone, read the browser engine
-  window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }) };
+  // For tests (tools/ui-youtube.js, ui-safari-playback.js): queue items in the current zone, read/inspect browser engine
+  window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }), queue: () => state.browserQueue };
   audio.addEventListener('timeupdate', () => { nativeAhead(); mediaSessionPosition(false); maybePreloadNext(); if (isBrowser()) renderBar(); });
   // A song that didn't start in the app (the node busy, the link down): once more after 2 s, as
   // for <audio>, then said
