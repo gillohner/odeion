@@ -142,7 +142,27 @@
     };
     $('[data-ppclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
-    showFieldDialog(d, $('#ppq', d));
+    d.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const inp = $('#ppq', d);
+      const list = [...(!$('#ppfail', d).hidden ? [$('[data-ppretry]', d)].filter(Boolean) : []), ...$$('#pplist button', d)];
+      if (!list.length) return;
+      const cur = document.activeElement;
+      if (cur === inp && e.key === 'ArrowDown') { e.preventDefault(); list[0].focus(); return; }
+      const i = list.indexOf(cur); if (i < 0) return;
+      e.preventDefault();
+      if (e.key === 'ArrowUp') { if (i === 0) inp.focus(); else list[i - 1].focus(); }
+      else if (i < list.length - 1) list[i + 1].focus();
+    });
+    const submit = () => {
+      const q = $('#ppq', d).value.trim();
+      const rows = $$('[data-ppi]', d); const newBtn = $('[data-ppnew]', d);
+      if (unread() && !q) { const r = $('[data-ppretry]', d); if (r) r.focus(); return; }
+      if (rows.length === 1 && q) { rows[0].click(); return; }
+      if (!rows.length && newBtn) { newBtn.click(); return; }
+      const to = rows[0] || newBtn; if (to) to.focus();
+    };
+    showFieldDialog(d, $('#ppq', d), { submit });
   }); };
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();

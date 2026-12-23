@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Adding, removing or moving tags on a song, album or artist page keeps the keyboard in place.** After adding a tag the focus returns to `+`, removing a tag moves to the next `×` (or `+`), moving a tag between groups keeps focus in that group, IME `Enter` waits for composition, a failed add after a page redraw restores what you typed and keeps the focus, and saving rating notes returns focus to `Edit notes`. In **Add to collection**, `Enter` creates or picks the single matching collection directly and the arrow keys move through the list. Test: `tools/ui-hero-tags-picker-focus.js`.
+
 ### 2026-12-23
 
 - **In the Android app, repeat one joins without a gap every time.** Only the first repeat did; at the second the song was opened again. Test: `tools/ui-native-player.js`.
