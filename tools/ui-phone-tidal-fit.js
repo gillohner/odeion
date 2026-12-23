@@ -265,8 +265,9 @@ function checkPlace(m, tag) {
     await context.close();
   }
 
-  // Windows <= 265 px high: cap the player iframe so title and Close stay on screen and the tabs stay uncovered
-  for (const [w, h] of [[412, 260], [360, 220], [360, 200], [360, 180], [412, 160]]) {
+  // Compact-head windows (<= 319 px high): cap the player iframe when room after safe-area insets
+  // drops below ~272 px so title and Close stay on screen and the bottom tabs stay uncovered
+  for (const [w, h] of [[360, 267], [412, 260], [360, 220], [360, 200], [360, 180], [412, 160]]) {
     const tag = `tiny ${w}×${h}`;
     const { page, context } = await fx.create(browser, w, { mobile: true, touch: true, tracks: [track], fixtures });
     await context.addInitScript(() => { window.__roLoop = 0; window.addEventListener('error', (e) => { if (/ResizeObserver/.test(e.message || '')) window.__roLoop++; }); });
@@ -291,6 +292,33 @@ function checkPlace(m, tag) {
     check(r.roLoop === 0, `${tag}: no ResizeObserver loop error (${r.roLoop})`);
     await page.locator('#embedclose').click(); await sleep(200);
     check(await page.evaluate(() => document.querySelector('#embedpanel').hidden), `${tag}: Close hides the panel`);
+    await context.close();
+  }
+
+  // Between 266 and 319 px high (e.g. 360×295), non-zero system safe-area insets leave less room
+  // than 272 px: the iframe cap must already apply and include safe-area-inset-top/bottom
+  {
+    const { page, context } = await fx.create(browser, 360, { mobile: true, touch: true, tracks: [track], fixtures });
+    await fx.go(page, '/tracks');
+    await page.setViewportSize({ width: 360, height: 640 }); await sleep(350);
+    await openPanel(page);
+    await page.setViewportSize({ width: 360, height: 295 }); await sleep(350);
+    await page.evaluate(() => { document.querySelector('#embedpanel').style.setProperty('--embed-vh', '255px'); }); // 295 px minus 40 px combined top/bottom insets
+    await sleep(150);
+    const r = await page.evaluate(() => {
+      const ep = document.querySelector('#embedpanel');
+      const frame = document.querySelector('#embedframe').getBoundingClientRect();
+      const panel = ep.getBoundingClientRect();
+      const ruleText = [...document.styleSheets].flatMap((s) => {
+        try { return [...s.cssRules]; } catch { return []; }
+      }).flatMap((rule) => rule.media && matchMedia(rule.media.mediaText).matches ? [...rule.cssRules] : [])
+        .filter((rule) => rule.selectorText && /#embedpanel\s+iframe/.test(rule.selectorText))
+        .map((rule) => rule.style.maxHeight).join(' ');
+      return { frameH: frame.height, panelBottom: panel.bottom, panelTop: panel.top, ruleText };
+    });
+    const bottomRoom = 295 - r.panelBottom;
+    check(r.frameH < 160 && /safe-area-inset-top/.test(r.ruleText) && /safe-area-inset-bottom/.test(r.ruleText), `360×295 with 40 px safe-area inset: iframe capped (${r.frameH.toFixed(1)} px) by inset-aware rule (${r.ruleText})`);
+    check(bottomRoom >= 60 && r.panelTop >= 0, `360×295 with 40 px safe-area inset: panel stays clear of bottom tabs (${bottomRoom.toFixed(1)} >= 60 px, top ${r.panelTop.toFixed(1)})`);
     await context.close();
   }
 

@@ -1523,6 +1523,9 @@ html[data-shell="phone"] .wikilink::before { content: ''; position: absolute; in
 .way:not(.on) .way-more { display: none; }
 .morenote summary { cursor: pointer; color: var(--muted); }
 .morenote > .set-help { margin-top: var(--sp-1); }
+html[data-shell="phone"] .morenote { margin-top: 0; }
+html[data-shell="phone"] .morenote > summary { padding-block: var(--sp-3h); }
+html[data-shell="phone"] .morenote[open] > .set-help { margin-top: 0; }
 .srcmine-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); margin: var(--sp-1) 0 var(--sp-3); }
 /* A service page's own library (devices, likes, collection, playlists): spaced like the page's sections;
    Import as bookmarks goes under the title and count when the row can't hold all three (a phone, a
@@ -1894,6 +1897,11 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 /* Settings › Service apps: the admin's own app, under Advanced */
 .app-adv { margin-top: var(--sp-1h); max-width: 64ch; }
 .app-adv > .toolbar { margin-top: var(--sp-1h); }
+.app-adv > .toolbar .input { flex: 1 1 220px; min-width: 0; width: auto; max-width: 100%; }
+html[data-shell="phone"] .app-adv { margin-top: 0; }
+html[data-shell="phone"] .app-adv > summary { padding-block: var(--sp-3h); }
+html[data-shell="phone"] .app-adv[open] > .toolbar { margin-top: 0; }
+html[data-shell="phone"] .app-adv a { display: inline-flex; align-items: center; gap: var(--sp-1h); min-height: 44px; }
 .app-redirects { list-style: none; margin: var(--sp-1) 0; padding: 0; display: grid; gap: var(--sp-1); }
 .app-redirects code { overflow-wrap: anywhere; }
 .reading .spin { display: inline-block; vertical-align: -1px; margin-right: var(--sp-1h); }
@@ -1914,7 +1922,9 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .set-adv { border-top: 1px solid var(--line); }
 .set-adv > summary { padding: var(--sp-3) var(--sp-4); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
 .set-adv > summary:hover { color: var(--fg); }
+html[data-shell="phone"] .set-adv > summary { padding-block: var(--sp-3h); }
 .src-offgroup summary { padding: 9px var(--sp-3); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
+html[data-shell="phone"] .src-offgroup > summary { padding-block: var(--sp-3h); }
 .src-desc { margin: -8px 0 var(--sp-4); max-width: 70ch; }
 .src-noswitch { width: 34px; margin: 0 var(--sp-1); flex: none; }
 /* Sign in: the ways side by side, one picked (STEWARD-CREDENTIALS-REUSE.md) */
@@ -1941,6 +1951,7 @@ code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 /* A bold name in a step (Create app, Redirect URIs) never breaks across lines */
 .setup-step .steps b { white-space: nowrap; }
 .sg-other > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); padding: var(--sp-1h) var(--sp-0h); }
+html[data-shell="phone"] .sg-other > summary { padding-block: var(--sp-3h); }
 .sg-other > .list { margin-top: var(--sp-1h); }
 .sg-other .list-row .sub { overflow-wrap: anywhere; }
 .sg-play-h { margin-top: 18px; }
@@ -2056,17 +2067,14 @@ html[data-shell="phone"] .embedpanel > .embedhead { flex: none; display: grid; g
 html[data-shell="phone"] .embedpanel > .embedhead > :is(strong, .muted) { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-shell="phone"] .embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2 / span 2; }
 /* On a very short phone screen (< 320 px, e.g. split screen or on-screen keyboard), TIDAL's
-   player cannot shrink below 160 px, so hide its hint line and tighten head padding to keep
-   its title and Close inside the screen (under about 295 px it lies over the mini player: Close
-   brings that back). */
+   player cannot shrink below 160 px by itself, so hide its hint line and tighten head padding to
+   keep its title and Close inside the screen (under about 295 px it lies over the mini player:
+   Close brings that back), and cap the iframe when the room after safe-area insets drops under
+   what 160 px + the compact head + the 56 px bottom tabs need (~272 px). */
 @media (max-height: 319px) {
   html[data-shell="phone"] #embedpanel > .embedhead { padding-block: var(--sp-1); }
   html[data-shell="phone"] #embedpanel > .embedhead > .muted { display: none; }
   html[data-shell="phone"] #embedpanel > .embedhead > .icon-btn { grid-area: 1 / 2; }
-}
-/* Under ~265 px high, 160 px + the compact head + the 56 px bottom tabs no longer fit together:
-   cap the iframe so --embed-floor keeps the panel above the tabs and its title/Close on screen. */
-@media (max-height: 265px) {
   html[data-shell="phone"] #embedpanel iframe { max-height: max(0px, calc(var(--embed-vh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 112px)); }
 }
 html[data-shell="phone"] .ytpanel > .ytbox { flex: 0 1 auto; min-height: 0; }

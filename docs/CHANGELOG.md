@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **On a phone, expanding sections and links in Settings, Sources and Your library are easier to tap, and TIDAL's player keeps clear of the bottom tabs on short screens with system insets.** In Settings › Service apps, "More", "Use your own app" and "Where to make one", in Sources "Turned off" and "Other ways to sign in", and in Your library "Copy between this node and your homeserver" now take a 44 px tap without overlapping nearby controls. In a short phone window under 320 px high, TIDAL's player now applies its inset-aware height cap (previously only under 266 px) so it stays clear of the bottom tabs when system top and bottom insets leave less room. Tests: `tools/ui-phone-settings-targets.js`, `tools/ui-phone-tidal-fit.js`.
+
 ### 2026-12-23
 
 - **A Radio search shows its results above the saved stations.** On a phone the search box and Search share one row, and a station's name takes up to two lines instead of being cut after a dozen letters. When you come back to Radio later, the saved stations are first again. When a saved station has a new address in the directory, playing or saving it from the results now uses the new one. Tests: `tools/ui-phone-page-buttons.js`.
