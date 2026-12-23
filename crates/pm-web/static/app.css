@@ -3737,3 +3737,4 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
 @media (forced-colors: active) and (max-width: 1100px) {
   .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
 }
+.plsmart-note { margin-bottom: var(--sp-3); }

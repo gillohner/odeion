@@ -117,15 +117,15 @@ const genresPage = (page) => page.evaluate(() => {
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }
-      // ---- a listener (the node always refuses them /tags): as before, no failed notice ----
+      // ---- a listener reads their own tags on /tags cleanly ----
       {
         const what = `${w} listener`;
-        const { page, context, state } = await fx.create(browser, w, { role: 'listener', fixtures: { '/library/genres': GENRES, '/tags': REFUSED } });
+        const { page, context, state } = await fx.create(browser, w, { role: 'listener', fixtures: { '/library/genres': GENRES, '/tags': { body: { tags: [], homeserver: { connected: true, lost: false, pending: 0, stale: false } } } } });
         try {
           await fx.go(page, '/genres');
           const g = await until(() => genresPage(page));
           check(!!g && !g.failed, `${what}: no failed notice for a listener (${g && JSON.stringify(g.failed)})`);
-          check(!!g && /No tags yet/.test(g.text), `${what}: Your Pubky tags reads as before`);
+          check(!!g && /No tags yet/.test(g.text), `${what}: Your Pubky tags reads cleanly`);
           check(!!g && g.genres.join() === 'Jazz', `${what}: the genres show`);
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }

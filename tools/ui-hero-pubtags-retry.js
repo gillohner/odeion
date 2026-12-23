@@ -190,8 +190,8 @@ async function runTwo(browser, width) {
   await ctx.context.close();
 }
 
-// A listener's empty group with the focus: the link group's answer, coming after, draws the tags
-// again, and the focus stays on the song group (it fell to the page)
+// A listener's group has + (listeners tag on their own homeserver): the link group's answer
+// coming after draws the tags again, and the focus stays on the song group's +
 async function runListenerTwo(browser, width) {
   const where = `song ${width}px, listener, two groups`;
   const lg = gate();
@@ -203,12 +203,12 @@ async function runListenerTwo(browser, width) {
   if (!linkShown || !s || !s.pub) { await ctx.context.close(); return; }
   ctx.pub = 200;
   await page.focus(PUB); await page.keyboard.press('Enter');
-  check(await focusOn(page, `${GROUP}[data-navfocus]`), `${where}: the focus is on the song group (${(await groupState(page))?.focus})`);
-  await page.evaluate((sel) => { window.__oldGroup = document.querySelector(sel); }, GROUP);
+  check(await focusOn(page, '[data-htag-plus="song"]'), `${where}: the focus is on the song group (${(await groupState(page))?.focus})`);
+  await page.evaluate((sel) => { window.__old = document.querySelector(sel); }, '[data-htag-plus="song"]');
   lg.go();
   check(await page.waitForSelector('#htags .tgroup[data-tag-scope="link"] .tagitem[data-label="dub"]', { timeout: 4000 }).then(() => true, () => false), `${where}: the link group's answer draws the tags again`);
-  const f = await page.evaluate((sel) => { const g = document.querySelector(sel); const a = document.activeElement; return { fresh: !!g && g !== window.__oldGroup, on: !!g && a === g, ring: !!g && g.hasAttribute('data-navfocus'), at: a === document.body ? 'body' : `${a.tagName.toLowerCase()}.${a.className}` }; }, GROUP);
-  check(f.fresh && f.on && f.ring, `${where}: the focus stays on the song group drawn again (${JSON.stringify(f)})`);
+  const f = await page.evaluate(() => { const b = document.querySelector('[data-htag-plus="song"]'); const a = document.activeElement; return { fresh: !!b && b !== window.__old, on: !!b && a === b }; });
+  check(f.fresh && f.on, `${where}: the focus stays on the song group drawn again (${JSON.stringify(f)})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
 }
@@ -252,24 +252,24 @@ async function runSending(browser, width, status = 500) {
   await ctx.context.close();
 }
 
-// A listener's group has no +: after Pubky answers, the focus is on its first tag
+// A listener's group also has + (listeners tag on their own homeserver): after Pubky answers, the focus is on +
 async function runListener(browser, width) {
   const where = `song ${width}px, listener`;
   const ctx = await setup(browser, width, 'song', 'lib-1', { listener: true });
   const { page, state } = ctx;
   let s = await groupState(page);
-  check(!!s && !!s.pub && !s.plus, `${where}: Try again, no + (${JSON.stringify(s && { pub: s.pub, plus: s.plus })})`);
+  check(!!s && !!s.pub && s.plus, `${where}: Try again and + (${JSON.stringify(s && { pub: s.pub, plus: s.plus })})`);
   if (!s || !s.pub) { await ctx.context.close(); return; }
   ctx.pub = 200;
   await page.focus(PUB); await page.keyboard.press('Enter');
-  check(await focusOn(page, '[data-htag-open="jazz"]'), `${where}: the focus is on Pubky's tag (${(await groupState(page))?.focus})`);
+  check(await focusOn(page, '[data-htag-plus="song"]'), `${where}: the focus is on + (${(await groupState(page))?.focus})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
-  // Pubky has no tags for it: nothing in the group to press, so the group itself
+  // Pubky has no tags for it: focus still lands cleanly on +
   const c2 = await setup(browser, width, 'song', 'lib-1', { listener: true, pubTags: [] });
   c2.pub = 200;
   await c2.page.focus(PUB).catch(() => {}); await c2.page.keyboard.press('Enter');
-  check(await focusOn(c2.page, `${GROUP}[data-navfocus]`), `${where}, no tags: the focus is on the group (${(await groupState(c2.page))?.focus})`);
+  check(await focusOn(c2.page, '[data-htag-plus="song"]'), `${where}, no tags: the focus is on + (${(await groupState(c2.page))?.focus})`);
   s = await groupState(c2.page);
   check(!!s && /No tags yet/.test(s.text), `${where}, no tags: the group says No tags yet (${s && s.text})`);
   check(!c2.state.errors.length, `${where}, no tags: no page errors (${c2.state.errors.join('; ')})`);

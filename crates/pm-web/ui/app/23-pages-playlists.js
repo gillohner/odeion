@@ -21,7 +21,7 @@
             const pub = p.visibility === 'public';
             const pill = `<span class="pill tile-pill${pub ? ' ok' : ''}">${pub ? 'Public' : 'Private'}</span>`;
             const play = `<span class="tile-play" data-plplay="${esc(p.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>`;
-            const sub = [plCount(p), p.description, !p.synced ? (mine ? 'waiting' : 'local') : ''].filter(Boolean).join(' · ');
+            const sub = [plCount(p), p.description, mine && !p.synced ? 'waiting' : ''].filter(Boolean).join(' · ');
             return `<div class="tile" data-pl="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(p.name || 'Collection')}">${tileArt(p.covers, p.name, pill, play)}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
           };
           const folTile = (f, k) => {
@@ -41,7 +41,7 @@
               ? `<section class="section">${hasFilter ? `<div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>` : (followed.length || !mine ? '<div class="section-head"><h3>Your collections</h3></div>' : '')}<div class="grid" id="pllist">${state.playlists.map(plTile).join('')}</div></section>`
               : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Use New to create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : 'Use New to create an empty collection, build one from tags or the queue, or import a file.'))
             + (followed.length ? `<section class="section"><div class="section-head"><h3>Following</h3><span class="muted small">${followed.length}</span></div><div class="grid" id="plfollowed">${followed.map(folTile).join('')}</div></section>` : '')
-            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>`);
+            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small plsmart-note">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>`);
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el) el.value = t.value; });
           { const f = $('#filter', main); const listEl = $('#pllist', main); if (f && listEl) {
             const rows = $$('[data-pl]', listEl).map((el, k) => [el, `${state.playlists[k]?.name || ''} ${state.playlists[k]?.description || ''}`.toLowerCase()]);
@@ -437,7 +437,7 @@
           const sharer = mine ? state.me && state.me.key : state.pubkyUser;
           const pub = d.summary.visibility === 'public';
           const postUri = sharer ? `pubky://${sharer.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}` : null;
-          const sharingActions = `<button class="btn ghost hero-zone plshare-btn" id="plshare" aria-pressed="${pub}" aria-haspopup="${pub ? 'menu' : 'dialog'}"${pub ? ' aria-expanded="false"' : ''} aria-label="${pub ? 'Public on Pubky' : 'Share on Pubky'}" title="${pub ? 'Public on Pubky' : 'Share on Pubky'}">${icon(pub ? 'check' : 'upload')}<span class="lbl"> ${pub ? 'Public' : 'Share'}</span></button>`;
+          const sharingActions = `<button class="btn ghost hero-zone plshare-btn" id="plshare" aria-pressed="${pub}" aria-haspopup="${pub ? 'menu' : 'dialog'}"${pub ? ' aria-expanded="false"' : ''} aria-label="${pub ? 'Public on Pubky' : 'Share on Pubky'}" title="${pub ? 'Public on Pubky' : 'Share on Pubky'}">${icon('upload')}<span class="lbl"> ${pub ? 'Public' : 'Share'}</span></button>`;
           const sharingNote = pub
             ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : mine ? 'Public copy pending: shared once your homeserver answers.' : 'Public copy pending: shared on the next sync with your homeserver.')
             : (d.summary.synced ? 'Private on your homeserver.' : mine ? 'Private; it waits on this node until your homeserver answers.' : 'Private on this node; saved to your homeserver on the next sync.');
