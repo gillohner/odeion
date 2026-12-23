@@ -101,6 +101,53 @@ const SWITCHES = [
       }
       await p.locator(sel).locator('xpath=ancestor::*[contains(@class,"set-row")][1]').screenshot({ path: path.join(SHOTS, `${tab}-${w}.png`) });
     }
+    if (!mobile) {
+      // Output without caps must not crash Settings › Playback
+      await p.route('**/v1/outputs', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'upnp:nocaps', name: 'No caps speaker' }]) }));
+      await fx.go(p, '/settings/playback');
+      await p.waitForSelector('#preferfull', { timeout: 5000 }).catch(() => {});
+      const outItem = await p.locator('.set-item .name').textContent().catch(() => '');
+      check(outItem.trim() === 'No caps speaker', `${tag} Settings › Playback renders an output even without caps ("${outItem.trim()}")`);
+      await p.unroute('**/v1/outputs');
+      // Settings › Discover › Concerts: Save requires text, Enter saves, updates #loccur in place, keeps focus, and stale GET doesn't overwrite
+      let releaseGetLoc;
+      await p.route('**/v1/home/location', async (r) => {
+        if (r.request().method() === 'PUT') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Zürich', lat: 47.37, lon: 8.54 }) });
+        await new Promise((res) => { releaseGetLoc = res; });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Old City', lat: 0, lon: 0 }) });
+      });
+      await fx.go(p, '/settings/discover');
+      await p.waitForSelector('#loccity');
+      check(await p.locator('#locsave').isDisabled(), `${tag} Settings › Discover: city Save is disabled while #loccity is empty`);
+      await p.fill('#loccity', 'Zurich');
+      check(!(await p.locator('#locsave').isDisabled()), `${tag} Settings › Discover: typing enables city Save`);
+      await p.focus('#loccity');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /Zürich/.test(document.querySelector('#loccur')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      if (releaseGetLoc) releaseGetLoc();
+      await sleep(100);
+      const locAfter = await p.evaluate(() => ({ cur: document.querySelector('#loccur')?.textContent || '', val: document.querySelector('#loccity')?.value, dis: document.querySelector('#locsave')?.disabled, focus: document.activeElement?.id }));
+      check(locAfter.cur === 'Now: Zürich' && locAfter.val === '' && locAfter.dis && locAfter.focus === 'loccity', `${tag} Settings › Discover: Enter saves city, clears box, disables Save, updates status, ignores stale GET, and keeps focus (${JSON.stringify(locAfter)})`);
+      await p.unroute('**/v1/home/location');
+      // Home's Concerts near you card: Save disables while empty and Enter saves
+      let savedCity = null;
+      await p.route('**/v1/home/concerts*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCity ? { section: 'concerts', items: [], tags: [], note: `No concerts near ${savedCity}.` } : { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [], tags: [] }) }));
+      await p.route('**/v1/home/location', (r) => {
+        if (r.request().method() === 'PUT') savedCity = JSON.parse(r.request().postData() || '{}').city || 'Zürich';
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Zürich', lat: 47.37, lon: 8.54 }) });
+      });
+      await fx.go(p, '/');
+      await p.waitForSelector('[data-city-save]', { timeout: 5000 });
+      check(await p.locator('[data-city-save]').isDisabled(), `${tag} Home Concerts card: city Save is disabled while empty`);
+      await p.fill('[data-city]', 'Zurich');
+      check(!(await p.locator('[data-city-save]').isDisabled()), `${tag} Home Concerts card: typing enables city Save`);
+      await p.focus('[data-city]');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /No concerts near Zurich\./.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+      const homeAfter = await p.evaluate(() => ({ note: document.querySelector('#h-concerts .hbody')?.textContent.trim() || '', cityInput: document.querySelectorAll('[data-city]').length }));
+      check(savedCity === 'Zurich' && homeAfter.note === 'No concerts near Zurich.' && homeAfter.cityInput === 0, `${tag} Home Concerts card: Enter saves city and refreshes Home (${savedCity}, ${JSON.stringify(homeAfter)})`);
+      await p.unroute('**/v1/home/concerts*'); await p.unroute('**/v1/home/location');
+    }
     // No plain checkbox at a Settings row's end on any tab (every panel is in the page)
     await fx.go(p, '/settings/playback'); await p.waitForSelector('#preferfull');
     const plain = await p.evaluate(() => [...document.querySelectorAll('.set-ctl input[type="checkbox"]:not(.switch)')].map((e) => e.id || e.closest('.set-row').querySelector('.set-name')?.textContent || '?'));

@@ -246,7 +246,7 @@
     }
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
     if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
-    const songCap = run.allSongs ? 50 : 6;
+    const songCap = run.allSongs ? Infinity : 6;
     // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
     // phone a row half the screen tall above the songs): it is left out as a row with nothing found
     // is (its place kept while sources still answer). Not when Pubky has more of them to say ("1 of
@@ -325,10 +325,18 @@
     });
     searchKeys.keep(`${run.q}|${run.scope}`);
     $$('[data-stag]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.stag }));
-    const sa = $('[data-sallsongs]', box); if (sa) sa.onclick = () => { run.allSongs = true; renderSearchBody(run); };
+    const sa = $('[data-sallsongs]', box); if (sa) sa.onclick = () => {
+      const had = document.activeElement === sa;
+      run.allSongs = true; renderSearchBody(run);
+      if (had && (!document.activeElement || document.activeElement === document.body)) {
+        const row = $('[data-skind="song"] .srow[data-srow="6"]', box) || $('[data-skind="song"] .srow[data-srow]', box);
+        const to = row && $$('button, a[href], [tabindex]:not([tabindex="-1"])', row).find((el) => el.getClientRects().length && !el.disabled);
+        (to || search).focus({ preventScroll: true });
+      }
+    };
     // Bind: rows and tiles use the shared components.
     const songsSec = $('[data-skind="song"]', box);
-    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, run.allSongs ? 50 : 6).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
+    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else if (h.page) openWeb(h.page); });

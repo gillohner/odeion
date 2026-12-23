@@ -575,7 +575,7 @@
   let npGen = 0;
   // Now Playing's heart painted again from the known favourites (a heart pressed elsewhere)
   let npHeartPaint = () => {};
-  const fillNpPubky = async (it, gen = npGen) => {
+  const fillNpPubky = async (it, gen = npGen, focusTag = false) => {
     const live = () => gen === npGen;
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
     const songPage = npPageId(it.uri);
@@ -603,6 +603,9 @@
     let tags = [];
     if (target) { try { tags = (await api('GET', `/tags?${new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)]))}`)).tags || []; } catch { tags = []; } }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
+    const curTa = $('#nptagadd', box);
+    const hadTag = focusTag || (!!curTa && document.activeElement === curTa);
+    const tagSel = curTa && document.activeElement === curTa ? [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] : null;
     box.innerHTML = pageRow + (target
       ? `<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"></div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
@@ -615,7 +618,27 @@
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { id: it.id, value: ta.value }; };
       npRestore();
-      ta.onkeydown = async (e) => { if (e.key !== 'Enter' || !ta.value.trim()) return; try { await api('PUT', '/tags', { ...target, label: ta.value.trim() }); toast(`Tagged #${ta.value.trim().toLowerCase()}`); state.npTagDraft = null; fillNpPubky(it); } catch (er) { toast(er.message, 'error'); } };
+      if (hadTag && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
+        ta.focus({ preventScroll: true });
+        if (tagSel && ta.value) { try { ta.setSelectionRange(...tagSel); } catch { /* no caret */ } }
+      }
+      let tagSaving = false;
+      ta.onkeydown = async (e) => {
+        if (e.key !== 'Enter' || e.isComposing || e.repeat || tagSaving || !ta.value.trim()) return;
+        e.preventDefault();
+        const label = ta.value.trim();
+        tagSaving = true; ta.readOnly = true; ta.setAttribute('aria-busy', 'true');
+        try {
+          await api('PUT', '/tags', { ...target, label });
+          if (!live()) return;
+          toast(`Tagged #${label.toLowerCase()}`);
+          state.npTagDraft = null;
+          fillNpPubky(it, gen, document.activeElement === ta);
+        } catch (er) {
+          toast(er.message, 'error');
+          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); }
+        }
+      };
     }
   };
   const np2Stream = (it) => !!(it && it.album === 'Internet radio');
