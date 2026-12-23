@@ -248,6 +248,8 @@
   const searchRow = (t, k, opts, covered) => `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-search><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${cardLead('search', covered)}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub card-sub">Not matched to a song yet</div></div><a class="btn ghost sm" href="${esc(t.page)}" target="_blank" rel="noopener" aria-label="Find “${esc(t.title)}” on MusicBrainz">${icon('external')} Find on MusicBrainz</a>${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
   const cardRow = (t, k, opts, covered) => t.search ? searchRow(t, k, opts, covered) : `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-card="${esc(t.page)}"><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${cardLead('compass', covered)}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub card-sub">Reading the page…</div></div>${webUrl(t.page) ? `<a class="btn ghost sm" href="${esc(webUrl(t.page))}" target="_blank" rel="noopener" aria-label="Open ${esc(t.title)} (new tab)">${icon('external')} Open</a>` : ''}${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
   // At most two at a time: the node's other calls (play, the zone) must not wait behind them
+  const cardFallback = () => { const fb = document.createElement('span'); fb.className = 'thumb card-thumb'; fb.setAttribute('aria-hidden', 'true'); fb.innerHTML = icon('compass'); return fb; };
+  const cardSlot = (row) => [...row.children].find((el) => el.classList.contains('card-thumb') || el.matches('img.thumb'));
   const fillCards = (box) => {
     const rows = $$('[data-card]', box); let next = 0;
     const one = async (row) => {
@@ -259,7 +261,21 @@
           // (its buttons are named after it too: "More for Liner notes", not the address it had)
           if (c.name) { $('.name', row).textContent = c.name; const m = $('[data-cmore]', row); if (m) m.setAttribute('aria-label', rowWords.more(c.name)); const o = $('a[aria-label$="(new tab)"]', row); if (o) o.setAttribute('aria-label', `Open ${c.name} (new tab)`); $$('[data-wd]', row).forEach((b) => { const w = rowWords[b.dataset.wd]; if (w) b.setAttribute('aria-label', w(c.name)); }); }
           sub.textContent = [c.site, c.description].filter(Boolean).join(' · ');
-          const img = webUrl(c.image); if (img) $('.card-thumb', row).outerHTML = `<img class="thumb" src="${esc(img)}" alt="" loading="lazy" data-err="hide">`;
+          const img = webUrl(c.image);
+          if (img && row.dataset.cardImg !== img) {
+            row.dataset.cardImg = img;
+            const slot = cardSlot(row);
+            if (slot) {
+              const el = document.createElement('img');
+              el.className = 'thumb'; el.alt = ''; el.loading = 'lazy'; el.src = img;
+              el.onerror = () => { if (el.isConnected) el.replaceWith(cardFallback()); };
+              slot.replaceWith(el);
+            }
+          } else if (!img && row.dataset.cardImg) {
+            delete row.dataset.cardImg;
+            const slot = cardSlot(row);
+            if (slot && slot.matches('img.thumb')) slot.replaceWith(cardFallback());
+          }
         }
         if (c.status !== 'reading') { if (c.status === 'unknown') sub.textContent = 'A link'; return; }
         await new Promise((r) => setTimeout(r, 3000));
@@ -645,7 +661,8 @@
     // A card's ⋯: open it, copy its link, and the row's own moves (on phones the only way to them)
     $$('[data-cmore]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
-      showMenu(b, [{ title: t.title }, ...(web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
+      const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
+      showMenu(b, [{ title }, ...(web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
         { label: 'Copy link', icon: 'copy', run: async () => { try { await navigator.clipboard.writeText(t.page); toast('Link copied'); } catch { toast(t.page); } } },
         ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
     });
