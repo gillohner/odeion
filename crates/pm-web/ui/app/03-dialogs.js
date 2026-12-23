@@ -111,7 +111,7 @@
       ...(owner ? [{ label: 'Add a folder or network share', note: 'Played where it is: a folder on the node’s machine, a NAS (WebDAV) or a cloud drive. Checked before it is saved.', value: 'folder' }] : []),
       ...(owner ? [{ label: 'Import collections', note: 'M3U, CSV or a Roon export; service playlists from their page in Sources.', value: 'import' }] : []),
     ] });
-    if (pick === 'upload') { state.libUpload = true; if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); else setView('library', null); }
+    if (pick === 'upload') { state.libUpload = true; state.libUploadFocus = true; if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); else setView('library', null); }
     if (pick === 'folder') addPlaceDialog();
     if (pick === 'import') setView('library', 'import');
   };

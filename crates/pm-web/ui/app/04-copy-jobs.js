@@ -316,7 +316,7 @@
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => delFile(files[Number(b.dataset.mdel)]));
       $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(f.song.id) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => delFile(f) }]); });
       const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { mm.disabled = true; load(true); };
-      $$('[data-libup]', list).forEach((b) => b.onclick = () => { const s2 = $('#libupload'); if (s2) { s2.hidden = false; s2.scrollIntoView({ block: 'start' }); } });
+      $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());
     };
     const load = async (more) => {

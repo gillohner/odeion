@@ -13,10 +13,11 @@
     const word = { waiting: 'waiting', sending: 'sending', stored: 'added', already: 'already there', failed: 'failed' };
     const recent = up.files.slice(-30).reverse();
     box.innerHTML = `<div class="jobbar"><span style="width:${pct}%"></span></div><p class="small" role="status">${up.running ? 'Uploading' : 'Uploaded'} ${fmtCount(t.done)} of ${countOf(t.n, 'files')} · ${fmtBytes(t.sent)} of ${fmtBytes(t.bytes)}${t.failed ? ` · ${fmtCount(t.failed)} failed` : ''}</p>`
-      + `<ul class="uplist">${recent.map((u) => `<li><span class="grow">${esc(u.rel || u.file.name)}</span><span class="muted small ${u.state === 'failed' ? 'joberr' : ''}" title="${esc(u.error || '')}">${u.state === 'sending' ? `${Math.round((100 * u.done) / (u.file.size || 1))}%` : word[u.state]}</span></li>`).join('')}</ul>`
+      + `<ul class="uplist">${recent.map((u) => `<li><div class="grow"><div class="upname">${esc(u.rel || u.file.name)}</div>${u.state === 'failed' && u.error ? `<div class="small joberr">${esc(u.error)}</div>` : ''}</div><span class="muted small ${u.state === 'failed' ? 'joberr' : ''}" title="${esc(u.error || '')}">${u.state === 'sending' ? `${Math.round((100 * u.done) / (u.file.size || 1))}%` : word[u.state]}</span></li>`).join('')}</ul>`
       + (up.files.length > 30 ? `<p class="muted small">and ${countOf(up.files.length - 30, 'more files')}</p>` : '')
-      + (!up.running ? '<button class="btn ghost sm" id="upclear">Clear the list</button>' : '');
+      + (!up.running ? `<div class="row-btns">${t.failed ? '<button class="btn sm" id="upretry">Retry failed</button>' : ''}<button class="btn ghost sm" id="upclear">Clear the list</button></div>` : '');
     const c = $('#upclear', box); if (c) c.onclick = () => { up.files = []; drawUploads(); };
+    const r = $('#upretry', box); if (r) r.onclick = () => { up.files.forEach((u) => { if (u.state === 'failed') { u.state = 'waiting'; u.error = null; u.done = 0; } }); runUploads(); };
   };
   const sendOne = async (u) => {
     const f = u.file; const key = upKey(f);
@@ -31,7 +32,7 @@
       const res = await fetch(`/v1/library/uploads/${encodeURIComponent(id)}?offset=${offset}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: f.slice(offset, offset + chunk) });
       const j = await res.json().catch(() => ({}));
       if (res.status === 409 && j.offset != null) { offset = j.offset; continue; }
-      if (!res.ok) throw new Error(humanError(j.error || `the node answered ${res.status}`, '/library/uploads'));
+      if (!res.ok) throw Object.assign(new Error(humanError(j.error || `the node answered ${res.status}`, '/library/uploads')), { status: res.status });
       offset = j.offset; u.done = Math.min(offset, f.size); drawUploads();
       if (j.state === 'failed') throw new Error(j.error || 'the homeserver did not take it');
       if (j.state === 'stored' || j.state === 'storing' || offset >= f.size) break;
@@ -75,6 +76,7 @@
     for (const e of entries) await walk(e, '');
     return out;
   };
+  const openUploadBox = () => { state.libUpload = true; const s2 = $('#libupload'); if (!s2) return; s2.hidden = false; s2.scrollIntoView({ block: 'start' }); const z = $('#updrop'); if (z) z.focus(); };
   window.addEventListener('beforeunload', (e) => { if (up.running) { e.preventDefault(); e.returnValue = ''; } });
 
   // ---- Your library (owner, 2026-10-29; TASK-pinakes-social-ux G) ----
@@ -121,7 +123,7 @@
       };
       const fc = $('#fixcheck'); if (fc) fc.onclick = loadFixes;
       $('#scan').onclick = async () => { try { await api('POST', '/library/scan', {}); toast('Scan started'); watchScan({ scanning: true }); } catch (e) { toast(e.message, 'error'); } };
-      const addFolder = async () => { const p = $('#folderadd').value.trim(); if (!p) return; try { const r = await api('POST', '/library/folders', { path: p }); toast(r.scan_started ? 'Folder added; scanning' : 'Folder added; scanned after the current scan'); watchScan({ scanning: true }); render(); } catch (e) { toast(e.message, 'error'); } };
+      const addFolder = async () => { const p = $('#folderadd').value.trim(); if (!p) return; try { const r = await api('POST', '/library/folders', { path: p }); const cur = $('#folderadd', main); if (cur && cur.value.trim() === p) cur.value = ''; toast(r.scan_started ? 'Folder added; scanning' : 'Folder added; scanned after the current scan'); watchScan({ scanning: true }); render(); } catch (e) { toast(e.message, 'error'); } };
       $$('[data-dr-login]').forEach((b) => b.onclick = async () => { try { const r = await api('POST', `/library/drives/${b.dataset.drLogin}/login`); try { sessionStorage.setItem('pm.driveLogin', b.dataset.drLogin); } catch { /* storage off */ } location.href = r.url; } catch (e) { toast(e.message, 'error'); } });
       $$('[data-dr-add]').forEach((b) => b.onclick = async () => { const r = await driveFolderDialog(b.dataset.drAdd, b.dataset.drName); if (r) { toast(`${r.name} added; scanning`); render(); } });
       $$('[data-dr-out]').forEach((b) => b.onclick = async () => { try { await api('DELETE', `/library/drives/${b.dataset.drOut}/account`); render(); } catch (e) { toast(e.message, 'error'); } });
