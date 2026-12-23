@@ -997,7 +997,7 @@ impl AudioSink for OwnedSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::range::tests::{serve, Mode};
+    use crate::range::tests::{serve, Mode, Now};
     use pm_model::Samples;
     use pm_zones::outputs::{read_wav, NullOutput, WavFileOutput};
 
@@ -1235,7 +1235,7 @@ mod tests {
         assert_eq!(p.status().url, None, "nothing changed");
     }
 
-    /// Plays at the music's speed and keeps the start of every block it was given.
+    /// Plays at the music's speed and keeps every block it was given.
     struct Listening {
         inner: NullOutput,
         heard: Arc<Mutex<Vec<Vec<i32>>>>,
@@ -1271,8 +1271,9 @@ mod tests {
         }
         fn write(&mut self, block: &AudioBlock) -> Result<(), SinkError> {
             if let Samples::PcmI32(v) = &block.samples {
+                // (too short to tell its place in the song: 8 ms)
                 if v.len() >= 64 {
-                    self.heard.lock().unwrap().push(v[..64].to_vec());
+                    self.heard.lock().unwrap().push(v.clone());
                 }
             }
             self.inner.write(block)
@@ -1292,73 +1293,276 @@ mod tests {
     }
 
     /// 20 s of FLAC in a fragmented MP4 that doesn't say its length (as TIDAL's DASH tracks come),
-    /// 8 kHz mono noise. Its two
-    /// fragments are larger than what the decoder keeps of a stream, as TIDAL's are.
+    /// 8 kHz mono noise. Its two fragments are larger than what the decoder keeps of a stream, as
+    /// TIDAL's are.
     const FRAGMENTED: &[u8] = include_bytes!("../tests/fixtures/fragmented.mp4");
+
+    /// A player on [`FRAGMENTED`], the server's present mood, and what of the song was heard.
+    struct Fragmented {
+        p: AppPlayer,
+        url: String,
+        now: &'static Now,
+        asked: Arc<Mutex<Vec<String>>>,
+        song: Vec<i32>,
+        heard: Arc<Mutex<Vec<Vec<i32>>>>,
+    }
+
+    impl Fragmented {
+        fn new(on_its_way: bool) -> Self {
+            let src = std::io::Cursor::new(FRAGMENTED);
+            let mut d = pm_audio::play::Source::from_media_source(Box::new(src), Some("m4a"), "it").unwrap();
+            let mut song = Vec::new();
+            while let Some(b) = d.next_block().unwrap() {
+                if let Samples::PcmI32(v) = b.samples {
+                    song.extend(v);
+                }
+            }
+            assert_eq!(song.len(), 160_000);
+            let now = Now::new(on_its_way);
+            let mode = Mode {
+                now: Some(now),
+                ..Mode::default()
+            };
+            let (url, asked) = serve(FRAGMENTED.to_vec(), "audio/mp4", mode);
+            let heard: Arc<Mutex<Vec<Vec<i32>>>> = Arc::default();
+            let out = Listening {
+                inner: NullOutput::realtime(),
+                heard: heard.clone(),
+            };
+            Self {
+                p: AppPlayer::new(Arc::new(out), OutputOwner::new()),
+                url,
+                now,
+                asked,
+                song,
+                heard,
+            }
+        }
+
+        fn set(&self, f: fn(&Now) -> &std::sync::atomic::AtomicBool, on: bool) {
+            f(self.now).store(on, Ordering::SeqCst);
+        }
+
+        fn asks(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+
+        fn blocks(&self) -> usize {
+            self.heard.lock().unwrap().len()
+        }
+
+        /// The blocks heard, each as the ms it starts and ends at in the song.
+        fn places(&self) -> Vec<(u64, u64)> {
+            let heard = self.heard.lock().unwrap();
+            let place = |v: &Vec<i32>| {
+                let at = self
+                    .song
+                    .windows(64)
+                    .position(|w| w == &v[..64])
+                    .expect("part of the song");
+                (at as u64 / 8, (at + v.len()) as u64 / 8)
+            };
+            heard.iter().map(place).collect()
+        }
+
+        /// From block `n` on (counted before the ask) the sound jumps to `at`; playing on, it
+        /// would get there too, later and without a jump.
+        fn jumps(&self, what: &str, n: usize, at: u64) {
+            let here = |s: u64| (at..at + 60).contains(&s);
+            wait(&self.p, what, |_| self.places()[n..].iter().any(|b| here(b.0)));
+            let places = self.places();
+            let i = n + places[n..].iter().position(|b| here(b.0)).unwrap();
+            if i > 0 {
+                assert!(places[i - 1].1.abs_diff(places[i].0) > 60, "{what}: {places:?}");
+            }
+        }
+
+        /// The sound jumps there and the page is told so.
+        fn lands(&self, what: &str, n: usize, at: u64) {
+            self.jumps(what, n, at);
+            let st = self.p.status();
+            let end = self.places().last().unwrap().1;
+            assert!(
+                (at..=end + 60).contains(&st.position_ms),
+                "{what}: {st:?}, heard to {end}"
+            );
+            assert_eq!(st.error, None, "{what}");
+            assert_eq!(st.duration_ms, None, "{what}: a length of 0 is none");
+        }
+
+        /// Seeks there and waits for the sound.
+        fn seek_lands(&self, what: &str, at: u64) {
+            let n = self.blocks();
+            self.p.seek(at);
+            self.lands(what, n, at);
+        }
+    }
+
+    /// Whether the song is whole when it opens, and whether it is once the first seek comes.
+    const ARRIVALS: [(&str, bool, bool); 3] = [
+        ("whole", true, true),
+        ("on its way", false, false),
+        ("whole meanwhile", false, true),
+    ];
 
     /// Seeks and starts mid-song land where they were asked, in the sound and in what the page is
     /// told: in a whole song, one still on its way, and one that got whole meanwhile. (Before, a
     /// seek ahead played from 0:00, or went back to where it was.)
     #[test]
     fn a_seek_lands_in_a_stream_that_does_not_say_its_length() {
-        let reference = {
-            let src = std::io::Cursor::new(FRAGMENTED);
-            let mut d = pm_audio::play::Source::from_media_source(Box::new(src), Some("m4a"), "it").unwrap();
-            let mut all = Vec::new();
-            while let Some(b) = d.next_block().unwrap() {
-                if let Samples::PcmI32(v) = b.samples {
-                    all.extend(v);
-                }
-            }
-            all
-        };
-        assert_eq!(reference.len(), 160_000);
-        let place = |v: &[i32]| reference.windows(64).position(|w| w == v).map(|i| i as u64 / 8);
-        for (what, whole_after_ms) in [("whole", 0), ("on its way", 600_000), ("whole meanwhile", 700)] {
-            let mode = Mode {
-                whole_after_ms,
-                ..Mode::default()
-            };
-            let (url, _) = serve(FRAGMENTED.to_vec(), "audio/mp4", mode);
-            let heard: Arc<Mutex<Vec<Vec<i32>>>> = Arc::default();
-            let out = Listening {
-                inner: NullOutput::realtime(),
-                heard: heard.clone(),
-            };
-            let p = AppPlayer::new(Arc::new(out), OutputOwner::new());
-            let lands = |at: u64| {
-                let n = heard.lock().unwrap().len();
-                let asked = Instant::now();
-                let st = wait(&p, what, |s| {
-                    s.position_ms >= at && s.position_ms < at + 1_500 && heard.lock().unwrap().len() > n
-                });
-                // (played from 0:00 it would get there too, later)
-                assert!(
-                    asked.elapsed() < Duration::from_millis(2_500),
-                    "{what}: {at} ms came late"
-                );
-                let sound = place(heard.lock().unwrap().last().unwrap()).expect("part of the song");
-                assert!(
-                    (at..at + 3_000).contains(&sound),
-                    "{what}: asked {at} ms, heard {sound} ms"
-                );
-                assert_eq!(st.error, None, "{what}");
-                assert_eq!(st.duration_ms, None, "{what}: a length of 0 is none");
-            };
+        for (what, whole, whole_then) in ARRIVALS {
+            let f = Fragmented::new(!whole);
             // Started mid-song (the app opened again, a stream picked up after a break)
-            p.load(&url, 5_000, None).unwrap();
-            lands(5_000);
-            std::thread::sleep(Duration::from_millis(800));
-            p.seek(14_000);
-            lands(14_000);
-            p.seek(9_000);
-            lands(9_000);
-            p.pause();
-            wait(&p, "paused", |s| s.transport == Transport::Paused);
-            p.seek(12_000);
-            p.play().unwrap();
-            lands(12_000);
-            p.stop();
+            f.p.load(&f.url, 5_000, None).unwrap();
+            f.lands(what, 0, 5_000);
+            f.set(|n| &n.on_its_way, !whole_then);
+            f.seek_lands(what, 14_000);
+            f.seek_lands(what, 9_000);
+            f.p.pause();
+            wait(&f.p, "paused", |s| s.transport == Transport::Paused);
+            let n = f.blocks();
+            f.p.seek(12_000);
+            f.p.play().unwrap();
+            f.lands(what, n, 12_000);
+            f.p.stop();
+        }
+    }
+
+    /// A seek past the song's real end (its length unknown, nothing holds it) is its end, no error;
+    /// one back after it, while paused, still lands.
+    #[test]
+    fn a_seek_past_the_end_ends_a_song_of_unknown_length() {
+        for (what, whole, whole_then) in ARRIVALS {
+            let f = Fragmented::new(!whole);
+            f.p.load(&f.url, 0, None).unwrap();
+            wait(&f.p, what, |_| f.blocks() > 0);
+            f.set(|n| &n.on_its_way, !whole_then);
+            f.p.pause();
+            wait(&f.p, "paused", |s| s.transport == Transport::Paused);
+            let n = f.blocks();
+            f.p.seek(25_000);
+            f.p.seek(5_000);
+            f.p.play().unwrap();
+            f.lands(what, n, 5_000);
+            f.p.seek(25_000);
+            let st = wait(&f.p, what, |s| s.ended == 1 || s.error.is_some());
+            assert_eq!((st.error, st.broke), (None, false), "{what}");
+        }
+    }
+
+    /// Play after a pause goes on in the stream it has: a song on its way isn't asked for (and
+    /// read from its start) again.
+    #[test]
+    fn a_pause_does_not_ask_again_for_a_song_on_its_way() {
+        let f = Fragmented::new(true);
+        f.p.load(&f.url, 0, None).unwrap();
+        wait(&f.p, "playing", |s| s.position_ms > 300);
+        f.p.pause();
+        wait(&f.p, "paused", |s| s.transport == Transport::Paused);
+        let n = f.blocks();
+        f.p.play().unwrap();
+        wait(&f.p, "goes on", |_| f.blocks() > n);
+        let places = f.places();
+        assert!(places[n].0.abs_diff(places[n - 1].1) <= 1, "{places:?}");
+        assert_eq!(f.asks(), 1);
+    }
+
+    /// While the server doesn't answer a seek, the player does: a pause and another seek count at
+    /// once, and the last place asked for is the one that plays.
+    #[test]
+    fn a_seek_that_waits_for_the_server_does_not_hold_up_the_player() {
+        let f = Fragmented::new(true);
+        f.p.load(&f.url, 0, None).unwrap();
+        wait(&f.p, "playing", |_| f.blocks() > 0);
+        f.set(|n| &n.hold, true);
+        let n = f.blocks();
+        f.p.seek(14_000);
+        // (as long as the server holds its answers)
+        wait(&f.p, "there in the bar", |s| s.position_ms == 14_000);
+        f.p.pause();
+        wait(&f.p, "paused", |s| s.transport == Transport::Paused);
+        f.p.seek(8_000);
+        f.p.play().unwrap();
+        wait(&f.p, "on again", |s| {
+            s.transport == Transport::Playing && s.position_ms == 8_000
+        });
+        f.set(|n| &n.hold, false);
+        f.lands("the last one", n, 8_000);
+        assert!(f.places()[n..].iter().all(|b| b.0 < 14_000), "{:?}", f.places());
+    }
+
+    /// The server refuses the ask a seek makes: the song goes on from where it was, the bar with
+    /// it, and a later seek works.
+    #[test]
+    fn a_seek_the_server_refuses_leaves_the_song_playing() {
+        for whole in [false, true] {
+            let what = format!("whole {whole}");
+            let f = Fragmented::new(!whole);
+            f.p.load(&f.url, 0, None).unwrap();
+            wait(&f.p, "playing", |_| f.blocks() > 0);
+            if whole {
+                // (a seek back first is done without asking: that is where it goes on then)
+                f.seek_lands(&what, 9_000);
+            }
+            f.p.pause();
+            wait(&f.p, "paused", |s| s.transport == Transport::Paused);
+            f.set(|n| &n.refuse, true);
+            let n = f.blocks();
+            let mut from = f.places().last().unwrap().1;
+            if whole {
+                f.p.seek(2_000);
+                from = 2_000;
+            }
+            f.p.seek(14_000);
+            f.p.play().unwrap();
+            let st = wait(&f.p, "refused", |s| s.error.is_some());
+            assert!(st.error.unwrap().contains("503") && !st.broke, "{what}");
+            wait(&f.p, "goes on", |_| f.blocks() > n + 1);
+            let places = f.places();
+            assert!(places[n].0.abs_diff(from) <= 10, "{what}: {from} {places:?}");
+            assert!(
+                places[n..].windows(2).all(|w| w[1].0.abs_diff(w[0].1) <= 1),
+                "{what}: {places:?}"
+            );
+            let st = f.p.status();
+            let end = f.places().last().unwrap().1;
+            assert!(
+                (from.saturating_sub(10)..=end + 60).contains(&st.position_ms),
+                "{what}: {st:?}"
+            );
+            f.set(|n| &n.refuse, false);
+            let n = f.blocks();
+            f.p.seek(14_000);
+            f.jumps(&what, n, 14_000);
+        }
+    }
+
+    /// The stream breaks off while it is read up to the place asked for: it is asked for once more,
+    /// beside the player. Broken again, it is a break at that place (the page tries again there).
+    #[test]
+    fn a_stream_that_breaks_on_the_way_to_a_seek_is_asked_for_again() {
+        for mended in [true, false] {
+            let f = Fragmented::new(true);
+            f.p.load(&f.url, 0, None).unwrap();
+            wait(&f.p, "playing", |_| f.blocks() > 0);
+            f.now.cut.store(if mended { 1 } else { 2 }, Ordering::SeqCst);
+            f.set(|n| &n.hold, true);
+            let n = f.blocks();
+            f.p.seek(16_000);
+            // (the page's place, which a break stops at, follows the zone's a moment later)
+            wait(&f.p, "there in the bar", |_| f.p.page().heard_at == 16_000);
+            f.set(|n| &n.hold, false);
+            if mended {
+                f.lands("mended", n, 16_000);
+            } else {
+                let st = wait(&f.p, "broke", |s| s.broke);
+                assert_eq!((st.position_ms, st.transport), (16_000, Transport::Paused));
+                assert!(
+                    f.places()[n..].windows(2).all(|w| w[1].0 >= w[0].0),
+                    "not from its start"
+                );
+            }
+            assert_eq!(f.asks(), 3);
         }
     }
 

@@ -88,9 +88,13 @@ struct PatternSource {
     mp3: bool,
     /// How a seek goes (from the uri): `brokenseek` takes it and then fails to read (TIDAL's
     /// segmented streams before TASK-seek-segmented-streams-1104), `noseek` refuses it (radio).
+    /// `later-` before either: it says so only after a few empty blocks (a stream asked for again).
     seek: SeekKind,
     /// A broken seek happened: the next read fails.
     broken: bool,
+    /// Empty blocks given before a broken seek's read fails.
+    empties: u8,
+    later: bool,
     /// Counted in [`FLAKY_LIVE`] while it exists (a `flaky-` item).
     flaky: bool,
 }
@@ -127,6 +131,15 @@ impl FrameSource for PatternSource {
     }
 
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+        if self.empties > 0 {
+            self.empties -= 1;
+            return Ok(Some(AudioBlock::pcm_i32(self.fmt, Vec::new())));
+        }
+        if self.broken && self.seek == SeekKind::Refused {
+            // (it is still where it was)
+            self.broken = false;
+            return Err(SourceError::Seek("no answer".into()));
+        }
         if self.broken {
             return Err(SourceError::Decode(
                 "isomp4: out-of-bounds seek for a non-seekable stream".into(),
@@ -146,8 +159,13 @@ impl FrameSource for PatternSource {
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.empties = if self.later { 3 } else { 0 };
         match self.seek {
             SeekKind::Works => {}
+            SeekKind::Refused if self.later => {
+                self.broken = true;
+                return Ok(());
+            }
             SeekKind::Broken => {
                 self.broken = true;
                 return Ok(());
@@ -250,6 +268,8 @@ impl SourceFactory for Factory {
             },
             // (`baddecode`: opens, and its first block does not decode)
             broken: item.uri.contains("baddecode"),
+            empties: 0,
+            later: item.uri.contains("later-"),
             flaky,
         }))
     }
@@ -1043,9 +1063,15 @@ async fn pause_resume_seek_positions() {
 /// A stream that takes a seek and then can't read (TIDAL's DASH before the segmented seek) goes
 /// on from where it was: the track doesn't end and the queue doesn't move on, and the caller
 /// hears that this stream cannot seek. One that refuses the seek (radio) keeps playing as it was.
+/// The same when a source finds out only a little later (`later-`).
 #[tokio::test]
 async fn a_seek_the_stream_cannot_follow_keeps_the_track_playing() {
-    for (uri, reopened) in [("a-brokenseek", true), ("a-noseek", false)] {
+    for (uri, went) in [
+        ("a-brokenseek", true),
+        ("a-noseek", false),
+        ("a-later-brokenseek", true),
+        ("a-later-noseek", true),
+    ] {
         let mut r = rig(&[(uri, RATE, 1000), ("b", RATE, 300)]);
         r.zone
             .enqueue(vec![QueueItem::new(uri), QueueItem::new("b")], Insert::End);
@@ -1069,11 +1095,15 @@ async fn a_seek_the_stream_cannot_follow_keeps_the_track_playing() {
         );
         let evs = kinds(&drain_events(&mut r.events));
         let mut expect = vec![format!("start:{uri}:false")];
-        if reopened {
+        if went {
+            let why = match uri {
+                "a-later-noseek" => "seek failed: no answer",
+                _ => "decode error: isomp4: out-of-bounds seek for a non-seekable stream",
+            };
             expect.extend([
                 "seek:70".to_string(),
                 "seek:40".into(),
-                "error:this stream cannot seek (decode error: isomp4: out-of-bounds seek for a non-seekable stream)".into(),
+                format!("error:this stream cannot seek ({why})"),
             ]);
         } else {
             expect.push("error:this stream cannot seek (seek failed: a live stream)".into());
@@ -1410,6 +1440,28 @@ async fn crossfade_mixes_the_next_track_over_the_end() {
         ["start:a:false", "end:a", "start:b:false", "end:b", "stopped"]
     );
     assert_eq!(*r.rec.opens.lock().unwrap(), 1, "one sink throughout");
+}
+
+/// A seek into the last seconds that is still under way starts no fade: it may fail yet, and the
+/// next track would come in where the song went on instead.
+#[tokio::test]
+async fn a_seek_under_way_to_the_end_starts_no_crossfade() {
+    let r = rig(&[("a-later-noseek", RATE, 1000), ("b", RATE, 1000)]);
+    r.zone.set_crossfade_ms(30);
+    r.zone.enqueue(
+        vec![QueueItem::new("a-later-noseek"), QueueItem::new("b")],
+        Insert::End,
+    );
+    r.zone.play();
+    r.gate.allow(3);
+    wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+    r.gate.blocked().await;
+    r.zone.seek_ms(80);
+    r.gate.allow(1000);
+    r.zone.wait_stopped().await;
+    let got = r.rec.samples.lock().unwrap().clone();
+    assert_eq!(got[..600], frames(0, 600)[..], "a alone until its own end's fade");
+    assert_eq!(got.len(), 1600);
 }
 
 /// A crossfade whose end doesn't fit what is left of a sized stream: the mix and the incoming

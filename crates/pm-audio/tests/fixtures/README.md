@@ -12,7 +12,10 @@ Fetched 2026-10-19 from `raw.githubusercontent.com/ietf-wg-cellar/flac-test-file
 | `63_predictor_overflow_check_24-bit.flac` | 63 - predictor overflow check, 24-bit.flac | 204 KB | 24-bit, full-scale extremes |
 | `14_wasted_bits.flac` | 14 - wasted bits.flac | 232 KB | wasted-bits subframes (decoder shift path) |
 
-Each file carries a STREAMINFO MD5 of the decoded PCM; the tests decode with
+`joined.ogg` (25 KB) is made here: 12 s of random noise (8 kHz mono, seed 7) written as Ogg Vorbis
+by libsndfile, its audio pages before 5 s left out, as a radio station joined midway comes.
+
+Each FLAC file carries a STREAMINFO MD5 of the decoded PCM; the tests decode with
 verification on and assert the MD5 matches, which proves bit-exact decoding.
 
 No ALAC (`.m4a`) fixture is included: there is no encoder on the build

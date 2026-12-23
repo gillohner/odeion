@@ -701,7 +701,7 @@ impl Engine {
             return;
         };
         let at = c.paused_at_ms.take().unwrap_or(0);
-        if let Err(e) = c.source.seek_ms(at) {
+        if let Err(e) = c.source.resume_ms(at) {
             // A live or forward-only stream (internet radio, a controller's HTTP flow): carry on
             // from where it is; only the audio buffered at the pause is skipped.
             tracing::info!(zone = %self.id, "resume without seeking back ({e})");
@@ -833,7 +833,10 @@ impl Engine {
         if let Err(e) = c.source.seek_ms(ms) {
             // A stream that cannot seek keeps playing from where it is; the caller hears why.
             tracing::info!(zone = %self.id, "seek not possible: {e}");
-            c.base_ms = before;
+            c.base_ms = c.source.place_ms().unwrap_or(before);
+            if c.paused_at_ms.is_some() {
+                c.paused_at_ms = Some(c.base_ms);
+            }
             c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
             self.dirty = true;
             self.emit(ZoneEvent::Error {
@@ -856,7 +859,8 @@ impl Engine {
     /// The source took a seek, then failed to read (a stream that can't seek but said it could:
     /// TASK-seek-segmented-streams-1104). The track is opened again and goes on from where it
     /// was before the seek, and the caller hears that this stream cannot seek. False when that
-    /// isn't possible either (the track then ends as on any read error).
+    /// isn't possible either (the track then ends as on any read error). A source that says the
+    /// seek failed ([`SourceError::Seek`]) goes on by itself and isn't opened again.
     fn recover_from_seek(&mut self, e: &SourceError) -> bool {
         let Some(c) = self.current.as_mut() else {
             return false;
@@ -864,6 +868,12 @@ impl Engine {
         let Some(before) = c.seek_from.take() else {
             return false;
         };
+        if matches!(e, SourceError::Seek(_)) {
+            let before = c.source.place_ms().unwrap_or(before);
+            tracing::info!(zone = %self.id, "seek not possible: {e}; going on from {before} ms");
+            self.back_to(before, e);
+            return true;
+        }
         let item = c.item.clone();
         let fresh = match self.factory.open(&item) {
             Ok(s) => s,
@@ -880,10 +890,17 @@ impl Engine {
         }
         let fps = u64::from(fresh.format().frames_per_second());
         tracing::info!(zone = %self.id, "the stream failed after a seek ({e}); going on from {before} ms");
-        c.source = Box::new(crate::source::SkipFrames {
-            inner: fresh,
-            left: before * fps / 1000,
-        });
+        c.source = Box::new(crate::source::SkipFrames::new(fresh, before * fps / 1000));
+        self.back_to(before, e);
+        true
+    }
+
+    /// The seek failed (`e`) and the source goes on from `before`: so does the clock, and the caller
+    /// hears why.
+    fn back_to(&mut self, before: u64, e: &SourceError) {
+        let Some(c) = self.current.as_mut() else {
+            return;
+        };
         c.base_ms = before;
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if c.paused_at_ms.is_some() {
@@ -894,7 +911,6 @@ impl Engine {
         self.emit(ZoneEvent::Error {
             message: format!("this stream cannot seek ({e})"),
         });
-        true
     }
 
     /// Stop now: discard buffered audio and close the sink.
@@ -1186,15 +1202,23 @@ impl Engine {
             return;
         };
         let read = cur.source.next_block();
-        if read.is_ok() {
+        // (an empty block: still on its way to where it was sought)
+        if matches!(&read, Ok(b) if b.as_ref().is_none_or(|b| !b.is_empty())) {
             cur.seek_from = None;
         }
-        if matches!(read, Ok(Some(_))) {
+        if matches!(&read, Ok(Some(b)) if !b.is_empty()) {
             cur.gave_audio = true;
             self.silent.clear();
         }
         match read {
             Err(e) if self.recover_from_seek(&e) => {}
+            // Nothing yet: no part of the song (its place may still change, so no crossfade)
+            Ok(Some(block)) if block.is_empty() => {
+                self.maybe_prefetch();
+                if self.last_position_publish.elapsed() >= POSITION_INTERVAL {
+                    self.publish();
+                }
+            }
             Ok(Some(block)) => {
                 let Some(cur) = self.current.as_mut() else {
                     return;

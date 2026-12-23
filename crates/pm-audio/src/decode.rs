@@ -27,7 +27,7 @@ use symphonia::core::codecs::audio::well_known::{
 };
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::errors::Error as SymError;
+use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
@@ -45,6 +45,9 @@ pub struct Decoder {
     ticks_per_second: f64,
     /// After a seek: drop frames before this timestamp.
     skip_until: Option<Timestamp>,
+    /// Where the last packet read starts (the stream's first timestamp before any): the end is
+    /// after it.
+    last: Timestamp,
     finished: bool,
 }
 
@@ -133,6 +136,7 @@ impl Decoder {
             .time_base
             .map(|tb| tb.denom.get() as f64 / tb.numer.get() as f64)
             .unwrap_or(sample_rate as f64);
+        let last = track.start_ts;
         let duration_ms = match (track.num_frames, track.time_base, track.duration) {
             (Some(n), _, _) => Some(n * 1000 / sample_rate as u64),
             (None, Some(tb), Some(d)) => tb.calc_duration(d).map(|t| t.as_millis() as u64),
@@ -155,6 +159,7 @@ impl Decoder {
             duration_ms,
             ticks_per_second,
             skip_until: None,
+            last,
             finished: false,
         })
     }
@@ -203,6 +208,7 @@ impl Decoder {
                 continue;
             }
             let pts = packet.pts;
+            self.last = pts;
             let decoded = match self.decoder.decode(&packet) {
                 Ok(buf) => buf,
                 Err(SymError::DecodeError(m)) => {
@@ -245,15 +251,24 @@ impl Decoder {
     }
 
     /// Accurate seek: the next block starts at `ms` (frames before it are
-    /// dropped).
+    /// dropped). Past the end there is none left.
     pub fn seek_ms(&mut self, ms: u64) -> Result<(), AudioError> {
-        let seeked = self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time: Time::from_millis_u64(ms),
-                track_id: Some(self.track_id),
-            },
-        )?;
+        let to = SeekTo::Time {
+            time: Time::from_millis_u64(ms),
+            track_id: Some(self.track_id),
+        };
+        let seeked = match self.format.seek(SeekMode::Accurate, to) {
+            // (a stream that doesn't say its length: nobody could hold the seek to it. A place
+            // before the first timestamp is out of range too: a station joined midway)
+            Err(SymError::SeekError(SeekErrorKind::OutOfRange))
+                if self.duration_ms.is_none_or(|d| ms >= d)
+                    && ms as f64 * self.ticks_per_second / 1000.0 > self.last.get() as f64 =>
+            {
+                self.finished = true;
+                return Ok(());
+            }
+            r => r?,
+        };
         self.decoder.reset();
         self.finished = false;
         self.skip_until = Some(seeked.required_ts);

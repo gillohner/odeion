@@ -9,8 +9,8 @@ use pm_audio::{PipelineConfig, Plan};
 use pm_model::{AudioBlock, AudioFormat, OutputCaps};
 use pm_zones::{FrameSource, OutputId, Processor, QueueItem, SourceError, SourceFactory, StreamInfo};
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// What a refusal's message starts with: the URL opened, but it is something the app can't play
 /// itself (a playlist, a web page, a codec it doesn't decode). Anything else (the node busy, the
@@ -78,14 +78,47 @@ pub struct UrlSource {
     seekable: bool,
     /// Frames still to leave out, after a seek in a stream read from its start.
     skip: u64,
+    /// The frame the next block of `inner` that is given starts at.
+    at: u64,
+    /// The stream being opened again for a seek; `inner` stays as it was until it is there.
+    seeking: Option<Seeking>,
+    /// How often the stream broke off on the way to `at`: once, it is asked for again.
+    broke: u8,
+    /// Keeps the reader of `inner` going, when a seek opened it (see [`Seeking::wanted`]).
+    _wanted: Option<Arc<()>>,
+}
+
+/// A seek's stream on its way.
+struct Seeking {
+    answer: mpsc::Receiver<Result<Reopened, String>>,
+    /// Let go (another seek, a stop), the stream's reader stops at its next read.
+    wanted: Arc<()>,
+}
+
+/// The stream opened again, at the place a seek asked for once `skip` frames are left out.
+struct Reopened {
+    inner: pm_audio::play::Source,
+    seekable: bool,
+    skip: u64,
+    at: u64,
+}
+
+/// How long one [`UrlSource::next_block`] waits for a seek under way, or goes on leaving out
+/// blocks: then the zone looks for a stop, a pause or another seek.
+const ONE_TURN: Duration = Duration::from_millis(50);
+
+/// `ms` in frames of `format`.
+fn frames_at(format: AudioFormat, ms: u64) -> u64 {
+    ms.saturating_mul(u64::from(format.frames_per_second())) / 1000
 }
 
 /// Ask for `url` and probe it: the decoder, its length in bytes, and whether it seeks.
 fn open_stream(
     client: &reqwest::blocking::Client,
     url: &str,
+    wanted: Option<Weak<()>>,
 ) -> Result<(pm_audio::play::Source, Option<u64>, bool), String> {
-    let reader = RangeReader::open(client, url)?;
+    let reader = RangeReader::open(client, url)?.while_wanted(wanted);
     let ext = ext_for(reader.content_type(), url).map_err(|why| format!("{CANT_PLAY_HERE}{why}"))?;
     let bytes = reader.len();
     let seekable = symphonia::core::io::MediaSource::is_seekable(&reader);
@@ -101,6 +134,48 @@ fn open_stream(
     Ok((inner, bytes, seekable))
 }
 
+impl UrlSource {
+    /// `at` in ms.
+    fn place(&self) -> u64 {
+        self.at * 1000 / u64::from(self.inner.format().frames_per_second().max(1))
+    }
+
+    /// Open the URL again for a seek to `ms`, on a thread of its own: the server may take seconds
+    /// to answer for a song on its way, and one that doesn't say its length is read part by part
+    /// up to `ms`.
+    fn reopen_at(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.seeking = None;
+        let (client, url, format) = (self.client.clone(), self.url.clone(), self.inner.format());
+        let (tx, answer) = mpsc::channel();
+        let wanted = Arc::new(());
+        let weak = Arc::downgrade(&wanted);
+        std::thread::Builder::new()
+            .name("app-seek".into())
+            .spawn(move || {
+                let opened = open_stream(&client, &url, Some(weak)).and_then(|(mut inner, _, seekable)| {
+                    if inner.format() != format {
+                        return Err("the stream changed its format".into());
+                    }
+                    let at = frames_at(format, ms);
+                    if seekable {
+                        inner.seek_ms(ms).map_err(|e| e.to_string())?;
+                    }
+                    Ok(Reopened {
+                        inner,
+                        seekable,
+                        skip: if seekable { 0 } else { at },
+                        at,
+                    })
+                });
+                // (nobody there: another seek or a stop came first)
+                let _ = tx.send(opened);
+            })
+            .map_err(|e| SourceError::Seek(e.to_string()))?;
+        self.seeking = Some(Seeking { answer, wanted });
+        Ok(())
+    }
+}
+
 impl FrameSource for UrlSource {
     fn format(&self) -> AudioFormat {
         self.inner.format()
@@ -108,46 +183,88 @@ impl FrameSource for UrlSource {
     fn duration_ms(&self) -> Option<u64> {
         self.inner.duration_ms()
     }
-    /// Leaves out at most 64 blocks a call (an empty block then), so the zone keeps answering
-    /// stop, pause and next while a long stretch is skipped.
+    /// Takes one turn of waiting for a seek or of leaving out blocks (an empty block then), so the
+    /// zone keeps answering stop, pause and next meanwhile.
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
-        let mut dropped = 0;
+        let turn = Instant::now();
+        if let Some(seeking) = self.seeking.take() {
+            let got = match seeking.answer.recv_timeout(ONE_TURN) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.seeking = Some(seeking);
+                    return Ok(Some(AudioBlock::pcm_i32(self.inner.format(), Vec::new())));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("the app's decoder stopped on this stream".to_string())
+                }
+                Ok(got) => got,
+            };
+            match got {
+                Ok(new) => {
+                    self.inner = new.inner;
+                    self.seekable = new.seekable;
+                    self.skip = new.skip;
+                    self.at = new.at;
+                    self._wanted = Some(seeking.wanted);
+                }
+                // (`inner` goes on: from where it is, or to an earlier seek's place)
+                Err(why) => return Err(SourceError::Seek(why)),
+            }
+        }
         loop {
-            let Some(mut b) = FrameSource::next_block(&mut self.inner)? else {
-                return Ok(None);
+            let mut b = match FrameSource::next_block(&mut self.inner) {
+                Ok(Some(b)) => b,
+                Ok(None) => return Ok(None),
+                // Broke off on the way there: asked for once more, then the seek has failed (and
+                // the next read says the break)
+                Err(e) if self.skip > 0 && self.broke < 2 => {
+                    self.broke += 1;
+                    if self.broke == 2 {
+                        return Err(SourceError::Seek(e.to_string()));
+                    }
+                    tracing::info!("the stream broke off while it was read up to a seek's place: {e}");
+                    self.reopen_at(self.place())?;
+                    return Ok(Some(AudioBlock::pcm_i32(self.inner.format(), Vec::new())));
+                }
+                Err(e) => return Err(e),
             };
             if self.skip > 0 {
                 let n = self.skip.min(b.frames() as u64);
                 b.drop_front(n as usize);
                 self.skip -= n;
-                dropped += 1;
-                if b.is_empty() && dropped < 64 {
+                if b.is_empty() && turn.elapsed() < ONE_TURN {
                     continue;
                 }
             }
+            self.at += b.frames() as u64;
             return Ok(Some(b));
         }
     }
     /// In a stream without ranges the URL is asked for again: whole by now, it seeks like a file;
     /// else it is read from its start up to `ms`. The server is this app or the node, which
-    /// answers from the same download: the service is not asked again for a song on its way.
+    /// answers for a TIDAL or Qobuz song on its way from the same download. Ahead in a stream that
+    /// doesn't say its length likewise: every part up to `ms` is looked up.
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        if !self.seekable {
-            let (inner, _, seekable) =
-                open_stream(&self.client, &self.url).map_err(|e| SourceError::Seek(e.to_string()))?;
-            if inner.format() != self.inner.format() {
-                return Err(SourceError::Seek("the stream changed its format".into()));
-            }
-            self.inner = inner;
-            self.seekable = seekable;
-            if !seekable {
-                self.skip = ms * u64::from(self.format().frames_per_second()) / 1000;
-                return Ok(());
-            }
+        let at = frames_at(self.format(), ms);
+        self.broke = 0;
+        if !self.seekable || (self.inner.duration_ms().is_none() && at > self.at) {
+            return self.reopen_at(ms);
         }
+        self.seeking = None;
         FrameSource::seek_ms(&mut self.inner, ms)?;
         self.skip = 0;
+        self.at = at;
         Ok(())
+    }
+    /// A stream without ranges goes on from what is read of it: asked for again, it would be read
+    /// from its start for the moment the output held at the pause.
+    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        if self.seeking.is_some() || (!self.seekable && frames_at(self.format(), ms) <= self.at) {
+            return Ok(());
+        }
+        self.seek_ms(ms)
+    }
+    fn place_ms(&self) -> Option<u64> {
+        Some(self.place())
     }
     fn finalize(&mut self) -> Option<bool> {
         FrameSource::finalize(&mut self.inner)
@@ -251,7 +368,7 @@ impl UrlSources {
             }
         }
         self.mark(url, false);
-        let (inner, bytes, seekable) = open_stream(&self.client, url)?;
+        let (inner, bytes, seekable) = open_stream(&self.client, url, None)?;
         let mut info = inner.stream_info();
         if inner.is_lossy() {
             info.bitrate_kbps = match (bytes, inner.duration_ms()) {
@@ -266,6 +383,10 @@ impl UrlSources {
             url: url.to_string(),
             seekable,
             skip: 0,
+            at: 0,
+            seeking: None,
+            broke: 0,
+            _wanted: None,
         }))
     }
 

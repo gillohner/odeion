@@ -73,6 +73,12 @@ impl FrameSource for WithReplayGain {
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
         self.inner.seek_ms(ms)
     }
+    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.inner.resume_ms(ms)
+    }
+    fn place_ms(&self) -> Option<u64> {
+        self.inner.place_ms()
+    }
     fn finalize(&mut self) -> Option<bool> {
         self.inner.finalize()
     }
@@ -95,7 +101,29 @@ impl FrameSource for WithReplayGain {
 pub struct SkipFrames {
     pub inner: Box<dyn FrameSource>,
     /// Frames still to leave out.
-    pub left: u64,
+    left: u64,
+    /// A seek may be under way (in a source that keeps count of its place; any other is there at
+    /// once): what was left before it, and where `inner` was.
+    held: Option<(u64, u64)>,
+}
+
+impl SkipFrames {
+    pub fn new(inner: Box<dyn FrameSource>, left: u64) -> Self {
+        Self {
+            inner,
+            left,
+            held: None,
+        }
+    }
+
+    /// The seek failed: what was left counts again, unless `inner` has moved since (an earlier
+    /// seek had already taken it elsewhere).
+    fn put_back(&mut self) {
+        if let Some((left, place)) = self.held.take() {
+            let moved = self.inner.place_ms() != Some(place);
+            self.left = if moved { 0 } else { left };
+        }
+    }
 }
 
 impl FrameSource for SkipFrames {
@@ -110,9 +138,20 @@ impl FrameSource for SkipFrames {
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         let mut dropped = 0;
         loop {
-            let Some(mut b) = self.inner.next_block()? else {
-                return Ok(None);
+            let mut b = match self.inner.next_block() {
+                Ok(Some(b)) => b,
+                Ok(None) => return Ok(None),
+                Err(e) => {
+                    if matches!(e, SourceError::Seek(_)) {
+                        self.put_back();
+                    }
+                    return Err(e);
+                }
             };
+            if b.is_empty() {
+                return Ok(Some(b));
+            }
+            self.held = None;
             if self.left > 0 {
                 let n = self.left.min(b.frames() as u64);
                 b.drop_front(n as usize);
@@ -126,9 +165,31 @@ impl FrameSource for SkipFrames {
         }
     }
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
-        self.inner.seek_ms(ms)?;
+        let place = self.inner.place_ms();
+        // (an earlier seek has worked: what was left before it is over, also when this one goes back)
+        if self.held.is_some_and(|(_, at)| Some(at) != place) {
+            self.held = None;
+        }
+        if let Err(e) = self.inner.seek_ms(ms) {
+            self.put_back();
+            return Err(e);
+        }
+        if self.held.is_none() {
+            self.held = place.map(|at| (self.left, at));
+        }
         self.left = 0;
         Ok(())
+    }
+    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        // (nothing was given yet since that place)
+        if self.left > 0 {
+            return Ok(());
+        }
+        self.inner.resume_ms(ms)
+    }
+    fn place_ms(&self) -> Option<u64> {
+        let left = self.left * 1000 / u64::from(self.format().frames_per_second().max(1));
+        self.inner.place_ms().map(|at| at + left)
     }
     /// Not the whole stream was played: no whole-file check.
     fn finalize(&mut self) -> Option<bool> {
@@ -154,10 +215,21 @@ pub trait FrameSource: Send {
     /// The source's native format; every block has it.
     fn format(&self) -> AudioFormat;
     fn duration_ms(&self) -> Option<u64>;
-    /// Next block, `None` at the end of the track.
+    /// Next block, `None` at the end of the track. An empty one: nothing yet (a seek under way),
+    /// ask again. [`SourceError::Seek`]: the last seek didn't work after all, and the source goes
+    /// on from [`Self::place_ms`] (where it was before the seek when it can't say).
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError>;
     /// Accurate seek: the next block starts at `ms`.
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError>;
+    /// Play goes on after a pause at `ms`, at most what an output holds behind the next block.
+    /// A source for which a seek costs a lot may go on from its next block instead.
+    fn resume_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.seek_ms(ms)
+    }
+    /// Where the next block with audio starts, when the source keeps count.
+    fn place_ms(&self) -> Option<u64> {
+        None
+    }
     /// Codec verification once the end was reached (FLAC MD5); `None` when
     /// the codec has none.
     fn finalize(&mut self) -> Option<bool> {
@@ -270,20 +342,129 @@ mod skip_tests {
 
     #[test]
     fn skip_frames_leaves_out_the_start_and_hands_back_control_on_a_long_skip() {
-        let mut s = SkipFrames {
-            inner: Box::new(Count(0)),
-            left: 25,
-        };
+        let mut s = SkipFrames::new(Box::new(Count(0)), 25);
         let b = s.next_block().unwrap().unwrap();
         assert_eq!(b.samples, pm_model::Samples::PcmI32((25..30).collect()));
         // 64 blocks dropped, then an empty block: the engine gets a turn
-        let mut s = SkipFrames {
-            inner: Box::new(Count(0)),
-            left: 1000,
-        };
+        let mut s = SkipFrames::new(Box::new(Count(0)), 1000);
         assert!(s.next_block().unwrap().unwrap().is_empty());
         assert_eq!(s.left, 1000 - 640);
         let b = s.next_block().unwrap().unwrap();
         assert_eq!(b.samples, pm_model::Samples::PcmI32((1000..1010).collect()));
+    }
+
+    /// [`Count`], whose every seek fails a block later; one to an even second has worked by then.
+    /// One that doesn't know its place (`2`: false) is there at once instead.
+    struct Refusing(Count, u8, bool);
+
+    impl FrameSource for Refusing {
+        fn format(&self) -> AudioFormat {
+            self.0.format()
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            None
+        }
+        fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+            self.1 = self.1.saturating_sub(1);
+            match self.1 {
+                2 => Ok(Some(AudioBlock::pcm_i32(self.format(), Vec::new()))),
+                1 => Err(SourceError::Seek("no".into())),
+                _ => self.0.next_block(),
+            }
+        }
+        fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+            if ms > 9000 {
+                return Err(SourceError::Seek("no".into()));
+            }
+            if ms.is_multiple_of(2000) {
+                self.0 .0 = ms;
+            }
+            self.1 = if self.2 { 3 } else { 0 };
+            Ok(())
+        }
+        fn place_ms(&self) -> Option<u64> {
+            self.2.then_some(self.0 .0)
+        }
+    }
+
+    /// A seek during the skip that fails a moment later: the skip goes on, to the same place.
+    #[test]
+    fn a_seek_that_fails_leaves_the_skip_as_it_was() {
+        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 1000);
+        assert!(s.next_block().unwrap().unwrap().is_empty());
+        // (paused and on again meanwhile: nothing was given yet)
+        s.resume_ms(1000).unwrap();
+        assert_eq!((s.left, s.held), (360, None), "not sought");
+        assert!(s.seek_ms(10_000).is_err());
+        assert_eq!(s.place_ms(), Some(1000));
+        // Refused at once, while another is under way
+        s.seek_ms(3000).unwrap();
+        assert!(s.seek_ms(10_000).is_err());
+        assert_eq!((s.left, s.place_ms()), (360, Some(1000)));
+        s.seek_ms(3000).unwrap();
+        s.seek_ms(5000).unwrap();
+        assert!(s.next_block().unwrap().unwrap().is_empty());
+        assert!(matches!(s.next_block(), Err(SourceError::Seek(_))));
+        assert_eq!(s.place_ms(), Some(1000));
+        let b = s.next_block().unwrap().unwrap();
+        assert_eq!(b.samples, pm_model::Samples::PcmI32((1000..1010).collect()));
+    }
+
+    /// There and back to where the skip was, then one that fails: it goes on from there.
+    #[test]
+    fn a_seek_that_fails_after_a_way_there_and_back_leaves_nothing_out() {
+        let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 5000);
+        for _ in 0..3 {
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+        }
+        // (three turns of 640 frames, and on to an even second)
+        s.inner.seek_ms(2000).unwrap();
+        s.seek_ms(4000).unwrap();
+        s.seek_ms(2000).unwrap();
+        s.seek_ms(5000).unwrap();
+        assert!(s.next_block().unwrap().unwrap().is_empty());
+        assert!(matches!(s.next_block(), Err(SourceError::Seek(_))));
+        assert_eq!(s.place_ms(), Some(2000));
+    }
+
+    /// The same in a source that doesn't say where it is: its seeks work or fail at once.
+    #[test]
+    fn a_seek_refused_at_once_in_a_source_without_a_place() {
+        let skipping = || {
+            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, false)), 1000);
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+            s
+        };
+        let mut s = skipping();
+        assert!(s.seek_ms(10_000).is_err());
+        let b = s.next_block().unwrap().unwrap();
+        assert_eq!(b.samples, pm_model::Samples::PcmI32((1000..1010).collect()));
+        let mut s = skipping();
+        s.seek_ms(4000).unwrap();
+        assert!(s.seek_ms(10_000).is_err());
+        let b = s.next_block().unwrap().unwrap();
+        assert_eq!(b.samples, pm_model::Samples::PcmI32((4000..4010).collect()));
+    }
+
+    /// The seek before it worked: it goes on from there, and nothing more is left out.
+    #[test]
+    fn a_seek_that_fails_after_one_that_worked_goes_on_from_that() {
+        for refused_at_once in [false, true] {
+            let mut s = SkipFrames::new(Box::new(Refusing(Count(0), 0, true)), 1000);
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+            s.seek_ms(4000).unwrap();
+            assert!(s.next_block().unwrap().unwrap().is_empty());
+            if refused_at_once {
+                assert!(s.seek_ms(10_000).is_err());
+                s.next_block().unwrap_err();
+            } else {
+                s.seek_ms(5000).unwrap();
+                assert!(s.next_block().unwrap().unwrap().is_empty());
+                assert!(matches!(s.next_block(), Err(SourceError::Seek(_))));
+            }
+            assert_eq!(s.place_ms(), Some(4000));
+            let b = s.next_block().unwrap().unwrap();
+            assert_eq!(b.samples, pm_model::Samples::PcmI32((4000..4010).collect()));
+        }
     }
 }

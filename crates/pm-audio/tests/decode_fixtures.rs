@@ -152,6 +152,19 @@ fn flac_seek_then_md5_still_matches_full_decode() {
     assert_eq!(rest.samples, Samples::PcmI32(full[skip..].to_vec()));
 }
 
+/// A station joined midway (its clock is past the listener's): a seek to a place before its first
+/// sound (Play after a pause) is refused, not taken for its end, and it goes on.
+#[test]
+fn a_seek_before_a_stream_joined_midway_is_not_its_end() {
+    let src = symphonia::core::io::ReadOnlySource::new(std::io::Cursor::new(
+        std::fs::read(fixture("joined.ogg")).unwrap(),
+    ));
+    let mut d = Decoder::from_media_source(Box::new(src), Some("ogg"), "it").unwrap();
+    assert!(!d.next_block().unwrap().unwrap().is_empty());
+    assert!(d.seek_ms(1_000).is_err());
+    assert!(!d.next_block().unwrap().unwrap().is_empty());
+}
+
 #[test]
 fn unsupported_and_missing_files() {
     let dir = tempfile::tempdir().unwrap();

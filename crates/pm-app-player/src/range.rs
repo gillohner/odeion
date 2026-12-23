@@ -7,6 +7,7 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::StatusCode;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Weak;
 use std::time::Duration;
 
 /// The header that says an ask is for the next song, opened while one plays (`1`).
@@ -28,6 +29,8 @@ pub struct RangeReader {
     body: Option<(Response, u64)>,
     /// Pause before asking again (shorter in tests).
     backoff: Duration,
+    /// Set: it reads only while somebody holds this (a seek's stream, see `source`).
+    wanted: Option<Weak<()>>,
 }
 
 impl std::fmt::Debug for RangeReader {
@@ -114,7 +117,18 @@ impl RangeReader {
             pos: 0,
             body: Some((resp, 0)),
             backoff: Duration::from_millis(800),
+            wanted: None,
         })
+    }
+
+    /// Reads fail once nobody holds `wanted` any more.
+    pub fn while_wanted(mut self, wanted: Option<Weak<()>>) -> Self {
+        self.wanted = wanted;
+        self
+    }
+
+    fn given_up(&self) -> bool {
+        self.wanted.as_ref().is_some_and(|w| w.strong_count() == 0)
     }
 
     /// What the server says it sent (`audio/flac`), without parameters.
@@ -182,6 +196,12 @@ impl Read for RangeReader {
         }
         let mut tries = 0;
         loop {
+            if self.given_up() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "nobody waits for this any more",
+                ));
+            }
             if self.body.as_ref().is_none_or(|(_, at)| *at != self.pos) {
                 if let Err(e) = self.reopen() {
                     // A broken link: once it's back, from here
@@ -275,17 +295,37 @@ pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    /// What the test server does from now on, switched by the test while it runs.
+    #[derive(Default)]
+    pub struct Now {
+        /// Answers as for a song still on its way: 200 from the start, without its length or ranges.
+        pub on_its_way: AtomicBool,
+        /// Answers nobody until this is off again.
+        pub hold: AtomicBool,
+        /// Answers 503 to an ask from the start.
+        pub refuse: AtomicBool,
+        /// How many of its next answers for a song on its way break off half way.
+        pub cut: AtomicUsize,
+    }
+
+    impl Now {
+        /// One that lives as long as its server's threads.
+        pub fn new(on_its_way: bool) -> &'static Self {
+            let now: &'static Self = Box::leak(Box::default());
+            now.on_its_way.store(on_its_way, Ordering::SeqCst);
+            now
+        }
+    }
 
     /// How the test server answers.
     #[derive(Clone, Copy, Default)]
     pub struct Mode {
         /// Answer 200 with the whole body, ignoring Range.
         pub no_ranges: bool,
-        /// While set, answer as for a song still on its way: 200 from the start, without its
-        /// length or ranges; after this long since the server started, as usual.
-        pub whole_after_ms: u64,
+        pub now: Option<&'static Now>,
         /// Break off the first body after this many bytes.
         pub break_at: Option<usize>,
         /// ... and every body after it before its first byte.
@@ -305,7 +345,6 @@ pub(crate) mod tests {
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let (asked2, ct) = (asked.clone(), content_type.to_string());
         let broke = Arc::new(AtomicUsize::new(0));
-        let started = std::time::Instant::now();
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(s) = s else { continue };
@@ -333,7 +372,26 @@ pub(crate) mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(mode.delay_ms));
                     let mut w = s;
                     let len = body.len();
-                    let on_its_way = started.elapsed().as_millis() < u128::from(mode.whole_after_ms);
+                    let now =
+                        |f: fn(&Now) -> &AtomicBool| mode.now.is_some_and(|n| f(n).load(Ordering::SeqCst));
+                    while now(|n| &n.hold) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if now(|n| &n.refuse) && from == Some(0) {
+                        let _ = write!(w, "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                        return;
+                    }
+                    let on_its_way = now(|n| &n.on_its_way);
+                    let cut = |n: &Now| {
+                        let left = n.cut.load(Ordering::SeqCst);
+                        left > 0 && n.cut.fetch_sub(1, Ordering::SeqCst) > 0
+                    };
+                    if on_its_way && mode.now.is_some_and(cut) {
+                        // (chunked, as the node and the app send it: its end is not to be missed)
+                        let _ = write!(w, "HTTP/1.1 200 OK\r\ncontent-type: {ct}\r\ntransfer-encoding: chunked\r\n\r\n{len:x}\r\n");
+                        let _ = w.write_all(&body[..len / 2]);
+                        return;
+                    }
                     let (head, part) = match from {
                         _ if on_its_way => (
                             format!("HTTP/1.1 200 OK\r\ncontent-type: {ct}\r\nconnection: close\r\n\r\n"),
@@ -389,6 +447,23 @@ pub(crate) mod tests {
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, want);
+    }
+
+    /// Let go, it asks for nothing more.
+    #[test]
+    fn a_reader_nobody_wants_stops() {
+        let (url, asked) = serve(bytes(2_000_000), "audio/flac", Mode::default());
+        let wanted = Arc::new(());
+        let mut r = RangeReader::open(&client(), &url)
+            .unwrap()
+            .while_wanted(Some(Arc::downgrade(&wanted)));
+        let mut buf = [0u8; 1000];
+        r.seek(SeekFrom::Start(1_000_000)).unwrap();
+        r.read_exact(&mut buf).unwrap();
+        drop(wanted);
+        r.seek(SeekFrom::Start(0)).unwrap();
+        assert!(r.read(&mut buf).is_err());
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
     /// A seek far away asks for the rest from there; a short one reads on; the end is the end.

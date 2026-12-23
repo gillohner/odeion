@@ -289,6 +289,15 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
             "{quality}"
         );
     }
+    // (the last song's place is given back a moment after it is read; asked for before that, the song
+    // would come from what is still there)
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while s.streams.places_taken() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("every place given back");
     // Persistent refusal after one rediscovery switches the source off without removing the session.
     secret_ok.store(false, std::sync::atomic::Ordering::SeqCst);
     let req = Request::builder()
