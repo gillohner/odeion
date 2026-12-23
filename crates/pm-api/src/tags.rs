@@ -95,6 +95,14 @@ fn normal_label(label: &str) -> Result<String, ApiError> {
     Ok(make_tag(&probe, label)?.0.label)
 }
 
+/// Labels waiting on unmatched library tracks, keyed by `track_id`.
+pub(crate) fn pending_labels(lib: &Library) -> std::collections::HashMap<i64, Vec<String>> {
+    pending(lib)
+        .into_iter()
+        .map(|(id, list)| (id, list.into_iter().map(|(l, _)| l).collect()))
+        .collect()
+}
+
 /// Pending tags whose song has been matched since become ordinary tags (pushed by the sync).
 pub(crate) fn promote_pending(lib: &Library) -> Result<usize, ApiError> {
     let mut p = pending(lib);

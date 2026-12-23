@@ -149,6 +149,130 @@ async fn page_from(
     })
 }
 
+/// Saved tracks plus any plain-language note if a service stopped early.
+pub(crate) struct SavedTracks {
+    pub items: Vec<(String, SourceHit)>,
+    pub notes: Vec<String>,
+}
+
+/// Saved tracks on the asking person's connected services (`tidal`, `qobuz`), cached 5 minutes
+/// per `(service, person, account)` so smart collection previews stay fast. Returns up to 500
+/// per service and notes when truncated or incomplete.
+pub(crate) async fn saved_tracks(s: &NodeState) -> SavedTracks {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+    const MAX_PAGES: usize = 10;
+    const PAGE_SIZE: u32 = 50;
+    let who = asking();
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    for src in ["tidal", "qobuz"] {
+        if !s.source_enabled(src) {
+            continue;
+        }
+        let Some(account) = signed_in_account(s, &who, src).await else {
+            continue;
+        };
+        let key = format!("{src}|{}|{account}", who.tag());
+        if let Some((at, cached, note)) = saved_cache().lock().expect("saved cache").get(&key).cloned() {
+            if at.elapsed() < TTL {
+                let mut items = cached;
+                {
+                    let lib = s.library.lock().expect("library poisoned");
+                    for h in &mut items {
+                        h.library_track_id = None;
+                        h.library_album_id = None;
+                        crate::streaming::mark_library(&lib, h);
+                    }
+                }
+                if let Some(n) = note {
+                    notes.push(n);
+                }
+                out.extend(items.into_iter().map(|h| (src.to_string(), h)));
+                continue;
+            }
+        }
+        let mut items = Vec::new();
+        let mut offset = 0u32;
+        let mut ok = true;
+        let mut has_more = false;
+        for _ in 0..MAX_PAGES {
+            let q = PageQuery {
+                offset: Some(offset),
+                limit: Some(PAGE_SIZE),
+            };
+            match page_from(s, &who, src, Kind::Tracks, &q).await {
+                Ok(p) => {
+                    let next = p.next;
+                    items.extend(p.items);
+                    match next {
+                        Some(n) if n > offset => {
+                            has_more = true;
+                            offset = n;
+                        }
+                        _ => {
+                            has_more = false;
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!(source = src, "saved_tracks: {}", e.message);
+                    ok = false;
+                    has_more = false;
+                    break;
+                }
+            }
+        }
+        let title = crate::discover::service_title(src);
+        let note = if !ok {
+            Some(format!("Saved {title} tracks could not be read completely"))
+        } else if has_more {
+            Some(format!("Showing the first {} saved {title} tracks", items.len()))
+        } else {
+            None
+        };
+        {
+            let lib = s.library.lock().expect("library poisoned");
+            for h in &mut items {
+                crate::streaming::mark_library(&lib, h);
+            }
+        }
+        if ok || !items.is_empty() {
+            let mut cache = saved_cache().lock().expect("saved cache");
+            cache.retain(|_, (at, _, _)| at.elapsed() < TTL);
+            cache.insert(key, (std::time::Instant::now(), items.clone(), note.clone()));
+        }
+        if let Some(n) = note {
+            notes.push(n);
+        }
+        out.extend(items.into_iter().map(|h| (src.to_string(), h)));
+    }
+    SavedTracks { items: out, notes }
+}
+
+type SavedCache =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<SourceHit>, Option<String>)>>;
+
+fn saved_cache() -> &'static SavedCache {
+    static C: std::sync::OnceLock<SavedCache> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Drops cached saved tracks for one person and service (on sign-out so a switch of accounts
+/// never sees the previous account's tracks).
+pub(crate) fn clear_saved_tracks_for(who: &crate::accounts::Who, service: &str) {
+    let prefix = format!("{service}|{}|", who.tag());
+    saved_cache()
+        .lock()
+        .expect("saved cache")
+        .retain(|k, _| !k.starts_with(&prefix));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_saved_tracks_cache() {
+    saved_cache().lock().expect("saved cache").clear();
+}
+
 /// How long new releases are kept per person and service.
 const NEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 

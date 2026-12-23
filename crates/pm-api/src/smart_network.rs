@@ -75,26 +75,34 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     if !REACHES.contains(&r.reach.as_str()) {
         return Err(ApiError::bad_request("Tags from: me, following, friends or all"));
     }
-    if r.reach == "me" && !r.tags.is_empty() {
-        return Err(ApiError::bad_request(
-            "With your own tags only, use a tag rule; tags go with people you follow, friends or everyone",
-        ));
-    }
     if r.reach != "me" && r.tags.is_empty() {
         return Err(ApiError::bad_request(
             "Tags from the network need at least one tag",
         ));
     }
-    if pubky_music_specs::feed_tags(&r.tags)
-        .map_err(ApiError::bad_request)?
-        .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
+    if r.tags.len() > 20 {
+        return Err(ApiError::bad_request("Up to 20 tags"));
+    }
+    for t in &r.tags {
+        let clean = t.trim().trim_start_matches('#');
+        if clean.chars().count() > pubky_social_specs::VALIDATION_LIMITS.tag_label_max_length {
+            return Err(ApiError::bad_request(format!(
+                "Tags are at most {} characters",
+                pubky_social_specs::VALIDATION_LIMITS.tag_label_max_length
+            )));
+        }
+    }
+    if r.reach != "me"
+        && pubky_music_specs::feed_tags(&r.tags)
+            .map_err(ApiError::bad_request)?
+            .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
     {
         return Err(ApiError::bad_request("Up to 5 tags"));
     }
     if !matches!(r.tags_match.as_str(), "any" | "all") {
         return Err(ApiError::bad_request("match is any or all"));
     }
-    if r.tags_match == "all" && r.tags.len() > 3 {
+    if r.reach != "me" && r.tags_match == "all" && r.tags.len() > 3 {
         return Err(ApiError::bad_request("Every tag at once works with up to 3 tags"));
     }
     if r.network_limit.is_some_and(|n| n == 0 || n > 100) {
@@ -104,17 +112,24 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
 }
 
 type CacheKey = (Vec<String>, String, String, Option<String>);
-type Cache = Mutex<HashMap<CacheKey, (Instant, Vec<NetworkItem>)>>;
+type Cache = Mutex<HashMap<CacheKey, (Instant, Vec<NetworkItem>, Option<String>)>>;
 
 fn cache() -> &'static Cache {
     static C: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
+/// Network matches plus an optional truncation note.
+#[derive(Debug, Default)]
+pub(crate) struct NetworkAnswer {
+    pub items: Vec<NetworkItem>,
+    pub note: Option<String>,
+}
+
 /// Make every cached answer `by` older (tests: an answer past its time).
 #[cfg(test)]
 pub(crate) fn age_answers(by: Duration) {
-    for (at, _) in cache().lock().expect("network cache").values_mut() {
+    for (at, _, _) in cache().lock().expect("network cache").values_mut() {
         *at = at.checked_sub(by).unwrap_or(*at);
     }
 }
@@ -152,9 +167,9 @@ impl From<&str> for NoAnswer {
 /// The music people in the rules' reach tagged with the rules' tags; `Err` says in plain words
 /// why there is none now (no Pubky sign-in for a personal reach, Pinakes unreachable), with the
 /// last answer when Pinakes didn't answer.
-pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<Vec<NetworkItem>, NoAnswer> {
+pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnswer, NoAnswer> {
     if r.reach == "me" || r.tags.is_empty() {
-        return Ok(Vec::new());
+        return Ok(NetworkAnswer::default());
     }
     let tags = pubky_music_specs::feed_tags(&r.tags)?.unwrap_or_default();
     let viewer = match r.reach.as_str() {
@@ -165,16 +180,28 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<Vec<Network
                 .ok_or("Sign in with Pubky to use tags from people you follow")?,
         ),
     };
-    let limit = r.network_limit.unwrap_or(30);
+    let limit = r.network_limit.unwrap_or(100);
     let key: CacheKey = (
         tags.clone(),
         r.tags_match.clone(),
         r.reach.clone(),
         viewer.clone(),
     );
-    if let Some((at, items)) = cache().lock().expect("network cache").get(&key) {
+    if let Some((at, items, trunc)) = cache().lock().expect("network cache").get(&key).cloned() {
         if at.elapsed() < CACHE {
-            return Ok(items.iter().take(limit).cloned().collect());
+            let sliced: Vec<NetworkItem> = items.iter().take(limit).cloned().collect();
+            let note = if items.len() > limit || trunc.is_some() {
+                trunc.or_else(|| {
+                    Some(format!(
+                        "Showing the first {} network songs of {}",
+                        sliced.len(),
+                        items.len()
+                    ))
+                })
+            } else {
+                None
+            };
+            return Ok(NetworkAnswer { items: sliced, note });
         }
     }
     let d = s
@@ -194,7 +221,7 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<Vec<Network
             // What it said last time (however old) beats nothing: the playlist doesn't empty
             let last = cache().lock().expect("network cache").get(&key).cloned();
             return Err(match last {
-                Some((at, items)) => NoAnswer {
+                Some((at, items, _)) => NoAnswer {
                     note: format!(
                         "Pinakes didn't answer ({e}): this is what it found {} minutes ago",
                         at.elapsed().as_secs() / 60
@@ -205,6 +232,8 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<Vec<Network
             });
         }
     };
+    let has_more = found.cursor.is_some() || found.reach_truncated;
+    let raw_count = found.items.len();
     let cards: Vec<_> = found.items.into_iter().filter(|c| c.is_music()).collect();
     let items = crate::discover::items_for(s, cards);
     // Who tagged each, with which of the labels (Nexus, by URI)
@@ -336,11 +365,22 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<Vec<Network
     }
     // Playable here first, then the rest (cards)
     out.sort_by_key(|it| it.plays_from.is_none());
+    let truncated = has_more.then(|| format!("Showing the first {raw_count} network songs"));
     cache()
         .lock()
         .expect("network cache")
-        .insert(key, (Instant::now(), out.clone()));
-    Ok(out.into_iter().take(limit).collect())
+        .insert(key, (Instant::now(), out.clone(), truncated.clone()));
+    let sliced: Vec<NetworkItem> = out.iter().take(limit).cloned().collect();
+    let note = if out.len() > limit {
+        Some(format!(
+            "Showing the first {} network songs of {}",
+            sliced.len(),
+            out.len()
+        ))
+    } else {
+        truncated
+    };
+    Ok(NetworkAnswer { items: sliced, note })
 }
 
 /// The smart playlist as a music feed: its rules in the spec's terms (library ids become the

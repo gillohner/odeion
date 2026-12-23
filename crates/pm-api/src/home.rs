@@ -650,6 +650,7 @@ mod merge_tests {
             site: None,
             pinakes_id: None,
             group_size: None,
+            group_id: None,
             playable: None,
             also_on: Vec::new(),
             page: None,

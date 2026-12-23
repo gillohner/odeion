@@ -389,6 +389,7 @@ impl crate::signin::SignInSource for QobuzSignIn {
 
     fn sign_out_of(&self, s: &NodeState, who: &Who, _way: &str) -> Result<(), ApiError> {
         update(s, who, |st| st.session = None);
+        crate::service_library::clear_saved_tracks_for(who, "qobuz");
         crate::search::forget_answers(s);
         Ok(())
     }
@@ -410,6 +411,7 @@ pub(crate) async fn logout(
 ) -> ApiResult<QobuzStatus> {
     let who = Who::of(&caller);
     update(&s, &who, |st| st.session = None);
+    crate::service_library::clear_saved_tracks_for(&who, "qobuz");
     crate::search::forget_answers(&s);
     Ok(Json(view(&s, &who)))
 }

@@ -1786,6 +1786,7 @@ impl crate::signin::SignInSource for TidalSignIn {
 /// Sign out of one way: the device way also goes off, so TIDAL falls back to the official app.
 /// A browser sign-in on its way is dropped too, so its token answer is not kept after this.
 pub(crate) fn sign_out_of(s: &NodeState, who: &Who, way: &str) -> Result<(), ApiError> {
+    crate::service_library::clear_saved_tracks_for(who, "tidal");
     if way != WAY_APP {
         crate::tidal_unofficial::update(s, who, |st| {
             st.session = None;
