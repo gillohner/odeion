@@ -110,7 +110,45 @@
     $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); discoverPlay(items[Number(b.dataset.dplay)], null, b); });
     // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
     $$('[data-view="sources"]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); inAppClick(() => openConnect(a))(e); });
-    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.dmore)]; showMenu(b, [{ title: itemName(it) }, { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }, ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []), ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []), ...it.also_on.filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })), { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }]); });
+    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      const it = items[Number(b.dataset.dmore)];
+      const also = it.also_on || [];
+      const canPlay = !!(it.in_library || it.playable || also.some((v) => v.uri) || ['track', 'album', 'artist'].includes(it.kind));
+      const qNext = () => (it.in_library ? playTracks([it.in_library], false, 'next') : discoverPlay(it, null, b, { how: 'next' }));
+      const qEnd = () => (it.in_library ? playTracks([it.in_library], false, 'end') : discoverPlay(it, null, b, { how: 'end' }));
+      const web = webUrl(it.uri);
+      const rmFav = async () => {
+        const had = document.activeElement === b; const gen = navGen; const sig = navCtl && navCtl.signal;
+        let acted = false; const mark = (ev) => { if (!ev.repeat) acted = true; };
+        if (had && sig) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: sig });
+        try {
+          if (!(await setFavourite({ uri: it.uri }, false))) return;
+          if (gen !== navGen || state.view !== 'favourites') return;
+          await render();
+          if (state.favOther) await state.favOther;
+          if (had && !acted && gen === navGen && state.view === 'favourites' && lostFocus()) {
+            const to = ['#favothersec [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums .tile', '#favplay', '.empty > .btn', '.page-head h2']
+              .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.disabled))
+              .find(Boolean);
+            if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
+          }
+        } catch (er) { toast(er.message, 'error'); }
+        finally { if (had && sig) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
+      };
+      showMenu(b, [
+        { title: itemName(it) },
+        ...(canPlay ? [{ label: 'Play next', icon: 'playnext', run: qNext }, { label: 'Add to queue', icon: 'plus', run: qEnd }] : []),
+        ...(offers('collections') && it.uri ? [{ label: 'Add to collection…', icon: 'playlist', run: () => uriMenu(b, [it.uri], itemName(it)) }] : []),
+        ...(offers('bookmarks') && it.uri && state.view === 'favourites' ? [{ label: 'Remove from Bookmarks', icon: 'heart-fill', run: rmFav }] : []),
+        { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
+        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
+        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it, null, b) }] : []),
+        ...also.filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
+        ...(it.uri && ['track', 'album', 'artist'].includes(it.kind) ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
+        ...(web ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }] : []),
+      ]);
+    });
   };
   // (action: { view, label } opens a page; { id, label } is a button the page binds itself)
   // (songs: the button depends on whether the library has songs; the box notes the count it was drawn
