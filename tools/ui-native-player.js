@@ -561,10 +561,12 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await fx.go(rDesk.page, '/settings/about');
       await rDesk.page.waitForSelector('#pmdlogcopy');
       const hasShare = await rDesk.page.$('#pmdlogshare');
+      await rDesk.page.focus('#pmdlogcopy');
       await rDesk.page.click('#pmdlogcopy');
       await waitFor(async () => (await rDesk.page.evaluate(() => window.__execCopied.length)) > 0);
       const execCopied = await rDesk.page.evaluate(() => window.__execCopied[0]);
-      check(!hasShare && /\[service\] started \(app\)/.test(execCopied), `${at}: Desktop Settings Playback log hides Share and copies via execCommand (${JSON.stringify({ hasShare: !!hasShare, execCopied })})`);
+      const focusedAfterExec = await rDesk.page.evaluate(() => document.activeElement && document.activeElement.id);
+      check(!hasShare && focusedAfterExec === 'pmdlogcopy' && /\[service\] started \(app\)/.test(execCopied), `${at}: Desktop Settings Playback log hides Share and copies via execCommand (${JSON.stringify({ hasShare: !!hasShare, focusedAfterExec, execCopied })})`);
       check(!rDesk.state.errors.length, `${at}: Desktop Settings Playback log: no page errors (${rDesk.state.errors.join(' | ')})`);
       await rDesk.context.close();
     }

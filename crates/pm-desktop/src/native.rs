@@ -251,13 +251,14 @@ pub fn page_changed() {
 
 /// The page at `origin` may use the player (the node's page, or the offline page, each in place
 /// of the one before): its own URLs may play, and its origin gets a capability for
-/// [`PAGE_COMMANDS`] only (Tauri keeps a capability once added; the commands check the origin).
+/// [`PAGE_COMMANDS`] (or [`DIAG_COMMANDS`] when the player is off) plus [`crate::phone::PHONE_COMMANDS`]
+/// for phone mode. Tauri keeps a capability once added; the commands check the origin.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     if origin.is_empty() {
         return;
     }
-    if on() {
+    {
         let mut o = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
         let had = o.has(origin);
         let slot = match page {
@@ -273,17 +274,21 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     let mut cap = tauri::ipc::CapabilityBuilder::new(format!("page-player-{origin}"))
         .remote(format!("{origin}/*"))
         .window(crate::MAIN);
-    let base: &[&str] = if on() { PAGE_COMMANDS } else { DIAG_COMMANDS };
-    let phone: &[&str] = match page {
-        Page::Phone if on() => crate::phone::PHONE_COMMANDS,
-        _ => &[],
-    };
-    for c in base.iter().chain(phone) {
+    for c in commands_for(page, on()) {
         cap = cap.permission(format!("allow-{}", c.replace('_', "-")));
     }
     if let Err(e) = app.add_capability(cap) {
         tracing::warn!(%origin, "the page can't reach the app's commands: {e}");
     }
+}
+
+fn commands_for(page: Page, player_on: bool) -> Vec<&'static str> {
+    let base: &[&str] = if player_on { PAGE_COMMANDS } else { DIAG_COMMANDS };
+    let phone: &[&str] = match page {
+        Page::Phone => crate::phone::PHONE_COMMANDS,
+        _ => &[],
+    };
+    base.iter().chain(phone).copied().collect()
 }
 
 /// Whether the page at `page` may play `url`: the URL is on the page's own origin, and that is
@@ -508,6 +513,20 @@ mod tests {
             here.contains("/v1/library/tracks/3/file, from this device, "),
             "{here}"
         );
+    }
+
+    #[test]
+    fn phone_page_keeps_phone_leave_even_without_player() {
+        let cmds = commands_for(Page::Phone, false);
+        assert!(cmds.contains(&"playback_log"));
+        assert!(cmds.contains(&"playback_share"));
+        assert!(cmds.contains(&"phone_leave"));
+        assert!(!cmds.contains(&"native_load"));
+        let node_cmds = commands_for(Page::Node, false);
+        assert!(!node_cmds.contains(&"phone_leave"));
+        let phone_on = commands_for(Page::Phone, true);
+        assert!(phone_on.contains(&"native_load"));
+        assert!(phone_on.contains(&"phone_leave"));
     }
 
     #[test]

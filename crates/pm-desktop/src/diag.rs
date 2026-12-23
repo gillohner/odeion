@@ -101,9 +101,12 @@ pub fn sanitize(raw: &str) -> String {
                 continue;
             }
         }
-        if raw[i..]
+        if (raw[i..]
             .get(..7)
             .is_some_and(|s| s.eq_ignore_ascii_case("bearer "))
+            || raw[i..]
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("bearer\t")))
             && raw[..i]
                 .chars()
                 .next_back()
@@ -111,6 +114,9 @@ pub fn sanitize(raw: &str) -> String {
         {
             out.push_str("Bearer [redacted]");
             for _ in 0..6 {
+                chars.next();
+            }
+            while matches!(chars.peek(), Some(&(_, ' ' | '\t'))) {
                 chars.next();
             }
             skip_secret(&mut chars, false);
@@ -183,11 +189,14 @@ mod tests {
         let bare = sanitize("refused token=topsecret, retry");
         assert_eq!(bare, "refused token=[redacted], retry");
 
-        // Case-insensitive Bearer and quoted secrets.
-        let quoted = sanitize(r#"auth bearer "quoted secret" token="multi word" secret='single_q'"#);
+        // Case-insensitive Bearer (with extra whitespace) and quoted secrets.
+        let quoted = sanitize(
+            r#"auth bearer  "quoted secret" token="multi word" secret='single_q' Bearer   bare_tok"#,
+        );
         assert!(!quoted.contains("quoted secret"), "{quoted}");
         assert!(!quoted.contains("multi word"), "{quoted}");
         assert!(!quoted.contains("single_q"), "{quoted}");
+        assert!(!quoted.contains("bare_tok"), "{quoted}");
         assert!(quoted.contains("Bearer [redacted]"), "{quoted}");
 
         // Multi-byte UTF-8 right before `=` and across MAX_DETAIL must never panic.

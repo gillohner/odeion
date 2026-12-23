@@ -160,11 +160,9 @@ def answers(path, query, auth):
     if path == "/v1/search":
         q = (query.get("query") or [""])[0].strip().lower()
         if "idle" in q:
-            return 200, {"artists": {"items": []}, "albums": {"items": [album_idle]},
-                         "tracks": {"items": album_songs[ALBUM_IDLE]}}
+            return 200, {"artists": {"items": []}, "albums": {"items": [album_idle]}, "tracks": {"items": []}}
         if "switch" in q:
-            return 200, {"artists": {"items": []}, "albums": {"items": [album_switch]},
-                         "tracks": {"items": album_songs[ALBUM_SWITCH]}}
+            return 200, {"artists": {"items": []}, "albums": {"items": [album_switch]}, "tracks": {"items": []}}
         return 200, {"artists": {"items": []}, "albums": {"items": [album_main]},
                      "tracks": {"items": album_songs[ALBUM][:1]}}
     for aid, album in albums.items():
@@ -335,8 +333,13 @@ def row_named(title):
     def pred(n):
         if "EditText" in n:
             return False
-        return any(title in v and not v.startswith("Now playing:") and not v.startswith("Starting")
-                   for v in map(html.unescape, re.findall(r'\s(?:content-desc|text)="([^"]*)"', n)))
+        return any(
+            title in v
+            and not v.startswith("Now playing:")
+            and not v.startswith("Starting")
+            and not v.startswith("More for ")
+            for v in map(html.unescape, re.findall(r'\s(?:content-desc|text)="([^"]*)"', n))
+        )
     return pred
 
 
@@ -469,14 +472,20 @@ def device_now():
 
 
 NATIVE = re.compile(r"the app's own player: (\w+) (\S*)(.*)")
+NATIVE_TIMED = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+).*the app's own player: (\w+) (\S*)(.*)", re.M)
 NATIVE_AT = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+).*the app's own player at position_ms=(\d+)", re.M)
 
 
-def player_played(t_start, t_end):
+def player_points(t_start, t_end, text=None, lookback=6.0):
     if t_start is None or t_end is None:
-        return None
-    pts = sorted({(stamp(m.group(1)), int(m.group(2))) for m in NATIVE_AT.finditer(logcat())})
-    pts = [p for p in pts if t_start - 6 <= p[0] <= t_end + 1]
+        return []
+    src = logcat() if text is None else text
+    pts = sorted({(stamp(m.group(1)), int(m.group(2))) for m in NATIVE_AT.finditer(src)})
+    return [p for p in pts if t_start - lookback <= p[0] <= t_end + 1]
+
+
+def player_played(t_start, t_end, text=None, lookback=6.0):
+    pts = player_points(t_start, t_end, text=text, lookback=lookback)
     if not pts:
         return None
     played = 0.0
@@ -485,6 +494,15 @@ def player_played(t_start, t_end):
     if pts[-1][0] < t_end - 9:
         played = min(played, max(0.0, pts[-1][0] - t_start))
     return played
+
+
+def max_play_gap(t_start, t_end):
+    pts = player_points(t_start, t_end)
+    if not pts:
+        return None
+    gaps = [b[0] - a[0] for a, b in zip(pts, pts[1:])]
+    gaps.append(t_end - pts[-1][0])
+    return max(gaps)
 
 
 def native_pace(after=0):
@@ -534,9 +552,9 @@ def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before
     if finished_at_home or f"TIDAL full track fetched track={tid}" in logcat()[mark_b:]:
         raise RuntimeError(f"case not tested: {label} track {tid} fetch had already finished when HOME was pressed")
     screen(False)
-    time.sleep(14)
-    log(f"{label} halfway: fg={service_foreground()}, frozen={frozen()}, players={players()}")
     time.sleep(15)
+    log(f"{label} halfway: fg={service_foreground()}, frozen={frozen()}, players={players()}")
+    time.sleep(16)
     d1_b = device_now()
     screen(True)
     adb("shell", "wm", "dismiss-keyguard", check=False)
@@ -554,10 +572,13 @@ def run_slow_load_bg(label, tid, track_title, album_title, expect_playing_before
     if d0_b is not None and fetched_ts < d0_b - 1:
         raise RuntimeError(f"case not tested: {label} track {tid} fetch timestamp {fetched_ts} preceded HOME {d0_b}")
 
-    b_playing = [mm.group(0).strip() for mm in NATIVE.finditer(b_log) if mm.group(1) == "playing" and f"/{tid}" in mm.group(2)]
-    played_b = player_played(d0_b, d1_b)
-    log(f"{label} back: track {tid} started={bool(b_playing)}, fetched_after_home={fin_wall - t_home_wall:.1f}s, played={played_b}")
+    stream_pat = re.compile(rf"/tidal/stream/{tid}(?:,|$)")
+    b_playing = [mm for mm in NATIVE_TIMED.finditer(b_log) if mm.group(2) == "playing" and stream_pat.search(mm.group(3))]
     assert b_playing, f"{label}: track {tid} did not start playing after HOME while still loading"
+    t_started_b = stamp(b_playing[0].group(1))
+    after_start_log = b_log[b_playing[0].start():]
+    played_b = player_played(t_started_b, d1_b, text=after_start_log, lookback=0.5)
+    log(f"{label} back: track {tid} started_after_home={t_started_b - d0_b:.1f}s, fetched_after_home={fin_wall - t_home_wall:.1f}s, played={played_b}")
     assert played_b is not None and played_b >= 8, f"{label}: track {tid} did not keep playing ({played_b}s)"
     assert service_foreground(), f"{label}: PlayerService stopped in background"
     shot(shot_name)
@@ -593,6 +614,7 @@ def run():
         search_for("Fixture")
         into_view(labelled("Phone Fixture"), "the album “Phone Fixture” in the results")
         tap(labelled("Phone Fixture"), "the album “Phone Fixture”")
+        until("Phone Fixture album page", lambda: find(row_named("Second Fixture Song")), timeout=60)
         shot("3-album")
         mark = len(logcat())
         into_view(labelled("Play"), "the album's Play")
@@ -626,9 +648,12 @@ def run():
         adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
         time.sleep(1)
         played = player_played(d0, d1)
+        gap = max_play_gap(d0, d1)
         pwall = (d1 - d0) if d0 is not None and d1 is not None else 0.0
-        log(f"BG-A back: player log {'none' if played is None else f'{played:.0f}'} of {pwall:.0f} s")
-        assert played is not None and played >= pwall - 12, f"BG-A stopped in background: played={played} of {pwall:.0f}s"
+        log(f"BG-A back: player log {'none' if played is None else f'{played:.0f}'} of {pwall:.0f} s (max_gap={gap})")
+        assert played is not None and played >= pwall - 18 and gap is not None and gap <= 9.0, (
+            f"BG-A stopped in background: played={played} of {pwall:.0f}s, max_gap={gap}"
+        )
         recent_log = logcat()[mark:]
         recent_playing = [mm.group(2) for mm in NATIVE.finditer(recent_log) if mm.group(1) == "playing"]
         recent_fetched = re.findall(r"TIDAL full track fetched track=(\d+)", recent_log)
@@ -718,15 +743,16 @@ def self_test():
     status, album_tracks = answers(f"/v1/albums/{ALBUM}/tracks", {}, f"Bearer {TOKEN}")
     assert status == 200 and len(album_tracks["items"]) == len(TRACKS)
     _, idle_search = answers("/v1/search", {"query": ["Idle"]}, f"Bearer {TOKEN}")
-    assert idle_search["albums"]["items"][0]["id"] == ALBUM_IDLE and idle_search["tracks"]["items"][0]["id"] == TRACK_IDLE[0]
+    assert idle_search["albums"]["items"][0]["id"] == ALBUM_IDLE and idle_search["tracks"]["items"] == []
     _, switch_search = answers("/v1/search", {"query": ["Switch"]}, f"Bearer {TOKEN}")
-    assert switch_search["albums"]["items"][0]["id"] == ALBUM_SWITCH and switch_search["tracks"]["items"][0]["id"] == TRACK_SWITCH[0]
+    assert switch_search["albums"]["items"][0]["id"] == ALBUM_SWITCH and switch_search["tracks"]["items"] == []
     assert answers("/v1/nothing", {}, f"Bearer {TOKEN}") is None
     assert fetched_stamp(2001, "12-23 19:00:15.123 I/pubky-music: phone mode: TIDAL full track fetched track=2001 bytes=123") is not None
     assert fetched_stamp(2001, "12-23 19:00:15.123 I/pubky-music: phone mode: TIDAL full track fetched track=2002 bytes=123") is None
     row_node = '<node text="1 Play Slow Idle Song Slow Idle Song 0:20 More for Slow Idle Song" class="android.widget.Button" bounds="[15,300][305,360]" />'
     assert row_named("Slow Idle Song")(row_node)
     assert not row_named("Slow Idle Song")('<node text="Now playing: Slow Idle Song" class="android.widget.Button" />')
+    assert not row_named("Slow Idle Song")('<node text="More for Slow Idle Song" class="android.widget.Button" />')
     assert not row_named("Slow Idle Song")('<node text="Slow Idle Song" class="android.widget.EditText" />')
     # ui_nodes() with adb stubbed: another app's "isn't responding" dialog over the notification
     # prompt is answered with Wait, then the prompt is refused; the app's own dialog fails at once
