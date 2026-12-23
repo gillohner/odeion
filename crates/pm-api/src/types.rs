@@ -1526,6 +1526,12 @@ pub struct DiscoverItem {
     /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub versions: u32,
+    /// Why this item appears here (e.g. `"tagged #dub by Ana"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Person who tagged or shared it, when attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<crate::profiles::PersonCard>,
 }
 
 /// `POST /v1/discover/describe`.

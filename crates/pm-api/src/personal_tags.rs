@@ -100,6 +100,11 @@ fn tag_entries(c: &Copy, filter_uri: Option<&str>) -> Vec<TagEntry> {
         .collect()
 }
 
+/// Read a listener's locally mirrored tags without touching the homeserver.
+pub(crate) fn cached_entries(s: &NodeState, key: &str) -> Vec<TagEntry> {
+    load(s, key).map(|c| tag_entries(&c, None)).unwrap_or_default()
+}
+
 /// Pull and push a listener's tags with their homeserver (bounded per request), then return their
 /// full copy and homeserver state.
 async fn sync_copy(s: &NodeState, key: &str, started: u64) -> Result<(Copy, PersonalState), ApiError> {

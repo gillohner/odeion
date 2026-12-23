@@ -34,8 +34,8 @@ const REAL = { body: { section: 'trending-artists', items: [], tags: [], error: 
 const SLOW = { body: { section: 'following', items: [], tags: [], error: 'rate limited; retry after Some(30s)' } };
 const QUIET = { body: { section: 'trending-songs', items: [], tags: [], note: 'Nothing trending this week.' } };
 const NOTE = (section, note) => ({ body: { section, items: [], tags: [], note } });
-const PUB = ['trending-songs', 'trending-albums', 'trending-artists', 'following'];
-const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
+const PUB = ['following', 'trending-songs', 'trending-albums', 'trending-artists'];
+const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcasts', 'yours', 'new'];
 
 (async () => {
   const browser = await chromium.launch();
@@ -47,7 +47,7 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
       const press = (loc) => (mobile ? loc.tap() : loc.click());
       const hold = new Set(); state.delay = (v) => (hold.has(v) ? 900 : 0);
       try {
-        hold.add('/home/trending-songs'); // (its failure comes last: the line still goes to it, the first on the page)
+        hold.add('/home/following'); // (its failure comes last: the line still goes to it, the first on the page)
         await fx.go(page, '/');
         const played = page.locator('#h-played .hbody');
         await played.getByText('The library did not answer.').waitFor();
@@ -57,8 +57,8 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         check(rows === 'played:1 added:hidden forgotten:hidden' && said === 1, `${at}: the library's one answer failed: Recently played says so once, with one Try again; Recently added and Forgotten bookmarks wait hidden (${rows}; said ${said}x)`);
         const libSkel = () => page.locator('#h-played .skeleton, #h-added .skeleton, #h-forgotten .skeleton').count();
         check(await libSkel() === 0, `${at}: …no library row is left on its loading skeleton, hidden or not (${await libSkel()})`);
-        await page.locator('#h-trending-songs [data-hretry]').waitFor().catch(() => {});
-        hold.delete('/home/trending-songs');
+        await page.locator('#h-following [data-hretry]').waitFor().catch(() => {});
+        hold.delete('/home/following');
         await page.waitForTimeout(300);
         // (a row: its Try again count, or hidden / hidden-full when hidden with or without anything in it)
         const pub = () => page.evaluate((ks) => ks.map((k) => { const s = document.getElementById('h-' + k); if (!s) return `${k}:none`; if (s.hidden || !s.getClientRects().length) return `${k}:${s.querySelector('.hbody').children.length ? 'hidden-full' : 'hidden'}`; return `${k}:${s.querySelectorAll('[data-hretry]').length}`; }).join(' '), PUB);
@@ -70,10 +70,10 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         }, k);
         const pubSaid = async () => ((await page.locator('#main').innerText()).match(/Pubky (did not answer|is busy)/g) || []).length;
         const rowsP = await pub();
-        check(rowsP === 'trending-songs:1 trending-albums:hidden trending-artists:hidden following:hidden' && await pubSaid() === 1, `${at}: four Pubky rows failed: Trending songs (first on the page, answered last) says so once, with one Try again; the other three wait hidden and empty (${rowsP}; said ${await pubSaid()}x)`);
+        check(rowsP === 'following:1 trending-songs:hidden trending-albums:hidden trending-artists:hidden' && await pubSaid() === 1, `${at}: four Pubky rows failed: From people you follow (first on the page, answered last) says so once, with one Try again; the other three wait hidden and empty (${rowsP}; said ${await pubSaid()}x)`);
         const others = await page.evaluate((ks) => ks.filter((k) => { const s = document.getElementById('h-' + k); return s && !s.hidden && s.innerText.includes(`No ${k} yet.`); }).length, OTHERS);
         check(others === OTHERS.length, `${at}: …the Pubky rows that answered show their answer (${others}/${OTHERS.length})`);
-        const l = await line('trending-songs');
+        const l = await line('following');
         check(l && l.text === 'Pubky is busy. Wait a minute. Try again', `${at}: one of them was rate limited: the line says to wait a minute (${l && l.text})`);
         check(l && l.h <= l.bh + 1 && l.lines === 1, `${at}: …on one line with its Try again (${l && l.h} px for a ${l && l.bh} px button, ${l && l.lines} line)`);
         check(l && l.why.includes(WHY) && l.why.includes(SLOW.body.error), `${at}: the node's reasons are the line's tooltip (${l && l.why.slice(0, 40)})`);
@@ -89,16 +89,16 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         // The library still doesn't answer: while it is asked, nothing below moves; it says so again
         hold.add('/library/home');
         const lib0 = asked('/library/home'); const trend0 = asked('/home/trending-songs'); const alb0 = asked('/home/trending-albums');
-        const y0 = await topOf('#h-trending-songs h3');
+        const y0 = await topOf('#h-following h3');
         await go(page.locator('#h-played [data-hretry]'));
         await page.waitForTimeout(250);
-        const y1 = await topOf('#h-trending-songs h3');
+        const y1 = await topOf('#h-following h3');
         check(Math.abs(y1 - y0) <= 1 && await page.locator('#h-played .skeleton').count() === 1, `${at}: while the library is asked again, the rows below stay where they were (${y0} → ${y1})`);
         await page.locator('#h-played [data-hretry]').waitFor().catch(() => {});
         const again = await lib();
         check(again === 'played:1 added:hidden forgotten:hidden' && asked('/library/home') === lib0 + 1, `${at}: failing again, Recently played says so once again, the others still hidden (${again}; ${asked('/library/home') - lib0} asked)`);
         check(await libSkel() === 0, `${at}: …and none is left on its skeleton (${await libSkel()})`);
-        check(Math.abs(await topOf('#h-trending-songs h3') - y0) <= 1, `${at}: …and the rows below are where they were`);
+        check(Math.abs(await topOf('#h-following h3') - y0) <= 1, `${at}: …and the rows below are where they were`);
         if (!mobile) check(await focused('#h-played [data-hretry]'), `${at}: failing again, the keyboard is on Recently played's new Try again`);
         hold.delete('/library/home');
 
@@ -119,10 +119,10 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         PUB.forEach((k) => hold.add(`/home/${k}`));
         const pub0 = Object.fromEntries([...PUB, 'tags'].map((k) => [k, asked(`/home/${k}`)])); const lib2 = asked('/library/home');
         const z0 = await topOf('#h-tags h3');
-        await go(page.locator('#h-trending-songs [data-hretry]'));
+        await go(page.locator('#h-following [data-hretry]'));
         await page.waitForTimeout(250);
         const z1 = await topOf('#h-tags h3');
-        check(Math.abs(z1 - z0) <= 1 && await page.locator('#h-trending-songs .skeleton').count() === 1, `${at}: while the failed Pubky rows are asked again, the rows below stay where they were (${z0} → ${z1})`);
+        check(Math.abs(z1 - z0) <= 1 && await page.locator('#h-following .skeleton').count() === 1, `${at}: while the failed Pubky rows are asked again, the rows below stay where they were (${z0} → ${z1})`);
         PUB.forEach((k) => hold.delete(`/home/${k}`));
         await page.locator('#h-trending-songs').getByText('Nothing trending this week.').waitFor().catch(() => {});
         await page.locator('#h-trending-albums [data-hretry]').waitFor().catch(() => {});
@@ -131,7 +131,7 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         check(more.every((n) => n === 1) && asked('/home/tags') === pub0.tags && asked('/library/home') === lib2, `${at}: …asking each failed Pubky row once (${more.join(',')}), not Tags (answered) nor the library (${asked('/home/tags') - pub0.tags}, ${asked('/library/home') - lib2})`);
         check(await page.locator('#h-trending-songs').getByText('Nothing trending this week.').isVisible() && await page.locator('#h-following').getByText('No following yet.').isVisible(), `${at}: …Trending songs and From people you follow (shown again) draw their answers`);
         const rowsQ = await pub();
-        check(rowsQ === 'trending-songs:0 trending-albums:1 trending-artists:hidden following:0' && await pubSaid() === 1, `${at}: …the line goes to Trending albums, the first row still failing, once (${rowsQ}; said ${await pubSaid()}x)`);
+        check(rowsQ === 'following:0 trending-songs:0 trending-albums:1 trending-artists:hidden' && await pubSaid() === 1, `${at}: …the line goes to Trending albums, the first row still failing, once (${rowsQ}; said ${await pubSaid()}x)`);
         const l2 = await line('trending-albums');
         check(l2 && l2.text === 'Pubky did not answer. Try again', `${at}: …no rate limit left: "Pubky did not answer." (${l2 && l2.text})`);
         if (!mobile) check(await focused('#h-trending-albums [data-hretry]'), `${at}: …and the keyboard goes with it, to its Try again`);
@@ -153,7 +153,7 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
         await page.locator('#h-trending-artists').getByText('No artists trending.').waitFor().catch(() => {});
         await page.waitForTimeout(200);
         const rowsR = await pub();
-        check(rowsR === 'trending-songs:0 trending-albums:0 trending-artists:0 following:0' && await page.locator('#h-trending-albums').getByText('No albums trending.').isVisible(), `${at}: answered, Trending albums and Trending artists (shown again) draw their answers, no Try again left (${rowsR})`);
+        check(rowsR === 'following:0 trending-songs:0 trending-albums:0 trending-artists:0' && await page.locator('#h-trending-albums').getByText('No albums trending.').isVisible(), `${at}: answered, Trending albums and Trending artists (shown again) draw their answers, no Try again left (${rowsR})`);
         if (!mobile) check(await focused('#h-trending-albums'), `${at}: answered, the keyboard is on the Trending albums row`);
         await page.screenshot({ path: path.join(SHOTS, `retried-${at}.png`) });
 
@@ -227,23 +227,23 @@ const OTHERS = ['tags', 'concerts', 'podcasts', 'yours', 'new'];
       const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: { '/library/home': HOME, ...Object.fromEntries([...PUB, ...OTHERS].map((k) => [`/home/${k}`, BUSY])) } });
       const shown = () => page.evaluate((ks) => ks.map((k) => { const s = document.getElementById('h-' + k); return `${k}:${!s ? 'none' : s.hidden || !s.getClientRects().length ? 'hidden' : 'shown'}`; }).join(' '), [...PUB, ...OTHERS]);
       const heads = () => page.evaluate(() => [...document.querySelectorAll('#main .section')].filter((s) => !s.hidden && s.getClientRects().length).map((s) => `${s.id}@${Math.round(s.getBoundingClientRect().top + document.querySelector('#main').scrollTop)}`).join(' '));
-      const want = ['trending-songs:shown', ...[...PUB, ...OTHERS].slice(1).map((k) => `${k}:hidden`)].join(' ');
+      const want = ['following:shown', ...[...PUB, ...OTHERS].slice(1).map((k) => `${k}:hidden`)].join(' ');
       try {
         await fx.go(page, '/');
-        await page.locator('#h-trending-songs').getByText('Pubky did not answer.').waitFor();
+        await page.locator('#h-following').getByText('Pubky did not answer.').waitFor();
         await page.waitForTimeout(300);
-        check(await shown() === want, `${at}: the first visit, Pubky down: Trending songs says so, the other Pubky rows wait hidden (${await shown()})`);
-        // (Trending songs, the line's row, answers last: the others' failures don't draw it first)
-        state.delay = (v) => (v === '/home/trending-songs' ? 3000 : v.startsWith('/home/') ? 300 : 0);
+        check(await shown() === want, `${at}: the first visit, Pubky down: From people you follow says so, the other Pubky rows wait hidden (${await shown()})`);
+        // (From people you follow, the line's row, answers last: the others' failures don't draw it first)
+        state.delay = (v) => (v === '/home/following' ? 3000 : v.startsWith('/home/') ? 300 : 0);
         await fx.go(page, '/albums'); await page.waitForSelector('#main');
-        await fx.go(page, '/'); await page.waitForSelector('#h-trending-songs .skeleton');
+        await fx.go(page, '/'); await page.waitForSelector('#h-following .skeleton');
         await page.waitForTimeout(200);
         const loading = await shown(); const y0 = await heads();
-        check(loading === want, `${at}: opened again, while Pubky is asked, only Trending songs' placeholder shows; the rows that waited are hidden from the start (${loading})`);
-        await page.waitForTimeout(700); // (the other rows have failed; Trending songs still asks)
+        check(loading === want, `${at}: opened again, while Pubky is asked, only From people you follow's placeholder shows; the rows that waited are hidden from the start (${loading})`);
+        await page.waitForTimeout(700); // (the other rows have failed; From people you follow still asks)
         const mid = await shown(); const ym = await heads(); const early = await page.locator('#main .hfail').count();
-        check(mid === want && ym === y0 && early === 0 && await page.locator('#h-trending-songs .skeleton').count() === 1, `${at}: …the other rows failing first, nothing moves and no line shows before Trending songs answers (${mid}; ${early} line${ym === y0 ? '' : `; ${y0} → ${ym}`})`);
-        await page.locator('#h-trending-songs').getByText('Pubky did not answer.').waitFor();
+        check(mid === want && ym === y0 && early === 0 && await page.locator('#h-following .skeleton').count() === 1, `${at}: …the other rows failing first, nothing moves and no line shows before From people you follow answers (${mid}; ${early} line${ym === y0 ? '' : `; ${y0} → ${ym}`})`);
+        await page.locator('#h-following').getByText('Pubky did not answer.').waitFor();
         await page.waitForTimeout(300);
         const y1 = await heads();
         check(y0 === y1 && await shown() === want, `${at}: …failing again, Home doesn't move (${y0 === y1 ? 'same rows, same places' : `${y0} → ${y1}`})`);

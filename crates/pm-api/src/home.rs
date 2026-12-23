@@ -4,14 +4,15 @@
 //! own error; the UI renders each as it arrives.
 
 use crate::discover::{card_item, kind_of_card, service_access};
+use crate::profiles::PersonCard;
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use pm_pubky::pinakes::SearchQuery;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,12 +21,47 @@ const LOCATION_KEY: &str = "home.location";
 /// Concerts within this distance of the owner's city.
 pub(crate) const CONCERT_RADIUS_M: u32 = 50_000;
 
+/// A shared collection surfaced on Home or Discover.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HomeCollection {
+    pub user: String,
+    pub id: String,
+    pub link: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub items: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<PersonCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A person with similar taste on Home or Discover, with why they match.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TastePerson {
+    #[serde(flatten)]
+    pub card: PersonCard,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    pub reason: String,
+}
+
 /// One Home section.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HomeSection {
     pub section: String,
     #[serde(default)]
     pub items: Vec<DiscoverItem>,
+    /// Shared collections in this section (`following`, `new-collections`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<HomeCollection>,
+    /// People in this section (`similar-people`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<TastePerson>,
     /// Tag labels with counts (the tags section, and co-tags on a tag page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, i64)>,
@@ -37,6 +73,16 @@ pub struct HomeSection {
     pub needs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// `GET /v1/discover/explore`: tags, shared collections, following activity, and people with
+/// similar taste for Discover (Search before typing).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiscoverExplore {
+    pub following: HomeSection,
+    pub collections: HomeSection,
+    pub tags: HomeSection,
+    pub people: HomeSection,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -64,13 +110,15 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, HomeSection)>> {
     C.get_or_init(Default::default)
 }
 
-/// The Home sections, in page order.
-pub const SECTIONS: [&str; 9] = [
+/// The Home sections, in page order (people and discovery right after your own music).
+pub const SECTIONS: [&str; 11] = [
+    "following",
+    "new-collections",
+    "tags",
+    "similar-people",
     "trending-songs",
     "trending-albums",
     "trending-artists",
-    "following",
-    "tags",
     "concerts",
     "podcasts",
     "yours",
@@ -215,12 +263,37 @@ async fn build(s: &Arc<NodeState>, name: &str, q: &HomeQuery) -> HomeSection {
         };
     };
     let limit = q.limit.unwrap_or(12).clamp(1, 60);
+    let me = owner(s);
+    if name == "following" {
+        let posts = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::bookmarks::collect(&lib)
+                .map(|b| b.posts)
+                .unwrap_or_default()
+        };
+        return build_following(s, &d, me, posts, limit).await;
+    }
+    if name == "new-collections" {
+        let posts = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::bookmarks::collect(&lib)
+                .map(|b| b.posts)
+                .unwrap_or_default()
+        };
+        return build_new_collections(s, &d, me, posts, limit).await;
+    }
+    if name == "similar-people" {
+        let tags = {
+            let lib = s.library.lock().expect("library poisoned");
+            owner_taste_seeds(&lib)
+        };
+        return build_similar_people(s, &d, me, tags, limit).await;
+    }
     let window = q.window.clone().unwrap_or_else(|| "7d".into());
     let trending = |t: &str| SearchQuery {
         limit: Some(limit),
         ..SearchQuery::trending(t, &window)
     };
-    let me = owner(s);
     let (query, empty_line, music_only) = match name {
         "trending-songs" => (
             trending("MusicRecording"),
@@ -242,26 +315,16 @@ async fn build(s: &Arc<NodeState>, name: &str, q: &HomeQuery) -> HomeSection {
             "No podcasts were tagged in this window.",
             false,
         ),
-        "following" => {
-            let Some(me) = me.clone() else {
-                return HomeSection {
-                    needs: Some("pubky".into()),
-                    note: Some("Sign in with Pubky Ring to see what people you follow tag.".into()),
-                    ..Default::default()
-                };
-            };
-            (
-                SearchQuery {
-                    reach: Some("following".into()),
-                    viewer: Some(me),
-                    sort: Some("recent".into()),
-                    limit: Some(limit * 3),
-                    ..Default::default()
-                },
-                "Nobody you follow has tagged music lately.",
-                true,
-            )
-        }
+        "tags" => (
+            SearchQuery {
+                type_: Some("MusicRecording".into()),
+                facet: Some("tags".into()),
+                limit: Some(1),
+                ..Default::default()
+            },
+            "Nobody on Pubky has tagged music yet. Tag something to start exploring.",
+            false,
+        ),
         "yours" => {
             let Some(me) = me.clone() else {
                 return HomeSection {
@@ -289,16 +352,6 @@ async fn build(s: &Arc<NodeState>, name: &str, q: &HomeQuery) -> HomeSection {
             },
             "Nothing new on Pubky yet.",
             true,
-        ),
-        "tags" => (
-            SearchQuery {
-                type_: Some("MusicRecording".into()),
-                facet: Some("tags".into()),
-                limit: Some(1),
-                ..Default::default()
-            },
-            "Nobody has tagged music yet.",
-            false,
         ),
         "concerts" => {
             let Some(loc) = location(s) else {
@@ -641,6 +694,521 @@ async fn name_placeholders(s: &Arc<NodeState>, items: &mut [DiscoverItem]) {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+struct TasteSeeds {
+    tags: Vec<String>,
+    /// `(uri, readable_label)`
+    uris: Vec<(String, String)>,
+}
+
+fn owner_taste_seeds(lib: &pm_library::Library) -> Vec<(String, String)> {
+    lib.list_tags(None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.uri, r.label))
+        .collect()
+}
+
+fn build_seeds_from_pairs(s: &NodeState, entries: &[(String, String)]) -> TasteSeeds {
+    let mut tag_counts: HashMap<String, usize> = HashMap::new();
+    let mut uris: Vec<(String, String)> = Vec::new();
+    let mut seen_uris: HashSet<String> = HashSet::new();
+    let lib = s.library.lock().expect("library poisoned");
+    for (uri, label) in entries {
+        *tag_counts.entry(label.clone()).or_insert(0) += 1;
+        if seen_uris.insert(uri.clone()) {
+            let name = pm_model::MusicUri::parse(uri)
+                .ok()
+                .and_then(|m| {
+                    lib.tracks_by_canonical(&m)
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                })
+                .map(|t| t.title)
+                .unwrap_or_else(|| uri.clone());
+            uris.push((uri.clone(), name));
+        }
+    }
+    let mut tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
+    tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    TasteSeeds {
+        tags: tags.into_iter().take(6).map(|(l, _)| l).collect(),
+        uris: uris.into_iter().take(8).collect(),
+    }
+}
+
+async fn nexus_views_for_uris(
+    d: &pm_pubky::Discovery,
+    uris: &[String],
+) -> HashMap<String, pm_pubky::nexus::ResourceView> {
+    use futures_util::StreamExt;
+    let nexus = d.nexus().clone();
+    let results: Vec<(String, Option<pm_pubky::nexus::ResourceView>)> =
+        futures_util::stream::iter(uris.iter().cloned().map(|uri| {
+            let nexus = nexus.clone();
+            async move {
+                let v = tokio::time::timeout(Duration::from_millis(1500), nexus.resource_by_uri(&uri))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                (uri, v)
+            }
+        }))
+        .buffer_unordered(4)
+        .collect()
+        .await;
+    results
+        .into_iter()
+        .filter_map(|(u, v)| v.map(|rv| (u, rv)))
+        .collect()
+}
+
+async fn hydrate_following_reasons(
+    s: &NodeState,
+    d: &pm_pubky::Discovery,
+    viewer: &str,
+    items: &mut [DiscoverItem],
+) {
+    let target_uris: Vec<String> = items
+        .iter()
+        .take(12)
+        .map(|it| it.page.clone().unwrap_or_else(|| it.uri.clone()))
+        .collect();
+    if target_uris.is_empty() {
+        return;
+    }
+    let views = nexus_views_for_uris(d, &target_uris).await;
+    let mut candidate_ids: Vec<String> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for rv in views.values() {
+        for tag in &rv.tags {
+            for who in &tag.taggers {
+                if who != viewer && crate::profiles::valid_id(who) && seen_ids.insert(who.clone()) {
+                    candidate_ids.push(who.clone());
+                }
+            }
+        }
+    }
+    candidate_ids.truncate(100);
+    if candidate_ids.is_empty() {
+        return;
+    }
+    let cards = crate::profiles::cards_for_viewer(s, &candidate_ids, Some(viewer)).await;
+    let followed: HashSet<String> = cards
+        .iter()
+        .filter(|(_, c)| c.following)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if followed.is_empty() {
+        return;
+    }
+    for it in items.iter_mut().take(12) {
+        let key = it.page.as_deref().unwrap_or(&it.uri);
+        let Some(rv) = views.get(key) else {
+            continue;
+        };
+        let mut chosen: Option<(String, PersonCard)> = None;
+        for tag in &rv.tags {
+            if let Some(who) = tag.taggers.iter().find(|k| followed.contains(*k)) {
+                let card = cards.get(who).cloned().unwrap_or_else(|| PersonCard {
+                    id: who.clone(),
+                    name: crate::profiles::short(who),
+                    avatar: None,
+                    you: false,
+                    following: true,
+                    known: false,
+                });
+                chosen = Some((tag.label.clone(), card));
+                break;
+            }
+        }
+        if let Some((label, card)) = chosen {
+            it.reason = Some(format!("tagged #{label} by {}", card.name));
+            it.actor = Some(card);
+        }
+    }
+}
+
+async fn to_home_collections(
+    s: &Arc<NodeState>,
+    pairs: Vec<(String, String)>,
+    limit: usize,
+    viewer: Option<&str>,
+) -> Vec<HomeCollection> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let cols = crate::shared::fetch_post_collections(s, pairs).await;
+    let live: Vec<_> = cols.into_iter().filter(|c| !c.gone && c.note.is_none()).collect();
+    if live.is_empty() {
+        return Vec::new();
+    }
+    let owners: Vec<String> = live.iter().map(|c| c.user.clone()).collect();
+    let cards = crate::profiles::cards_for_viewer(s, &owners, viewer).await;
+    let mut out: Vec<HomeCollection> = live
+        .into_iter()
+        .map(|c| {
+            let owner = cards.get(&c.user).cloned();
+            let by = owner
+                .as_ref()
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| crate::profiles::short(&c.user));
+            HomeCollection {
+                user: c.user,
+                id: c.id,
+                link: c.link,
+                name: c.name,
+                description: c.description,
+                items: c.items,
+                covers: c.covers,
+                updated_at: c.updated_at,
+                owner,
+                reason: Some(format!("shared by {by}")),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(limit);
+    out
+}
+
+async fn playlist_pairs_from_pinakes(d: &pm_pubky::Discovery, query: &SearchQuery) -> Vec<(String, String)> {
+    let Ok(page) = d.pinakes().search(query).await else {
+        return Vec::new();
+    };
+    page.items
+        .into_iter()
+        .filter(|c| c.is_ok())
+        .filter_map(|c| crate::shared::parse_social_post(&c.uri))
+        .collect()
+}
+
+async fn build_following(
+    s: &Arc<NodeState>,
+    d: &Arc<pm_pubky::Discovery>,
+    me: Option<String>,
+    posts: Vec<String>,
+    limit: usize,
+) -> HomeSection {
+    let Some(me) = me else {
+        return HomeSection {
+            section: "following".into(),
+            needs: Some("pubky".into()),
+            note: Some("Sign in with Pubky Ring to see what people you follow tag and share.".into()),
+            ..Default::default()
+        };
+    };
+    let q_items = SearchQuery {
+        reach: Some("following".into()),
+        viewer: Some(me.clone()),
+        sort: Some("recent".into()),
+        limit: Some(limit * 3),
+        ..Default::default()
+    };
+    let q_cols = SearchQuery {
+        type_: Some("MusicPlaylist".into()),
+        reach: Some("following".into()),
+        viewer: Some(me.clone()),
+        sort: Some("recent".into()),
+        limit: Some(limit * 2),
+        ..Default::default()
+    };
+    let (res_items, pin_cols) = tokio::join!(
+        d.pinakes().search(&q_items),
+        playlist_pairs_from_pinakes(d, &q_cols)
+    );
+    let page = match res_items {
+        Ok(p) => p,
+        Err(e) => {
+            return HomeSection {
+                section: "following".into(),
+                error: Some(e.to_string()),
+                ..Default::default()
+            };
+        }
+    };
+    let acc = service_access(s);
+    let listed: Vec<(Option<String>, DiscoverItem)> = {
+        let lib = s.library.lock().expect("library poisoned");
+        page.items
+            .iter()
+            .filter(|c| c.is_ok())
+            .filter(|c| {
+                let kind = kind_of_card(c);
+                is_music(&kind) && kind != "playlist"
+            })
+            .take(limit)
+            .map(|c| {
+                let id = c
+                    .mbid
+                    .clone()
+                    .or_else(|| c.isrc.as_ref().map(|i| i.to_ascii_uppercase()));
+                (id, card_item(&acc, &lib, c))
+            })
+            .collect()
+    };
+    let mut items = merge_same(listed);
+    name_placeholders(s, &mut items).await;
+    hydrate_following_reasons(s, d, &me, &mut items).await;
+
+    let mut pairs: Vec<(String, String)> = pin_cols;
+    for raw in posts {
+        if let Some(p) = crate::shared::parse_social_post(&raw) {
+            if p.0 != me && !pairs.contains(&p) {
+                pairs.push(p);
+            }
+        }
+    }
+    let collections = to_home_collections(s, pairs, limit, Some(&me)).await;
+    HomeSection {
+        section: "following".into(),
+        note: (items.is_empty() && collections.is_empty()).then(|| {
+            "Follow people on Pubky or tag something so their picks and collections appear here.".to_string()
+        }),
+        items,
+        collections,
+        ..Default::default()
+    }
+}
+
+async fn build_new_collections(
+    s: &Arc<NodeState>,
+    d: &Arc<pm_pubky::Discovery>,
+    me: Option<String>,
+    posts: Vec<String>,
+    limit: usize,
+) -> HomeSection {
+    let q = SearchQuery {
+        type_: Some("MusicPlaylist".into()),
+        sort: Some("recent".into()),
+        limit: Some(limit * 3),
+        ..Default::default()
+    };
+    let mut pairs = playlist_pairs_from_pinakes(d, &q).await;
+    for raw in posts {
+        if let Some(p) = crate::shared::parse_social_post(&raw) {
+            if me.as_deref() != Some(p.0.as_str()) && !pairs.contains(&p) {
+                pairs.push(p);
+            }
+        }
+    }
+    let collections = to_home_collections(s, pairs, limit, me.as_deref()).await;
+    HomeSection {
+        section: "new-collections".into(),
+        note: collections.is_empty().then(|| {
+            "No public collections on Pubky yet. Share a collection or follow people on Pubky.".to_string()
+        }),
+        collections,
+        ..Default::default()
+    }
+}
+
+async fn build_similar_people(
+    s: &Arc<NodeState>,
+    d: &Arc<pm_pubky::Discovery>,
+    me: Option<String>,
+    tag_pairs: Vec<(String, String)>,
+    limit: usize,
+) -> HomeSection {
+    let seeds = build_seeds_from_pairs(s, &tag_pairs);
+    if me.is_none() && seeds.tags.is_empty() {
+        return HomeSection {
+            section: "similar-people".into(),
+            needs: Some("pubky".into()),
+            note: Some(
+                "Sign in with Pubky Ring and tag a few songs to find people with similar taste.".into(),
+            ),
+            ..Default::default()
+        };
+    }
+    if seeds.tags.is_empty() && seeds.uris.is_empty() {
+        return HomeSection {
+            section: "similar-people".into(),
+            note: Some(
+                "Tag a few songs or follow people on Pubky so people with similar taste appear here.".into(),
+            ),
+            ..Default::default()
+        };
+    }
+
+    let seed_tag_set: HashSet<String> = seeds.tags.iter().cloned().collect();
+    let seed_uris: Vec<String> = seeds.uris.iter().map(|(u, _)| u.clone()).collect();
+    let mut uri_names: HashMap<String, String> = seeds.uris.into_iter().collect();
+
+    let tag_query = SearchQuery {
+        tags: Some(seeds.tags.iter().take(3).cloned().collect::<Vec<_>>().join(",")),
+        sort: Some("recent".into()),
+        limit: Some(10),
+        ..Default::default()
+    };
+    let (direct_views, pin_res) = tokio::join!(
+        nexus_views_for_uris(d, &seed_uris),
+        d.pinakes().search(&tag_query)
+    );
+    let mut extra_uris: Vec<String> = Vec::new();
+    if let Ok(page) = pin_res {
+        for c in page.items.into_iter().filter(|c| c.is_ok()).take(6) {
+            if !direct_views.contains_key(&c.uri) {
+                if let Some(n) = c.name {
+                    uri_names.entry(c.uri.clone()).or_insert(n);
+                }
+                extra_uris.push(c.uri);
+            }
+        }
+    }
+    let extra_views = nexus_views_for_uris(d, &extra_uris).await;
+
+    #[derive(Default)]
+    struct Overlap {
+        tags: Vec<String>,
+        items: Vec<String>,
+    }
+    let mut by_person: HashMap<String, Overlap> = HashMap::new();
+    let seed_uri_set: HashSet<&str> = seed_uris.iter().map(String::as_str).collect();
+    for (uri, rv) in direct_views.into_iter().chain(extra_views) {
+        let same_item = seed_uri_set.contains(uri.as_str());
+        let item_label = uri_names.get(&uri).cloned().unwrap_or(uri);
+        for tag in rv.tags {
+            let shared_tag = seed_tag_set.contains(&tag.label);
+            if !same_item && !shared_tag {
+                continue;
+            }
+            for who in tag.taggers {
+                if me.as_deref() == Some(who.as_str()) || !crate::profiles::valid_id(&who) {
+                    continue;
+                }
+                let ent = by_person.entry(who).or_default();
+                if shared_tag && !ent.tags.contains(&tag.label) {
+                    ent.tags.push(tag.label.clone());
+                }
+                if same_item && !ent.items.contains(&item_label) {
+                    ent.items.push(item_label.clone());
+                }
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, Overlap, usize)> = by_person
+        .into_iter()
+        .map(|(k, o)| {
+            let score = o.tags.len() * 3 + o.items.len();
+            (k, o, score)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(limit);
+
+    let ids: Vec<String> = ranked.iter().map(|(id, _, _)| id.clone()).collect();
+    let cards = crate::profiles::cards_for_viewer(s, &ids, me.as_deref()).await;
+    let people: Vec<TastePerson> = ranked
+        .into_iter()
+        .map(|(id, o, _)| {
+            let card = cards.get(&id).cloned().unwrap_or_else(|| PersonCard {
+                id: id.clone(),
+                name: crate::profiles::short(&id),
+                avatar: None,
+                you: false,
+                following: false,
+                known: false,
+            });
+            let reason = if !o.tags.is_empty() {
+                let list: Vec<String> = o.tags.iter().take(2).map(|t| format!("#{t}")).collect();
+                format!("Tagged {} too", list.join(" and "))
+            } else if let Some(title) = o.items.first() {
+                format!("Also tagged {title}")
+            } else {
+                "Similar taste on Pubky".into()
+            };
+            TastePerson {
+                card,
+                tags: o.tags,
+                reason,
+            }
+        })
+        .collect();
+
+    HomeSection {
+        section: "similar-people".into(),
+        note: people.is_empty().then(|| {
+            "Nobody else on Pubky shares your tags yet. Tag a few more songs or follow people.".to_string()
+        }),
+        people,
+        ..Default::default()
+    }
+}
+
+/// `GET /v1/discover/explore`: tags, new collections, activity from people you follow, and people
+/// with similar taste for Discover / empty Search (accessible to listeners with their own data).
+pub(crate) async fn explore(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<crate::accounts::Caller>,
+) -> ApiResult<DiscoverExplore> {
+    let Some(d) = s.discovery() else {
+        let sec = |name: &str| HomeSection {
+            section: name.into(),
+            needs: Some("contact".into()),
+            note: Some("Set the upstream contact in Settings to see what Pubky knows.".into()),
+            ..Default::default()
+        };
+        return Ok(Json(DiscoverExplore {
+            following: sec("following"),
+            collections: sec("new-collections"),
+            tags: sec("tags"),
+            people: sec("similar-people"),
+        }));
+    };
+
+    let (me, tag_pairs, posts) = if caller.role == crate::accounts::Role::Listener {
+        let k = caller.key.clone();
+        let tag_pairs = k
+            .as_deref()
+            .map(|k| {
+                crate::personal_tags::cached_entries(&s, k)
+                    .into_iter()
+                    .map(|t| (t.uri, t.label))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let posts = match k.as_deref() {
+            Some(k) => crate::personal::bookmark_uris(&s, k)
+                .await
+                .map(|(u, _)| u)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        (k, tag_pairs, posts)
+    } else {
+        let lib = s.library.lock().expect("library poisoned");
+        let tag_pairs = owner_taste_seeds(&lib);
+        let posts = crate::bookmarks::collect(&lib)
+            .map(|b| b.posts)
+            .unwrap_or_default();
+        drop(lib);
+        (owner(&s), tag_pairs, posts)
+    };
+
+    let q_tags = HomeQuery {
+        limit: Some(24),
+        ..Default::default()
+    };
+    let (mut following, mut collections, mut tags, mut people) = tokio::join!(
+        build_following(&s, &d, me.clone(), posts.clone(), 8),
+        build_new_collections(&s, &d, me.clone(), posts, 8),
+        build(&s, "tags", &q_tags),
+        build_similar_people(&s, &d, me, tag_pairs, 8),
+    );
+    following.section = "following".into();
+    collections.section = "new-collections".into();
+    tags.section = "tags".into();
+    people.section = "similar-people".into();
+    Ok(Json(DiscoverExplore {
+        following,
+        collections,
+        tags,
+        people,
+    }))
+}
+
 #[cfg(test)]
 mod merge_tests {
     use super::*;
@@ -665,6 +1233,8 @@ mod merge_tests {
             plays_from: None,
             connect: Vec::new(),
             versions: 0,
+            reason: None,
+            actor: None,
         }
     }
 
@@ -711,5 +1281,147 @@ mod merge_tests {
                 (Some("Das Boot"), Some("Sefa"), 1),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod social_tests {
+    use super::*;
+    use axum::routing::{get, post};
+    use axum::Router;
+
+    #[tokio::test]
+    async fn following_and_similar_people_attribute_reasons_and_skip_file_genres() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BEN: &str = "ngjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const SONG_URI: &str = "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
+                        return Json(serde_json::json!({"items":[]}));
+                    }
+                    if q.get("reach").map(String::as_str) == Some("following")
+                        || q.get("tags").map(String::as_str) == Some("dub")
+                    {
+                        return Json(serde_json::json!({
+                            "items": [{
+                                "id": "c1",
+                                "uri": SONG_URI,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "King Tubby Meets Rockers Uptown",
+                                "artist": "Augustus Pablo"
+                            }]
+                        }));
+                    }
+                    Json(serde_json::json!({"items":[]}))
+                }),
+            )
+            .route(
+                "/nexus/v0/resource/by-uri",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "resource": {"id": "r1", "uri": SONG_URI},
+                        "tags": [{"label": "dub", "taggers": [ME, ANA, BEN], "taggers_count": 3}]
+                    }))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(b): Json<serde_json::Value>| async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter_map(|id| match id.as_str() {
+                            ANA => Some(serde_json::json!({
+                                "details": {"id": ANA, "name": "Ana", "links": []},
+                                "relationship": {"following": true, "followed_by": false}
+                            })),
+                            BEN => Some(serde_json::json!({
+                                "details": {"id": BEN, "name": "Ben", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            _ => None,
+                        })
+                        .collect();
+                    Json(list)
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        {
+            let lib = s.library.lock().unwrap();
+            let tr = pm_model::Track {
+                id: None,
+                title: "Genre Track".into(),
+                artists: vec![],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: None,
+                file: pm_model::AudioFile {
+                    path: dir.path().join("genre.flac"),
+                    size_bytes: 1,
+                    mtime_unix: 0,
+                    container: "flac".into(),
+                    format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: None,
+                },
+                recording_mbid: None,
+                isrc: None,
+                acoustid: None,
+                canonical: None,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec!["Krautrock".into()],
+            };
+            lib.upsert_track(&tr).unwrap();
+            assert!(
+                owner_taste_seeds(&lib).is_empty(),
+                "file genres must never become taste seeds (D3)"
+            );
+            lib.add_tag("0035WKVKQDHSM", SONG_URI, "dub", 1).unwrap();
+        }
+
+        let d = s.discovery().unwrap();
+        let fol = build_following(&s, &d, Some(ME.into()), Vec::new(), 12).await;
+        assert_eq!(fol.items.len(), 1);
+        assert_eq!(fol.items[0].reason.as_deref(), Some("tagged #dub by Ana"));
+        assert_eq!(fol.items[0].actor.as_ref().map(|a| a.name.as_str()), Some("Ana"));
+
+        let seeds = {
+            let lib = s.library.lock().unwrap();
+            owner_taste_seeds(&lib)
+        };
+        let sim = build_similar_people(&s, &d, Some(ME.into()), seeds, 12).await;
+        assert!(!sim.people.is_empty(), "{sim:?}");
+        assert!(sim
+            .people
+            .iter()
+            .any(|p| p.card.name == "Ben" && p.reason == "Tagged #dub too"));
+        assert!(
+            !sim.people.iter().any(|p| p.card.id == ME),
+            "never recommends self"
+        );
+
+        // Thin data (D3): empty following gives a one-line follow/tag prompt
+        let empty = build_following(&s, &d, None, Vec::new(), 12).await;
+        assert_eq!(empty.needs.as_deref(), Some("pubky"));
+        assert!(empty.note.as_deref().is_some_and(|n| !n.is_empty()));
     }
 }

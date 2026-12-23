@@ -9,7 +9,7 @@
           const sec = (name, title, opts = {}) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:' + name, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${name}" ${homeCount('s:' + name, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, opts.h || 160)}px"></div></div></section>`;
           await pubkyUser();
           // Rows you can hide and reorder (UX review #10): your own layout (Settings › You › Home), over the node's
-          const HOME_ROWS = [...SVC_HOME_ROWS.map(([k, t]) => [k, t]), ['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['following', 'From people you follow', { h: 120 }], ['tags', 'Tags people use for music', { h: 60 }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
+          const HOME_ROWS = [...SVC_HOME_ROWS.map(([k, t]) => [k, t]), ['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['following', 'From people you follow', { h: 120 }], ['new-collections', 'New collections', { h: 140 }], ['tags', 'Tags people use for music', { h: 60 }], ['similar-people', 'People with similar taste', { h: 120 }], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
           // Your Home (Settings › You): your own layout where you set one, else the node's default
           if (!state.homeLayout) {
             const lay = await api('GET', '/me/prefs').then((p) => (p.home_layout && p.home_layout.value) || { order: [], hidden: [] }).catch(() => api('GET', '/home/layout').catch(() => ({ order: [], hidden: [] })));
@@ -141,7 +141,7 @@
           // them) says it once, with one Try again that asks every failed row again; the others wait,
           // hidden and emptied, as the library's rows do. Failures that come while that Try again still
           // asks are drawn once all its rows answered (the line doesn't hop between rows meanwhile)
-          const PUBKY_ROWS = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
+          const PUBKY_ROWS = ['following', 'new-collections', 'tags', 'similar-people', 'trending-songs', 'trending-albums', 'trending-artists', 'concerts', 'podcasts', 'yours', 'new'];
           const pubkyFail = new Map(); // (row → the node's reason)
           let pubkyAsking = 0;
           const failLine = () => {
@@ -211,7 +211,7 @@
               // placeholder draws them as they were last (a row failing again doesn't move the rows below)
               const wins = $(`#h-${name} .section-head .chips.win`);
               if (wins) { wins.hidden = false; homeCount('w:' + name, 1); }
-              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20);
+              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20 || (sc.collections && sc.collections.length > 8) || (sc.people && sc.people.length > 8));
               // Its height and its See all for the next visit's placeholder (these rows mix songs,
               // covers and events; See all can take the header a second line)
               homeCount('h:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:' + name, see.hidden ? 0 : 1);
@@ -961,7 +961,10 @@
           if (!a.q) {
             $('#sprog').hidden = true; searchKeys.reset();
             search.setAttribute('aria-expanded', 'false'); search.removeAttribute('aria-controls');
-            main.innerHTML = emptyState('search', 'Search', phoneMode() ? 'Type in the box above: your music services at once. Paste a link to open it.' : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.'); break;
+            const hint = phoneMode() ? 'Type in the box above: your music services at once. Paste a link to open it.' : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
+            main.innerHTML = pageHead('Search') + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
+            await renderExplore($('#sexplore', main), api);
+            break;
           }
           const scope = a.in || 'everywhere'; state.searchScope = scope;
           if (search.value.trim() !== a.q) search.value = a.q;

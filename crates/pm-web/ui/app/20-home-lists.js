@@ -1,10 +1,20 @@
   // ---- Home (STEWARD-UX-HOME.md): everything Pinakes knows about music, one section per call ----
-  const HOME_TITLES = { 'trending-songs': 'Trending songs', 'trending-albums': 'Trending albums', 'trending-artists': 'Trending artists', following: 'From people you follow', tags: 'Tags people use for music', concerts: 'Concerts near you', podcasts: 'Podcasts', yours: 'Yours on Pubky', new: 'New on Pubky' };
+  const HOME_TITLES = { 'trending-songs': 'Trending songs', 'trending-albums': 'Trending albums', 'trending-artists': 'Trending artists', following: 'From people you follow', 'new-collections': 'New collections', tags: 'Tags people use for music', 'similar-people': 'People with similar taste', concerts: 'Concerts near you', podcasts: 'Podcasts', yours: 'Yours on Pubky', new: 'New on Pubky' };
   const WINDOWS = [['24h', 'Today'], ['7d', 'This week'], ['30d', 'This month']];
+  const keyAct = (el, fn) => { el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { if (e.target !== el && e.target.closest('button, a, input, [role="button"]')) return; e.preventDefault(); e.stopPropagation(); fn(e); } }; };
   const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind);
   // A Discover item as a shared song row or tile.
-  const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image });
-  const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: it.artist || '' });
+  const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image, reason: it.reason || null, actor: it.actor || null });
+  const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: [it.artist, it.reason].filter(Boolean).join(' · ') });
+  const reasonLine = (it) => {
+    if (!it.reason) return '';
+    const actor = it.actor && it.actor.id && it.actor.name;
+    if (actor && it.reason.endsWith(actor)) {
+      const head = it.reason.slice(0, it.reason.length - actor.length);
+      return `<div class="sub hreason">${esc(head)}<button type="button" class="lnk hactor" data-hperson="${esc(it.actor.id)}">${esc(actor)}</button></div>`;
+    }
+    return `<div class="sub hreason">${esc(it.reason)}</div>`;
+  };
   // A Home row that didn't answer has Try again: it asks for that row again in place, under a
   // placeholder of the row's own height (nothing below moves). A keyboard that pressed it stays
   // with the row: on its new Try again if it fails again, else on the row itself.
@@ -26,13 +36,23 @@
     if (sec.needs === 'location') return `<div class="card small">${esc(sec.note)} <span class="row" style="gap:6px;display:inline-flex"><input class="input" data-city placeholder="Your city" style="width:180px"><button class="btn sm primary" data-city-save>Save</button></span></div>`;
     if (sec.needs === 'contact') return `<p class="muted small">${esc(sec.note)}</p>`;
     if (name === 'tags') return sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`;
-    if (!sec.items.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>`;
+    const cols = sec.collections || [];
+    const people = sec.people || [];
+    if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>`;
     const songs = sec.items.filter((it) => it.kind === 'track');
     const tiles = sec.items.filter((it) => it.kind === 'album' || it.kind === 'artist' || it.kind === 'podcast' || it.kind === 'playlist');
     const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
-    return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index' }) : '')
+    const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc(c.name)}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${esc(c.reason || `${countOf(c.items, 'songs')} · ${shortKey(c.user)}`)}</div></div>`).join('')}</div>` : '';
+    const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
+      const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
+      const followBtn = !p.you && can('owner_music') ? `<button class="btn sm ${p.following ? '' : 'primary'}" type="button" data-hfollow="${esc(p.id)}" data-hpname="${esc(p.name)}" aria-pressed="${!!p.following}">${p.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
+      return `<div class="list-row clickable hperson-row" data-hperson="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(p.name)}"><div class="avatar hperson-av" style="background:hsl(${hue(p.id)} 35% 28%)">${p.avatar ? `<img src="${esc(imgSrc(p.avatar))}" alt="" loading="lazy" data-err="hide">` : ''}${esc(initials(p.name))}</div><div class="grow"><div class="name">${esc(p.name)}${p.you ? ' <span class="muted small">(you)</span>' : ''}</div><div class="sub">${esc(p.reason || '')}</div>${chips ? `<div class="chips hperson-tags">${chips}</div>` : ''}</div>${followBtn}</div>`;
+    }).join('')}</div>` : '';
+    return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', under: reasonLine }) : '')
       + (tiles.length ? `<div data-hgrid>${itemTileGrid(tiles.slice(0, full ? 60 : 12).map(asTile), 'album')}</div>` : '')
-      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div>` : '');
+      + colHtml
+      + peopleHtml
+      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div>` : '');
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
   // drawn from: a tile opens the item's page (a song's for a track), a podcast or a playlist its site
@@ -46,12 +66,34 @@
   };
   const bindHome = (el, sec) => {
     const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist'].includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
+    const cols = sec.collections || [];
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tiles[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tiles[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
+    $$('[data-hcol]', el).forEach((b) => {
+      const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
+      b.onclick = open; keyAct(b, open);
+    });
+    $$('[data-hperson]', el).forEach((b) => {
+      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
+      b.onclick = open; if (b.classList.contains('hperson-row')) keyAct(b, () => setView('person', b.dataset.hperson));
+    });
+    $$('[data-hfollow]', el).forEach((b) => b.onclick = async (e) => {
+      e.stopPropagation();
+      const pid = b.dataset.hfollow; const on = b.getAttribute('aria-pressed') !== 'true';
+      b.disabled = true;
+      try {
+        await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`);
+        profileCache.delete(pid); homeCache.clear();
+        b.setAttribute('aria-pressed', String(on));
+        b.classList.toggle('primary', !on);
+        b.innerHTML = on ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+        toast(on ? `Following ${b.dataset.hpname || shortKey(pid)}` : `Not following ${b.dataset.hpname || shortKey(pid)} any more`);
+      } catch (er) { toast(er.message, 'error'); } finally { b.disabled = false; }
+    });
     $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; openWeb(it.page || it.uri); });
-    $$('[data-tag-open]', el).forEach((b) => b.onclick = () => setView('tag', b.dataset.tagOpen));
+    $$('[data-tag-open]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); setView('tag', b.dataset.tagOpen); });
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
     const cs = $('[data-city-save]', el);
     if (cs) {
@@ -60,6 +102,34 @@
       if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
       cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
+  };
+  const renderExplore = async (box, api) => {
+    if (!box) return;
+    const gen = navGen;
+    const exp = await api('GET', '/discover/explore').catch((e) => ({ error: e.message }));
+    if (gen !== navGen || state.view !== 'search' || (state.viewArg && state.viewArg.q) || !box.isConnected) return;
+    if (exp.error) { box.innerHTML = `<p class="muted small">${esc(exp.error)}</p>`; return; }
+    const rows = [
+      ['tags', 'Tags to explore', exp.tags],
+      ['new-collections', 'New collections', exp.collections],
+      ['following', 'From people you follow', exp.following],
+      ['similar-people', 'People with similar taste', exp.people],
+    ];
+    if (rows.every(([, , sc]) => sc && sc.needs === 'contact')) {
+      box.innerHTML = `<section class="section"><div class="section-head"><h3>Discover on Pubky</h3></div><p class="muted small">${esc(rows[0][2].note || 'Set the upstream contact in Settings to explore tags, collections and people on Pubky.')}</p></section>`;
+      return;
+    }
+    box.innerHTML = rows.map(([key, title, sc]) => {
+      const s = sc || { section: key, items: [], tags: [], collections: [], people: [] };
+      s.items = s.items || []; s.tags = s.tags || []; s.collections = s.collections || []; s.people = s.people || [];
+      return `<section class="section" id="ex-${key}"><div class="section-head"><h3>${esc(title)}</h3></div><div class="hbody">${homeBody(s, key, false)}</div></section>`;
+    }).join('');
+    rows.forEach(([key, , sc]) => {
+      const el = $(`#ex-${key} .hbody`, box);
+      if (!el || !sc) return;
+      bindHome(el, sc);
+      retryOn(el, () => renderExplore(box, api));
+    });
   };
   const homeCache = new Map(); // section|window → { at, sec }
   const loadHomeSection = async (name, window, limit) => {

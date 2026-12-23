@@ -163,7 +163,7 @@ async function run(browser, width) {
       await page.keyboard.press('Control+A'); await page.keyboard.press('Backspace');
       await sleep(600);
       check(where(page) === '/search' && !new URL(page.url()).searchParams.get('q'), `${tag}: emptying the box stays on Search (at ${where(page)}${new URL(page.url()).search})`);
-      check(await page.locator('#main .empty').filter({ hasText: 'Type in the box above' }).isVisible(), `${tag}: Search shows its empty page`);
+      check(await page.locator('#sexplore').isVisible(), `${tag}: Search shows its empty Discover page`);
       check(await page.locator('[data-bnav="search"]').getAttribute('aria-current') === 'page', `${tag}: the bottom bar's Search tab stays on`);
       check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'search'), `${tag}: the box keeps the focus to type again`);
       check(await page.evaluate(() => history.length) === depth, `${tag}: no new history entry`);

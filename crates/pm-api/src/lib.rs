@@ -499,6 +499,7 @@ fn v1_routes() -> access::Routes {
         .route("/discover/uri", get(discover::on_pubky))
         .route("/discover/tag/{label}", get(discover::by_tag))
         .route("/discover/friends/{viewer}", get(discover::friends))
+        .route("/discover/explore", get(home::explore))
         .route("/sources", get(streaming::list))
         .route("/sources/{source}/search", get(streaming::search))
         .route(

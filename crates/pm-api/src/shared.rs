@@ -295,6 +295,36 @@ pub struct FollowedCollection {
     pub note: Option<String>,
 }
 
+/// Read public social collection posts (`(user_z32, post_id)` pairs), bounded to 5s per homeserver
+/// and 12s overall, joined to local library covers.
+pub(crate) async fn fetch_post_collections(
+    s: &Arc<NodeState>,
+    pairs: Vec<(String, String)>,
+) -> Vec<FollowedCollection> {
+    let mut targets: Vec<(String, v1::PubkyId, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (key, id) in pairs {
+        if !seen.insert((key.clone(), id.clone())) {
+            continue;
+        }
+        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
+            continue;
+        };
+        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
+        targets.push((key, owner, id, link));
+        if targets.len() >= LIST_MAX {
+            break;
+        }
+    }
+    let reads = fetch_following(targets, |key, owner, id| {
+        let s = s.clone();
+        async move { read_one(&s, &key, &owner, &id).await }
+    })
+    .await;
+    let lib = s.library.lock().expect("library poisoned");
+    build_followed(&lib, reads)
+}
+
 /// `GET /v1/shared/following`: the caller's followed collections (private bookmarks of
 /// `pubky://.../posts/<id>` links), read live from each author's homeserver.
 pub(crate) async fn following(
@@ -318,35 +348,8 @@ pub(crate) async fn following(
         crate::bookmarks::collect(&lib)?.posts
     };
 
-    let mut targets: Vec<(String, v1::PubkyId, String, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for raw in posts {
-        let Some((key, id)) = parse_social_post(&raw) else {
-            continue;
-        };
-        if !seen.insert((key.clone(), id.clone())) {
-            continue;
-        }
-        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
-            continue;
-        };
-        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
-        targets.push((key, owner, id, link));
-        if targets.len() >= LIST_MAX {
-            break;
-        }
-    }
-
-    let reads = fetch_following(targets, |key, owner, id| {
-        let s = s.clone();
-        async move { read_one(&s, &key, &owner, &id).await }
-    })
-    .await;
-
-    let mut out = {
-        let lib = s.library.lock().expect("library poisoned");
-        build_followed(&lib, reads)
-    };
+    let pairs: Vec<(String, String)> = posts.iter().filter_map(|raw| parse_social_post(raw)).collect();
+    let mut out = fetch_post_collections(&s, pairs).await;
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.name.cmp(&b.name)));
     Ok(Json(out))
 }

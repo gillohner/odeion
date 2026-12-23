@@ -3738,3 +3738,14 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
   .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
 }
 .plsmart-note { margin-bottom: var(--sp-3); }
+
+/* ---- Phase 4: Home and Discover people / reason lines ---- */
+#sexplore > .section + .section { margin-top: var(--sp-5); }
+.hbody > * + * { margin-top: var(--sp-3); }
+.hcols { margin-top: var(--sp-2); }
+.hpeople { gap: var(--sp-2); }
+.hreason { color: var(--muted); }
+.hactor { color: inherit; font: inherit; }
+.hperson-row .avatar { position: relative; overflow: hidden; }
+.hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.hperson-tags { margin-top: var(--sp-1); }

@@ -4257,3 +4257,158 @@ async fn collection_urls_can_be_tagged_and_shared_following_is_accessible() {
         );
     }
 }
+
+#[tokio::test]
+async fn home_people_rows_and_discover_explore_work_for_owner_and_listener() {
+    const BEN: &str = "dgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    const LISTENER: &str = "rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    const SONG_URI: &str = "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(
+                |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    if q.get("facet").map(String::as_str) == Some("tags") {
+                        return Json(serde_json::json!({
+                            "items": [],
+                            "facets": {"tags": [{"label": "dub", "count": 5}]}
+                        }));
+                    }
+                    if q.get("tags").map(String::as_str) == Some("dub") {
+                        return Json(serde_json::json!({
+                            "items": [{
+                                "id": "c1",
+                                "uri": SONG_URI,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "King Tubby",
+                                "artist": "Augustus Pablo"
+                            }]
+                        }));
+                    }
+                    Json(serde_json::json!({"items": []}))
+                },
+            ),
+        )
+        .route(
+            "/nexus/v0/resource/by-uri",
+            get(|| async {
+                Json(serde_json::json!({
+                    "resource": {"id": "r1", "uri": SONG_URI},
+                    "tags": [{"label": "dub", "taggers": [BEN], "taggers_count": 1}]
+                }))
+            }),
+        )
+        .route(
+            "/nexus/v0/stream/users/by_ids",
+            post(|Json(b): Json<serde_json::Value>| async move {
+                let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                let list: Vec<_> = ids
+                    .into_iter()
+                    .filter(|i| i == BEN)
+                    .map(|_| serde_json::json!({"details": {"id": BEN, "name": "Ben", "links": []}}))
+                    .collect();
+                Json(list)
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("owner-tok"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let app = router(s.clone());
+    let get_auth = |uri: &'static str, tok: &str| {
+        let app = app.clone();
+        let hdr = format!("Bearer {tok}");
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(uri)
+                        .header("authorization", hdr)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let st = resp.status();
+            let bytes = http_body_util::BodyExt::collect(resp.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            (st, v)
+        }
+    };
+
+    // Without real tags (only D3 empty state), similar-people asks to sign in / tag
+    let (st, sim_empty) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim_empty}");
+    assert_eq!(sim_empty["needs"], "pubky");
+
+    // Once owner has a real tag, similar-people finds Ben; new-collections returns empty D3 note
+    s.library
+        .lock()
+        .unwrap()
+        .add_tag("0035WKVKQDHSM", SONG_URI, "dub", 1)
+        .unwrap();
+    let (st, sim) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim}");
+    assert_eq!(sim["people"][0]["name"], "Ben");
+    assert_eq!(sim["people"][0]["reason"], "Tagged #dub too");
+
+    let (st, cols) = get_auth("/v1/home/new-collections", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{cols}");
+    assert!(cols["collections"].as_array().is_none_or(|a| a.is_empty()));
+    assert!(cols["note"].as_str().unwrap().contains("Share a collection"));
+
+    // Owner sees all four Discover sections at /v1/discover/explore
+    let (st, exp_owner) = get_auth("/v1/discover/explore", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{exp_owner}");
+    assert_eq!(exp_owner["tags"]["tags"][0][0], "dub");
+    assert_eq!(exp_owner["people"]["people"][0]["name"], "Ben");
+
+    // Listener sees public tags & collections, never owner's taste profile/tags
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [
+                {"key": LISTENER, "access": "music", "music_enabled": true, "added_at": 1}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    let l_tok = crate::accounts::mint(&s, LISTENER).unwrap();
+    let (st, exp_listener) = get_auth("/v1/discover/explore", &l_tok).await;
+    assert_eq!(st, StatusCode::OK, "{exp_listener}");
+    assert_eq!(exp_listener["tags"]["tags"][0][0], "dub");
+    assert!(exp_listener["people"]["people"]
+        .as_array()
+        .is_none_or(|a| a.is_empty()));
+
+    // Party guest and app passwords cannot open /v1/discover/explore
+    let guest = crate::accounts::Caller {
+        role: crate::accounts::Role::Guest,
+        key: None,
+    };
+    assert!(crate::access::decide_path(&s, &guest, &axum::http::Method::GET, "/discover/explore").is_some());
+    let app_caller = crate::accounts::Caller {
+        role: crate::accounts::Role::App,
+        key: None,
+    };
+    assert!(
+        crate::access::decide_path(&s, &app_caller, &axum::http::Method::GET, "/discover/explore").is_some()
+    );
+}

@@ -189,6 +189,19 @@ async fn views_from(s: &NodeState, ids: &[String], direct: bool) -> HashMap<Stri
 }
 
 fn card(s: &NodeState, id: &str, v: Option<&UserView>, me: Option<&str>) -> PersonCard {
+    card_for_user(s, id, v, me, true)
+}
+
+fn card_for_user(
+    s: &NodeState,
+    id: &str,
+    v: Option<&UserView>,
+    viewer: Option<&str>,
+    is_owner: bool,
+) -> PersonCard {
+    let following = if is_owner { local_follow(s, id) } else { None }
+        .or_else(|| v.and_then(|u| u.relationship.as_ref()).map(|r| r.following))
+        .unwrap_or(false);
     PersonCard {
         id: id.to_string(),
         name: v
@@ -198,12 +211,53 @@ fn card(s: &NodeState, id: &str, v: Option<&UserView>, me: Option<&str>) -> Pers
         avatar: v
             .filter(|u| u.details.image.is_some())
             .map(|_| format!("/v1/profiles/{id}/avatar")),
-        you: me == Some(id),
-        following: local_follow(s, id)
-            .or_else(|| v.and_then(|u| u.relationship.as_ref()).map(|r| r.following))
-            .unwrap_or(false),
+        you: viewer == Some(id),
+        following,
         known: v.is_some(),
     }
+}
+
+/// Viewer-scoped card resolution for a batch of people, falling back to short keys for
+/// keys Nexus has not indexed yet. When `viewer` is the node owner, uses the owner's
+/// cache and `local_follow`; for a listener or unauthenticated viewer, queries Nexus with that
+/// viewer so owner follows and `you` are never leaked.
+pub(crate) async fn cards_for_viewer(
+    s: &NodeState,
+    ids: &[String],
+    viewer: Option<&str>,
+) -> HashMap<String, PersonCard> {
+    let ids: Vec<String> = ids.iter().filter(|id| valid_id(id)).cloned().collect();
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let owner_key = me(s);
+    let is_owner = viewer.is_some() && viewer == owner_key.as_deref();
+    if is_owner {
+        return views_from(s, &ids, false)
+            .await
+            .into_iter()
+            .map(|(id, v)| {
+                let c = card_for_user(s, &id, v.as_ref(), viewer, true);
+                (id, c)
+            })
+            .collect();
+    }
+    let got = match s.discovery() {
+        Some(d) => tokio::time::timeout(Duration::from_secs(4), d.nexus().users_by_ids(&ids, viewer))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let by_id: HashMap<&str, &UserView> = got.iter().map(|u| (u.details.id.as_str(), u)).collect();
+    ids.into_iter()
+        .map(|id| {
+            let v = by_id.get(id.as_str()).copied();
+            let c = card_for_user(s, &id, v, viewer, false);
+            (id, c)
+        })
+        .collect()
 }
 
 /// The cards of these people (cached, else one Nexus call), for those it knows.

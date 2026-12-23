@@ -24,7 +24,7 @@ const BUSY = { status: 503, body: { error: 'busy' } };
 const items = (kind) => Array.from({ length: 3 }, (_, i) => ({ kind, uri: `https://musicbrainz.org/${kind === 'track' ? 'recording' : 'release-group'}/00000000-0000-4000-8000-00000000000${i}`, title: `${kind} ${i + 1}`, artist: 'Sefa' }));
 const ALBUMS = { body: { section: 'trending-albums', items: items('album'), tags: [] } };
 const SONGS = { body: { section: 'trending-songs', items: items('track'), tags: [] } };
-const OTHERS = ['following', 'tags', 'concerts', 'podcasts', 'yours', 'new']; // (answered: only the Trending rows fail here)
+const OTHERS = ['following', 'new-collections', 'tags', 'similar-people', 'concerts', 'podcasts', 'yours', 'new']; // (answered: only the Trending rows fail here)
 const ANDROID = () => { window.pmDesktop = { platform: 'android' }; };
 const PUBKY_TRIES = ['trending-songs', 'trending-albums', 'trending-artists', ...OTHERS].map((k) => `#h-${k}:not([hidden]) [data-hretry]`).join(', '); // (the library's own line aside)
 const shown = (page, name) => page.evaluate((n) => { const s = document.getElementById('h-' + n); return !!s && !s.hidden && s.getClientRects().length > 0; }, name);

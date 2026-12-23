@@ -20,7 +20,7 @@ const shared = [pl('01ABCDEFGHJKM', 'Shared mix', 4, false, 2), pl('01ABCDEFGHJK
 const wantShared = { 'Shared mix': '4 items', 'Shared songs': '5 songs' };
 let ok = 0;
 const check = (got, exp, what) => { assert.deepEqual(got, exp, what); ok++; };
-// name -> sub line of each row or tile
+// name -> sub line of each row or cover tile
 const rows = (page, sel) => page.$$eval(sel, (rs) => Object.fromEntries(rs.map((r) => [r.querySelector('.t, .name')?.textContent.trim(), r.querySelector('.a, .sub')?.textContent.trim()])));
 (async () => {
   const browser = await chromium.launch();
