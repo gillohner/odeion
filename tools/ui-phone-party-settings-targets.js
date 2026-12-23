@@ -294,13 +294,21 @@ async function testPartyRecover(browser) {
     check(/Look under Coming up/.test(await page.textContent('#msg')) && !(await page.locator('[data-add]').isDisabled()), `party recover: an Add with no answer comes back and says where to look (${await page.textContent('#msg')})`);
     cfg.addHang = false; cfg.addFail = true;
     await page.click('[data-add]');
-    view.adds_left = 0; view.next_add_at = 1799990000;
-    const pollsBeforeFail = cfg.polls;
+    view.adds_left = 0; view.next_add_at = 1799990000; view.party = 'Friday late';
     await page.clock.fastForward(5000);
-    for (let i = 0; i < 40 && cfg.polls === pollsBeforeFail; i++) await page.waitForTimeout(50);
+    await page.waitForFunction(() => document.querySelector('#pname').textContent === 'Friday late'); // (the poll is drawn)
+    // (from here only the test moves the time; pauseAt refuses a time the page's clock has passed)
+    for (let i = 0, ok = false; i < 5 && !ok; i++) ok = await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000 * (i + 1))).then(() => true, () => false);
     addGo2();
     await page.waitForFunction(() => /Could not add song/.test(document.querySelector('#msg').textContent));
     check(await page.locator('[data-add]').isDisabled(), 'party recover: failed Add stays off when no adds are left');
+    view.party = 'Friday'; await page.clock.fastForward(5000);
+    await page.waitForFunction(() => document.querySelector('#pname').textContent === 'Friday');
+    check(/Could not add song/.test(await page.textContent('#msg')), `party recover: a poll doesn't take the failed Add's words away (${await page.textContent('#msg')})`);
+    await page.clock.fastForward(1500);
+    await page.waitForFunction(() => /You can add another at/.test(document.querySelector('#msg').textContent), null, { timeout: 3000 }).catch(() => {});
+    check(/You can add another at/.test(await page.textContent('#msg')), `party recover: they go after 6 s (${await page.textContent('#msg')})`);
+    await page.clock.resume();
     cfg.addFail = false; view.adds_left = 4; view.next_add_at = null;
     await page.clock.fastForward(5000);
     await page.waitForFunction(() => !document.querySelector('[data-add]').disabled);

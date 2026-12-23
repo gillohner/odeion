@@ -513,8 +513,8 @@ html[data-shell="phone"] .section-head > .btn.sm:not(.selstart) { min-height: 0;
 html[data-shell="phone"] .section-head:has(> #smartnew) { flex-wrap: wrap; column-gap: var(--sp-2); }
 /* Descriptive section heads wrap cleanly on narrow or text-zoomed phones instead of squeezing the
    heading beside its note; Select and filter heads keep their own baseline and filter rules. */
-html[data-shell="phone"] .section-head:has(> h3 + .muted):not(#genreshead, #plhead, :has(> .selstart)) { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
-html[data-shell="phone"] .section-head:has(> h3 + .muted):not(#genreshead, #plhead, :has(> .selstart)) > h3 + .muted { margin: 0 auto 0 0; }
+html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead, #plhead, :has(> .selstart))) { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead, #plhead, :has(> .selstart))) > h3 + .muted { margin: 0 auto 0 0; }
 /* A text button inside a sentence (a playlist's "Couldn’t find where these songs play. Try again",
    forget beside a saved speaker address, an artist page's in your library) reads as a link, like
    Restore from a backup, and keeps a native button's height; a section head's text button keeps its
@@ -813,6 +813,7 @@ html[data-shell="phone"] .tile-play { opacity: 1; transform: none; width: 44px; 
 /* Phone: long unbroken artist names, Person links, and Search site chips wrap inside #main instead
    of widening the page or clipping past the viewport (scrolling chip strips keep their own flow). */
 html[data-shell="phone"] .chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win) .chip:not(.ptag, .srcchip) { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+html[data-shell="phone"] .chip:is([data-facet], [data-ptag]) > .muted { flex: none; } /* (its count stays in one piece) */
 html[data-shell="phone"] :is(.facets .facet, .hero.person > div:not(.art)) { max-width: 100%; min-width: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .chips.tabs { margin-bottom: var(--sp-1); }
@@ -1160,14 +1161,12 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 /* Phones: a song page's "Play this version" (Versions) and an album's Play (On the album) are a
    44 px tap, like the song rows' buttons (were 36 px), so the two sections' play icons line up */
 html[data-shell="phone"] :is(#iversions, #ialbums) .list-row .icon-btn { width: 44px; height: 44px; flex: none; }
-/* Item page In collections: keep the "Yours" badge visible beside a truncated name, wrap the
-   section heading cleanly under phone text zoom, and keep the author's short key intact. */
+/* Item page In collections: keep the "Yours" badge visible beside a truncated name, and
+   keep the author's short key intact. */
 #icollections .list-row .name:has(> .pill) { display: flex; align-items: center; gap: var(--sp-1h); white-space: normal; }
 #icollections .list-row .icoll-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #icollections .list-row .name > .pill { flex: none; white-space: nowrap; }
 #icollections .list-row .sub .nowrap { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-html[data-shell="phone"] #icollections .section-head { flex-wrap: wrap; justify-content: flex-start; gap: var(--sp-1) var(--sp-3); }
-html[data-shell="phone"] #icollections .section-head > h3 + .muted { margin: 0; }
 .page-head .count[data-filtered]:not([data-filtered=''])::after { content: ' · ' attr(data-filtered); color: var(--accent-strong); }
 /* Genres and Collections filters live right above their lists so matching items stay below the
    filter on phones, and narrow desktop/tablet rows keep #filter on the first row while typing. */
@@ -2255,6 +2254,7 @@ html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; ins
 .facewrap .face, .facewrap .face-bg { width: 100%; height: 100%; }
 .facewrap .face { position: absolute; inset: 0; }
 .facewrap .face.loaded { background: var(--surface-3); }
+.face.mono { position: relative; } /* (over the face before it, as one with a picture) */
 .face.mono, .face-bg.mono { display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-2xs); font-weight: var(--fw-bold); color: #fff; }
 .hero.person .blurb { max-width: 60ch; }
 /* The shell in two layouts (docs/ux/responsive.md; owner, 2026-11-04). html[data-shell] comes from
@@ -2815,9 +2815,6 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
   html[data-shell="phone"] .selecting .track { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 2.2fr) minmax(0, 1.4fr) max(92px, 3.3lh) max(64px, 2.3lh); }
   html[data-shell="phone"] .selecting .track.compact { grid-template-columns: 40px minmax(0, 1fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 1fr) max(92px, 3.3lh) max(64px, 2.3lh); }
 }
-@media (max-width: 720px) {
-  html[data-shell="phone"] .selecting .track { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); }
-}
 html[data-shell="phone"] .selecting .track .row-actions { display: none; }
 /* Phone / coarse touch: selection checkboxes keep a >= 44x44 px tap target inside overflow-hidden lists
    and tracks without shifting row layout or clipping at the list border. */
@@ -3067,10 +3064,7 @@ body.no-collections :is(.nav-item[data-view="playlists"], .selbar [data-sel="pla
 .srcline .chiplink:hover, .srcline .chiplink:focus-visible { color: var(--accent-strong); background: var(--surface-2); opacity: 1; }
 .srcline .chiplink .ic { width: 13px; height: 13px; }
 .srcline .srcmore { font-size: var(--fs-sm); color: var(--muted); }
-html[data-shell="phone"] .srcline { row-gap: var(--sp-2); }
 html[data-shell="phone"] .srcline > .src { position: relative; z-index: var(--z-above); }
-html[data-shell="phone"] .srcline .srcmore { position: relative; isolation: isolate; }
-html[data-shell="phone"] .srcline .srcmore::before { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); z-index: var(--z-below); }
 html[data-shell="phone"] #main > .hero.item-hero .sub, html[data-shell="phone"] .to-global { position: relative; z-index: var(--z-above); }
 
 /* Now playing on one screen (docs/ux/responsive.md, build step 2): the player, and the sheets
@@ -3593,7 +3587,7 @@ html[data-shell="phone"] :is(.srow, .list-row.srow) > :is([data-smore], [data-cm
 /* Collection "On this node only" Remove button stays >= 44x44 px on Layout > Phone too and keeps a
    clear 12 px gap before More without ::before reach overlap between adjacent row buttons. */
 html[data-shell="phone"] .srow > [data-lrm] { width: 44px; height: 44px; flex: none; }
-html[data-shell="phone"] .srow > [data-lrm]::before,
+html[data-shell="phone"] .list-row.srow > .icon-btn[data-lrm]::before,
 html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore]::before { content: none; }
 html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore] { margin-left: 0; }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
@@ -3612,14 +3606,14 @@ html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; te
 .section-head > .btn.selstart > .ic { width: 16px; height: 16px; align-self: baseline; position: relative; top: 0.22em; }
 /* A list of one row: no Select, its place kept (no jump when a second song comes or goes) */
 .section-head > .btn.selstart.selone { visibility: hidden; }
-/* (its word ends at the row's edge, inside it: no negative side margin) */
-html[data-shell="phone"] .section-head > .btn.selstart { line-height: 48px; padding: 0 0 0 var(--sp-2); margin: -12px 0; }
+/* (the same room on both sides of the word, inside the button's background while selecting) */
+html[data-shell="phone"] .section-head > .btn.selstart { line-height: 48px; padding: 0 var(--sp-2); margin: -12px 0; }
 /* (Select stays on top of the tap area of a Try again just under it, with a larger font size too) */
 html[data-shell="phone"] .section-head > .btn.selstart { position: relative; z-index: var(--z-above); }
 /* Select on a phone is already 50 px tall (line-height 48 px): drop .btn.sm's extra -8 px reach
-   so it never covers Song 1's ⋯ or #pfretry below it, and leave room above .pfnote when Select shows. */
+   so it never covers Song 1's ⋯ or #pfretry below it, and leave room above .pfnote and the source chips when Select shows. */
 html[data-shell="phone"] .section-head > .btn.selstart::before { content: none; }
-html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + .pfnote { margin-top: var(--sp-5); }
+html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + :is(.pfnote, .plsummary) { margin-top: var(--sp-5); }
 
 /* Album page (phones): a compact header (the cover beside the title, artist and source), Play and
    Shuffle, then three icon buttons of one kind; "Not matched · Match" as one small row under them */
@@ -3627,7 +3621,6 @@ html[data-shell="phone"] #main > .hero.item-hero { grid-template-columns: 112px 
 html[data-shell="phone"] #main > .hero.item-hero > .art { width: 112px; grid-row: 1 / span 5; align-self: start; }
 html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > :is(.eyebrow, h1, .sub, .srcline) { grid-column: 2; margin: 0; min-width: 0; }
-html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > .srcline:has(.srcmore) { margin-top: var(--sp-2h); margin-bottom: var(--sp-3h); }
 html[data-shell="phone"] #main > .hero.item-hero h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero.item-hero .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero.item-hero .eyebrow { font-size: var(--fs-2xs); }
@@ -3679,10 +3672,6 @@ html[data-shell="phone"] .srcline .src > .src-badge.ico { margin-right: calc(var
 html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore) { display: inline-flex; align-items: center; min-width: 34px; min-height: 34px; position: relative; isolation: isolate; }
 html[data-shell="phone"] .srcline :is(.chiplink, .srcmore) { justify-content: center; }
 html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore)::before { content: ''; position: absolute; inset: -6px; width: auto; height: auto; transform: none; z-index: var(--z-below); }
-/* Item page "In collections": keep the Yours pill visible when long collection titles truncate */
-#icollections [data-icoll] .name:has(> .pill) { display: flex; align-items: center; gap: var(--sp-1h); white-space: normal; overflow: visible; }
-#icollections [data-icoll] .icoll-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#icollections [data-icoll] .name > .pill { flex: none; }
 #icollections .icoll-more { margin: var(--sp-2) 0 0; }
 
 /* Confirm matches (phones too): one level of cards (the album's list), the candidates as rows in it;
@@ -3775,8 +3764,6 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
   html[data-shell="phone"] .track.seq:has(> .no .rowplay:focus-visible) { padding-left: 48px; }
 }
 @media (pointer: coarse) { .section-head > .btn.selstart { line-height: 40px; margin-top: -4px; margin-bottom: -4px; } }
-/* Keep symmetric horizontal padding on the phone Select pill so its active background clears "Select". */
-html[data-shell="phone"] .section-head > .btn.selstart { padding: 0 var(--sp-2); }
 
 /* (review round 1) A desktop window up to 720 px wide: the old one-screen minimum height goes, and the
    sheet ends above the player bar */

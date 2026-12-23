@@ -170,6 +170,7 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
     await page.waitForSelector('#me .facewrap');
     // Give broken avatar 404 a moment to fire error handler
     await page.waitForFunction(() => document.querySelectorAll('img[src*="broken-avatar"]').length === 0);
+    await page.waitForFunction(() => [...document.querySelectorAll('.tagfaces img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => {});
 
     const meBox = await page.evaluate(() => {
       const btn = document.getElementById('me');
@@ -209,10 +210,12 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
         bgBoxes,
         validImgOk: imgs.some((i) => i.complete && i.naturalWidth > 0 && i.classList.contains('loaded')),
         overlap: items.length >= 2 ? getComputedStyle(items[1]).marginLeft : '',
+        lastOnTop: (() => { const r = items[2].getBoundingClientRect(); const e = document.elementFromPoint(r.left + 3, r.top + r.height / 2); return !!e && items[2].contains(e); })(),
       };
     });
     check(faces.items === 3 && faces.wraps === 2 && faces.bgs === 2 && faces.monoOnly === 1 && faces.broken === 0 && faces.validImgOk,
       `${label}: tagfaces renders 2 .facewrap (404 removed -> .face-bg, valid img loaded) + 1 .face.mono (${JSON.stringify(faces)})`);
+    check(faces.lastOnTop, `${label}: a face without a picture lies over the one before it, as the others do`);
     check(faces.bgBoxes.length === 2 && faces.bgBoxes.every((b) => b.text.length >= 1 && b.w === 28 && b.h === 28) && faces.overlap === '-8px',
       `${label}: 404 tagger avatar keeps 28x28 initials circle with -8px overlap (${JSON.stringify(faces.bgBoxes)}, overlap=${faces.overlap})`);
 
@@ -304,6 +307,7 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
     if (zoom > 1) await textZoom(page, zoom);
     await page.waitForSelector('#favother .list-row');
     await page.waitForFunction(() => document.querySelectorAll('#favother img[src*="broken-cover"]').length === 0);
+    await page.waitForFunction(() => [...document.querySelectorAll('#favother img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => {});
     const favOther = await page.evaluate(() => {
       const rows = [...document.querySelectorAll('#favother .list-row')];
       const wraps = rows.map((r) => !!r.querySelector('.thumbwrap > .thumb.mono'));

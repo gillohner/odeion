@@ -2,8 +2,8 @@
 //   * On phones and Settings > Layout > Phone, .selbox checkboxes in Collections (.srow) and
 //     Bookmarks/Genres (.track) reach >= 44x44 px without clipping inside .list/.tracks
 //     (overflow: hidden) or overlapping the row's title;
-//   * Tapping a link/post card row ([data-card]) in Select mode toggles its checkbox (while
-//     Open / ⋯ still work without toggling, and outside Select mode tapping a card does nothing);
+//   * Tapping a link/post card row ([data-card]) in Select mode toggles its checkbox (Open and
+//     ⋯ step aside on a phone and work without toggling on a wide window), and outside Select mode tapping a card does nothing;
 //   * Phone Select button ([data-selstart]) keeps symmetric 8 px right padding so its active
 //     pill clears "Select" and stays inside #main.
 // Real candidate assets, isolated responses: node tools/ui-phone-select-targets.js [repo] [shots]
@@ -159,9 +159,11 @@ const boxReach = (page, sel) => page.evaluate((s) => {
           check(s0 && s0.top && s0.bot && s0.left && s0.right, `${cfg.name}: collection song .selbox reaches >= 44x44 px (${JSON.stringify(s0)})`);
           check(s2 && s2.top && s2.bot && s2.left && s2.right, `${cfg.name}: collection card .selbox reaches >= 44x44 px (${JSON.stringify(s2)})`);
           // Tap top edge of .selbox on song row 0 and card row 2
-          await page.mouse.click(s0.pt.x, s0.pt.y);
+          const s0Now = await boxReach(page, '#plsongs [data-srow="0"] .selbox'); // (reading row 2 scrolled the page)
+          await page.mouse.click(s0Now.pt.x, s0Now.pt.y);
           check(await page.locator('#plsongs [data-srow="0"] .selbox input').isChecked(), `${cfg.name}: tapping top edge of song .selbox ticks song 0`);
-          await page.mouse.click(s2.pt.x, s2.pt.y);
+          const s2Now = await boxReach(page, '#plsongs [data-srow="2"] .selbox');
+          await page.mouse.click(s2Now.pt.x, s2Now.pt.y);
           check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: tapping top edge of card .selbox ticks card 2`);
           // Uncheck card 2 via row tap
           await page.locator('#plsongs [data-srow="2"] .grow').click();
@@ -173,10 +175,14 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         // Tap card row to select it, verify count updates, and verify More button still does not toggle selection
         await page.locator('#plsongs [data-srow="2"] .grow').click();
         check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: tapping card row in Select mode ticks its checkbox`);
-        await page.locator('#plsongs [data-srow="2"] [data-cmore]').click();
-        await page.waitForSelector('.menu');
-        await page.keyboard.press('Escape');
-        check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: card More button keeps selection unchanged`);
+        // (on a phone, and up to 720 px, Open and More step aside while selecting)
+        if (cfg.phone || cfg.w <= 720) check(!(await page.locator('#plsongs [data-srow="2"] [data-cmore]').isVisible()), `${cfg.name}: a card's More steps aside while selecting`);
+        else {
+          await page.locator('#plsongs [data-srow="2"] [data-cmore]').click();
+          await page.waitForSelector('.popover.menu:not([hidden])');
+          await page.keyboard.press('Escape');
+          check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: card More button keeps selection unchanged`);
+        }
 
         if (cfg.name === '360-android') {
           await page.screenshot({ path: path.join(SHOTS, 'after-playlist-select-360.png') });

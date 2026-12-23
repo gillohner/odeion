@@ -65,6 +65,10 @@ const fixtures = {
         await go('/playlist/c1');
         await page.waitForSelector('#plsongs .plsummary');
         await page.waitForSelector('#pllocal [data-lrm]');
+        if (cfg.width < 1280) {
+          const sel = await page.evaluate(() => { const b = document.querySelector('#plsongs .section-head > .btn.selstart').getBoundingClientRect(); const s = document.querySelector('#plsongs .plsummary').getBoundingClientRect(); return { bottom: b.bottom, top: s.top, beside: b.top < s.top }; });
+          check(sel.beside && sel.top - sel.bottom >= 4, `${cfg.label} /playlist/c1: Select keeps clear of the source chips under it (${(sel.top - sel.bottom).toFixed(1)} px)`);
+        }
         await page.locator('#pllocal .srow').evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.waitForTimeout(80);
         const plRow = await page.evaluate(() => {

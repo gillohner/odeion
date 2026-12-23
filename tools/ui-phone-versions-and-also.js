@@ -84,8 +84,9 @@ async function checkVersions(browser, label, width, opts = {}) {
     await page.waitForSelector('#iversions [data-vrow="0"]');
     const meta = await page.evaluate(() => {
       const rows = [...document.querySelectorAll('#iversions .list-row')];
-      return rows.map((r) => ({ clickable: r.classList.contains('clickable'), vrow: r.dataset.vrow ?? null, hasLink: !!r.querySelector('[data-vpage]') }));
+      return rows.map((r) => ({ clickable: r.classList.contains('clickable'), vrow: r.dataset.vrow ?? null, hasLink: !!r.querySelector('[data-vpage]'), tab: r.getAttribute('tabindex'), role: r.getAttribute('role') }));
     });
+    check(meta[0].hasLink && meta[0].tab === '-1' && !meta[0].role, `${label}: a version row is one stop for the keyboard, its link (${JSON.stringify(meta[0])})`);
     check(meta.length === 3 && meta[0].clickable && meta[0].vrow === '0' && meta[1].clickable && meta[1].vrow === '1' && !meta[2].clickable && meta[2].vrow === null,
       `${label}: version rows with a page are clickable, page-less row stays non-clickable`);
 
@@ -93,7 +94,7 @@ async function checkVersions(browser, label, width, opts = {}) {
     const playBox = await page.locator('#iversions [data-vplay="0"]').boundingBox();
     const hitsBefore = state.hits.length;
     await page.mouse.click(playBox.x + playBox.width / 2, playBox.y + playBox.height / 2);
-    await page.waitForTimeout(150);
+    for (let i = 0; i < 100 && !state.hits.slice(hitsBefore).some((h) => h.v === '/library/tracks/2'); i++) await page.waitForTimeout(50);
     const played = state.hits.slice(hitsBefore).some((h) => h.v === '/library/tracks/2');
     check(played && new URL(page.url()).pathname === '/song/lib-1', `${label}: clicking Play on version row 0 plays without navigating`);
 
@@ -107,6 +108,11 @@ async function checkVersions(browser, label, width, opts = {}) {
       return { x: Math.round((a.right + p.left) / 2), y: Math.round(r.top + r.height / 2), aRight: a.right, pLeft: p.left };
     });
     check(rowGeo.x > rowGeo.aRight + 10 && rowGeo.x < rowGeo.pLeft - 4, `${label}: target point (${rowGeo.x}, ${rowGeo.y}) is outside the text link and Play button`);
+    // (words selected in the row, from it or up to it, don't open it: a click made by the page itself, as a mouse press would drop the selection first)
+    for (const way of ['from', 'to']) {
+      const stays = await page.evaluate(async (w) => { const row = document.querySelector('#iversions [data-vrow="0"]'); const t = row.querySelector('[data-vpage]').firstChild; const h = document.querySelector('#iversions h3').firstChild; const s = getSelection(); if (w === 'from') s.setBaseAndExtent(t, 0, h, 0); else s.setBaseAndExtent(h, 0, t, 3); const any = String(s).length; row.click(); await new Promise((r) => setTimeout(r, 150)); const p = location.pathname; s.removeAllRanges(); return any > 0 && p === '/song/lib-1'; }, way);
+      check(stays, `${label}: a selection ${way} the version row's words doesn't open it`);
+    }
     await page.mouse.click(rowGeo.x, rowGeo.y);
     await page.waitForFunction(() => location.pathname === '/song/lib-2', null, { timeout: 5000 });
     check(new URL(page.url()).pathname === '/song/lib-2', `${label}: clicking anywhere on version row opens /song/lib-2`);

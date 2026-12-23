@@ -406,6 +406,8 @@
     },
   });
   // (`ask`: the number of the press it comes from: a newer Play is the last word, and Spotify starts nothing)
+  // (an add never goes to its device: it would start there in place of what plays)
+  const spotifyNoQueue = () => { toast('Songs from Spotify play on Spotify’s own devices: they can’t join this queue', 'error'); return false; };
   const spotifyPlay = async (uris, anchor, ask) => {
     const stale = () => lastStart > ask.n;
     if (stale()) return;

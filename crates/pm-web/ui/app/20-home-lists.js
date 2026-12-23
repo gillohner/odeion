@@ -129,6 +129,7 @@
         }
       }
       if (pf && pf.mode === 'connect') {
+        if (o.how === 'next' || o.how === 'end') return spotifyNoQueue();
         // (Spotify plays it on its own device: not waited for, so it holds no zone's turn)
         spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask);
         return false;
@@ -198,6 +199,7 @@
           try {
             if (!(await setFavourite(favRef, !isRowFav))) return;
             await render();
+            if (state.view === 'favourites' && state.favOther) await state.favOther; // (these rows are drawn after the rest)
             if (hadFocus && !acted && state.view === 'favourites' && lostFocus()) {
               const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
               if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }

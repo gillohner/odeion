@@ -8,7 +8,7 @@
 //     normal-size phone heads stay single-line and Select heads stay unaffected;
 //   * Search People & Collections rows: a broken person avatar falls back to its round initials
 //     monogram inside .thumbwrap (no blank 44x44 hole), and [data-sother] rows are keyboard
-//     reachable (tabindex="0", role="link") and open on Enter.
+//     reachable (tabindex="0", role="button": they open a page of the app) and open on Enter.
 // Real candidate assets, isolated responses: node tools/ui-phone-tile-head-search.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -91,7 +91,6 @@ async function checkTilePlay(browser, label, width, { mobile = false, layoutPhon
       const box = await page.locator('#albumgrid .tile .tile-play').first().boundingBox();
       if (mobile) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
       else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      await page.waitForFunction((start) => window.__hitsLen ? false : true, n0).catch(() => {});
       for (let i = 0; i < 20 && !state.hits.slice(n0).some((h) => h.v === '/library/albums/7/tracks'); i++) await page.waitForTimeout(100);
       check(state.hits.slice(n0).some((h) => h.v === '/library/albums/7/tracks'), `${label}: tapping/clicking .tile-play starts album playback`);
     } else {
@@ -155,6 +154,8 @@ async function checkSectionHeads(browser, label, width, { android = false, zoom 
       if (pgName !== 'person' || width >= 360) {
         check(data.sw <= data.vw && data.msw <= data.mcw, `${label} ${pgName}: no horizontal overflow (${data.sw}/${data.vw}, main ${data.msw}/${data.mcw})`);
       }
+      if (pgName === 'song' || pgName === 'genres') check(data.heads.length > 0, `${label} ${pgName}: has a heading with a note (${data.heads.length})`);
+      if (pgName === 'song' && zoom >= 2) check(data.heads.some((h) => h.wrapped && h.flushLeft), `${label} song: a long note goes under its heading (${JSON.stringify(data.heads.map((h) => [h.title, h.wrapped]))})`);
       for (const h of data.heads) {
         if (zoom >= 2) {
           check(h.hLines <= 2 && (!h.wrapped || h.flushLeft) && h.rightClear,
@@ -198,7 +199,7 @@ async function checkSearchOther(browser, label, width, { mobile = false, layoutP
     await context.route('**/v1/search*', (r) => r.fulfill({ contentType: 'application/x-ndjson', body: searchNdjson }));
     await fx.go(page, '/search?q=ambient');
     await page.waitForSelector('#sresults [data-sother="person:0"]');
-    await page.waitForTimeout(300);
+    await page.waitForFunction(() => !document.querySelector('#sresults [data-sother="person:0"] img'), null, { timeout: 5000 }).catch(() => {});
 
     const rowInfo = await page.evaluate(() => {
       const p = document.querySelector('#sresults [data-sother="person:0"]');
@@ -223,8 +224,8 @@ async function checkSearchOther(browser, label, width, { mobile = false, layoutP
     });
     check(rowInfo.hasWrap && rowInfo.monoText === 'A' && rowInfo.monoVisible && rowInfo.monoW === 44 && rowInfo.monoH === 44 && !rowInfo.imgLeft,
       `${label} Search person: 404 avatar falls back to 44x44 initials monogram (${JSON.stringify(rowInfo)})`);
-    check(rowInfo.pTab === '0' && rowInfo.pRole === 'link' && rowInfo.plTab === '0' && rowInfo.plRole === 'link',
-      `${label} Search [data-sother]: People and Collections rows have tabindex="0" and role="link"`);
+    check(rowInfo.pTab === '0' && rowInfo.pRole === 'button' && rowInfo.plTab === '0' && rowInfo.plRole === 'button',
+      `${label} Search [data-sother]: People and Collections rows have tabindex="0" and role="button"`);
 
     await page.locator('#sresults [data-sother="person:0"]').focus();
     await page.keyboard.press('Enter');

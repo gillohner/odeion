@@ -113,6 +113,17 @@ const DESCR = {
         await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Added to queue'));
         check(true, `${T} Add to queue queues the external song`);
 
+        // 2b. Spotify plays on its own devices only: an add says so and starts nothing there
+        state.fixtures['/discover/play'] = { body: { plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, spotify_uris: ['spotify:track:99'], items: [], track_ids: [], connect: [] } };
+        state.fixtures['/sources/spotify/devices'] = { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] };
+        for (const add of ['Play next', 'Add to queue']) {
+          await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+          await page.locator('#favother [data-dmore="0"]').click();
+          await page.locator('.popover.menu .pop-item', { hasText: add }).click();
+          const told = await page.waitForFunction(() => /can’t join this queue|Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+          check(/can’t join this queue/.test(told) && !state.hits.some((h) => h.v.startsWith('/sources/spotify/')), `${T} ${add} of a Spotify song says it can't be queued and starts nothing (${told})`);
+        }
+
         // 3. Unconnected service Play on opens anchored "Not on your services" menu
         state.fixtures['/discover/play'] = { body: { plays_from: null, connect: ['tidal'], items: [] } };
         await page.locator('#favother [data-dmore="0"]').click();
@@ -132,14 +143,14 @@ const DESCR = {
         check(labels1.includes('Add to collection…') && labels1.includes('Remove from Bookmarks'), `${T} concert row keeps Add to collection… & Remove from Bookmarks`);
         await page.keyboard.press('Escape');
 
-        // 5. Add to collection… adds the URI to the chosen collection, and Open album routes to /album/lib-7
+        // 5. Add to collection… adds the library's song to the chosen collection, and Open album routes to /album/lib-7
         await page.locator('#favother [data-dmore="2"]').click();
         await page.waitForSelector('.popover.menu:not([hidden])');
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
         await page.waitForSelector('dialog[open] [data-ppi="0"]');
         await page.locator('dialog[open] [data-ppi="0"]').click();
         await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Music and notes'));
-        check(addedToCollection.length === 1 && addedToCollection[0].uris?.[0] === fx.LINK, `${T} Add to collection… sends the URI (${JSON.stringify(addedToCollection)})`);
+        check(addedToCollection.length === 1 && JSON.stringify(addedToCollection[0].track_ids) === JSON.stringify([fx.track.id]), `${T} Add to collection… sends the library's song for a link that is in it (${JSON.stringify(addedToCollection)})`);
 
         await page.locator('#favother [data-dmore="2"]').click();
         await page.locator('.popover.menu .pop-item', { hasText: 'Open album' }).click();

@@ -53,8 +53,11 @@
     // even when the zone in use has changed since, and not waited for: its device list may take long.
     // false: nothing went into a queue)
     if (pf && pf.mode === 'connect') {
+      // (added to a queue: the library's own files go in as always, a song only Spotify has can't)
+      const add = how === 'next' || how === 'end';
+      if (add && songs.slice(k).some((t) => t.track_id == null && t.uri)) return spotifyNoQueue();
       const on = songs.slice(k).filter((t) => t.uri);
-      if (on.length && (o.shuffle || songs[k].uri)) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), how !== 'replace' && how !== 'now')); return false; }
+      if (!add && on.length && (o.shuffle || songs[k].uri)) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false)); return false; }
     }
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
@@ -649,12 +652,6 @@
         const s = getSelection(); if (again || (String(s) !== '' && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return;
         state.startAnchor = null; // (a tap on the row, not a press of a Play: no spinner on one pressed before)
         playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback);
-      };
-    });
-    $$('[data-srow][data-card], [data-srow][data-search]', box).forEach((r) => {
-      r.onclick = (e) => {
-        if (!r.closest('.selecting') || e.target.closest('.selbox, a, button, input')) return;
-        const c = $('.selbox input', r); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); }
       };
     });
     fillCards(box);

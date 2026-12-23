@@ -16,6 +16,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let passed = 0;
 let failed = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (ok) passed++; else failed++; };
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 const textZoom = (page, pct) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${pct}%; text-size-adjust: ${pct}%; }` });
 
 const SONG1 = 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69';
@@ -35,7 +36,7 @@ const configs = [
 ];
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     for (const cfg of configs) {
       const phone = cfg.w < 600 || cfg.layoutPhone;
@@ -72,6 +73,7 @@ const configs = [
             source: 'pubky', status: 'ok', ms: 10,
             hits: [
               { kind: 'concert', id: 'c-1', title: 'Live Set', subtitle: 'Amsterdam', keys: [], site: LONG_HOST, page: `https://${LONG_HOST}/1` },
+              ...Array.from({ length: 11 }, (_, i) => ({ kind: 'concert', id: `m-${i}`, title: `Live Set ${i + 2}`, subtitle: 'Amsterdam', keys: [], site: LONG_HOST, page: `https://${LONG_HOST}/m${i}` })), // (its count has two digits)
               { kind: 'concert', id: 'c-2', title: 'Club Night', subtitle: 'Berlin', keys: [], site: LONG_SITE2, page: `https://${LONG_SITE2}/2` },
             ],
           },
@@ -107,11 +109,13 @@ const configs = [
               mainOv: m.scrollWidth - m.clientWidth,
               fitsMain: cb.right <= mb.right - parseFloat(getComputedStyle(m).paddingRight) + 1,
               h: Math.round(cb.height),
+              textH: (() => { const r = document.createRange(); r.selectNodeContents(c); return Math.round(r.getClientRects()[0].height); })(),
               libLines,
               libWrap,
             };
           });
           check(fav.docOv <= 0 && fav.mainOv <= 0 && fav.fitsMain, `${cfg.name} Bookmarks long artist chip fits inside #main (doc=${fav.docOv}, main=${fav.mainOv}, fits=${fav.fitsMain}, h=${fav.h})`);
+          check(cfg.zoom === 100 ? fav.textH < 22 : fav.textH >= 24, `${cfg.name} the text is ${cfg.zoom === 100 ? 'at its own size' : 'enlarged'} (${fav.textH} px high)`);
           check(fav.libLines === 1 && fav.libWrap === 'normal', `${cfg.name} .libnav chip stays single-line (lines=${fav.libLines}, wrap=${fav.libWrap})`);
           if (cfg.name === '320-phone' || cfg.name === '360-zoom200') await page.screenshot({ path: path.join(SHOTS, `bookmarks-chip-${cfg.name}.png`) });
 
@@ -162,12 +166,15 @@ const configs = [
           return {
             docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             mainOv: m.scrollWidth - m.clientWidth,
+            countText: siteChip ? siteChip.querySelector('.muted').textContent.trim() : '',
+            countLines: siteChip ? (() => { const n = siteChip.querySelector('.muted'); const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects().length; })() : 0,
             siteFits: sb ? sb.right <= mb.right - parseFloat(getComputedStyle(m).paddingRight) + 1 : false,
             nmGap: nb && secb ? Math.round(secb.top - nb.bottom) : null,
             textHitSelect: !!(hitOnText && sel && (hitOnText === sel || sel.contains(hitOnText))),
           };
         });
         check(srch.docOv <= 0 && srch.mainOv <= 0 && srch.siteFits, `${cfg.name} Search long site chip fits inside #main (doc=${srch.docOv}, main=${srch.mainOv}, fits=${srch.siteFits})`);
+        check(srch.countLines === 1 && srch.countText === '12', `${cfg.name} Search site chip's count stays in one piece (${srch.countText}, ${srch.countLines})`);
         check(srch.nmGap != null && srch.nmGap >= 24 && !srch.textHitSelect, `${cfg.name} Search #snomatch keeps >= 24 px above first section and clear of Select (gap=${srch.nmGap}, hitSel=${srch.textHitSelect})`);
         if (cfg.name === '320-phone' || cfg.name === '360-phone' || cfg.name === '1280-desktop') {
           await page.screenshot({ path: path.join(SHOTS, `search-nomatch-${cfg.name}.png`) });
