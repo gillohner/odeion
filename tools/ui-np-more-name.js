@@ -254,6 +254,27 @@ const nameMatches = async (page, where) => {
     check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
     await context.close();
   }
+  // 5a2. Enter still held after a failed #npleave (or a successful one moving to #npclose) sends nothing again
+  {
+    const where = 'empty Now playing, 360 px, Enter held on #npleave';
+    const { context, page, state } = await open(browser, 360, true, { empty: true });
+    state.fixtures['/presence/along'] = { status: 500, body: { error: 'The node could not leave' } };
+    try {
+      await page.locator('#npleave').focus();
+      await page.keyboard.down('Enter');
+      check(await until(async () => leaves(state) === 1 && await page.evaluate(() => !document.querySelector('#npleave')?.disabled)), `${where}: first Enter sends one leave and re-enables`);
+      for (let i = 0; i < 6; i++) { await sleep(40); await page.keyboard.down('Enter'); }
+      await page.keyboard.up('Enter');
+      check(leaves(state) === 1 && await page.evaluate(() => document.activeElement?.id === 'npleave'), `${where}: held Enter after failure sends no second leave (${leaves(state)})`);
+      state.fixtures['/presence/along'] = { body: idle };
+      await page.keyboard.down('Enter');
+      check(await until(() => page.evaluate(() => !document.querySelector('#npleave') && document.activeElement?.id === 'npclose')), `${where}: fresh Enter succeeds and moves focus to #npclose`);
+      for (let i = 0; i < 6; i++) { await sleep(40); await page.keyboard.down('Enter'); }
+      await page.keyboard.up('Enter');
+      check(await page.isVisible('#nowplaying'), `${where}: held Enter after leaving does not close Now playing`);
+      check(state.errors.length === 0, `${where}: no page errors (${state.errors.join(' ; ')})`);
+    } finally { await context.close(); }
+  }
   // 5b. A node that takes the leave but never answers: after 15 s the page gives up waiting. The
   // Leave and the bar's chip come back (they stayed disabled for good before), one toast says the
   // node didn't answer. The page's clock is paused (page.clock.pauseAt), so only fastForward moves it

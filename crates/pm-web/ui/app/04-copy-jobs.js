@@ -24,7 +24,7 @@
   // An action here gives the keyboard's place on to the next control (Try again to Copy, Pause to
   // Resume, Leave to Play) while Enter may still be held: a held key presses nothing there. (at the
   // document, before the tree's own keys)
-  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np';
+  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np, #npleave, #npclose';
   document.addEventListener('keydown', (e) => {
     if (!e.repeat || (e.key !== 'Enter' && e.key !== ' ') || !e.target.closest || !e.target.closest(HELD) || !e.target.closest('button, [role="button"], .ctrow')) return;
     e.preventDefault(); e.stopPropagation();
@@ -428,7 +428,7 @@
       const files = st.files; const songs = files.filter((f) => f.song); const loose = files.filter((f) => !f.song);
       if (!st.count && !st.q) { list.innerHTML = `<div class="card mmempty"><p>No music on your homeserver yet.</p><div class="row-btns"><button class="btn primary" data-libup>${icon('upload')} Upload files</button><button class="btn" data-mmcopy>${icon('upload')} Copy from this node…</button></div></div>`; }
       else if (!files.length) list.innerHTML = '<p class="muted">Nothing matches.</p>';
-      else list.innerHTML = (songs.length ? `<section class="section"><div class="section-head"><h3>On your homeserver</h3><span class="muted small">${st.q ? `${countOf(st.count, 'matches')}` : countOf(st.count, 'files')}</span></div><div class="list">${songs.map((f) => songRow(f, files.indexOf(f))).join('')}</div></section>` : '')
+      else list.innerHTML = (songs.length ? `<section class="section"><div class="section-head"><h3>On your homeserver</h3><span class="muted small">${st.q ? `${fmtCount(st.count)} ${String(st.count).replace(/[^0-9]/g, '') === '1' ? 'match' : 'matches'}` : countOf(st.count, 'files')}</span></div><div class="list">${songs.map((f) => songRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (loose.length ? `<section class="section"><div class="section-head"><h3>${loose.every((f) => f.removed) ? 'Not in the library' : 'Being added'}</h3></div><div class="list">${loose.map((f) => looseRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
       $$('[data-mplay]', list).forEach((b) => b.onclick = async () => { b.classList.add('starting'); const ask = pressAsk(); try { await playTracks([await api('GET', `/library/tracks/${b.dataset.mplay}`)], true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); } finally { b.classList.remove('starting'); } });
