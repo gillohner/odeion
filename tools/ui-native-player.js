@@ -34,8 +34,8 @@ const ownZone = { id: 'pixel-8-net', name: 'Pixel 8 · Speaker or headphones', o
 
 // The app's side, in the page: invoke() as Tauri's, a player that plays like the app's (each song
 // `len` ms, faster than life), its status sent as the app sends it
-const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
-  window.pmDesktop = { version: '0.2.2', platform: 'android', ...(nativePlayer ? { nativePlayer: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
+const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform }) => {
+  window.pmDesktop = { version: '0.2.2', platform: platform || 'android', ...(nativePlayer ? { nativePlayer: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
   const calls = window.__calls = []; window.__audioPlays = [];
   const play0 = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this); };
@@ -74,6 +74,8 @@ const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
     // (__missSeek: the server refuses it; the song goes on from where it was)
     if (cmd === 'native_seek') { if (window.__missSeek) s.missed_seeks += 1; else s.position_ms = args.ms; send(); return null; }
     if (cmd === 'native_stop') { Object.assign(s, { url: null, transport: 'stopped', position_ms: 0, now_playing: null, ahead: null }); send(); return null; }
+    if (cmd === 'playback_log') return 'Odeion 0.2.2 (android) playback log\n2026-12-23 00:00:00.000 UTC [service] started (app)';
+    if (cmd === 'playback_share') return null;
     throw `no command ${cmd}`;
   };
   window.__TAURI_INTERNALS__ = { invoke };
@@ -511,8 +513,60 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const c = await calls(r.page);
       const ap = await r.page.evaluate(() => window.__audioPlays);
       check(c.length === 0 && ap.length === 1 && /\/v1\/library\/tracks\/1\/file/.test(ap[0]), `${at}: ${what} plays in <audio> and calls nothing (${c.length} calls, ${JSON.stringify(ap)})`);
+      if (!app) {
+        await fx.go(r.page, '/settings');
+        await r.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+        check(!await r.page.$('#pmdlogcopy') && !await r.page.$('#pmdlogshare'), `${at}: plain browser Settings hides Playback log`);
+      }
       check(!r.state.errors.length, `${at}: ${what}: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
+    }
+
+    // Settings › Playback log in Android (Copy + Share, focus retained) and desktop (Copy-only, execCommand fallback)
+    {
+      const r = await open(browser, w, { nativePlayer: true, len: 60000 });
+      await r.context.addInitScript(() => {
+        window.__copied = [];
+        try {
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } });
+        } catch {
+          if (navigator.clipboard) navigator.clipboard.writeText = async (t) => { window.__copied.push(t); };
+        }
+      });
+      await fx.go(r.page, '/settings/about');
+      await r.page.waitForSelector('#pmdlogcopy');
+      await r.page.focus('#pmdlogcopy');
+      await r.page.click('#pmdlogcopy');
+      await waitFor(async () => (await r.page.evaluate(() => window.__copied.length)) > 0);
+      const copied = await r.page.evaluate(() => window.__copied[0]);
+      const focusedAfterCopy = await r.page.evaluate(() => document.activeElement && document.activeElement.id);
+      await r.page.click('#pmdlogshare');
+      await waitFor(async () => (await calls(r.page, 'playback_share')).length > 0);
+      const cLog = await calls(r.page, 'playback_log');
+      const cShare = await calls(r.page, 'playback_share');
+      check(cLog.length === 1 && cShare.length === 1 && focusedAfterCopy === 'pmdlogcopy' && /\[service\] started \(app\)/.test(copied), `${at}: Android Settings Playback log copies (retaining focus) and shares (${JSON.stringify({ cLog: cLog.length, cShare: cShare.length, focusedAfterCopy })})`);
+      check(!r.state.errors.length, `${at}: Settings Playback log: no page errors (${r.state.errors.join(' | ')})`);
+      await r.context.close();
+
+      // Desktop without navigator.clipboard: Copy button present (no Share), falls back cleanly to execCommand
+      const rDesk = await open(browser, w, { nativePlayer: false, len: 60000, platform: 'linux' });
+      await rDesk.context.addInitScript(() => {
+        window.__execCopied = [];
+        try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }); } catch {}
+        document.execCommand = (cmd) => {
+          if (cmd === 'copy') { window.__execCopied.push((document.activeElement && document.activeElement.value) || ''); return true; }
+          return false;
+        };
+      });
+      await fx.go(rDesk.page, '/settings/about');
+      await rDesk.page.waitForSelector('#pmdlogcopy');
+      const hasShare = await rDesk.page.$('#pmdlogshare');
+      await rDesk.page.click('#pmdlogcopy');
+      await waitFor(async () => (await rDesk.page.evaluate(() => window.__execCopied.length)) > 0);
+      const execCopied = await rDesk.page.evaluate(() => window.__execCopied[0]);
+      check(!hasShare && /\[service\] started \(app\)/.test(execCopied), `${at}: Desktop Settings Playback log hides Share and copies via execCommand (${JSON.stringify({ hasShare: !!hasShare, execCopied })})`);
+      check(!rDesk.state.errors.length, `${at}: Desktop Settings Playback log: no page errors (${rDesk.state.errors.join(' | ')})`);
+      await rDesk.context.close();
     }
   }
   await browser.close();

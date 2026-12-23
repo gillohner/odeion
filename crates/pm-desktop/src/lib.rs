@@ -12,6 +12,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod crash;
+mod diag;
 // The system's media controls on Android (the decisions; tested on every host)
 #[cfg(any(test, target_os = "android"))]
 mod media;
@@ -449,6 +450,23 @@ fn crash_share(app: AppHandle, text: String) -> Result<(), String> {
     return android::share_text(&app, text);
     #[cfg(not(target_os = "android"))]
     Err("copy the report instead".into())
+}
+
+/// Recent sanitized playback diagnostic events (`service`, `session`, `focus`, `transport`), for Settings.
+#[tauri::command]
+fn playback_log() -> String {
+    diag::export(env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+}
+
+/// Share the playback diagnostic log through Android's share sheet (Settings › Playback log).
+#[tauri::command]
+#[allow(unused_variables)]
+fn playback_share(app: AppHandle) -> Result<(), String> {
+    let text = diag::export(env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+    #[cfg(target_os = "android")]
+    return android::share_text(&app, text);
+    #[cfg(not(target_os = "android"))]
+    Err("copy the log instead".into())
 }
 
 #[derive(Serialize)]
@@ -965,6 +983,8 @@ pub fn run() {
             crash_report,
             crash_dismiss,
             crash_share,
+            playback_log,
+            playback_share,
             native::native_load,
             native::native_ahead,
             native::native_play,

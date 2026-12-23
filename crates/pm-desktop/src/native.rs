@@ -16,6 +16,9 @@ use tauri::{AppHandle, Manager};
 /// The commands the node's page (and the offline page) may call: the player's and the
 /// downloads' (src/offline.rs). build.rs lists them with the connect page's in the app's
 /// manifest; [`allow_page`] allows only these for the page's origin.
+/// Commands always safe to allow on the app's node/offline/phone page, even without `PLAYER`.
+const DIAG_COMMANDS: &[&str] = &["playback_log", "playback_share"];
+
 pub const PAGE_COMMANDS: &[&str] = &[
     "native_load",
     "native_ahead",
@@ -24,6 +27,8 @@ pub const PAGE_COMMANDS: &[&str] = &[
     "native_seek",
     "native_stop",
     "native_status",
+    "playback_log",
+    "playback_share",
     "downloads_state",
     "downloads_keep",
     "downloads_remove_all",
@@ -144,13 +149,32 @@ fn push(app: &AppHandle, st: &Status) {
         m.native_changed(st);
     }
     let playing = st.transport == pm_app_player::Transport::Playing;
-    if PLAYING.swap(playing, Ordering::SeqCst) != playing {
+    let line = log_line(st);
+    let transport_changed = LAST_TRANSPORT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|mut prev| {
+            let changed = *prev != line;
+            if changed {
+                *prev = line.clone();
+            }
+            changed
+        })
+        .unwrap_or(false);
+    if transport_changed {
+        crate::diag::record("transport", &line);
+    }
+    let edge_changed = PLAYING.swap(playing, Ordering::SeqCst) != playing;
+    if edge_changed {
         #[cfg(target_os = "android")]
         crate::android::app_playing(app, playing);
         LOGGED_HERE.store(st.from_device, Ordering::SeqCst);
-        tracing::info!("{}", log_line(st));
+        tracing::info!("{}", line);
+    } else if transport_changed {
+        LOGGED_HERE.store(st.from_device, Ordering::SeqCst);
+        tracing::info!("{}", line);
     } else if playing && st.from_device != LOGGED_HERE.swap(st.from_device, Ordering::SeqCst) {
-        tracing::info!("{}", log_line(st));
+        tracing::info!("{}", line);
     } else if playing && LOGGED.swap(st.position_ms / 5_000, Ordering::SeqCst) != st.position_ms / 5_000 {
         // Where it is every 5 s (tools/android-endpoint.py measures the pace from these)
         tracing::info!(position_ms = st.position_ms, "the app's own player at");
@@ -159,6 +183,9 @@ fn push(app: &AppHandle, st: &Status) {
         let _ = w.eval(event_script(st));
     }
 }
+
+/// Last formatted transport status line recorded in [`crate::diag`].
+static LAST_TRANSPORT: OnceLock<Mutex<String>> = OnceLock::new();
 
 /// Whether the last song logged played from the device's copy.
 static LOGGED_HERE: AtomicBool = AtomicBool::new(false);
@@ -227,10 +254,10 @@ pub fn page_changed() {
 /// [`PAGE_COMMANDS`] only (Tauri keeps a capability once added; the commands check the origin).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
-    if !on() || origin.is_empty() {
+    if origin.is_empty() {
         return;
     }
-    {
+    if on() {
         let mut o = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
         let had = o.has(origin);
         let slot = match page {
@@ -246,15 +273,16 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     let mut cap = tauri::ipc::CapabilityBuilder::new(format!("page-player-{origin}"))
         .remote(format!("{origin}/*"))
         .window(crate::MAIN);
+    let base: &[&str] = if on() { PAGE_COMMANDS } else { DIAG_COMMANDS };
     let phone: &[&str] = match page {
-        Page::Phone => crate::phone::PHONE_COMMANDS,
-        Page::Node | Page::Offline => &[],
+        Page::Phone if on() => crate::phone::PHONE_COMMANDS,
+        _ => &[],
     };
-    for c in PAGE_COMMANDS.iter().chain(phone) {
+    for c in base.iter().chain(phone) {
         cap = cap.permission(format!("allow-{}", c.replace('_', "-")));
     }
     if let Err(e) = app.add_capability(cap) {
-        tracing::warn!(%origin, "the page can't reach the app's player: {e}");
+        tracing::warn!(%origin, "the page can't reach the app's commands: {e}");
     }
 }
 

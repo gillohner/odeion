@@ -224,16 +224,30 @@ fn run_service(app: &tauri::AppHandle) {
                 None => stop_service(env, activity).map(|()| true),
             })
             .unwrap_or(Err(jni021::errors::Error::NullPtr("panicked")));
+            let mode = how
+                .as_ref()
+                .map(|(_, z)| if *z { "zone" } else { "app" })
+                .unwrap_or("stop");
             match done {
-                Ok(true) if starting => tracing::info!("player service started"),
-                Ok(false) => tracing::info!("player service: start refused; again when the app is back"),
-                Ok(_) => tracing::info!("player service stopped"),
+                Ok(true) if starting => {
+                    crate::diag::record("service", &format!("started ({mode})"));
+                    tracing::info!("player service started");
+                }
+                Ok(false) => {
+                    crate::diag::record("service", &format!("start refused in background ({mode})"));
+                    tracing::info!("player service: start refused; again when the app is back");
+                }
+                Ok(_) => {
+                    crate::diag::record("service", "stopped");
+                    tracing::info!("player service stopped");
+                }
                 Err(e) => {
                     // A Java exception stays pending until cleared.
                     if env.exception_check().unwrap_or(false) {
                         let _ = env.exception_describe();
                         let _ = env.exception_clear();
                     }
+                    crate::diag::record("service", &format!("failed ({mode}): {e}"));
                     tracing::warn!(
                         "no player service ({e}); the app's music stops when it is in the background"
                     )
@@ -369,6 +383,7 @@ fn stop_service(env: &mut jni021::JNIEnv, activity: &jni021::objects::JObject) -
 /// active" says nothing of it); playing, the service is started again if it had ended.
 pub fn app_playing(app: &tauri::AppHandle, on: bool) {
     use tauri::Manager;
+    crate::diag::record("service", if on { "app_playing=true" } else { "app_playing=false" });
     if on {
         resume_player_service(app);
     }

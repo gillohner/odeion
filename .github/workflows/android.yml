@@ -106,6 +106,7 @@ jobs:
       ring_matrix: ${{ steps.pick.outputs.ring_matrix }}
       update_matrix: ${{ steps.pick.outputs.update_matrix }}
       background_matrix: ${{ steps.pick.outputs.background_matrix }}
+      phone_matrix: ${{ steps.pick.outputs.phone_matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -155,10 +156,10 @@ jobs:
           # typed address and token but the connect form never submitted (the page stayed on "None
           # found"), and screencap returns the emulator's gfxstream assertion instead of a picture.
           zone_full='{"include":[{"api":"30","target":"google_apis"},{"api":"35","target":"google_apis"}]}'
-          if [ "$full" = true ]; then zm=$zone_full; rm=$three; um=$two; bm=$three; else zm=$one; rm=$one; um=$one; bm=$one; fi
+          if [ "$full" = true ]; then zm=$zone_full; rm=$three; um=$two; bm=$three; pm=$three; else zm=$one; rm=$one; um=$one; bm=$one; pm=$one; fi
           {
             echo "zone=$zone"; echo "ring=$ring"; echo "update=$update"; echo "background=$background"; echo "node=$node"; echo "sources=$sources"; echo "phone=$phone"
-            echo "zone_matrix=$zm"; echo "ring_matrix=$rm"; echo "update_matrix=$um"; echo "background_matrix=$bm"
+            echo "zone_matrix=$zm"; echo "ring_matrix=$rm"; echo "update_matrix=$um"; echo "background_matrix=$bm"; echo "phone_matrix=$pm"
           } | tee -a "$GITHUB_OUTPUT"
           echo "$(printf '%s\n' "$files" | grep -c . || true) files changed; full matrix: $full"
 
@@ -620,9 +621,12 @@ jobs:
   phone-mode:
     needs: [changes, apk]
     if: needs.changes.outputs.phone == 'true'
-    name: phone mode (API 35, google_apis)
+    name: phone mode (API ${{ matrix.api }}, ${{ matrix.target }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.phone_matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -639,9 +643,9 @@ jobs:
       - name: phone mode plays a TIDAL song with no node
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
-          target: google_apis
+          target: ${{ matrix.target }}
           ram-size: 6144M
           disk-size: 8192M
           cores: 4
@@ -652,7 +656,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phone-mode-api35
+          name: phone-mode-api${{ matrix.api }}-${{ matrix.target }}
           path: |
             /tmp/pm/*.png
             /tmp/pm/*.txt

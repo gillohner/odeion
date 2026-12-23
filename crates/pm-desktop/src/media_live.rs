@@ -67,6 +67,7 @@ struct State {
     native_focus_route: Option<u64>,
     native_request: u64,
     pushed: String,
+    session_diag: Option<(bool, String, &'static str, u64)>,
     art: Option<String>,
     /// The audio focus as last asked: held, and whether Android may duck it.
     focus: (bool, bool),
@@ -340,12 +341,27 @@ impl Media {
             if let Some(f) = focus {
                 st.focus = f;
             }
+            let diag_key = (s.active, s.zone.clone(), s.state, s.duration_ms);
+            let diag_changed = st.session_diag.as_ref() != Some(&diag_key);
+            if diag_changed {
+                st.session_diag = Some(diag_key);
+            }
             // Handed over under the lock: two pushes at once (the feed, the queues) reach the
             // app's side in the order they were decided (both calls only post to its main thread)
+            if diag_changed {
+                crate::diag::record(
+                    "session",
+                    &format!(
+                        "active={} zone={} state={} pos_ms={} dur_ms={}",
+                        s.active, s.zone, s.state, s.position_ms, s.duration_ms
+                    ),
+                );
+            }
             if changed {
                 self.native.update(&json);
             }
             if let Some((want, ducks)) = focus {
+                crate::diag::record("focus", &format!("request want={want} ducks={ducks}"));
                 self.native.focus(want, ducks);
             }
             art
@@ -378,6 +394,7 @@ impl Media {
             Event::Page { origin, data } => self.page(&origin, &data).await,
             Event::Focus(change) => self.focus_changed(change).await,
             Event::Noisy => {
+                crate::diag::record("focus", "becoming_noisy");
                 self.native_notice("pause");
                 if let Some(p) = crate::native::media_player() {
                     p.pause_for_focus(false);
@@ -748,6 +765,7 @@ impl Media {
     async fn focus_changed(&self, change: i64) {
         // Shared playback is lowered by Android itself; bit-perfect and Exclusive USB can't be
         let action = media::focus_action(change, Self::ducks());
+        crate::diag::record("focus", &format!("change={change} action={action:?}"));
         tracing::info!(change, ?action, "audio focus");
         match action {
             FocusAction::PauseForNow | FocusAction::Pause => {

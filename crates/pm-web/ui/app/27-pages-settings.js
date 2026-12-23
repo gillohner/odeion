@@ -6,25 +6,54 @@
           const jumpHere = (k) => { const j = state.jump; if (!j || j.gen !== navGen) return false; if (j.tab !== active) { state.jump = null; return false; } if (j.k !== k) return false; state.jump = null; return true; };
           const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
           drawStale = () => sDraw !== settingsDraw || state.view !== 'settings'; // (nor does its error page: a read that fails after a newer draw, or once another page is open)
+          const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
+          const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
+          const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
+          const appDiagRow = () => (window.pmDesktop && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button>${window.pmDesktop.platform === 'android' ? '<button class="btn sm ghost" id="pmdlogshare">Share</button>' : ''}</div>`) : '');
+          const wireAppDiag = (root) => {
+            const copy = $('#pmdlogcopy', root);
+            const share = $('#pmdlogshare', root);
+            if (!copy && !share) return;
+            const inv = tauriInvoke();
+            if (!inv) return;
+            const fallbackCopy = (txt) => {
+              const ta = document.createElement('textarea');
+              ta.value = txt; ta.setAttribute('readonly', '');
+              ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+              document.body.appendChild(ta); ta.select();
+              const ok = document.execCommand && document.execCommand('copy');
+              ta.remove();
+              return !!ok;
+            };
+            if (copy) copy.onclick = (ev) => busy(copy, async () => {
+              try {
+                const txt = await inv('playback_log');
+                try {
+                  if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(txt); toast('Playback log copied'); return; }
+                } catch { /* fall back below on insecure HTTP origins */ }
+                if (fallbackCopy(txt)) toast('Playback log copied');
+                else toast('Couldn’t copy to clipboard', 'error');
+              } catch (er) { toast((er && er.message) || String(er), 'error'); }
+            }, ev);
+            if (share) share.onclick = (ev) => busy(share, async () => {
+              try { await inv('playback_share'); } catch (er) { toast((er && er.message) || String(er), 'error'); }
+            }, ev);
+          };
           if (isOffline()) {
-            const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
-            const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
-            const group = (title, body) => `<div class="set-group"><h3 class="set-h">${title}</h3><div class="set-rows">${body}</div></div>`;
             let d = null; try { d = await api('GET', '/offline'); } catch { d = null; }
             if (state.view !== 'settings') return;
             main.innerHTML = pageHead('Settings', null)
               + group('This device', row('Offline', `Your node is out of reach, so this app plays what it keeps. It reconnects by itself.${d && d.synced_at ? ` Last synced ${esc(ago(d.synced_at))}.` : ''}`, '')
-                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : ''))
+                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : '')
+                + appDiagRow())
               + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${l}</button>`).join('')}</div>`));
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
+            wireAppDiag(main);
             break;
           }
           if (phoneMode()) {
             // Phone mode: this phone, its Pubky account, its streaming accounts, the theme, and the way to a node
-            const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
-            const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
-            const group = (title, body) => `<div class="set-group"><h3 class="set-h">${title}</h3><div class="set-rows">${body}</div></div>`;
             const pm = (state.me || {}).pubky; const pk = typeof pm === 'string' ? pm : pm && (pm.key || pm.public_key);
             const srcs = !offers('sources') ? [] : state.sources || await api('GET', '/sources').then((l) => (state.sources = l)).catch(() => []);
             if (state.view !== 'settings') return;
@@ -33,6 +62,7 @@
               + group('This phone', row('Odeion is running on this phone without a node', 'It plays here, from your music services.', '')
                 + (pk ? row('Pubky account', keyHtml(pk), '') : '')
                 + (offers('homeserver-files') ? '<div id="phonestore"></div>' : '')
+                + appDiagRow()
                 + row('Your node', 'Connect to your Odeion node to play its music, on its zones too.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'))
               + (svcs.length ? group('My streaming accounts', svcs.map((v) => `<details class="set-row svc-own" data-svc="${esc(v.id)}"><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${srcHealthy(v) ? 'Signed in.' : 'Not signed in. Sign in to play from it here.'}</span></summary><div class="svc-body"></div></details>`).join('')) : '')
               + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`));
@@ -43,6 +73,7 @@
               if (d.dataset.svc === 'qobuz') qobuzSetup(body); else signinChooser(tidalSigninCfg(body));
             }));
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
+            wireAppDiag(main);
             // Songs added here, also on the person's homeserver (on by default where it is their node's own)
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
@@ -60,9 +91,6 @@
             const [who] = await loadProfiles([me.key]);
             const ms = await api('GET', '/me/sources').catch(() => null); // whose music-service sign-ins they play with
             if (state.view !== 'settings') return; // they went elsewhere while the profile was looked up
-            const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
-            const row = (label, h, ctl) => `<div class="set-row"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
-            const group = (title, body) => `<div class="set-group"><h3 class="set-h">${title}</h3><div class="set-rows">${body}</div></div>`;
             // null: every zone; []: none (the owner opened none, or the node can't read its list); else the zones named
             // (a node before "no zone" was a choice says it as a list of one zone without a name)
             const noZones = Array.isArray(me.zones) && (!me.zones.length || noZoneList(me.zones));
@@ -88,8 +116,10 @@
               + group('My streaming accounts', svcs ? svcs.map((v) => `<details class="set-row svc-own" data-svc="${esc(v.source)}"><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${v.connected ? `Signed in${v.user ? ' as ' + esc(v.user) : ''}.` : v.available ? 'Not signed in. Sign in with your own account to play from it here.' : esc(v.reason || 'Not set up on this node yet.')}</span></summary><div class="svc-body"></div></details>`).join('') : row('Streaming accounts', 'The node can’t say right now.', ''))
               + group('Play from', row('Your personal source order', 'Applies to every collection you play.', '<div id="gorder"></div>'))
               + group('Privacy', '<div id="usageme"></div>') // its first row is Usage insights (the owner's Privacy tab)
+              + (appDiagRow() ? group('This device', appDiagRow()) : '')
               + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`)) + layoutGroup(group, row) + colourGroup(group, row);
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }); bindLayoutPick();
+            wireAppDiag(main);
             loadOrder();
             if (window.PM_USAGE) PM_USAGE.renderPersonal($('#usageme', main));
             wireLogOut($('#lsignout'));
@@ -132,10 +162,7 @@
           const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ saved, bundled: !!(bundled && bundled.configured), tunnel: !!(tunnel && tunnel.available), dac: dv ? hereDevice() : null }), prefix: 'set', ids: { backup: 'backupcard' }, remembered: state.settingsTab });
           const { phone, active } = tabs;
           if (active) state.settingsTab = active;
-          const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
-          const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
           const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
-          const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
           const panel = (k, html) => tabs.panel(k, html);
           state.devOutputs = !!ns.dev_outputs;
           const shownOuts = outs.filter((o) => state.devOutputs || !devOutput(o.id));
@@ -170,7 +197,9 @@
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
             + group('Restore', block('', 'Replaces this node’s library and settings with the backup’s. Your music files are not touched.', `<label class="btn file-btn">${icon('upload')} Choose a backup file<input type="file" id="rsfile" accept=".pmbackup,.zip"></label><div id="rsout"></div>`));
           const appearance = group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`)) + layoutGroup(group, row) + colourGroup(group, row);
+          const devDiag = appDiagRow();
           const about = group('This node', row('Name', '', esc(info.name)) + row('Version', '', esc(info.version)) + row('Library', '', `${countOf(info.library.tracks, 'songs')} · ${countOf(info.library.albums, 'albums')} · ${countOf(info.library.artists, 'artists')}`) + row('Files', '', `${info.library.files}${info.library.missing_files ? ` · <span class="warn-text">${info.library.missing_files} missing</span>` : ''}`))
+            + (devDiag ? group('This device', devDiag) : '')
             // (Log out, the browsers and apps signed in as you and the password for apps are on People & access)
             + group('Access', row('Log in, sign-ins and the password for apps', 'Who can use this node, the browsers and apps signed in as you, Log out and the password for apps are in one place.', '<button class="btn ghost" data-settab="people">Open People &amp; access</button>'))
             + group('For developers', row('Developer outputs', 'Show the Null output (it plays to nowhere, for testing) in the zone lists.', `<input type="checkbox" class="switch" role="switch" id="devouts" ${ns.dev_outputs ? 'checked' : ''} aria-label="Developer outputs">`))
@@ -237,6 +266,7 @@
           main.innerHTML = tabs.page(`${dv ? panel('dac', dacTab) : ''}${panel('playfrom', personalPlayFrom)}${panel('home', homeTab)}${panel('quality', qualityTab)}${panel('apps', appsTab)}${panel('nodehome', nodeHomeTab)}${hsTab ? panel('homeserver', hsTab) : ''}${panel('playback', playback)}${panel('accounts', accounts)}${panel('people', '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>')}${tunnel && tunnel.available ? panel('remote', '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>') : ''}${panel('discover', discover)}${panel('backup', backup)}${panel('appearance', appearance)}${panel('about', about)}${panel('privacy', group('', '<div id="usageme"></div>'))}${panel('usage', group('', '<div id="usagenode"></div>'))}`);
           if (typedContact != null) $('#contact').value = typedContact;
           const showTab = tabs.wire(main, (k) => { state.settingsTab = k; });
+          wireAppDiag(main);
           state.drawnPage = 'settings';
           // A row that points to another tab: the focus goes with it, to that tab's button
           const goTab = (b) => { b.onclick = () => { const k = b.dataset.settab; showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); }; };
