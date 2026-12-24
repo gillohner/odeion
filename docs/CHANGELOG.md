@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Posting or deleting a comment or reply keeps the keyboard's place.** Posting a comment moves focus back to the comment box (or the Comments heading on a phone tap, and Try again if reloading fails); posting a reply returns focus to that comment's Reply button; deleting a comment or reply moves focus to the next comment, the parent Reply button or the comment box and shows "No comments yet." or "No replies yet." when none remain; and holding Enter no longer triggers comment buttons repeatedly. Test: `tools/ui-comments-focus.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

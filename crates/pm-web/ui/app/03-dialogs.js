@@ -245,6 +245,21 @@
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw
     // doesn't hide the comment just posted)
     let reads = 0;
+    const watchAct = (self) => {
+      let acted = false;
+      const mine = (ev) => {
+        if (ev.repeat) return;
+        if (self && ev.target instanceof Node && self.contains(ev.target) && (ev.type === 'pointerdown' || ev.key === 'Enter' || ev.key === ' ')) return;
+        acted = true;
+      };
+      for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true });
+      return { acted: () => acted, stop: () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); } };
+    };
+    const focusTopOrHeading = (useTextarea) => {
+      const box = useTextarea ? $(':scope > form.comment-form textarea', body) : null;
+      if (box) box.focus({ preventScroll: true });
+      else { const h = $('h3', sec); if (h) focusPage(h); }
+    };
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
     const show = async () => {
@@ -308,6 +323,7 @@
       if (text.trim()) commentDrafts.set(draftKey(f), text); else commentDrafts.delete(draftKey(f));
     });
     sec.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) { e.preventDefault(); return; }
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
       const f = e.target.closest('form.comment-form');
       if (!f || !f.dataset.replyTo) return;
@@ -319,17 +335,36 @@
       const content = f.elements.content.value.trim(); if (!content) return;
       const replyTo = f.dataset.replyTo || '';
       const li = replyTo ? f.closest('li.comment') : null;
-      const b = f.querySelector('button'); b.disabled = true; const key = draftKey(f);
+      const b = f.querySelector('button'); const key = draftKey(f);
+      const had = f.contains(document.activeElement);
+      const useTextarea = shellMode() !== 'phone' || keyedLast;
+      const act = watchAct(b);
       try {
         await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
         // (posted: no draft any more, nor in a box drawn meanwhile, on this page or on it opened again;
         // what was typed after Post stays)
         if ((commentDrafts.get(key) || '').trim() === content) { commentDrafts.delete(key); closedReplies.delete(key); }
-        $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key && x.elements.content.value.trim() === content).forEach((x) => { x.elements.content.value = ''; x.querySelector('button').disabled = true; });
+        $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key && x.elements.content.value.trim() === content).forEach((x) => { x.elements.content.value = ''; if (x !== f) x.querySelector('button').disabled = true; });
         toast(replyTo ? 'Reply posted' : 'Comment posted');
         const open = li && $(':scope > .comment-sub > form.comment-form', li); const more = open ? open.elements.content.value.trim() : '';
         if (replyTo) await replies(li, replyTo, !!more && more !== content); else await show();
-      } catch (err) { b.disabled = false; toast(err.message, 'error'); }
+        if (b.isConnected && !f.elements.content.value.trim()) b.disabled = true;
+        if (had && !act.acted() && sec.isConnected && lostFocus()) {
+          if (replyTo) {
+            const rf = li && li.isConnected ? $(':scope > .comment-sub > form.comment-form textarea', li) : null;
+            const rb = li && li.isConnected ? $(':scope > .toolbar [data-creply]', li) : null;
+            if (rf && useTextarea) rf.focus({ preventScroll: true });
+            else if (rb) rb.focus({ preventScroll: true });
+            else focusTopOrHeading(useTextarea);
+          } else {
+            const ag = $('[data-cagain]', sec);
+            if (ag) ag.focus({ preventScroll: true }); else focusTopOrHeading(useTextarea);
+          }
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+        if (had && !act.acted() && f.isConnected && lostFocus()) (!b.disabled ? b : f.elements.content).focus({ preventScroll: true });
+      } finally { act.stop(); }
     });
     onBusy(sec, 'click', async (e) => {
       if (e.target.closest('[data-ccontact]')) return openContact();
@@ -337,12 +372,12 @@
       // read fails again, else to the section's heading (not dropped to the page). Only when nothing
       // else took it meanwhile: not after a click or key of theirs during a slow read (typing a tag,
       // Play), as retryPage does for a page
-      if (e.target.closest('[data-cagain]')) {
+      const agBtn = e.target.closest('[data-cagain]');
+      if (agBtn) {
         const had = sec.contains(document.activeElement);
-        let acted = false; const mine = () => { acted = true; };
-        for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true });
-        try { await show(); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); }
-        if (had && !acted && sec.isConnected && lostFocus()) { const b = $('[data-cagain]', sec); const h = $('h3', sec); if (b) b.focus({ preventScroll: true }); else if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
+        const act = watchAct(agBtn);
+        try { await show(); } finally { act.stop(); }
+        if (had && !act.acted() && sec.isConnected && lostFocus()) { const b = $('[data-cagain]', sec); const h = $('h3', sec); if (b) b.focus({ preventScroll: true }); else if (h) focusPage(h); }
         return;
       }
       const r = e.target.closest('[data-creply]');
@@ -355,10 +390,48 @@
       const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies, true); return; }
       const d = e.target.closest('[data-cdel]');
       if (d) {
+        const li = d.closest('li.comment'); const over = li && li.parentElement.closest('li.comment');
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
         if (!go) return;
-        d.disabled = true;
-        try { await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted'); const li = d.closest('li.comment'); const over = li.parentElement.closest('li.comment'); li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1)); } catch (err) { d.disabled = false; toast(err.message, 'error'); }
+        const had = document.activeElement === d || (li ? li.contains(document.activeElement) : false);
+        const useTextarea = shellMode() !== 'phone' || keyedLast;
+        const act = watchAct(d);
+        try {
+          await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`);
+          toast('Comment deleted');
+          if (li && li.isConnected) {
+            const nextLi = li.nextElementSibling?.matches('li.comment') ? li.nextElementSibling : null;
+            const prevLi = li.previousElementSibling?.matches('li.comment') ? li.previousElementSibling : null;
+            const pick = (row, qs) => row && qs.map((q) => $(`:scope > .toolbar ${q}`, row)).find((el) => el && el.getClientRects().length && !el.disabled);
+            const nextFocus = pick(nextLi, ['[data-creplies]', '[data-creply]', '[data-cdel]'])
+              || pick(prevLi, ['[data-cdel]', '[data-creply]', '[data-creplies]'])
+              || (over && over.isConnected && pick(over, ['[data-creply]', '[data-creplies]']))
+              || (useTextarea ? $(':scope > form.comment-form textarea', body) : null)
+              || $('h3', sec);
+            const ul = li.parentElement;
+            li.remove();
+            if (ul && ul.isConnected && !ul.querySelector(':scope > li.comment')) {
+              if (over && over.isConnected) {
+                const sub = $(':scope > .comment-sub', over);
+                ul.remove();
+                if (sub && !$(':scope > p', sub)) sub.insertAdjacentHTML('beforeend', '<p class="muted small">No replies yet.</p>');
+              } else if (body.isConnected) {
+                if (!$('[data-cunread]', body)) {
+                  const empty = document.createElement('p'); empty.className = 'muted small'; empty.textContent = 'No comments yet.';
+                  ul.replaceWith(empty);
+                } else ul.remove();
+              }
+            }
+            if (over && over.isConnected) setReplies(over, Math.max(0, repliesNow(over) - 1));
+            if (had && !act.acted() && sec.isConnected && lostFocus()) {
+              if (nextFocus === $('h3', sec)) focusPage(nextFocus);
+              else if (nextFocus && nextFocus.isConnected) nextFocus.focus({ preventScroll: true });
+            }
+          }
+        } catch (err) {
+          toast(err.message, 'error');
+          if (had && !act.acted() && d.isConnected && lostFocus()) d.focus({ preventScroll: true });
+        } finally { act.stop(); }
       }
     });
     show();
