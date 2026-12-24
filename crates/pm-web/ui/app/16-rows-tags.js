@@ -536,6 +536,7 @@
   function forgetHeroPub() { heroPub.by = new Map(); }
   // Tracks keyboard focus on an in-flight hero tag action (add/remove/move) so a redraw returns
   // focus unless the user acted elsewhere or left the page meanwhile.
+  const heroFallbackFocus = () => [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown) || [...main.querySelectorAll('[data-back]')].find(shown);
   const trackHeroFocus = (el, page) => {
     const had = document.activeElement === el; const gen = navGen; const sig = navCtl.signal;
     let acted = false; const mine = (e) => { if (!e.repeat) acted = true; }; // (a key still held is not a new press)
@@ -545,8 +546,8 @@
     const done = (pick) => {
       clear();
       if (!active() || !lostFocus() || !heroNow || heroNow.page !== page) return;
-      // (the page itself failed to read this time: its own Try again)
-      const nb = $('#htags'); const to = nb ? pick && pick(nb) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
+      // (the page itself failed to read this time: its own Try again, or Back when 404 gone)
+      const nb = $('#htags'); const to = nb ? pick && pick(nb) : heroFallbackFocus();
       if (to) to.focus({ preventScroll: true });
     };
     return { gen, active, clear, done };
@@ -683,8 +684,8 @@
           for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
           if (heroRetrying.get(rk) === mark) heroRetrying.delete(rk);
           if (gen !== navGen || !had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
-          // (the page itself failed to read this time: its own Try again)
-          const nb = $('#htags'); const to = nb ? heroTagFallback(nb, scope) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
+          // (the page itself failed to read this time: its own Try again, or Back when 404 gone)
+          const nb = $('#htags'); const to = nb ? heroTagFallback(nb, scope) : heroFallbackFocus();
           if (to) to.focus({ preventScroll: true });
         };
         render();
