@@ -62,6 +62,11 @@ const boxReach = (page, sel) => page.evaluate((s) => {
     const h = document.elementFromPoint(cx + dx, cy + dy);
     return !!h && (h === el || el.contains(h));
   };
+  const row = el.closest('.list-row, .srow, .track');
+  const titleEl = row && row.querySelector('.grow .name, .main-col .title');
+  const tr = titleEl ? titleEl.getBoundingClientRect() : null;
+  const titleLeft = tr ? +(tr.left + parseFloat(getComputedStyle(titleEl).paddingLeft)).toFixed(1) : null;
+  const rightReach = +(cx + 21).toFixed(1);
   return {
     w: Math.round(r.width),
     h: Math.round(r.height),
@@ -69,6 +74,8 @@ const boxReach = (page, sel) => page.evaluate((s) => {
     bot: hits(0, 21),
     left: hits(-21, 0),
     right: hits(21, 0),
+    rightReach,
+    titleLeft,
     pt: { x: cx, y: cy - 21 },
   };
 }, sel);
@@ -156,8 +163,8 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         const s0 = await boxReach(page, '#plsongs [data-srow="0"] .selbox');
         const s2 = await boxReach(page, '#plsongs [data-srow="2"] .selbox');
         if (cfg.phone || cfg.coarse) {
-          check(s0 && s0.top && s0.bot && s0.left && s0.right, `${cfg.name}: collection song .selbox reaches >= 44x44 px (${JSON.stringify(s0)})`);
-          check(s2 && s2.top && s2.bot && s2.left && s2.right, `${cfg.name}: collection card .selbox reaches >= 44x44 px (${JSON.stringify(s2)})`);
+          check(s0 && s0.top && s0.bot && s0.left && s0.right && s0.rightReach < s0.titleLeft, `${cfg.name}: collection song .selbox reaches >= 44x44 px without entering title (${JSON.stringify(s0)})`);
+          check(s2 && s2.top && s2.bot && s2.left && s2.right && s2.rightReach < s2.titleLeft, `${cfg.name}: collection card .selbox reaches >= 44x44 px without entering title (${JSON.stringify(s2)})`);
           // Tap top edge of .selbox on song row 0 and card row 2
           const s0Now = await boxReach(page, '#plsongs [data-srow="0"] .selbox'); // (reading row 2 scrolled the page)
           await page.mouse.click(s0Now.pt.x, s0Now.pt.y);
@@ -203,8 +210,8 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         const favOverflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.getElementById('main').scrollWidth - document.getElementById('main').clientWidth));
         check(favOverflow <= 0, `${cfg.name}: no overflow in Bookmarks Select (${favOverflow})`);
         if (cfg.phone || cfg.coarse) {
-          check(t0 && t0.top && t0.bot && t0.left && t0.right, `${cfg.name}: Bookmarks .track .selbox 0 reaches >= 44x44 px (${JSON.stringify(t0)})`);
-          check(t1 && t1.top && t1.bot && t1.left && t1.right, `${cfg.name}: Bookmarks .track .selbox 1 reaches >= 44x44 px (${JSON.stringify(t1)})`);
+          check(t0 && t0.top && t0.bot && t0.left && t0.right && t0.rightReach < t0.titleLeft, `${cfg.name}: Bookmarks .track .selbox 0 reaches >= 44x44 px without entering title (${JSON.stringify(t0)})`);
+          check(t1 && t1.top && t1.bot && t1.left && t1.right && t1.rightReach < t1.titleLeft, `${cfg.name}: Bookmarks .track .selbox 1 reaches >= 44x44 px without entering title (${JSON.stringify(t1)})`);
           const t0Now = await boxReach(page, '#favsongs [data-i="0"] .selbox');
           await page.mouse.click(t0Now.pt.x, t0Now.pt.y);
           check(await page.locator('#favsongs [data-i="0"] .selbox input').isChecked(), `${cfg.name}: tapping top edge of Bookmarks .selbox ticks song 0`);

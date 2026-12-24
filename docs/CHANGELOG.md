@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **In the queue, closing a song's dialog keeps the keyboard's place on the same song** even when another device reorders the queue meanwhile. In Bookmarks, Songs and Genres on a phone, a song row's starting spinner stays visible after you move focus away. Test: `tools/ui-phone-queue-menu-and-rowplay.js`.
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.

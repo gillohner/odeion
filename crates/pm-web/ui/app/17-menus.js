@@ -221,6 +221,7 @@
     const target = anchor;
     const gen = navGen; const view = state.view;
     const tid = opts && opts.tid != null ? String(opts.tid) : null;
+    const qkey = opts && opts.qkey != null ? opts.qkey : null;
     const listBox = target && target.closest ? target.closest('[data-list], #sresults, #favother, #plsongs, #pllocal, #isongs, #smsongs, #shsongs, #mmlist, .src-tracks, #tagbody, #hsfull, #h-lb, .hbody, [data-svckind="tracks"]') : null;
     const listKey = listBox && listBox.dataset && listBox.dataset.list;
     const listId = listBox && listBox.id;
@@ -265,8 +266,17 @@
         if (same) to = rowTarget(same);
       }
       if (!to && isQueue && state.view === 'queue') {
-        const qs = $$('[data-qmore]', main).filter(vis);
-        to = (qIdx >= 0 && qs[Math.min(qIdx, qs.length - 1)]) || qs[qs.length - 1] || ['.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
+        const list = state.qDrawn || (isBrowser() ? state.browserQueue : state.queue) || [];
+        const qk = (x) => (x && !isBrowser() && x.id != null ? x.id : x);
+        const match = qkey != null ? (x) => x && qk(x) === qkey : tid != null ? (x) => x && String(x.track_id ?? trackIdOf(x) ?? '') === tid : null;
+        if (match) {
+          const j = qIdx >= 0 && match(list[qIdx]) ? qIdx : list.findIndex(match);
+          if (j >= 0) { const at = $(`[data-qmore="${j}"]`, main); if (vis(at)) to = at; }
+        }
+        if (!to) {
+          const qs = $$('[data-qmore]', main).filter(vis);
+          to = (qIdx >= 0 && qs[Math.min(qIdx, qs.length - 1)]) || qs[qs.length - 1] || ['.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
+        }
       }
       if (!to && isSearch && state.view === 'search') {
         const sms = $$('#sresults [data-smore]', main).filter(vis);
@@ -288,14 +298,14 @@
     Promise.resolve(out).then(place, place);
     return out;
   };
-  const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f } = {}) => {
+  const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey } = {}) => {
     if (offers('collections')) await readPlaylists();
     await pubkyUser();
     if (signedOut() || accountForgotten) return;
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
-    const keepRowFocus = (fn) => keepMenuRowFocus(menuTarget, { tid: single && single.id }, fn);
+    const keepRowFocus = (fn) => keepMenuRowFocus(menuTarget, { tid: single && single.id, qkey }, fn);
     const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'heart-fill' : 'heart', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
