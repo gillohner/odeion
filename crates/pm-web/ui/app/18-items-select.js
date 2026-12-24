@@ -52,12 +52,20 @@
     // (Spotify Connect plays on Spotify's own device: in no zone's turn, with the number of its own press
     // even when the zone in use has changed since, and not waited for: its device list may take long.
     // false: nothing went into a queue)
+    const slice = songs.slice(k);
+    const spOnly = pf && pf.mode === 'connect' ? slice.filter((t) => t.track_id == null && t.uri).length : 0;
     if (pf && pf.mode === 'connect') {
       // (added to a queue: the library's own files go in as always, a song only Spotify has can't)
       const add = how === 'next' || how === 'end';
-      if (add && songs.slice(k).some((t) => t.track_id == null && t.uri)) return spotifyNoQueue();
-      const on = songs.slice(k).filter((t) => t.uri);
-      if (!add && on.length && (o.shuffle || songs[k].uri)) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false)); return false; }
+      if (add && spOnly) {
+        const lib = slice.filter((t) => t.track_id != null);
+        if (!lib.length) return spotifyNoQueue();
+        const ok = await playSongs(lib, 0, how, null, anchorEl, fallback, o);
+        if (ok) toast(`${lib.length === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(lib.length, 'songs')} added`} (${countOf(spOnly, 'songs')} only on Spotify left out)`);
+        return ok;
+      }
+      const on = slice.filter((t) => t.uri);
+      if (!add && on.length && (songs[k].uri || (songs[k].track_id == null && (!o.row || !songs[k].page)))) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false)); return false; }
     }
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
@@ -68,12 +76,12 @@
     const first = songs[k];
     // (a page's Play or Shuffle starts from the songs that play; discovery when none does)
     const playsDirectly = (t) => t.track_id != null || t.uri;
-    if (first && first.track_id == null && !first.uri && first.page && (o.shuffle === undefined || !songs.slice(k).some(playsDirectly))) {
+    if (first && first.track_id == null && !first.uri && first.page && (o.row || !slice.some(playsDirectly))) {
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       return discoverPlay({ uri: first.page, page: first.page, title: first.title, artist: first.artist, image: first.image }, null, anchorEl, { ...o, how });
     }
-    const list = songs.slice(k).filter((t) => t.track_id != null || t.uri);
+    const list = slice.filter((t) => t.track_id != null || (t.uri && !(pf && pf.mode === 'connect')));
     if (!list.length) { toast('Nothing here plays on your services', 'error'); return false; }
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
@@ -83,7 +91,13 @@
       // send them to the zone switched to; before, they went there)
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
       const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
-      try { const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null); if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep(); return await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o)); } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+      try {
+        const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null);
+        if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
+        const ok = await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o));
+        if (ok && spOnly) toast(`${countOf(spOnly, 'songs')} only on Spotify left out`);
+        return ok;
+      } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     }
     // In a mixed queue a library row has track_id, not a provider URI.
     // Keep every playable row (and duplicates) in its original position.
@@ -671,7 +685,7 @@
     // Cards (web pages, posts) and unmatched lines don't play: play the songs only, from the one
     // clicked; a click on one that doesn't play does nothing
     const songs = all.filter((t) => !t.card); const at = (k) => Math.max(0, songs.indexOf(all[k]));
-    $$('[data-splay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); playSongs(songs, at(Number(b.dataset.splay)), 'replace', ctx.plays_from, b, ctx.fallback); });
+    $$('[data-splay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); playSongs(songs, at(Number(b.dataset.splay)), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }); });
     // While selecting, a tap on a row ticks it (on phones a long press starts selecting, and the
     // next taps add songs): it never plays and replaces the queue then. Its box ticks itself.
     // The second click of a double click doesn't start the song again and selects no word of the row,
@@ -692,7 +706,7 @@
         const again = e.detail > 1 && clickWas === srowSpot(r);
         const s = getSelection(); if (again || (String(s) !== '' && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return;
         state.startAnchor = null; // (a tap on the row, not a press of a Play: no spinner on one pressed before)
-        playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback);
+        playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback, { row: true });
       };
     });
     fillCards(box);
@@ -710,7 +724,7 @@
       const vs = [...t.versions].sort((x, y) => Number(y.best) - Number(x.best));
       // Every listener may play any copy: { all } keeps the homeserver's copies in the list for them too
       showMenu(b, [{ title: `${t.title}: versions` }, ...vs.map((v) => ({ label: versionLabel(v) + (v.best ? ' · plays by default' : ''), icon: v.best ? 'check' : 'play',
-        run: () => playSongs(songs.map((x) => (x === t ? { ...x, track_id: v.track_id } : x)), at(k), 'replace', ctx.plays_from, b, ctx.fallback) }))], { all: true });
+        run: () => playSongs(songs.map((x) => (x === t ? { ...x, track_id: v.track_id } : x)), at(k), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }) }))], { all: true });
     });
     // The row's heart: saves and turns over in place, so a long list never redraws under you.
     // Its press goes through busy() like every other (the spinner, one save per press, and the

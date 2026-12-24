@@ -208,6 +208,32 @@ const STATES = [
       await context.close();
     }
   }
+  // While scanning stays on across 2 s /info polls, #status keeps the same .scanning node (spinner does not restart)
+  {
+    let scanning = true;
+    let infoPolls = 0;
+    const { context, page, state } = await fx.create(browser, 1280, { fixtures: { '/health': { body: ok } } });
+    await context.route('**/v1/info', (r) => {
+      infoPolls++;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(info(scanning).body) });
+    });
+    await fx.go(page, '/');
+    await page.locator('#status .scanning').waitFor();
+    await page.evaluate(() => { window.__scanNode = document.querySelector('#status .scanning'); });
+    const startPolls = infoPolls;
+    await page.waitForFunction(() => !!window.__scanNode);
+    for (let i = 0; i < 60 && infoPolls < startPolls + 2; i++) await new Promise((r) => setTimeout(r, 100));
+    const kept = await page.evaluate(() => ({
+      sameNode: document.querySelector('#status .scanning') === window.__scanNode,
+      count: document.querySelectorAll('#status .scanning').length,
+    }));
+    check(infoPolls >= startPolls + 2 && kept.sameNode && kept.count === 1, `1280 px scanning across ${infoPolls - startPolls} polls: keeps the same .scanning node without restarting (${kept.sameNode}, count ${kept.count})`);
+    scanning = false;
+    await page.locator('#status .scanning').waitFor({ state: 'detached', timeout: 5000 });
+    check(await page.locator('#status .scanning').count() === 0, '1280 px scanning ends: clears #status');
+    check(!state.errors.length, `1280 px scanning stability: no page errors ${state.errors.join('; ')}`);
+    await context.close();
+  }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
