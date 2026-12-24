@@ -82,9 +82,10 @@ cookie proxy, not with each proxy product.
   another person’s room on its own). If a cached track is drawn before the node answers, it is
   marked **Last known** until live state arrives.
 - **Volume safety & iOS hardware keys**: in Now playing and the volume popover, `−` / `+` step
-  buttons allow small adjustments and first touches on the slider track do not jump volume. When
-  you explicitly play on **This browser** on iPhone or iPad, Safari treats `audio.volume` as
-  read-only so no software slider is shown—use the hardware volume buttons on your device.
+  buttons allow small adjustments for a single zone whose level is known, and first touches on the
+  slider track do not jump volume. When you explicitly play on **This browser** on iPhone or iPad,
+  Safari treats `audio.volume` as read-only so no software slider is shown—use the hardware volume
+  buttons on your device.
 
 ## Uninstall
 

@@ -442,7 +442,10 @@
     const ch = state.zoneChoice;
     const prevChoice = ch.zone || '';
     ch.gone = '';
-    if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
+    if (explicit) {
+      state.zonePicked = true;
+      state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
+    }
     const sz = state.zones && state.zones[id];
     const isGrp = !!(id && id !== BROWSER && (sz ? groupMemberIds(sz).length : (isGroupId(id) || (id === ch.zone && ch.group))));
     if (sz && !isGrp && state.removedGroups) state.removedGroups.delete(id);
@@ -462,16 +465,18 @@
       ch.group = isGrp;
     }
     try {
-      if (save && (explicit || (safeGetStorage('pm.zone') || '') === prevChoice)) {
+      const prevSaved = safeGetStorage('pm.zone') || '';
+      if (save && (explicit || prevSaved === prevChoice)) {
         resetBarKept();
         localStorage.removeItem('pm.zoneGone');
-        if (id === BROWSER || !zName) localStorage.removeItem('pm.zoneName');
-        if (id === BROWSER || !isGrp) localStorage.removeItem('pm.zoneGroup');
-        if (id !== BROWSER) localStorage.removeItem('pm.zonePicked');
+        localStorage.removeItem('pm.zoneName');
+        localStorage.removeItem('pm.zoneGroup');
+        localStorage.removeItem('pm.zonePicked');
         localStorage.setItem('pm.zone', id);
         if (id !== BROWSER && zName) localStorage.setItem('pm.zoneName', zName);
         if (id !== BROWSER && isGrp) localStorage.setItem('pm.zoneGroup', id);
         if (explicit && id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
+        if (prevSaved !== id) barKeep({ zone: id === BROWSER ? hereName() : zName, title: '', sub: '', transport: 'stopped' });
       }
     } catch { /* storage unavailable */ }
   };

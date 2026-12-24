@@ -493,7 +493,7 @@
       await whenConnected(); cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
       const zs = await api('POST', '/presence/along', { key: l.key, zone }, { signal: ac.signal });
       clearTimeout(cut);
-      state.zones[zs.id] = zs; selectZone(zs.id, false);
+      state.zones[zs.id] = zs; selectZone(zs.id, true);
       renderZoneName(); renderBar(); refreshQueue();
       toast(`Listening along with ${personName(l)}`);
       // (still "Joining…" until who listens is read again: a press before would act on the old list)
@@ -608,7 +608,7 @@
     const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note, ic]) => ({ label, note, icon: ic, on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
     $$('[data-move]', zonePop).forEach((b) => b.onclick = () => moveTo(b.dataset.move));
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
-      selectZone(b.dataset.zone, true); state.zonePicked = true;
+      selectZone(b.dataset.zone, true);
       closePop(); renderZoneName(); renderBar(); refreshQueue();
       if (!overlay.hidden) queueMicrotask(() => { if (!overlay.hidden) renderNowPlaying(); });
     });

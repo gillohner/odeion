@@ -831,7 +831,10 @@
           else nextZone.transport = pend.wanted;
         }
         state.zones[ev.state.id] = nextZone; countEvent(ev.state.id);
-        if (state.removedGroups && !groupMemberIds(ev.state).length) state.removedGroups.delete(ev.state.id);
+        if (!groupMemberIds(ev.state).length) {
+          if (state.removedGroups) state.removedGroups.delete(ev.state.id);
+          if (ev.state.id === state.zoneChoice.zone) state.zoneChoice.group = false;
+        }
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
         syncVolumeSliders(nextZone);
         checkZoneStart(old, ev.state);
