@@ -508,6 +508,88 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     const keptMineSave = await until(() => page.evaluate(() => document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist')));
     check(!!keptMineSave, `${at}: My music Edit tags… save (>15s reload) restores focus to [data-mmore="0"]`);
 
+    // Pressing another control while My music's row redraw is still in flight prevents keepMenuRowFocus from stealing focus
+    let releaseMineAct;
+    mineGate = new Promise((res) => { releaseMineAct = res; });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const realNow = Date.now.bind(Date);
+      window.__restoreDateNow = Date.now;
+      Date.now = () => realNow() + 20000;
+    });
+    await page.locator('dialog[open] [data-save]').focus();
+    const mine1 = mineWaits; await page.keyboard.press('Enter');
+    check(!!(await until(() => mineWaits > mine1)), `${at}: My music reload is in flight before pressing another control`);
+    if (mobile) await page.locator('#libadd').tap(); else await page.locator('#libadd').click();
+    await page.locator('dialog[open] [data-ci="-1"]').waitFor({ state: 'visible' });
+    if (mobile) await page.locator('dialog[open] [data-ci="-1"]').tap(); else await page.locator('dialog[open] [data-ci="-1"]').click();
+    await page.locator('dialog[open]').waitFor({ state: 'detached' });
+    mineGate = null;
+    releaseMineAct();
+    await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await sleep(80);
+    const keptLibAdd = await page.evaluate(() => document.activeElement?.id === 'libadd' && !document.activeElement?.closest('#mmlist'));
+    check(keptLibAdd, `${at}: pressing #libadd while My music redraws keeps focus on #libadd`);
+
+    // Clicking outside controls during My music reload drops focus to body (lostFocus() is true, keyedLast becomes false)
+    let releaseMineBody;
+    mineGate = new Promise((res) => { releaseMineBody = res; });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const realNow = Date.now.bind(Date);
+      window.__restoreDateNow = Date.now;
+      Date.now = () => realNow() + 20000;
+    });
+    await page.locator('dialog[open] [data-save]').focus();
+    const mine2 = mineWaits; await page.keyboard.press('Enter');
+    check(!!(await until(() => mineWaits > mine2)), `${at}: My music reload is in flight before clicking outside controls`);
+    const blankSpot = await page.evaluate(() => {
+      const t = document.querySelector('header.topbar')?.getBoundingClientRect();
+      if (t) {
+        for (let x = t.left + 4; x < t.right - 4; x += 4) {
+          const el = document.elementFromPoint(x, t.top + 1);
+          if (el && el.matches('header.topbar')) return { x, y: t.top + 1 };
+        }
+      }
+      return { x: 2, y: 2 };
+    });
+    await page.mouse.click(blankSpot.x, blankSpot.y);
+    mineGate = null;
+    releaseMineBody();
+    await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await sleep(80);
+    const keptBody = await page.evaluate(() => document.activeElement === document.body);
+    check(keptBody, `${at}: clicking outside controls while My music redraws leaves focus on body`);
+
+    // Pressing a non-focusing key during My music reload keeps keyedLast === true and lostFocus() === true, so watchAct (act.acted()) is what prevents keepMenuRowFocus from stealing focus
+    let releaseMineKey;
+    mineGate = new Promise((res) => { releaseMineKey = res; });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const realNow = Date.now.bind(Date);
+      window.__restoreDateNow = Date.now;
+      Date.now = () => realNow() + 20000;
+    });
+    await page.locator('dialog[open] [data-save]').focus();
+    const mine3 = mineWaits; await page.keyboard.press('Enter');
+    check(!!(await until(() => mineWaits > mine3)), `${at}: My music reload is in flight before non-focusing key press`);
+    await page.keyboard.press('Escape');
+    mineGate = null;
+    releaseMineKey();
+    await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await sleep(80);
+    const keptBodyKey = await page.evaluate(() => document.activeElement === document.body);
+    check(keptBodyKey, `${at}: pressing a non-focusing key while My music redraws keeps focus on body via watchAct`);
+
     await openMenuByKey(page, '#mmlist [data-mmore="1"]');
     await pickMenuItemByKey(page, 'Delete from my homeserver');
     await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
