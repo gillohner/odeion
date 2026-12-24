@@ -20,6 +20,9 @@
         const newer = lastDrawing; return (v === 'settings' || v === 'sources') && state.view === v && newer && newer !== ownDrawing ? newer.done : undefined;
       }
       const heldPl = v === 'playlist' ? plHolds.get(state.viewArg) : null; // (its Try again draws it in place, on this visit only: a fresh open is a new navGen)
+      const pfRetry = v === 'playlist' && state.plPfRetry && state.plPfRetry.id === state.viewArg && state.plPfRetry.gen === navGen ? state.plPfRetry : null;
+      const hadRetry = !!pfRetry && !pfRetry.acted;
+      if (pfRetry) { pfRetry.ctl.abort(); state.plPfRetry = null; }
       if (state.drawnPage === v || (v === 'library' && state.drawnPage === 'library:node')) state.drawnPage = null; // (Albums, Artists, Node library: Try again draws it from the start)
       // The page keeps its name above the notice (Songs, Albums, Confirm matches… said only the
       // reason, not which page it was), with the library's chips where it has them; a collection
@@ -28,6 +31,7 @@
       main.innerHTML = head + failedHtml(e, 'navretry');
       $$('[data-back]', main).forEach((b) => b.onclick = () => goBack(b.dataset.back));
       $('#navretry', main).onclick = () => { if (heldPl && plHolds.get(heldPl.id) === heldPl) heldPl.retry = navGen; retryPage(render); };
+      if (hadRetry && lostFocus()) $('#navretry', main).focus({ preventScroll: true });
     }
   };
 
