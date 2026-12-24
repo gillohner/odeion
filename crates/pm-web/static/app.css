@@ -2299,7 +2299,7 @@ html[data-shell="phone"] :is(.comment, .comment-form) .btn.sm { min-height: 44px
    height so the page under it doesn't move, and an invisible layer makes it a 44 px tap.) A small button reaches past
    its box on a touch screen (below). A hero's Play, Shuffle and icons keep their own sizes (above).
    An icon button stays square. */
-html[data-shell="phone"] :where(#main) .btn:not(.sm, .hero .actions > *) { min-height: 44px; }
+html[data-shell="phone"] :where(#main, .dialog) .btn:not(.sm, .hero .actions > *) { min-height: 44px; }
 html[data-shell="phone"] :where(#main) .btn.iconic { min-width: 44px; justify-content: center; }
 /* Phones: a text field or a select is a 44 px tap too, as tall as the buttons beside it (Songs'
    Filter next to Play all, Add folder's field, a dialog's fields). A textarea keeps its rows, and
@@ -2696,14 +2696,17 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .tagdlg-head h2 { margin: 0; font-size: var(--fs-lg); }
+.tagdlg-head .icon-btn { flex: none; }
 .tagdlg-form { margin-top: var(--sp-3); }
+.tagdlg-form .input { flex: 1 1 180px; min-width: 0; width: auto; max-width: 100%; }
 .tagdialog .chips { margin-bottom: var(--sp-1); }
 .tagdlg-form[hidden] { display: none; }
 .yourtag-row { align-items: center; gap: var(--sp-2); }
 .yourtag-sel { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; cursor: pointer; }
 .yourtag-sel input { width: 18px; height: 18px; }
 .yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
-.yourtag-open .name { font-weight: var(--fw-medium); }
+.yourtag-open .name { font-weight: var(--fw-medium); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.yourtag-open .sub { max-width: 100%; overflow-wrap: anywhere; }
 .yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
 .danger-text { color: var(--danger, #e05252); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
@@ -3419,9 +3422,9 @@ html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; ma
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
 @media not all and (pointer: coarse) {
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel]) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
   html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
-  html[data-shell="phone"] .list-row:not([data-st-row]) > .icon-btn::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn, .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
   /* (Now playing's buttons stay above the taller volume slider under them, as on touch: in a low window
      it reached over Play's bottom edge) */
   html[data-shell="phone"] .np-transport .icon-btn { position: relative; }
