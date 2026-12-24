@@ -321,7 +321,10 @@
           const sh = $('#ishuffle'); if (sh) sh.onclick = (e) => playAll(true, 'replace', e.currentTarget);
           // Nothing here plays (the archive restricts the item): Play and Shuffle say why, off
           if (pg.unavailable) for (const b of [$('#iplay'), sh]) if (b) { b.disabled = true; b.title = pg.unavailable; }
-          $('#izone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); playAll(false); } }))]);
+          $('#izone').onclick = (e) => {
+            const iz = e.currentTarget;
+            showMenu(iz, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (!pg.unavailable) return playAll(false, 'replace', iz); } }))]);
+          };
           $('#ifav').onclick = async () => {
             // A file not matched yet: "Which song is this?" first, then the heart
             // As it is now (the page stays on screen while it is drawn again): a second press undoes the first
