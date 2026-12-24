@@ -251,7 +251,20 @@
   // where the bar is out of reach (a phone's bar has no sound pill; a narrow window's bar is gone under
   // a song), so the name follows the bar, the listen-along and the song page. `b`: the button it opens from
   let npMorePage = null;
-  const npMoreItems = (b, songPage) => [
+  let npMoreItem = null;
+  const npSongUri = (it, songPage) => {
+    const u = songPage ? uriOf('song', songPage) : null;
+    return u || (it && it.uri && /^(https?:\/\/|pubky:\/\/)/.test(it.uri) ? it.uri : null);
+  };
+  const npAddCollection = async (it, songPage) => {
+    const tid = trackIdOf(it);
+    if (tid != null) return pickTrackCollection(tid, it.title);
+    const uri = npSongUri(it, songPage);
+    if (!uri) return toast('This song has no link to add yet');
+    return uriMenu($('#npmore') || $('#np'), [uri], it.title);
+  };
+  const npMoreItems = (b, songPage, it = npMoreItem) => [
+    ...(offers('collections') && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'add to collection', label: 'Add to collection…', icon: 'playlist', run: () => npAddCollection(it, songPage) }] : []),
     ...(npMoreHasSound() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
     // (listening along with someone: the bar's chip with Leave is out of reach there too)
     ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ say: 'leave listening along', label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),
@@ -444,8 +457,8 @@
         }
       }
     }
-    npMorePage = songPage; npMoreSync();
-    $('#npmore').onclick = (e) => showMenu(e.currentTarget, npMoreItems(e.currentTarget, songPage));
+    npMorePage = songPage; npMoreItem = it; npMoreSync();
+    $('#npmore').onclick = (e) => showMenu(e.currentTarget, npMoreItems(e.currentTarget, songPage, it));
     // (the page opened replaces the one the focus came from: it goes to the mini player, as in setView)
     bindNpLinks(overlay, it, () => { npReturn = null; toggleNowPlaying(); });
     // (the row is busy until the zone answers, so a second press sends nothing; drawn again after it)

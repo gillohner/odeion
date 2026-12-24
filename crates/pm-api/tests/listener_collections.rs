@@ -3767,3 +3767,113 @@ async fn a_public_post_that_is_no_collection_is_read_once_then_skipped() {
         "remembered as no collection"
     );
 }
+
+#[tokio::test]
+async fn make_private_beside_an_unreadable_version_does_not_keep_saying_the_copy_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = create(&app, &ann, "Held Shared", &[SONG_A]).await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    let (st_pub, pub_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st_pub, StatusCode::OK, "{pub_res}");
+    assert!(!fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty());
+
+    // Another app writes an unreadable private version so `push` finishes Make private with `Pushed::Held`.
+    let phone = another_app_writes(&fake, &id, false, |c| c["name"] = "Other App".into());
+    fake.unreadable.lock().unwrap().insert(phone);
+
+    let (st, v) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(
+        fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public folder removed"
+    );
+    let (st_g, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g, StatusCode::OK, "{got}");
+    assert!(
+        !got["summary"]["public_kept"].as_bool().unwrap_or(false),
+        "after /pub/ is gone, public_kept must be false even while Held: {got}"
+    );
+}
+
+#[tokio::test]
+async fn a_rename_after_an_unfinished_make_private_still_says_the_copy_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = create(&app, &ann, "Pending Rename", &[SONG_A]).await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    let (st_pub, pub_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st_pub, StatusCode::OK, "{pub_res}");
+
+    // Homeserver goes away before Make private, then collection is renamed while /pub/ is still up.
+    fake.down.store(true, Ordering::SeqCst);
+    let (st_p, priv_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": false })),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::OK, "{priv_res}");
+    assert_eq!(priv_res["summary"]["public_kept"], serde_json::json!(true));
+
+    let (st_r, ren) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}"),
+        Some(serde_json::json!({ "name": "Renamed Still Public" })),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK, "{ren}");
+    assert!(
+        !fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public copy still on homeserver while down"
+    );
+    let (st_g1, got1) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g1, StatusCode::OK, "{got1}");
+    assert_eq!(
+        got1["summary"]["public_kept"],
+        serde_json::json!(true),
+        "GET while /pub/ is still there keeps public_kept: true: {got1}"
+    );
+
+    // Homeserver returns: /pub/ is removed and GET now reports public_kept: false.
+    fake.down.store(false, Ordering::SeqCst);
+    let (st_g2, got2) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g2, StatusCode::OK, "{got2}");
+    assert!(
+        fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public copy removed after reconnect"
+    );
+    assert!(
+        !got2["summary"]["public_kept"].as_bool().unwrap_or(false),
+        "GET after /pub/ is removed clears public_kept: {got2}"
+    );
+}

@@ -81,15 +81,15 @@ async function importButton(browser, width, k) {
   const { page, context, state } = await fx.create(browser, width, { mobile: true });
   try {
     await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
-    await fx.go(page, '/playlists'); await page.waitForSelector('#plimport', { state: 'attached' });
+    await fx.go(page, '/playlists'); await page.waitForSelector('#plnew');
     await textZoom(page, k); await page.waitForTimeout(300);
     const b = await page.evaluate(() => {
-      const el = document.querySelector('#main label.file-btn:has(#plimport)'); el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const el = document.querySelector('#main #plnew'); el.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = el.getBoundingClientRect(); const cs = getComputedStyle(document.querySelector('#main'));
       return { left: r.left, right: r.right, h: r.height, w: r.width, edge: innerWidth - parseFloat(cs.paddingRight), whole: el.scrollWidth <= el.clientWidth + 1, fits: document.documentElement.scrollWidth <= innerWidth };
     });
-    check(b.left >= 0 && b.right <= b.edge + 0.5 && b.whole && b.fits, `${at}: Import stays inside the screen with its whole label (${b.left.toFixed(0)}..${b.right.toFixed(0)}, edge ${b.edge.toFixed(0)})`);
-    check(b.h >= 44, `${at}: Import is still a 44 px tap (${b.w.toFixed(0)}×${b.h.toFixed(0)})`);
+    check(b.left >= 0 && b.right <= b.edge + 0.5 && b.whole && b.fits, `${at}: New stays inside the screen with its whole label (${b.left.toFixed(0)}..${b.right.toFixed(0)}, edge ${b.edge.toFixed(0)})`);
+    check(b.h >= 44, `${at}: New is still a 44 px tap (${b.w.toFixed(0)}×${b.h.toFixed(0)})`);
     await page.screenshot({ path: path.join(SHOTS, `import-${at.replace(/ /g, '-')}.png`) });
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }

@@ -83,11 +83,11 @@ async function run(browser, width) {
   check(add && JSON.parse(add.body).track_ids?.join(',') === '2', `${width}: Add to collection sends Song 2 (${add && add.body})`);
 
   const streamed = await openMenu(page, 3, phone);
-  check(streamed.includes('Go to song page') && !streamed.includes('Add to collection…'), `${width}: a streamed song's ⋯ has Go to song page (${streamed.join(' | ')})`);
+  check(streamed.includes('Go to song page') && streamed.includes('Add to collection…'), `${width}: a streamed song's ⋯ has Add to collection… and Go to song page (${streamed.join(' | ')})`);
   await close(page);
 
   const unknown = await openMenu(page, 2, phone);
-  check(unknown.includes('Go to song page') && !unknown.includes('Add to collection…'), `${width}: a library song the node didn't answer for still has a menu: Go to song page (${unknown.join(' | ')})`);
+  check(unknown.includes('Go to song page') && unknown.includes('Add to collection…') && unknown.includes('Tag…'), `${width}: a library song the node didn't answer for still keeps Add to collection…, Tag… and Go to song page (${unknown.join(' | ')})`);
   await close(page);
 
   // Two ⋯ tapped quickly: Song 2's still reads (its versions held), Song 3's opens at once; Song 2's

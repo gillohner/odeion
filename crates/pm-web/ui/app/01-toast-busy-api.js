@@ -363,7 +363,7 @@
     const tagWrite = /^\/tags(\/|$)/.test(path.split('?')[0]); if (tagWrite) forgetHeroPub();
     // A playlist written (made, changed, deleted) or music imported: the kept searches holding the
     // library's answers are out of date once it is answered (libWrote, forgetLibrarySearches)
-    const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/playlists\/[^/]+\/copy$/.test(path);
+    const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/(playlists\/[^/]+\/copy|collections\/[^/]+\/duplicate)$/.test(path);
     // The body as it is now (a queued change sends what was asked, even if the object changes meanwhile)
     let sent; let snap; try { sent = body === undefined ? '' : JSON.stringify(body); snap = sent ? JSON.parse(sent) : body; } catch { return apiSend(method, path, body, opts); }
     // One line per resource (its path without the query: PUT /favourites and DELETE /favourites?… too)
@@ -417,7 +417,7 @@
     if (r.status === 401 && json && json.error === NODE_REFUSED) { sessionEnded(sent); throw new Error('Log in to use the node.'); }
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
-    if (r.status === 409 && json && json.needs_connect && /^\/(playlists|collections|tags)\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
+    if (r.status === 409 && json && json.needs_connect && /^\/(playlists|collections|tags|bookmarks)\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
     if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
     return json;
   };

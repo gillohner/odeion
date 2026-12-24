@@ -16,7 +16,7 @@
     if (t.track_id != null) return { track_id: Number(t.track_id) };
     if (t.id != null && (typeof t.id === 'number' || /^\d+$/.test(String(t.id)))) return { track_id: Number(t.id) };
     if (t.id && /^lib-\d+$/.test(String(t.id))) return { track_id: Number(String(t.id).slice(4)) };
-    const u = t.page || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
+    const u = t.page || t.url || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
     return u ? { uri: u } : null;
   };
 
@@ -369,12 +369,14 @@
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
-      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0 };
+      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0, removable: 0, keptUris: new Set() };
       cur.count++;
       if (row.pending) cur.pending++;
+      if (row.stays) cur.keptUris.add(row.uri);
+      else cur.removable++;
       byLabel.set(row.label, cur);
     }
-    const entries = [...byLabel.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    const entries = [...byLabel.values()].map((e) => ({ ...e, kept: e.keptUris.size })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
     const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => byLabel.has(l)) : []); ytTicks = { gen: navGen, set: selected };
     const oneAtATime = () => { if (ytBusy) toast('The last change is still being saved'); return ytBusy; };
     // (a change's end reads the tags again whichever draw it began in: the page may have been drawn, or left and opened, since)
@@ -430,10 +432,12 @@
         if (oneAtATime()) return;
         const from = b.dataset.ytrename;
         const tr = ytPress(b);
+        const item = entries.find((x) => x.label === from);
+        const keptNote = item && item.kept > 0 ? ` (${countOf(item.kept, 'items')} on posts outside your collections stay unchanged.)` : '';
         try {
           const r = await choiceDialog({
             title: `Rename #${from}`,
-            text: 'All items with this tag get the new tag before the old tag is removed.',
+            text: `All items with this tag get the new tag before the old tag is removed.${keptNote}`,
             field: { label: 'New tag name', value: from },
             choices: [{ label: 'Rename', value: true, primary: true }],
           });
@@ -443,7 +447,7 @@
           const there = entries.find((x) => x.label === to);
           if (there && !await choiceDialog({
             title: `Merge #${from} into #${to}?`,
-            text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.`,
+            text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.${keptNote}`,
             choices: [{ label: 'Merge', value: true, primary: true }],
           })) { tr.restore(); return; }
           ytBusy = true;
@@ -466,17 +470,40 @@
         const idx = visLabels.indexOf(lbl);
         const nextDel = (idx >= 0 && (visLabels[idx + 1] || visLabels[idx - 1])) || '';
         const tr = ytPress(b);
+        const rmCount = item ? item.removable : 0;
+        const keptCount = item ? item.kept : 0;
         try {
+          if (item && rmCount === 0 && keptCount > 0 && !partial) {
+            await choiceDialog({
+              title: `#${lbl}`,
+              text: `Every item with #${lbl} (${countOf(keptCount, 'items')}) is a post outside your collections, so removing it everywhere won’t change anything. Open that post to remove the tag there.`,
+              choices: [],
+              closeLabel: 'OK',
+            });
+            tr.restore();
+            return;
+          }
           const ok = await choiceDialog({
             title: `Remove #${lbl}?`,
-            text: partial ? `Deletes the public tag #${lbl} from every item that has it.` : `Deletes the public tag #${lbl} from ${countOf(item ? item.count : 1, 'items')}.`,
+            text: keptCount > 0
+              ? (partial
+                ? `Deletes the public tag #${lbl} from your tagged items; ${countOf(keptCount, 'items')} on posts outside your collections stay.`
+                : `Deletes the public tag #${lbl} from ${countOf(rmCount, 'items')}; ${countOf(keptCount, 'items')} on posts outside your collections stay.`)
+              : (partial
+                ? `Deletes the public tag #${lbl} from your tagged items (posts outside your collections aren’t changed).`
+                : `Deletes the public tag #${lbl} from ${countOf(item ? rmCount : 1, 'items')} (posts outside your collections aren’t changed).`),
             choices: [{ label: 'Remove', value: true, primary: true, danger: true }],
           });
           if (!ok) { tr.restore(); return; }
           ytBusy = true;
           try {
-            await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
-            toast(`Removed #${lbl}`);
+            const rep = await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
+            const rm = rep && rep.removed != null ? rep.removed : null;
+            const kept = (rep && rep.kept) || 0;
+            if (kept > 0 && rm === 0) toast(`Left #${lbl} on ${countOf(kept, 'items')} (posts outside your collections aren’t changed)`, 'error');
+            else if (kept > 0) toast(`Removed #${lbl} (${countOf(rm || 0, 'items')}) · ${countOf(kept, 'items')} left (posts outside your collections)`);
+            else if (rm != null) toast(`Removed #${lbl} (${countOf(rm, 'items')})`);
+            else toast(`Removed #${lbl}`);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
             invalidateTagCaches();
             if (here()) render();
@@ -506,10 +533,12 @@
         const sources = [...selected];
         if (sources.length < 2 || sources.length > most) return;
         const tr = ytPress(mb);
+        const keptTotal = sources.reduce((sum, s) => sum + ((entries.find((x) => x.label === s)?.kept) || 0), 0);
+        const keptNote = keptTotal > 0 ? ` Posts outside your collections stay unchanged (${countOf(keptTotal, 'items')}).` : '';
         try {
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
-            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.`,
+            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.${keptNote}`,
             field: { label: 'Keep or enter target tag name', value: sources[0] },
             choices: [{ label: 'Merge tags', value: true, primary: true }],
           });

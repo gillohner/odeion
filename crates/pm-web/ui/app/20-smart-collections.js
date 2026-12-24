@@ -10,6 +10,7 @@
 
   const smartSongsOf = (d) => {
     if (Array.isArray(d.items) && d.items.length) {
+      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null));
       return d.items.map((r, k) => {
         const t = r.track;
         const lib = !r.plays_from
@@ -54,6 +55,7 @@
         };
       });
     }
+    rememberTracks((d.tracks || []).filter((t) => t && t.id != null));
     return (d.tracks || []).map((t, k) => ({
       no: k + 1,
       title: t.title,

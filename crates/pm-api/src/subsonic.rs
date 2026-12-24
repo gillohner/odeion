@@ -1495,21 +1495,28 @@ async fn dispatch(
             // `public=false` takes a shared playlist back. `public=true` does not share one: to
             // a Subsonic client the word means "the other accounts of this server may see it",
             // and sharing here publishes the playlist on Pubky, which is asked for in the app.
+            let was_public = visibility_of(&row) == Visibility::Public;
             let visibility = match p.get("public") {
                 Some(v) if v.trim().eq_ignore_ascii_case("false") => Visibility::Private,
                 _ => visibility_of(&row),
             };
             save_playlist(&lib, &row.id, pl, visibility)?;
+            if visibility == Visibility::Private && was_public {
+                playlists::note_closed_private(s, &lib, &row.id).map_err(|e| SubErr::new(0, e.message))?;
+            }
             drop(lib);
             s.notify_library();
+            if visibility == Visibility::Private && was_public {
+                crate::sync::sync_playlist_press_bg(s.clone(), row.id.clone());
+            }
         }
         "deletePlaylist" => {
             let lib = s.library.lock().expect("library poisoned");
             let (row, _) = load_playlist(&lib, &want(p, "id")?)?;
-            lib.delete_music_post(&row.id, playlists::now_micros())?;
-            let _ = playlists::set_local_ids(&lib, &row.id, &[]);
+            playlists::delete_local(s, &lib, &row.id).map_err(|e| SubErr::new(0, e.message))?;
             drop(lib);
             s.notify_library();
+            crate::sync::sync_playlist_press_bg(s.clone(), row.id);
         }
         "scrobble" => {
             let submission = p.get("submission").map(|v| v != "false").unwrap_or(true);

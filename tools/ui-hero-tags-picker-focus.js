@@ -353,9 +353,13 @@ const tidalSong = () => ({
 
         // Add a second collection via Collections page so state.playlists is fresh and holds 2 collections
         await fx.go(page, '/playlists');
-        await page.waitForSelector('#plname');
-        await page.fill('#plname', 'Late night');
-        await page.click('#plcreate');
+        await page.waitForSelector('#plnew');
+        await page.click('#plnew');
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        await page.locator('dialog.dialog[open] [data-field]').fill('Late night');
+        await page.locator('dialog.dialog[open] button.primary').click();
+        await page.waitForFunction(() => location.pathname === '/playlist/c2');
+        await fx.go(page, '/playlists');
         await page.waitForSelector('#pllist [data-pl]');
 
         await fx.go(page, '/tracks');

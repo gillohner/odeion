@@ -4342,3 +4342,599 @@ async fn a_genre_tag_taken_off_is_not_published_again() {
         ["ambient", "ambient", "calm", "calm", "techno", "techno"]
     );
 }
+
+#[tokio::test]
+async fn collection_urls_can_be_tagged_and_shared_following_is_accessible() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let key = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+    let post_uri = format!("pubky://{key}/pub/social/v1/posts/0035WKVKQDHSM");
+    let music_uri = format!("pubky://{key}/pub/music/v1/posts/0035WKVKQDHSN");
+
+    // Put & list & suggest & delete on public collection post URIs (social + music)
+    for uri in [&post_uri, &music_uri] {
+        let (st, put) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({"uri": uri, "label": "late-night"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{put}");
+        assert_eq!(put["uri"], uri.as_str());
+
+        let (st, got) = call(
+            &app,
+            "GET",
+            &format!("/v1/tags?uri={}", uri.replace(':', "%3A").replace('/', "%2F")),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{got}");
+        assert_eq!(got["tags"][0]["label"], "late-night");
+
+        let (st, sug) = call(
+            &app,
+            "GET",
+            &format!(
+                "/v1/tags/suggestions?uri={}",
+                uri.replace(':', "%3A").replace('/', "%2F")
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sug}");
+        assert_eq!(sug["genres"].as_array().unwrap().len(), 0);
+
+        // Rename ignores unconfirmed notes (`updated == 0`) so tags on bookmarked notes aren't altered globally
+        let (st, ren) = call(
+            &app,
+            "POST",
+            "/v1/tags/rename",
+            Some(serde_json::json!({"from": "late-night", "to": "dub-sessions"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{ren}");
+        assert_eq!(ren["updated"], 0);
+
+        let (st, del) = call(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/tags?uri={}&label=late-night",
+                uri.replace(':', "%3A").replace('/', "%2F")
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+    }
+
+    // Non-post / private URIs remain rejected (400 BAD_REQUEST)
+    let priv_uri = format!("pubky://{key}/priv/social/v1/posts/0035WKVKQDHSM");
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": priv_uri, "label": "bad"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Own private collection in ANY public post namespace (/pub/social/v1/ or /pub/music/v1/) is 409 Conflict
+    let own_priv_id = pm_pubky::ids::timestamp_id(1_792_540_899_000_000);
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(crate::sync::OWNER_Z32_KEY, key).unwrap();
+        let post = pm_pubky::schemas::MusicPost::new(pm_pubky::schemas::MusicContent::Playlist(
+            pm_pubky::schemas::Playlist::new("Own Private", None, None, vec![]),
+        ));
+        lib.upsert_music_post(&pm_library::posts::MusicPostRow {
+            id: own_priv_id.clone(),
+            kind: pm_pubky::schemas::post::TYPE_PLAYLIST.into(),
+            visibility: "private".into(),
+            json: serde_json::to_string(&post.post).unwrap(),
+            created_at: 1,
+            updated_at: 1,
+            synced_at: None,
+            deleted: false,
+        })
+        .unwrap();
+    }
+    for own_uri in [
+        format!("pubky://{key}/pub/social/v1/posts/{own_priv_id}"),
+        format!("pubky://{key}/pub/music/v1/posts/{own_priv_id}"),
+    ] {
+        let (st, _) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({"uri": own_uri, "label": "nope"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{own_uri}");
+    }
+
+    // GET /v1/shared/following returns [] cleanly for owner with no post bookmarks, and isolates
+    // owner vs listener bookmarks (and leaves unread bookmarks out of Following until confirmed)
+    let (st, following) = call(&app, "GET", "/v1/shared/following", None).await;
+    assert_eq!(st, StatusCode::OK, "{following}");
+    assert_eq!(following, serde_json::json!([]));
+
+    let owner_bm = format!(
+        "pubky://{key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_540_801_000_000)
+    );
+    s.library
+        .lock()
+        .unwrap()
+        .add_bookmark("bm1", &owner_bm, 1)
+        .unwrap();
+    let (st, owner_fol) = call(&app, "GET", "/v1/shared/following?fresh=1", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        owner_fol,
+        serde_json::json!([]),
+        "unconfirmed bookmark stays out of Following"
+    );
+
+    const LKEY: &str = "rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": LKEY, "access": "music", "music_enabled": true, "added_at": 1}]}).to_string(),
+        )
+        .unwrap();
+    let l_tok = crate::accounts::mint(&s, LKEY).unwrap();
+    let l_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/shared/following")
+                .header("authorization", format!("Bearer {l_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(l_resp.status(), StatusCode::OK);
+
+    // App and Guest callers lack Capability::Own and cannot read private followed collections
+    for role in [crate::accounts::Role::App, crate::accounts::Role::Guest] {
+        let caller = crate::accounts::Caller { role, key: None };
+        assert!(
+            crate::access::decide_path(&s, &caller, &axum::http::Method::GET, "/shared/following").is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn owner_collection_tag_requires_public_and_make_private_or_delete_removes_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let key = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+    let hs = Arc::new(crate::sync::FakeOwnerHs::new(key));
+    s.set_owner_hs(hs.clone());
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(crate::sync::OWNER_Z32_KEY, key)
+        .unwrap();
+    let app = router(s.clone());
+
+    let (st, created) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({"name": "Private Mix"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let id = created["summary"]["id"].as_str().unwrap().to_string();
+    let post_uri = format!("pubky://{key}/pub/social/v1/posts/{id}");
+
+    // Tagging own private collection is rejected with 409 Conflict
+    let (st, err) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{err}");
+
+    // Make public -> writes post to homeserver -> tag succeeds
+    let (st, _) = call(
+        &app,
+        "PUT",
+        &format!("/v1/playlists/{id}/visibility"),
+        Some(serde_json::json!({"public": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        hs.pub_files
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+        "Make public wrote post to homeserver"
+    );
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Cross-device tag placed on FakeOwnerHs -> Making private removes both local and remote tags
+    let (xtag, xtid) = crate::tags::make_tag_url(&post_uri, "xdev").unwrap();
+    let xtag_path = format!("{}{xtid}.json", pm_pubky::v1::tags_dir());
+    hs.write_pub(&xtag_path, &serde_json::to_vec(&xtag).unwrap());
+    let (st, _) = call(
+        &app,
+        "PUT",
+        &format!("/v1/playlists/{id}/visibility"),
+        Some(serde_json::json!({"public": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!hs.pub_files.lock().unwrap().contains_key(&xtag_path));
+    let encoded_uri = post_uri.replace(':', "%3A").replace('/', "%2F");
+    let (st, tags_after_priv) = call(&app, "GET", &format!("/v1/tags?uri={encoded_uri}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        tags_after_priv["tags"].as_array().unwrap().is_empty(),
+        "{tags_after_priv}"
+    );
+
+    // Owner bookmarking a note vs own public collection: Rename / Merge / Delete-by-label skip note (`t 8`)
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/playlists/{id}/visibility"),
+        Some(serde_json::json!({"public": true})),
+    )
+    .await;
+    let note_uri = format!(
+        "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_540_890_000_000)
+    );
+    s.library
+        .lock()
+        .unwrap()
+        .add_bookmark(&pm_pubky::schemas::Bookmark::id_of(&note_uri), &note_uri, 1)
+        .unwrap();
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": note_uri, "label": "late-night"})),
+    )
+    .await;
+    let (st, ren) = call(
+        &app,
+        "POST",
+        "/v1/tags/rename",
+        Some(serde_json::json!({"from": "late-night", "to": "dub-hours"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ren}");
+    assert_eq!(ren["updated"], 1, "only confirmed collection renamed: {ren}");
+
+    // Merge & label-wide Delete also skip note_uri (`t 8`)
+    let (st, merge) = call(
+        &app,
+        "POST",
+        "/v1/tags/merge",
+        Some(serde_json::json!({"sources": ["dub-hours"], "to": "late-merged"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{merge}");
+    assert_eq!(merge["updated"], 1, "only confirmed collection merged: {merge}");
+    call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    let (st, del_all) = call(&app, "DELETE", "/v1/tags?label=late-night", None).await;
+    assert_eq!(st, StatusCode::OK, "{del_all}");
+    assert_eq!(del_all["label"], "late-night");
+    assert_eq!(del_all["tagged"], false);
+    assert_eq!(del_all["removed"], 1);
+    assert_eq!(del_all["kept"], 1);
+
+    // Owner PUT /v1/tags returns 409 "couldn't check" when homeserver refuses to list `/posts/{id}/` (`s L1`)
+    *hs.fail_list_sub.lock().unwrap() = Some(id.clone());
+    let (st, unk_err) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    *hs.fail_list_sub.lock().unwrap() = None;
+    assert_eq!(st, StatusCode::CONFLICT, "{unk_err}");
+    assert!(
+        unk_err["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("homeserver"),
+        "{unk_err}"
+    );
+    let enc_col = post_uri.replace(':', "%3A").replace('/', "%2F");
+    let (_, col_tags) = call(&app, "GET", &format!("/v1/tags?uri={enc_col}"), None).await;
+    assert!(
+        !col_tags["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "late-night"),
+        "confirmed collection tag deleted by label: {col_tags}"
+    );
+
+    let (_, note_tags) = call(
+        &app,
+        "GET",
+        &format!(
+            "/v1/tags?uri={}",
+            note_uri.replace(':', "%3A").replace('/', "%2F")
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(note_tags["tags"][0]["label"], "late-night");
+
+    // Delete public collection (with remote unshare / cross-device tag) -> cleans tags & rejects future 409
+    hs.write_pub(&xtag_path, &serde_json::to_vec(&xtag).unwrap());
+    let (st, _) = call(&app, "DELETE", &format!("/v1/playlists/{id}"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(!hs.pub_files.lock().unwrap().contains_key(&xtag_path));
+    let (st, tags_after_del) = call(&app, "GET", &format!("/v1/tags?uri={encoded_uri}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        tags_after_del["tags"].as_array().unwrap().is_empty(),
+        "{tags_after_del}"
+    );
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({"uri": post_uri, "label": "late-night"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn shared_following_isolates_owner_and_listener_and_tracks_unchecked_bookmarks() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("owner-secret")).await;
+    let owner_key = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+    let listener_key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": listener_key, "access": "music", "music_enabled": true, "added_at": 1}]}).to_string(),
+        )
+        .unwrap();
+
+    // Seed owner with >50 unknown bookmarks (notes) so X-Unchecked-Bookmarks header fires (`s M2`/`l M4`/`t 10`)
+    {
+        let lib = s.library.lock().unwrap();
+        for i in 0..60i64 {
+            let pid = pm_pubky::ids::timestamp_id(1_792_600_000_000_000 + i * 1000);
+            let uri = format!("pubky://{owner_key}/pub/social/v1/posts/{pid}");
+            lib.add_bookmark(&pm_pubky::schemas::Bookmark::id_of(&uri), &uri, i)
+                .unwrap();
+        }
+    }
+    // Seed listener with their OWN distinct bookmark (none of owner's 60) + confirmed mark
+    let listener_bm = format!(
+        "pubky://{owner_key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_700_000_000_000)
+    );
+    struct ConnectedBmHs(String);
+    #[async_trait::async_trait]
+    impl crate::personal::PersonalHomeserver for ConnectedBmHs {
+        fn connected(&self, _key: &str) -> bool {
+            true
+        }
+        async fn disconnect(&self, _key: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn bookmarks(
+            &self,
+            _key: &str,
+            known: &[(String, i64)],
+        ) -> Result<Vec<(String, i64)>, crate::personal::PersonalError> {
+            let mut out = known.to_vec();
+            if !out.iter().any(|(u, _)| u == &self.0) {
+                out.push((self.0.clone(), 1));
+            }
+            Ok(out)
+        }
+        async fn put_bookmark(
+            &self,
+            _key: &str,
+            _uri: &str,
+            _at: i64,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn delete_bookmark(
+            &self,
+            _key: &str,
+            _uri: &str,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            _key: &str,
+            _dir: &str,
+            _expected: bool,
+        ) -> Result<Vec<String>, crate::personal::PersonalError> {
+            Ok(Vec::new())
+        }
+        async fn read(
+            &self,
+            _key: &str,
+            _path: &str,
+        ) -> Result<Option<Vec<u8>>, crate::personal::PersonalError> {
+            Ok(Some(br#"{"kind":"post"}"#.to_vec()))
+        }
+        async fn write(
+            &self,
+            _key: &str,
+            _path: &str,
+            _body: &serde_json::Value,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn remove(&self, _key: &str, _path: &str) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+    }
+    s.set_personal_homeserver(Arc::new(ConnectedBmHs(listener_bm.clone())));
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            &format!("person.{listener_key}.bookmarks"),
+            &serde_json::json!({"items": [{"uri": listener_bm, "at": 1}], "lost": false}).to_string(),
+        )
+        .unwrap();
+    crate::personal::mark_collection_marks(&s, listener_key, std::slice::from_ref(&listener_bm), &[])
+        .unwrap();
+
+    // Cleanup helper test: Subsonic updatePlaylist public=false & deletePlaylist enqueue cleanup (`s M1`, `t 6`)
+    {
+        let sub_dir = tempfile::tempdir().unwrap();
+        let hs = Arc::new(crate::sync::FakeOwnerHs::new(owner_key));
+        let pl_s = state(sub_dir.path(), None).await;
+        pl_s.set_owner_hs(hs.clone());
+        pl_s.library
+            .lock()
+            .unwrap()
+            .set_setting(crate::sync::OWNER_Z32_KEY, owner_key)
+            .unwrap();
+        let pl_app = router(pl_s.clone());
+        let (_, c1) = call(
+            &pl_app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({"name": "Sub1"})),
+        )
+        .await;
+        let id1 = c1["summary"]["id"].as_str().unwrap().to_string();
+        let (_, c2) = call(
+            &pl_app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({"name": "Sub2"})),
+        )
+        .await;
+        let id2 = c2["summary"]["id"].as_str().unwrap().to_string();
+        let mut tag_paths = Vec::new();
+        for id in [&id1, &id2] {
+            let (st, _) = call(
+                &pl_app,
+                "PUT",
+                &format!("/v1/playlists/{id}/visibility"),
+                Some(serde_json::json!({"public": true})),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let uri = format!("pubky://{owner_key}/pub/social/v1/posts/{id}");
+            let (t, tid) = crate::tags::make_tag_url(&uri, "subtag").unwrap();
+            let path = format!("{}{tid}.json", pm_pubky::v1::tags_dir());
+            hs.write_pub(&path, &serde_json::to_vec(&t).unwrap());
+            tag_paths.push(path);
+        }
+        // Hold owner_hs_pass briefly so closed_deleted state can be inspected deterministically right after Subsonic calls
+        let guard = pl_s.owner_hs_pass.lock().await;
+        let (_, _) = call(
+            &pl_app,
+            "GET",
+            &format!(
+                "/rest/updatePlaylist.view?f=json&u=a&t=1&s=1&v=1.16.1&c=test&playlistId={id1}&public=false"
+            ),
+            None,
+        )
+        .await;
+        let (_, _) = call(
+            &pl_app,
+            "GET",
+            &format!("/rest/deletePlaylist.view?f=json&u=a&t=1&s=1&v=1.16.1&c=test&id={id2}"),
+            None,
+        )
+        .await;
+        assert!(crate::playlists::closed_deleted(&pl_s.library.lock().unwrap())
+            .iter()
+            .any(|u| u.contains(&id1)));
+        assert!(crate::playlists::closed_deleted(&pl_s.library.lock().unwrap())
+            .iter()
+            .any(|u| u.contains(&id2)));
+        drop(guard);
+        // Spawned background tasks finish cleaning both public posts & remote tags
+        for _ in 0..40 {
+            if tag_paths
+                .iter()
+                .all(|p| !hs.pub_files.lock().unwrap().contains_key(p))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for p in &tag_paths {
+            assert!(
+                !hs.pub_files.lock().unwrap().contains_key(p),
+                "Subsonic close/delete cleans remote tag {p}"
+            );
+        }
+    }
+
+    let app = router(s.clone());
+    let l_tok = crate::accounts::mint(&s, listener_key).unwrap();
+    let listener_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/shared/following?fresh=1")
+                .header("authorization", format!("Bearer {l_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listener_resp.status(), StatusCode::OK);
+    assert!(
+        listener_resp.headers().get("x-unchecked-bookmarks").is_none(),
+        "listener only has 1 bookmark, independent of owner's 60"
+    );
+    let l_bytes = axum::body::to_bytes(listener_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let l_rows: serde_json::Value = serde_json::from_slice(&l_bytes).unwrap();
+    assert_eq!(l_rows.as_array().unwrap().len(), 1);
+    assert_eq!(l_rows[0]["link"], listener_bm);
+}

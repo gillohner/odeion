@@ -168,8 +168,13 @@
             const editsAt = (at, n) => [...(at > 0 ? [{ label: 'Move up', icon: 'upload', run: edit('up') }] : []), ...(at < n - 1 ? [{ label: 'Move down', icon: 'download', run: edit('down') }] : []), { label: 'Remove from queue', icon: 'trash', run: edit('rm') }];
             const head = [{ title: itemName(it) }, ...(acts && getComputedStyle(acts).display !== 'none' ? [] : editsAt(i, q.length))];
             const page = npPageId(it.uri);
-            const plain = () => { const at = live(); if (at) showMenu(at, [...head, ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : head.length > 1 ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length))]); };
+            const streamUri = (it.uri && /^(https?:\/\/|pubky:\/\/)/.test(it.uri) ? it.uri : null) || (page ? uriOf('song', page) : null);
             const tid = it.track_id ?? trackIdOf(it);
+            const addToColRun = tid != null
+              ? forDrawn(() => pickTrackCollection(tid, itemName(it)))
+              : streamUri ? forDrawn(() => uriMenu(live() || b, [streamUri], itemName(it))) : null;
+            const tagTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const plain = () => { const at = live(); if (at) showMenu(at, [...head, ...(offers('collections') && addToColRun ? [{ label: 'Add to collection…', icon: 'playlist', run: addToColRun }] : []), ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: forDrawn(() => openTagDialog(tagTarget, itemName(it))) }] : []), ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : head.length > 1 ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length))]); };
             // (the song's own items too are for the zone the page shows: the zone can change while the
             // menu is open, and Play next, Add to queue or Start radio then do nothing, not add to or
             // replace the other zone's queue)

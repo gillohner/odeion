@@ -29,7 +29,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
 
 const open = async (browser, width) => {
   const zones = [zone('playing', playing(1, 61000))];
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, zone: 'kitchen', tracks, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  const collections = Array.from({ length: 13 }, (_, i) => ({ ...fx.summary, id: `c${i + 1}`, name: `Mix ${i + 1}` }));
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, zone: 'kitchen', tracks, collections, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
   await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
   return { context, page, state };
 };
@@ -125,7 +126,7 @@ const dialogName = (page) => page.evaluate(() => { const d = document.querySelec
     await fx.go(page, '/playlists'); await page.waitForSelector('#main input.input');
     await page.emulateMedia({ forcedColors: 'active' });
     const fc = await page.evaluate(() => {
-      const f = document.querySelector('#main input.input, #main .field input, #main input'); if (f) f.focus();
+      const f = document.querySelector('#main input.input') || document.querySelector('#main .field input, #main input:not([hidden])'); if (f) f.focus();
       const fo = f ? `${getComputedStyle(f).outlineStyle} ${getComputedStyle(f).outlineWidth}` : '';
       const on = document.querySelector('.nav-item.on'); const off = document.querySelector('.nav-item:not(.on)');
       const range = document.querySelector('#seek');

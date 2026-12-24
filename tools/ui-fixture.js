@@ -71,7 +71,7 @@ async function create(browser, width, opts={}) {
   if(v==='/info') return json(r,{name:'Fixture node',offline:state.offline,library:{tracks:state.tracks?.length??1,albums:1,artists:2,files:1,missing_files:0}});
   if(v==='/me') return json(r,{role:state.role,key:null,zones:null});
   if(v==='/pubky') return json(r,{user:null});
-  if(['/outputs','/zones','/sources','/presence','/smart','/library/albums','/library/artists','/library/genres'].includes(v)) return json(r,[]);
+  if(['/outputs','/zones','/sources','/presence','/smart','/shared/following','/library/albums','/library/artists','/library/genres'].includes(v)) return json(r,[]);
   if(v==='/playlists') {if(m==='POST'){state.collections=[summary];return json(r,detail);}return json(r,state.collections);}
   if(v==='/playlists/c1') return json(r,detail);
   if(v==='/playlists/c1/play-from') return json(r,pf);

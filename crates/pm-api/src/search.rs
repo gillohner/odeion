@@ -1345,6 +1345,7 @@ mod ident_tests {
             updated_at: 1,
             visibility: "private".into(),
             synced: false,
+            public_kept: false,
             covers: Vec::new(),
             layout: "list".into(),
             tracks_only,

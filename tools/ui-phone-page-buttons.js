@@ -75,12 +75,12 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         for (let i = 0; i < 30 && scans() === before; i++) await page.waitForTimeout(50);
         check(scans() === before + 1, `${at}: one press near the bottom of Scan now starts a scan`);
 
-        // The Playlists page's toolbar: the name box, Create and Import line up at 44 px.
+        // The Collections page's New button matches 44 px height on phone.
         await fx.go(page, '/playlists');
-        await page.waitForSelector('#plcreate');
-        const bar = await page.evaluate(() => [...document.querySelectorAll('#plname, #plcreate, label.file-btn')]
+        await page.waitForSelector('#plnew');
+        const bar = await page.evaluate(() => [...document.querySelectorAll('#plnew')]
           .filter((el) => el.getClientRects().length).map((el) => Math.round(el.getBoundingClientRect().height)));
-        check(bar.length >= 2 && bar.every((h) => h === 44), `${at} /playlists: the toolbar's controls are all 44 px (${bar.join(', ')})`);
+        check(bar.length === 1 && bar.every((h) => h === 44), `${at} /playlists: the New button is 44 px (${bar.join(', ')})`);
 
         // A playlist's action row keeps its own sizes: its icon buttons stay square.
         await fx.go(page, '/playlist/c1');
@@ -97,15 +97,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    // The Playlists page on a phone: each box shares its row with its button (name + Create, link + Open)
-    // and Import a row of its own, so the playlists start two rows higher at 320/360 px. Desktop
-    // keeps its one long link box.
-    const toolbar = (page) => page.evaluate(() => {
-      // A listener's Playlists page has no Import button: file is null there.
-      const box = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { top: b.top, left: b.left, right: b.right, width: b.width, height: b.height }; };
-      return { name: box('#plname'), create: box('#plcreate'), file: box('label.file-btn'), link: box('#plshared'), open: box('#plopenshared'), first: box('[data-pl]'),
-        ellipsis: getComputedStyle(document.querySelector('#plshared')).textOverflow, hint: document.querySelector('#plshared').placeholder, label: document.querySelector('#plshared').getAttribute('aria-label'), overflow: document.documentElement.scrollWidth > innerWidth };
-    });
+    // On phones, Collections offers a single New menu button (44 px) rather than stacked forms.
     for (const width of [320, 360, 412]) for (const android of [false, true]) {
       const at = `${android ? 'android' : 'browser'}-${width}`;
       const { page, context, state } = await fx.create(browser, width, { mobile: true });
@@ -114,25 +106,18 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
         await fx.go(page, '/playlists');
         await page.waitForSelector('[data-pl]');
-        const t = await toolbar(page);
-        check(Math.abs(t.create.top - t.name.top) < 1 && t.create.left > t.name.right, `${at} /playlists: Create sits beside the name box (name ${t.name.top.toFixed(0)}, Create ${t.create.top.toFixed(0)})`);
-        check(Math.abs(t.open.top - t.link.top) < 1 && t.open.left > t.link.right, `${at} /playlists: Open sits beside the link box (link ${t.link.top.toFixed(0)}, Open ${t.open.top.toFixed(0)})`);
-        check(t.file.top >= t.name.top + 44, `${at} /playlists: Import keeps a row of its own under them`);
-        check(t.name.width >= 150 && t.link.width >= 150, `${at} /playlists: the boxes stay wide enough to type in (${t.name.width.toFixed(0)}, ${t.link.width.toFixed(0)} px)`);
-        check(t.link.height === 44 && t.name.height === 44, `${at} /playlists: both boxes are 44 px tall like their buttons (${t.name.height}, ${t.link.height})`);
-        check(t.ellipsis === 'ellipsis', `${at} /playlists: a cut-off hint in the link box ends in …`);
-        check(t.link.top - t.name.top < 140 && t.first.top - t.open.top < 120, `${at} /playlists: the controls take three rows, then the collections (rows at ${[t.name, t.file, t.link, t.first].map((b) => b.top.toFixed(0)).join(', ')})`);
-        check(t.hint.startsWith('Shared collection') && t.label === 'Shared collection link', `${at} /playlists: the link box's hint starts with what it is for, and it has a name ("${t.hint}")`);
-        check(t.open.right <= width && t.create.right <= width && !t.overflow, `${at} /playlists: no sideways overflow`);
-        await page.locator('#plname').fill('Road trip');
-        await page.locator('#plcreate').tap();
+        // New menu offers Empty, From tags, From the queue, Import, Open shared link; Create opens the new collection
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        check(await page.locator('dialog.dialog button.primary').isDisabled() && await page.locator('dialog.dialog button.primary').getAttribute('title') === 'Type in “Name” first', `${at} /playlists: Empty collection Create disabled with title when blank`);
+        await page.locator('dialog.dialog input').fill('Road trip');
+        await page.locator('dialog.dialog button.primary').click();
         for (let i = 0; i < 30 && !state.hits.some((h) => h.v === '/playlists' && h.m === 'POST'); i++) await page.waitForTimeout(50);
-        check(state.hits.some((h) => h.v === '/playlists' && h.m === 'POST' && /Road trip/.test(h.body || '')), `${at} /playlists: typing a name and one tap on Create makes the collection`);
+        check(state.hits.some((h) => h.v === '/playlists' && h.m === 'POST' && /Road trip/.test(h.body || '')), `${at} /playlists: New -> Empty collection makes the collection`);
         await page.screenshot({ path: path.join(SHOTS, `${at}-playlists-toolbar.png`) });
       } finally { await context.close(); }
     }
-    // Every control in the Playlists toolbar still does its job with taps and the keyboard on a phone,
-    // for the owner (with Import) and for a listener (no Import: the toolbar has two rows).
+    // Every control in New menu & Playlists works on phones for owner (with Import/tags/queue) and listener (without)
     for (const role of ['owner', 'listener']) for (const android of [false, true]) {
       const at = `${role}-${android ? 'android' : 'browser'}-360`;
       const { page, context, state } = await fx.create(browser, 360, { mobile: true, role });
@@ -142,35 +127,21 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
         await fx.go(page, '/playlists');
-        await page.waitForSelector('[data-pl]');
-        const t = await toolbar(page);
-        check(role === 'owner' ? !!t.file : t.file === null, `${at} /playlists: Import is ${role === 'owner' ? 'shown' : 'not shown'}`);
-        check(Math.abs(t.create.top - t.name.top) < 1 && Math.abs(t.open.top - t.link.top) < 1 && !t.overflow, `${at} /playlists: each box shares its row with its button`);
-        if (!t.file) check(t.link.top - t.name.top < 80, `${at} /playlists: without Import the link row comes straight under the name row (${t.name.top.toFixed(0)}, ${t.link.top.toFixed(0)})`);
-        // Both boxes have a name, and an empty box's button says what to type, by that name.
-        const named = await page.evaluate(() => ({ name: document.querySelector('#plname').getAttribute('aria-label'), create: [document.querySelector('#plcreate').disabled, document.querySelector('#plcreate').title], open: [document.querySelector('#plopenshared').disabled, document.querySelector('#plopenshared').title] }));
-        check(named.name === 'New collection name', `${at} /playlists: the name box is named "New collection name" (${named.name})`);
-        check(named.create[0] && named.create[1] === 'Type in “New collection name” first', `${at} /playlists: an empty name box keeps Create off and says why ("${named.create[1]}")`);
-        check(named.open[0] && named.open[1] === 'Type in “Shared collection link” first', `${at} /playlists: an empty link box keeps Open off and says why by the box's name, not its long hint ("${named.open[1]}")`);
-        // Enter in the name box creates.
-        let was = sent('/playlists', 'POST');
-        await page.locator('#plname').tap();
-        await page.keyboard.type('Night bus');
-        await page.keyboard.press('Enter');
-        check(await wait(() => sent('/playlists', 'POST') > was) && /Night bus/.test(state.hits.filter((h) => h.v === '/playlists' && h.m === 'POST').pop().body || ''), `${at} /playlists: a name and Enter makes the collection`);
-        // The page is drawn again with an empty name box once the playlist is made.
-        await page.waitForFunction(() => { const n = document.querySelector('#plname'); return n && !n.value; });
-        // A tap on Open, and Enter in the link box, each look the link up once.
+        await page.waitForSelector('#plnew');
+        const newH = await page.locator('#plnew').evaluate((el) => Math.round(el.getBoundingClientRect().height));
+        check(newH === 44, `${at} /playlists: #plnew is 44 px tall (${newH})`);
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden])').waitFor();
+        const menuText = await page.locator('.popover.menu:not([hidden])').innerText();
+        check(role === 'owner' ? /Import/.test(menuText) : !/Import|From tags|queue/.test(menuText), `${at} /playlists: Import/From tags/queue ${role === 'owner' ? 'shown' : 'hidden'}`);
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
         const KEY = 'pubky://8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo/pub/pubky.app/collections/c1';
-        for (const how of ['tap', 'Enter']) {
-          was = sent('/shared/resolve', 'GET');
-          await page.locator('#plshared').fill(KEY);
-          if (how === 'tap') await page.locator('#plopenshared').tap(); else await page.locator('#plshared').press('Enter');
-          check(await wait(() => sent('/shared/resolve', 'GET') === was + 1) && state.hits.filter((h) => h.v === '/shared/resolve').pop().q.includes(encodeURIComponent(KEY)), `${at} /playlists: a link and ${how === 'tap' ? 'a tap on Open' : 'Enter'} looks the link up`);
-          await page.waitForSelector('#plshared');
-        }
-        // Choosing a file in Import sends it.
-        if (t.file) {
+        let was = sent('/shared/resolve', 'GET');
+        await page.locator('dialog.dialog input').fill(KEY);
+        await page.locator('dialog.dialog input').press('Enter');
+        check(await wait(() => sent('/shared/resolve', 'GET') === was + 1) && state.hits.filter((h) => h.v === '/shared/resolve').pop().q.includes(encodeURIComponent(KEY)), `${at} /playlists: Open shared link resolves via Enter`);
+        if (role === 'owner') {
+          await fx.go(page, '/playlists');
           was = sent('/playlists/import/file', 'POST');
           await page.locator('#plimport').setInputFiles({ name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buffer.from('#EXTM3U\n/music/a.flac\n') });
           check(await wait(() => sent('/playlists/import/file', 'POST') === was + 1) && state.hits.filter((h) => h.v === '/playlists/import/file').pop().q.includes('trip.m3u'), `${at} /playlists: choosing a file in Import sends it`);
@@ -316,10 +287,9 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
       const { page, context } = await fx.create(browser, 1024, { collections: [fx.summary], fixtures: { '/radio/stations': { body: { stations: [] } } } });
       try {
         await fx.go(page, '/playlists');
-        await page.waitForSelector('[data-pl]');
-        const t = await toolbar(page);
-        check(Math.abs(t.name.width - 260) < 1 && Math.abs(t.create.top - t.file.top) < 1, `1024 px desktop keeps the name box at 260 px with Create and Import beside it`);
-        check(t.link.top > t.name.top + 40 && t.link.width > 600, `1024 px desktop keeps the link box on its own long row (${t.link.width.toFixed(0)} px)`);
+        await page.waitForSelector('#pllist.grid [data-pl]');
+        const desktopOk = await page.evaluate(() => !!document.querySelector('#plnew') && !!document.querySelector('#pllist.grid [data-pl]'));
+        check(desktopOk, '1024 px desktop renders #plnew and collections in cover grid');
         await fx.go(page, '/radio');
         await page.waitForSelector('#rq');
         const rqW = await page.locator('#rq').evaluate((el) => el.getBoundingClientRect().width);

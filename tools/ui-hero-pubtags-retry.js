@@ -190,8 +190,8 @@ async function runTwo(browser, width) {
   await ctx.context.close();
 }
 
-// A listener's empty group with the focus: the link group's answer, coming after, draws the tags
-// again, and the focus stays on the song group (it fell to the page)
+// A listener's group has + (listeners tag on their own homeserver): the link group's answer
+// coming after draws the tags again, and the focus stays on the song group's +
 async function runListenerTwo(browser, width) {
   const where = `song ${width}px, listener, two groups`;
   const lg = gate();

@@ -412,7 +412,7 @@ async fn tags_move_to_social_v1() {
         vec![format!("/pub/pubky.app/tags/{int_id}")],
         "a tag on a pubky:// post stays"
     );
-    // The node has all three music tags, and remembers the other app's tag is not music
+    // The node has all three music tags, and remembers the other app's tag on a post in skipped_posts
     let (_, mine) = call(&app, "GET", "/v1/tags", None).await;
     assert_eq!(mine["tags"].as_array().unwrap().len(), 3, "{mine}");
     let tags = homeserver.read_music_tags(&z32).await.unwrap();
@@ -421,8 +421,20 @@ async fn tags_move_to_social_v1() {
         .tags
         .iter()
         .all(|t| t.path.starts_with("/pub/social/v1/tags/")));
-    assert_eq!(tags.not_music.len(), 1);
-    // Idempotent, and the other app's tag is not fetched again
+    assert!(tags.not_music.is_empty(), "{:?}", tags.not_music);
+    assert_eq!(tags.skipped_posts.len(), 1, "{:?}", tags.skipped_posts);
+    // Replace the skipped post's file content on the homeserver with a music tag before the second
+    // sync: if the second sync fetched that file again, `r2.pulled` would be 1 instead of 0.
+    let (probe_tag, _, _) = pm_pubky::v1::music_tag(
+        "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862",
+        "probe",
+        1_700_000_000_000_000,
+    )
+    .unwrap();
+    homeserver
+        .write_object(sync.session(), &other_path, &probe_tag)
+        .await
+        .unwrap();
     let r2 = sync.sync(&n.library).await.unwrap();
     assert!(r2.errors.is_empty(), "{:?}", r2.errors);
     assert_eq!((r2.pulled, r2.pushed), (0, 0), "{r2:?}");

@@ -88,24 +88,21 @@ async function phone(browser, width, android) {
   check(await page.locator('.popover.menu:not([hidden])').count() === 1, `${at}: one tap on ⋯ opens the collection's menu`);
   await page.keyboard.press('Escape');
 
-  // A public playlist (no Pubky sign-in here, so no Copy link): Make private takes Share's place, the
-  // same size, the row still one row. With Copy link too (six buttons) the row takes two, as on main.
+  // A public collection (one Share button with aria-pressed="true"): still 5 buttons, stays on one row
+  // even when signed in to Pubky (Copy link & Make private live inside #plshare's menu).
   const pub = { ...fx.summary, visibility: 'public', synced: true };
   state.fixtures['/playlists/c1'] = { body: { ...fx.detail2, summary: { ...pub, items: 3 } } }; state.collections = [pub];
-  await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plunshare'); await page.waitForTimeout(300);
+  await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plshare[aria-pressed="true"]'); await page.waitForTimeout(300);
   const pp = await row(page, '#main > .hero');
   check(pp.buttons.length === 5 && pp.buttons.every((b) => b.h >= 44) && pp.rows === 1, `${at}: a public collection's row too (${fmt(pp)}, ${pp.rows} rows)`);
   const ppLook = await look(page, ICONS);
-  check(ppLook.length === 3 && ppLook.some((b) => b.id === 'plunshare') && ppLook.every((b) => b.border === '0px' && b.bg === 'rgba(0, 0, 0, 0)' && b.glyph === 24), `${at}: its Make private is a plain icon too (${looks(ppLook)})`);
+  check(ppLook.length === 3 && ppLook.some((b) => b.id === 'plshare') && ppLook.every((b) => b.border === '0px' && b.bg === 'rgba(0, 0, 0, 0)' && b.glyph === 24), `${at}: its public Share button is a plain icon too (${looks(ppLook)})`);
   const peb = await eyebrow(page);
   check(peb.text === 'Collection' && peb.lines === 1 && /^Public/.test(peb.note), `${at}: a public collection's eyebrow is "Collection" too, its note says public ("${peb.text}"; "${peb.note}")`);
-  // With Copy link too (signed in to Pubky: six buttons) the row takes two; ⋯ stays on the right, under
-  // Make private, not alone under Play
   state.fixtures['/pubky'] = { body: { user: 'o'.repeat(52) } };
-  await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plcopylink'); await page.waitForTimeout(300);
-  const six = await look(page, ['plzone', 'plcopylink', 'plunshare', 'plmore']);
-  const sixTop = await page.evaluate(() => ['plunshare', 'plmore'].map((id) => document.getElementById(id).getBoundingClientRect().top));
-  check(six.length === 4 && six.every((b) => b.border === '0px' && b.glyph === 24) && sixTop[1] > sixTop[0] + 20 && Math.abs(six[3].right - six[2].right) < 1.5, `${at}: with Copy link the row takes two and ⋯ sits under Make private (${looks(six)}; ⋯ ends at ${six[3] && six[3].right.toFixed(0)}, Make private at ${six[2] && six[2].right.toFixed(0)})`);
+  await fx.go(page, '/playlists'); await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plshare[aria-pressed="true"]'); await page.waitForTimeout(300);
+  const six = await look(page, ['plzone', 'plshare', 'plmore']);
+  check(six.length === 3 && six.every((b) => b.border === '0px' && b.glyph === 24) && (await row(page, '#main > .hero')).rows === 1, `${at}: signed in to Pubky, a public collection stays on one row with plain icons (${looks(six)})`);
   await page.screenshot({ path: path.join(SHOTS, `playlist-copylink-${android ? 'android' : 'browser'}-${width}.png`) });
   delete state.fixtures['/pubky'];
   state.fixtures['/playlists/c1'] = fx.twoSongs['/playlists/c1']; state.collections = [fx.summary];
@@ -198,13 +195,13 @@ async function oneSong(browser, width, android, k, zoom, kind = 'private') {
   const { page, context, state } = await fx.create(browser, width, { mobile: true, fixtures });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   state.collections = [sum];
-  await fx.go(page, '/playlist/c1'); await page.waitForSelector(kind === 'copylink' ? '#plcopylink' : kind === 'public' ? '#plunshare' : '#plsongs .srow'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
+  await fx.go(page, '/playlist/c1'); await page.waitForSelector(kind !== 'private' ? '#plshare[aria-pressed="true"]' : '#plsongs .srow'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
   if (k !== 1) { await textZoom(page, k); await page.waitForTimeout(100); }
   const fs0 = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#plplay')).fontSize));
   check(Math.abs(fs0 - 14 * k) < 0.1, `${at}: Play's words are ${fs0.toFixed(1)} px (the size took)`);
   const r = await row(page, '#main > .hero');
   const look = await page.evaluate(() => { const p = document.querySelector('#plplay'); return { icon: getComputedStyle(p.querySelector('.ic')).display !== 'none', pad: parseFloat(getComputedStyle(p).paddingLeft), gap: parseFloat(getComputedStyle(document.querySelector('#main > .hero .actions')).columnGap) }; });
-  const n = kind === 'copylink' ? 5 : 4;
+  const n = 4;
   check(!r.buttons.some((b) => b.id === 'plshuffle') && r.buttons.length === n && r.rows === 1 && r.sw <= r.vw, `${at}: its ${n} buttons on one row, ⋯ included, no Shuffle (${fmt(r)}, ${r.rows} rows, page ${r.sw} of ${r.vw})`);
   check(r.buttons.every((b) => b.h >= 44 && b.w >= 44), `${at}: every button is a 44 px tap`);
   if (kind !== 'copylink') check(look.icon && look.pad === 14 && look.gap === 8, `${at}: Play keeps its icon (${look.icon ? 'shown' : 'hidden'}), its 14 px sides (${look.pad}) and the row's 8 px gap (${look.gap})`);

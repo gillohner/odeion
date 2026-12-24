@@ -445,6 +445,7 @@ fn v1_routes() -> access::Routes {
         )
         .route("/playlists/{id}/items/{index}/source", put(playlists::pin_source))
         .route("/shared/resolve", get(shared::resolve))
+        .route("/shared/following", get(shared::following))
         .route("/shared/{user}/playlists", get(shared::list))
         .route("/shared/{user}/playlists/{id}", get(shared::get))
         .route("/shared/{user}/playlists/{id}/copy", post(shared::duplicate))
@@ -3934,7 +3935,7 @@ async fn pubky_sync(State(s): State<Arc<NodeState>>) -> ApiResult<SyncReport> {
     };
     let report = sync.sync(&s.library).await.map_err(sync_error)?;
     let _ = sync.backup_settings(&s).await;
-    if report.pulled > 0 {
+    if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
         s.notify_library();
     }
     sync.carry_on(&s, &report);

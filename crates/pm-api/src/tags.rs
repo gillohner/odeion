@@ -19,13 +19,28 @@ use pubky_social_specs::PubkySocialTag;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Trim and lowercase a label, then validate it as a social v1 tag for any valid URL; returns
+/// the tag object (with the normalized label) and its id (the hash of `url:label`).
+pub(crate) fn make_tag_url(url: &str, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
+    let label = label.trim().to_lowercase();
+    let (tag, id, _) = pm_pubky::v1::music_tag(url, &label, pm_pubky::ids::now_micros())
+        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    Ok((tag, id))
+}
+
 /// Trim and lowercase a label, then validate it as a social v1 tag; returns the tag object
 /// (with the normalized label) and its id (the hash of `uri:label`).
 pub(crate) fn make_tag(uri: &MusicUri, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
-    let label = label.trim().to_lowercase();
-    let (tag, id, _) = pm_pubky::v1::music_tag(&uri.to_url(), &label, pm_pubky::ids::now_micros())
-        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
-    Ok((tag, id))
+    make_tag_url(&uri.to_url(), label)
+}
+
+/// The taggable URL for an item reference: either a public Pubky post URI (e.g. a shared
+/// collection) or a canonical music URL from the library/lookup.
+fn target_url(lib: &Library, r: &ItemRef) -> Result<String, ApiError> {
+    if let Some(post) = r.uri.as_deref().and_then(pm_pubky::schemas::post_uri) {
+        return Ok(post);
+    }
+    Ok(canonical_for(lib, r)?.to_url())
 }
 
 fn target(r: &TagRef) -> ItemRef {
@@ -38,16 +53,20 @@ fn target(r: &TagRef) -> ItemRef {
     }
 }
 
-fn rows_for(lib: &Library, uri: Option<&str>) -> Result<Vec<TagEntry>, ApiError> {
+fn rows_for(lib: &Library, owner_z32: Option<&str>, uri: Option<&str>) -> Result<Vec<TagEntry>, ApiError> {
     Ok(lib
         .list_tags(uri)?
         .into_iter()
-        .map(|t: TagRow| TagEntry {
-            uri: t.uri,
-            label: t.label,
-            created_at: t.created_at,
-            synced: t.synced_at.is_some(),
-            pending: false,
+        .map(|t: TagRow| {
+            let stays = !is_bulk_editable_uri(lib, owner_z32, &t.uri);
+            TagEntry {
+                uri: t.uri,
+                label: t.label,
+                created_at: t.created_at,
+                synced: t.synced_at.is_some(),
+                pending: false,
+                stays,
+            }
         })
         .collect())
 }
@@ -282,8 +301,8 @@ pub(crate) async fn list(
             None
         } else {
             let lib = s.library.lock().expect("library poisoned");
-            match canonical_for(&lib, &target(&r)) {
-                Ok(u) => Some(u.to_url()),
+            match target_url(&lib, &target(&r)) {
+                Ok(u) => Some(u),
                 Err(e) if e.status == StatusCode::UNPROCESSABLE_ENTITY => {
                     return Ok(Json(Tags {
                         uri: None,
@@ -300,8 +319,9 @@ pub(crate) async fn list(
         return Ok(res.into_response());
     }
     let lib = s.library.lock().expect("library poisoned");
+    let owner = crate::playlists::owner_z32(&s, &lib);
     if !has_target {
-        let mut tags = rows_for(&lib, None)?;
+        let mut tags = rows_for(&lib, owner.as_deref(), None)?;
         if r.include_pending.unwrap_or(false) {
             for (tid, list) in pending(&lib) {
                 for (label, created_at) in list {
@@ -311,6 +331,7 @@ pub(crate) async fn list(
                         created_at,
                         synced: false,
                         pending: true,
+                        stays: false,
                     });
                 }
             }
@@ -334,6 +355,7 @@ pub(crate) async fn list(
                 created_at,
                 synced: false,
                 pending: true,
+                stays: false,
             })
             .collect();
         return Ok(Json(Tags {
@@ -344,7 +366,7 @@ pub(crate) async fn list(
         .into_response());
     }
     // An item with no identity yet (an album or artist without a MusicBrainz id) has no tags yet
-    let uri = match canonical_for(&lib, &target(&r)) {
+    let url = match target_url(&lib, &target(&r)) {
         Ok(u) => u,
         Err(e) if e.status == StatusCode::UNPROCESSABLE_ENTITY => {
             return Ok(Json(Tags {
@@ -357,9 +379,8 @@ pub(crate) async fn list(
         }
         Err(e) => return Err(e),
     };
-    let url = uri.to_url();
     Ok(Json(Tags {
-        tags: rows_for(&lib, Some(&url))?,
+        tags: rows_for(&lib, owner.as_deref(), Some(&url))?,
         uri: Some(url),
         ..Default::default()
     })
@@ -374,13 +395,13 @@ pub(crate) async fn put(
 ) -> Result<Response, ApiError> {
     let label = r.label.clone().unwrap_or_default();
     if let Some(key) = listener(&c) {
-        let uri = {
+        let url = {
             let lib = s.library.lock().expect("library poisoned");
-            canonical_for(&lib, &target(&r))?
+            target_url(&lib, &target(&r))?
         };
-        return crate::personal_tags::put(&s, key, &uri, &label).await;
+        return crate::personal_tags::put(&s, key, &url, &label).await;
     }
-    let (url, label) = {
+    let (url, post_id_opt, known_collection, local_public) = {
         let lib = s.library.lock().expect("library poisoned");
         // A song not matched yet: the tag waits and is published once it is
         if let Some(id) = unmatched_track(&lib, &r)? {
@@ -397,11 +418,68 @@ pub(crate) async fn put(
                 uri: format!("track:{id}"),
                 label,
                 tagged: true,
+                removed: None,
+                kept: 0,
             })
             .into_response());
         }
-        let uri = canonical_for(&lib, &target(&r))?;
-        let (tag, id) = make_tag(&uri, &normal_label(&label)?)?;
+        let url = target_url(&lib, &target(&r))?;
+        let pid =
+            crate::playlists::owner_z32(&s, &lib).and_then(|me| crate::playlists::own_post_id(&url, &me));
+        let (known_collection, local_public) = match &pid {
+            Some(id) => {
+                let post = lib.get_music_post(id)?;
+                let local_col = post
+                    .as_ref()
+                    .is_some_and(|row| !row.deleted && row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST);
+                let local_pub = post.as_ref().is_some_and(|row| {
+                    !row.deleted
+                        && row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST
+                        && row.visibility == "public"
+                });
+                (
+                    local_col || crate::bookmarks::known_collections(&lib).contains(&url),
+                    local_pub,
+                )
+            }
+            None => (false, false),
+        };
+        (url, pid, known_collection, local_public)
+    };
+    if let Some(post_id) = post_id_opt {
+        if !known_collection {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "make this collection public before tagging it",
+            ));
+        }
+        let public_state = match crate::sync::owner_io(&s) {
+            Some(io) => io.has_public_post(&post_id).await,
+            None => pm_pubky::homeserver::PublicPostState::Unknown,
+        };
+        match public_state {
+            pm_pubky::homeserver::PublicPostState::Yes => {}
+            pm_pubky::homeserver::PublicPostState::No => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    if local_public {
+                        "this collection’s public copy isn’t on your homeserver yet; wait a moment and try again"
+                    } else {
+                        "make this collection public before tagging it"
+                    },
+                ));
+            }
+            pm_pubky::homeserver::PublicPostState::Unknown => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "your homeserver didn’t answer to confirm this collection is public; try again",
+                ));
+            }
+        }
+    }
+    let (url, label) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let (tag, id) = make_tag_url(&url, &normal_label(&label)?)?;
         lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
         change_genres_off(&lib, |off| {
             off.items.remove(&format!("{} {}", tag.uri, tag.label));
@@ -413,6 +491,8 @@ pub(crate) async fn put(
         uri: url,
         label,
         tagged: true,
+        removed: None,
+        kept: 0,
     })
     .into_response())
 }
@@ -554,40 +634,61 @@ pub(crate) async fn delete(
     if let Some(key) = listener(&c) {
         let target_uri = if has_target {
             let lib = s.library.lock().expect("library poisoned");
-            Some(canonical_for(&lib, &target(&r))?.to_url())
+            Some(target_url(&lib, &target(&r))?)
         } else {
             None
         };
         return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked).await;
     }
-    let (uri, label) = {
+    let (uri, label, removed, kept) = {
         let lib = s.library.lock().expect("library poisoned");
         let waits = pending(&lib);
         if !has_target {
             let all = lib.list_tags(None)?;
-            let label = stored_label(all_labels(&all, &waits), &asked)?;
-            for row in all.iter().filter(|t| t.label == label) {
-                lib.remove_tag(&row.uri, &row.label)?;
+            let owner = crate::playlists::owner_z32(&s, &lib);
+            let editable: Vec<&TagRow> = all
+                .iter()
+                .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
+                .collect();
+            let label = stored_label(
+                editable
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+                &asked,
+            )
+            .or_else(|_| stored_label(all.iter().map(|t| t.label.as_str()), &asked))?;
+            let kept = all
+                .iter()
+                .filter(|t| t.label == label && !is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
+                .map(|t| t.uri.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+            let mut removed = 0usize;
+            for row in editable.into_iter().filter(|t| t.label == label) {
+                if lib.remove_tag(&row.uri, &row.label)? {
+                    removed += 1;
+                }
             }
-            drop_pending(&lib, waits, |_, l| l == label)?;
+            removed += drop_pending(&lib, waits, |_, l| l == label)?;
             change_genres_off(&lib, |off| {
                 off.labels.insert(label.clone());
             })?;
-            (String::new(), label)
+            (String::new(), label, Some(removed), kept)
         } else if let Some(id) = unmatched_track(&lib, &r)? {
             let have = waits.get(&id).into_iter().flatten().map(|(l, _)| l.as_str());
             let label = stored_label(have, &asked)?;
             drop_pending(&lib, waits, |t, l| t == id && l == label)?;
-            (format!("track:{id}"), label)
+            (format!("track:{id}"), label, None, 0)
         } else {
-            let url = canonical_for(&lib, &target(&r))?.to_url();
+            let url = target_url(&lib, &target(&r))?;
             let have = lib.list_tags(Some(&url))?;
             let label = stored_label(have.iter().map(|t| t.label.as_str()), &asked)?;
             lib.remove_tag(&url, &label)?;
             change_genres_off(&lib, |off| {
                 off.items.insert(format!("{url} {label}"));
             })?;
-            (url, label)
+            (url, label, None, 0)
         }
     };
     s.notify_library();
@@ -595,15 +696,10 @@ pub(crate) async fn delete(
         uri,
         label,
         tagged: false,
+        removed,
+        kept,
     })
     .into_response())
-}
-
-/// Every label of the owner's: published, and waiting for a match.
-fn all_labels<'a>(rows: &'a [TagRow], waits: &'a Pending) -> impl Iterator<Item = &'a str> {
-    rows.iter()
-        .map(|t| t.label.as_str())
-        .chain(waits.values().flatten().map(|(l, _)| l.as_str()))
 }
 
 /// Takes the waiting tags `gone(track, label)` out; how many there were.
@@ -621,6 +717,25 @@ fn drop_pending(lib: &Library, mut p: Pending, gone: impl Fn(i64, &str) -> bool)
     Ok(n)
 }
 
+/// Leave tags on public posts that are not known collections untouched in bulk Rename, Merge,
+/// and Remove everywhere (`FIX-collections-1315-r3.md` Rule 7 / `t 8`).
+fn is_bulk_editable_uri(lib: &Library, owner_z32: Option<&str>, uri: &str) -> bool {
+    if pm_pubky::schemas::post_uri(uri).is_none() {
+        return true;
+    }
+    if crate::bookmarks::known_collections(lib).contains(uri) {
+        return true;
+    }
+    owner_z32
+        .and_then(|me| crate::playlists::own_post_id(uri, me))
+        .is_some_and(|pid| {
+            lib.get_music_post(&pid)
+                .ok()
+                .flatten()
+                .is_some_and(|r| !r.deleted && r.kind == pm_pubky::schemas::post::TYPE_PLAYLIST)
+        })
+}
+
 /// Renames or merges the owner's tags here, all new ones before any old one goes; the next sync
 /// carries it to the homeserver in the same order.
 fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResult<TagEditReport> {
@@ -632,22 +747,40 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
     {
         let lib = s.library.lock().expect("library poisoned");
         let all = lib.list_tags(None)?;
+        let owner = crate::playlists::owner_z32(s, &lib);
+        let editable: Vec<&TagRow> = all
+            .iter()
+            .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
+            .collect();
         let mut waits = pending(&lib);
-        let from = source_labels(all_labels(&all, &waits), sources, &to_label)?;
-        let old: Vec<&TagRow> = all.iter().filter(|t| from.contains(&t.label)).collect();
+        let from = source_labels(
+            editable
+                .iter()
+                .map(|t| t.label.as_str())
+                .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+            sources,
+            &to_label,
+        )?;
+        let old: Vec<&TagRow> = editable.into_iter().filter(|t| from.contains(&t.label)).collect();
         let mut have: HashSet<&str> = all
             .iter()
             .filter(|t| t.label == to_label)
             .map(|t| t.uri.as_str())
             .collect();
+        let mut built = Vec::new();
         for row in &old {
             if have.insert(&row.uri) {
-                let uri = MusicUri::parse(&row.uri)
-                    .map_err(|e| ApiError::bad_request(format!("{}: {e}", row.uri)))?;
-                let (tag, id) = make_tag(&uri, &to_label)?;
-                lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
-                out.added += 1;
+                let valid_url = MusicUri::parse(&row.uri)
+                    .map(|u| u.to_url())
+                    .ok()
+                    .or_else(|| pm_pubky::schemas::post_uri(&row.uri))
+                    .ok_or_else(|| ApiError::bad_request(format!("{}: unsupported tag target", row.uri)))?;
+                built.push(make_tag_url(&valid_url, &to_label)?);
             }
+        }
+        for (tag, id) in built {
+            lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
+            out.added += 1;
         }
         for list in waits.values_mut() {
             if list.iter().any(|(l, _)| from.contains(l)) {
@@ -758,7 +891,7 @@ pub(crate) async fn suggestions(
     let (canonical_url, file_genres, owner_mine, owner_applied) = {
         let lib = s.library.lock().expect("library poisoned");
         let canonical_url = if has_target {
-            canonical_for(&lib, &target(&r)).ok().map(|u| u.to_url())
+            target_url(&lib, &target(&r)).ok()
         } else {
             None
         };

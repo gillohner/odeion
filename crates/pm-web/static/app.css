@@ -584,7 +584,10 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) { grid-te
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > .art { width: 112px; grid-row: 1 / span 4; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin: 0; min-width: 0; }
-html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.actions, p.muted) { grid-column: 1 / -1; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) > div:not(.art) > :is(.actions, p.muted, .pl-tags) { grid-column: 1 / -1; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .pl-tags { margin-top: var(--sp-1); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) + #plsongs { margin-top: var(--sp-3); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) + #plsongs .section-head { margin-bottom: var(--sp-2); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .eyebrow { font-size: var(--fs-2xs); }
@@ -593,6 +596,7 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #plplay) .eyebrow 
    with Copy link too the row takes two, and ⋯ stays on the right, under the others) */
 html[data-shell="phone"] #main > .hero .actions:has(> #plplay) { justify-content: flex-end; }
 html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) { width: 44px; min-width: 44px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main > .hero .actions > #plshare[aria-pressed="true"] { color: var(--accent-strong); }
 html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) .ic { width: 24px; height: 24px; }
 html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 @container plhero (width < calc(276px + 9.7ch)) { #plshuffle > .ic { display: none; } #plshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } #plshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
@@ -1200,6 +1204,14 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .src-badge.lib { background: var(--accent-soft); color: var(--accent-strong); }
 .tile .art .src-badge { position: absolute; left: 8px; bottom: 8px; margin: 0; background: rgba(0,0,0,0.65); color: #fff; }
 .tile .art .src-badge.lib { left: auto; right: 8px; }
+/* Phase 3 collections cover grid, Share state, and collection tag chips */
+.tile .art .tile-pill { position: absolute; left: 8px; top: 8px; margin: 0; background: rgba(0, 0, 0, 0.72); color: #fff; border: 0; font-size: var(--fs-xs); }
+.tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
+.pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); margin-top: var(--sp-2h); }
+.pl-tags .chips { margin: 0; }
+.plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
+.pl-vis-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1h); margin-bottom: var(--sp-3); }
 .src-badge.ico { width: 24px; height: 24px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.72); color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
 .src-badge.ico svg { width: 14px; height: 14px; fill: currentColor; display: block; }
 .tile .art .src-badge.ico { left: 8px; bottom: 8px; }
@@ -2702,6 +2714,7 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .np-tagsugg { width: 100%; margin-top: var(--sp-2); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.dialog.tagdialog { max-width: 480px; }
 .tagdlg-head h2 { margin: 0; font-size: var(--fs-lg); }
 .tagdlg-head .icon-btn { flex: none; }
 .tagdlg-form { margin-top: var(--sp-3); }
@@ -4017,8 +4030,11 @@ html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch);
      bar's and Now playing's tabs drew the same line on any focused item, so it looked chosen too; a double
      line inside tells them apart) */
   :is(.nav-item, .bnav, .chip, .set-tab, .pop-item, .np-stab):focus-visible, .list .cpitem:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
+  .field input:focus, .input:focus { outline: 2px solid Highlight; }
 }
 /* (as the collapsed side menu's: up to 1100 px wide the side menu shows only its icons, unless opened with ☰) */
 @media (forced-colors: active) and (max-width: 1100px) {
   .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
 }
+.plsmart-note { margin-bottom: var(--sp-3); }
+.tile-unfollow { margin-top: var(--sp-1h); align-self: flex-start; }

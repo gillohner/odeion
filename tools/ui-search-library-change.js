@@ -101,8 +101,10 @@ async function ownWrite(browser, width) {
     assert.equal(lib.asked.length, 1, 'an unchanged library keeps the search for 5 minutes');
     // A playlist made in the app
     await nav(page, 'playlists');
-    await page.locator('#plname').fill('New one');
-    await page.locator('#plcreate').click();
+    await page.locator('#plnew').click();
+    await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+    await page.locator('dialog.dialog input').fill('New one');
+    await page.locator('dialog.dialog button.primary').click();
     await until(page, () => /Created/.test(document.body.innerText), 'collection made');
     await typeAgain(page, 'road');
     await until(page, () => /3 songs · your collection/.test((document.querySelector('#sresults') || {}).innerText || ''), 'new count after the app\'s own collection write');
