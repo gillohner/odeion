@@ -340,8 +340,8 @@
   document.addEventListener('keyup', (e) => { if (e.key === 'Enter') heldPostEnter = false; }, true);
   document.addEventListener('pointerdown', () => { heldPostEnter = false; }, true);
   window.addEventListener('blur', () => { heldPostEnter = false; });
-  // (or a comment just posted, until the list shows it: its box is empty then, and the focus still on Post)
-  const commentWriting = () => !!$('.comment-form button[aria-busy="true"]') || $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
+  // (or a comment just posted, or the reply list read right after it, until the list shows it: its box is empty then, and the focus still on Post)
+  const commentWriting = () => !!$('.comment-form button[aria-busy="true"], .comment-sub[data-rloading]') || $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   // (the notes box, open, too)
   const commentTyping = () => !!$('#notesedit:not([hidden])') || commentWriting();
   // (Settings: a field being typed in, or typed in and not saved: a sign-in, a password, a token, a chosen
@@ -393,7 +393,8 @@
     // doesn't hide the comment just posted)
     let reads = 0;
     // (the comment box; the section's heading after a tap on a phone, where the box would bring the keyboard up)
-    const rowOf = (post) => $$('li.comment', body).find((x) => x.dataset.cpost === post);
+    const liveSec = () => (sec.isConnected ? sec : $$('[data-curi]', main).find((s) => s.dataset.curi === uri));
+    const rowOf = (post, cs = sec) => { const b = cs && $('.comments-body', cs); return b ? $$('li.comment', b).find((x) => x.dataset.cpost === post) : null; };
     const focusTop = (typing, cs = sec) => { const box = typing && cs && $('.comments-body > form.comment-form textarea', cs); if (box) box.focus({ preventScroll: true }); else { const h = cs && $('h3', cs); if (h) focusPage(h); } };
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
@@ -422,29 +423,35 @@
         else { const h = $('h3', sec); if (h) focusPage(h); }
       }
     };
-    const show = async () => {
-      const n = ++reads; const fresh = () => n === reads && sec.isConnected;
-      const delSeq0 = commentDelSeq;
-      sec._loading = true;
-      let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
-        if (!fresh()) return;
-        sec._loading = false;
-        const df = takeDelFocus(uri);
-        const failed = `<div class="notice warn retry" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
-        // (someone typing keeps their box, and the focus in it: only the notice changes)
-        const a = typingBox(); const was = a && $('[data-cunread]', body); const top = a && $(':scope > form.comment-form', body);
-        if (was) was.outerHTML = failed; else if (top) top.insertAdjacentHTML('afterend', failed); else body.innerHTML = failed;
-        if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) { const ag = $('[data-cagain]', body); if (ag) ag.focus({ preventScroll: true }); } df.act.stop(); }
-        return;
-      }
-      if (!fresh()) return;
-      const note = t.indexed === false ? await unread() : (t.comments || []).some((c) => !(commentsDeleted.get(c.post) > delSeq0)) ? '' : '<p class="muted small">No comments yet.</p>';
-      if (!fresh()) return;
-      const comments = (t.comments || []).filter((c) => !(commentsDeleted.get(c.post) > delSeq0));
-      sec._loading = false;
-      draw(body, `${commentForm('Add a public comment')}${comments.length ? `<ul class="comments">${comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`);
-      const df = takeDelFocus(uri);
-      if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) focusTop(df.typing); df.act.stop(); }
+    const show = () => {
+      const p = (async () => {
+        const n = ++reads; const fresh = () => n === reads && sec.isConnected;
+        const delSeq0 = commentDelSeq;
+        sec._loading = true;
+        try {
+          let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
+            if (!fresh()) return;
+            sec._loading = false;
+            const df = takeDelFocus(uri);
+            const failed = `<div class="notice warn retry" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
+            // (someone typing keeps their box, and the focus in it: only the notice changes)
+            const a = typingBox(); const was = a && $('[data-cunread]', body); const top = a && $(':scope > form.comment-form', body);
+            if (was) was.outerHTML = failed; else if (top) top.insertAdjacentHTML('afterend', failed); else body.innerHTML = failed;
+            if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) { const ag = $('[data-cagain]', body); if (ag) ag.focus({ preventScroll: true }); } df.act.stop(); }
+            return;
+          }
+          if (!fresh()) return;
+          const note = t.indexed === false ? await unread() : (t.comments || []).some((c) => !(commentsDeleted.get(c.post) > delSeq0)) ? '' : '<p class="muted small">No comments yet.</p>';
+          if (!fresh()) return;
+          const comments = (t.comments || []).filter((c) => !(commentsDeleted.get(c.post) > delSeq0));
+          sec._loading = false;
+          draw(body, `${commentForm('Add a public comment')}${comments.length ? `<ul class="comments">${comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`);
+          const df = takeDelFocus(uri);
+          if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) focusTop(df.typing); df.act.stop(); }
+        } finally { if (n === reads) sec._loading = false; }
+      })();
+      sec._showing = p;
+      return p;
     };
     // The count beside a comment is the replies listed under it. The node reads 20 at most and leaves
     // out what is no comment (a rating, a picture), so a longer thread keeps its number
@@ -467,7 +474,10 @@
       if (!again) return;
       const n = sub.reads = (sub.reads || 0) + 1;
       const delSeq0 = commentDelSeq;
-      let t = null; let why; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { why = e; }
+      sub.dataset.rloading = String(n);
+      let t = null; let why;
+      try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { why = e; }
+      finally { if (n === sub.reads) delete sub.dataset.rloading; }
       if (n !== sub.reads || !sub.isConnected) return; // (a later read lists them, or the page was drawn again)
       sub.stale = !t || t.indexed === false;
       if (!t) { shownReplies(li); toast(why.message, 'error'); return; }
@@ -485,6 +495,7 @@
       setReplies(li, keep ? Math.max(was, now) : now);
       shownReplies(li);
     };
+    sec._show = show; sec._replies = replies;
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
       const f = e.target.closest('form.comment-form'); if (!f) return;
@@ -514,6 +525,8 @@
       const b = f.querySelector('button'); commentsSending.add(key);
       const typing = shellMode() !== 'phone' || keyedLast; const act = watchAct(had, b);
       const boxes = () => $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key);
+      const settledSec = async () => { let cs = liveSec(); while (cs && cs.isConnected && cs._loading && cs._showing) { await cs._showing; cs = liveSec(); } return cs; };
+      const focusSec = (cs) => { if (had && !act.acted() && cs && cs.isConnected && lostFocus()) { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusTop(typing, cs); } };
       try {
         const created = await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
         commentsSending.delete(key);
@@ -523,13 +536,16 @@
         boxes().forEach((x) => { const same = x.elements.content.value.trim() === content; if (same) x.elements.content.value = ''; const off = !x.elements.content.value.trim(); if (x !== f || !off) x.querySelector('button').disabled = off; });
         toast(replyTo ? 'Reply posted' : 'Comment posted');
         if (!replyTo) {
-          await show();
+          let cur = liveSec();
+          if (cur && cur._show) await cur._show();
+          cur = await settledSec();
           if (b.isConnected && !f.elements.content.value.trim()) b.disabled = true;
-          if (had && !act.acted() && sec.isConnected && lostFocus()) { const ag = $('[data-cagain]', sec); if (ag) ag.focus({ preventScroll: true }); else focusTop(typing); }
+          focusSec(cur);
           return;
         }
         // (the list may have been drawn again meanwhile)
-        const at = li.isConnected ? li : rowOf(replyTo); if (!at) { if (had && !act.acted() && sec.isConnected && lostFocus()) focusTop(typing); return; }
+        const cs = li.isConnected ? liveSec() : await settledSec();
+        const at = li.isConnected ? li : rowOf(replyTo, cs); if (!at) { focusSec(cs); return; }
         const none = $(':scope > .comment-sub > .comment-replies > p:not([data-runread])', at); if (none) none.remove(); // ("No replies yet.")
         // (`was`: the count without this reply, or as a redraw meanwhile has it)
         const posted = created && created.post ? { post: created.post, was: at === li ? hadReplies : repliesNow(at) } : true;
@@ -544,10 +560,11 @@
         const mine = (had && !act.acted() && lostFocus()) || (!!open && open.contains(document.activeElement));
         if (open && gone) { open.remove(); setReplyExpanded(at, false); }
         const on = () => { if (mine && gone && at.isConnected && lostFocus()) { const to = $(':scope > .toolbar [data-creplies]', at) || $(':scope > .toolbar [data-creply]', at); if (to) to.focus({ preventScroll: true }); } };
-        on(); await replies(at, replyTo, posted); if (!act.acted()) on();
+        on(); await (cs && cs._replies ? cs._replies(at, replyTo, posted) : replies(at, replyTo, posted)); if (!act.acted()) on();
       } catch (err) {
         commentsSending.delete(key); b.disabled = false; boxes().forEach((x) => { x.querySelector('button').disabled = !x.elements.content.value.trim(); }); toast(err.message, 'error');
-        const x = f.isConnected ? f : boxes().find((y) => sec.contains(y));
+        const cs = liveSec();
+        const x = f.isConnected ? f : boxes().find((y) => cs && cs.contains(y));
         if (had && !act.acted() && x && lostFocus()) { const p = x.querySelector('button'); (p.disabled ? x.elements.content : p).focus({ preventScroll: true }); }
       } finally { act.stop(); }
     });
@@ -579,15 +596,13 @@
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
         if (!go) return;
         const had = !li0.isConnected || li0.contains(document.activeElement); const typing = shellMode() !== 'phone' || keyedLast; const act = watchAct(had, d);
-        const liveSec = () => (sec.isConnected ? sec : $$('[data-curi]', main).find((s) => s.dataset.curi === uri));
-        const liveRow = (cs) => { const b = cs && $('.comments-body', cs); return b && $$('li.comment', b).find((x) => x.dataset.cpost === li0.dataset.cpost); };
         try {
           await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted');
           commentsDeleted.set(d.dataset.cdel, ++commentDelSeq);
           const key = `${uri}|${li0.dataset.cpost}`; commentDrafts.delete(key); closedReplies.delete(key);
           // (the list or the whole page may have been drawn again meanwhile, still with it)
           const cs = liveSec();
-          const li = li0.isConnected ? li0 : liveRow(cs);
+          const li = li0.isConnected ? li0 : rowOf(li0.dataset.cpost, cs);
           const mine = () => had && !act.acted() && !!cs && cs.isConnected && lostFocus();
           if (!li) {
             if (mine() && cs) {
@@ -603,7 +618,7 @@
           // (the last one listed: the words of an empty list, unless more is there that isn't listed or couldn't be read)
           if (!$(':scope > li.comment', ul)) { if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) ul.remove(); else ul.outerHTML = `<p class="muted small">No ${over ? 'replies' : 'comments'} yet.</p>`; }
           if (mine()) { const b = next && $(':scope > .toolbar button', next); if (b) b.focus({ preventScroll: true }); else focusTop(typing, cs); }
-        } catch (err) { toast(err.message, 'error'); const cs = liveSec(); const li = li0.isConnected ? li0 : liveRow(cs); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { if ((commentDelFocus.get(uri) || {}).act !== act) act.stop(); }
+        } catch (err) { toast(err.message, 'error'); const cs = liveSec(); const li = li0.isConnected ? li0 : rowOf(li0.dataset.cpost, cs); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { if ((commentDelFocus.get(uri) || {}).act !== act) act.stop(); }
       }
     });
     show();

@@ -49,6 +49,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'My reply', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
       ];
       let getGate = null;
+      let replyGetGate = null;
       let postGate = null;
       let delGate = null;
       let failGet = false;
@@ -56,6 +57,8 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let failDel = false;
       let postsSent = 0;
       let getsAsked = 0; // (reads of the comments of this page, not of replies)
+      let itemAsked = 0;
+      let myReview = null;
 
       const { page, context, state } = await fx.create(browser, width, {
         mobile,
@@ -64,15 +67,34 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       // (the whole page drawn again, as after a bookmark; not a click of theirs, which would end the focus rules)
       const redrawPage = () => page.evaluate(() => document.querySelector('#ifav').click());
 
+      await page.route('**/v1/item/song/lib-1*', async (r) => {
+        itemAsked++;
+        return r.fallback();
+      });
+      await page.route('**/v1/reviews*', async (r) => {
+        const req = r.request();
+        if (req.method() === 'PUT') {
+          const b = req.postDataJSON();
+          myReview = { author: ME, you: true, rating: b.rating ?? null, text: b.text || '' };
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(myReview) });
+        }
+        if (req.method() === 'DELETE') {
+          myReview = null;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ deleted: true }) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ reviews: myReview ? [myReview] : [] }) });
+      });
+
       await page.route('**/v1/comments*', async (r) => {
         const req = r.request();
         const u = new URL(req.url());
         if (req.method() === 'GET') {
-          if (!u.searchParams.get('post')) getsAsked++;
+          const p = u.searchParams.get('post');
+          if (!p) getsAsked++;
           const snapTop = topThread; const snapReplies = annReplies;
+          if (p && replyGetGate) await replyGetGate;
           if (getGate) await getGate;
           if (failGet) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
-          const p = u.searchParams.get('post');
           if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: snapTop }) });
         }
@@ -83,7 +105,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           const b = req.postDataJSON();
           const c = { post: post(ME, `0034N${postsSent}`), id: `0034N${postsSent}`, author: ME, name: 'Me', content: b.content, at: Date.now(), replies: 0, mine: true, parent: b.uri || b.reply_to };
           if (b.uri) topThread = [c, ...topThread];
-          else annReplies = [...annReplies, c];
+          else { annReplies = [...annReplies, c]; topThread = topThread.map((x) => (x.post === b.reply_to ? { ...x, replies: (x.replies || 0) + 1 } : x)); }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(c) });
         }
         if (req.method() === 'DELETE') {
@@ -91,7 +113,10 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           if (failDel) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Delete failed' }) });
           const target = u.searchParams.get('post');
           topThread = topThread.filter((c) => c.post !== target);
-          annReplies = annReplies.filter((c) => c.post !== target);
+          if (annReplies.some((c) => c.post === target)) {
+            annReplies = annReplies.filter((c) => c.post !== target);
+            topThread = topThread.map((x) => (x.post === post(THEM, '0034C') ? { ...x, replies: Math.max(0, (x.replies || 0) - 1) } : x));
+          }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ deleted: 1 }) });
         }
         return r.fallback();
@@ -400,6 +425,105 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         releaseTwiceGet(); getGate = null;
         await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
         check(readOnce && readTwice && await page.evaluate(() => !document.querySelector('#icomments li.comment') && !!document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: a delete with the page drawn twice meanwhile still moves the focus to the comment box`);
+
+        // 7c. Top-level comment posted while the page is drawn again appears in the live section and moves focus cleanly
+        topThread = [
+          { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 0, mine: false, parent: fx.SONG },
+        ];
+        annReplies = [];
+        myReview = null;
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'First comment' }).waitFor();
+        await topBox.fill('Redraw post me');
+        await topBtn.focus();
+        let releaseRedrawPost; postGate = new Promise((res) => { releaseRedrawPost = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'redraw POST in flight');
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelectorAll('#icomments li.comment').length === 1, 'full redraw settled before POST finished');
+        releaseRedrawPost(); postGate = null;
+        await sec.locator('li.comment', { hasText: 'Redraw post me' }).waitFor();
+        check(await page.evaluate(() => !!document.querySelector('#icomments li.comment') && document.querySelector('#icomments').textContent.includes('Redraw post me') && document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: comment posted while page redraws appears in live section and moves focus to textarea`);
+
+        // 7d. Reply posted while the page is drawn again updates the live section and moves focus to replies
+        const annRedraw = sec.locator('li.comment', { hasText: 'First comment' });
+        await annRedraw.locator(':scope > .toolbar [data-creply]').click();
+        const rRedrawForm = annRedraw.locator(':scope > .comment-sub > form.comment-form');
+        await rRedrawForm.locator('textarea').fill('Redraw reply me');
+        await rRedrawForm.locator('button').focus();
+        let releaseRedrawReply; postGate = new Promise((res) => { releaseRedrawReply = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-sub form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'redraw reply POST in flight');
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment').length === 2, 'full redraw settled before reply POST finished');
+        releaseRedrawReply(); postGate = null;
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-sub li.comment', { hasText: 'Redraw reply me' }).waitFor();
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment')].find((x) => x.textContent.includes('First comment'));
+          return !li?.querySelector(':scope > .comment-sub > form.comment-form') && document.activeElement === li?.querySelector(':scope > .toolbar [data-creplies]');
+        }), `${at}: reply posted while page redraws closes form, opens replies on live section, and focuses replies button`);
+
+        // 7e. Reply submit removes its form before reading replies: a star's deferred redraw waits for that read so replies do not stay closed
+        await annRedraw.locator(':scope > .toolbar [data-creply]').click();
+        const rStarForm = annRedraw.locator(':scope > .comment-sub > form.comment-form');
+        await rStarForm.locator('textarea').fill('Reply while rated');
+        await page.click('#stars [data-rate="8"]');
+        await until(page, () => document.querySelector('#ratingval')?.textContent === '4 of 5', 'star rating updated while typing reply');
+        let releaseReplyGet; replyGetGate = new Promise((res) => { releaseReplyGet = res; });
+        await rStarForm.locator('button').focus();
+        await page.keyboard.press('Enter');
+        await until(page, () => !document.querySelector('#icomments .comment-sub > form.comment-form'), 'reply form removed and reply GET in flight');
+        const itemAtRead = itemAsked; const topReadsAtRead = getsAsked;
+        await sleep(450);
+        check(itemAsked === itemAtRead && getsAsked === topReadsAtRead, `${at}: star redraw waits while post-submit reply GET is in flight (${itemAsked - itemAtRead} item, ${getsAsked - topReadsAtRead} top comments)`);
+        releaseReplyGet(); replyGetGate = null;
+        await annRedraw.locator('.comment-sub li.comment', { hasText: 'Reply while rated' }).waitFor();
+        check(await annRedraw.locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded') === 'true', `${at}: replies open with the new reply instead of staying closed`);
+        { const end = Date.now() + 5000; while (itemAsked === itemAtRead && Date.now() < end) await sleep(40); }
+        check(itemAsked > itemAtRead && await page.evaluate(() => document.querySelector('#ratingval')?.textContent === '4 of 5'), `${at}: deferred star redraw runs once post-submit reply read completes`);
+        check(await annRedraw.locator(':scope > .toolbar [data-creplies]').textContent().then((s) => s.trim() === '2 replies'), `${at}: deferred star redraw keeps updated 2 replies count`);
+
+        // 7f. Reply posted across two redraws while GET /comments is still loading waits for the final section, and focuses Try again if that GET fails
+        await annRedraw.locator(':scope > .toolbar [data-creply]').click();
+        const rDoubleForm = annRedraw.locator(':scope > .comment-sub > form.comment-form');
+        await rDoubleForm.locator('textarea').fill('Reply across two redraws');
+        await rDoubleForm.locator('button').focus();
+        let releaseDoublePost; postGate = new Promise((res) => { releaseDoublePost = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-sub form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'double redraw reply POST in flight');
+        let releaseDoubleGet; getGate = new Promise((res) => { releaseDoubleGet = res; });
+        const readsBeforeDouble = getsAsked;
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === readsBeforeDouble; k++) await sleep(40);
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === readsBeforeDouble + 1; k++) await sleep(40);
+        releaseDoublePost(); postGate = null;
+        await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+        releaseDoubleGet(); getGate = null;
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-sub li.comment', { hasText: 'Reply across two redraws' }).waitFor();
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment')].find((x) => x.textContent.includes('First comment'));
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creplies]');
+        }), `${at}: reply posted across two in-flight redraws opens replies on final live section and focuses replies button`);
+
+        await annRedraw.locator(':scope > .toolbar [data-creply]').click();
+        const rFailGetForm = annRedraw.locator(':scope > .comment-sub > form.comment-form');
+        await rFailGetForm.locator('textarea').fill('Reply on failing redraw');
+        await rFailGetForm.locator('button').focus();
+        let releaseFailGetPost; postGate = new Promise((res) => { releaseFailGetPost = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-sub form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'failing redraw reply POST in flight');
+        failGet = true;
+        await redrawPage();
+        await sec.locator('[data-cagain]').waitFor();
+        releaseFailGetPost(); postGate = null;
+        await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+        await until(page, () => document.activeElement?.matches('#icomments [data-cagain]'), 'focus moved to Try again');
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments [data-cagain]')), `${at}: reply posted when redrawn comments GET failed moves focus to Try again`);
+        failGet = false;
 
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
