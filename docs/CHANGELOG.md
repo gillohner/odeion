@@ -4,7 +4,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **Playback log in Settings on the app.** When playback stops out of sight, Settings offers Copy and Share for a short timestamped log of Android service, media session, audio focus and player transport transitions without URLs or tokens. Tests: `pm-desktop` (`diag`) and `tools/ui-native-player.js`.
+- **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.
 
 ### 2026-12-23
 

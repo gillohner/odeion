@@ -297,6 +297,7 @@ class MediaControl private constructor() {
             ms.setMetadata(md.build())
             val state = when (s.optString("state")) {
                 "playing" -> PlaybackState.STATE_PLAYING
+                "buffering" -> PlaybackState.STATE_BUFFERING
                 "paused" -> PlaybackState.STATE_PAUSED
                 else -> PlaybackState.STATE_STOPPED
             }
@@ -394,7 +395,8 @@ class MediaControl private constructor() {
         fun styled(c: Context, b: Notification.Builder): Boolean {
             val ms = session ?: return false
             val s = shown ?: return false
-            val playing = s.optString("state") == "playing"
+            val state = s.optString("state")
+            val playing = state == "playing" || state == "buffering"
             val title = s.optString("title").ifEmpty { s.optString("zone_name").ifEmpty { "Odeion" } }
             val sub = listOf(s.optString("artist"), s.optString("zone_name")).filter { it.isNotEmpty() }.joinToString(" · ")
             b.setContentTitle(title).setContentText(sub).setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -468,7 +470,7 @@ class MediaControl private constructor() {
 
         fun active(): Boolean = session != null
 
-        /// The session's zone plays now.
-        fun playing(): Boolean = session != null && shown?.optString("state") == "playing"
+        /// The session's zone plays or buffers now.
+        fun playing(): Boolean = session != null && shown?.optString("state").let { it == "playing" || it == "buffering" }
     }
 }

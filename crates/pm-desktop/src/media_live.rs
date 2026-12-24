@@ -176,10 +176,11 @@ impl Media {
     pub fn native_changed(self: &Arc<Self>, n: &pm_app_player::Status) {
         {
             let mut st = self.state();
-            if (n.url.is_some() && n.refused.is_none()) || st.native_player.is_some() {
+            if ((n.url.is_some() || n.opening) && n.refused.is_none()) || st.native_player.is_some() {
                 st.native_player = Some(media::NativePlayback {
                     url: n.url.clone().unwrap_or_default(),
                     playing: n.transport == pm_app_player::Transport::Playing,
+                    opening: n.opening,
                     position_ms: n.position_ms,
                     duration_ms: n.duration_ms.unwrap_or(0),
                 });
@@ -275,6 +276,19 @@ impl Media {
         media::session_for_zone(z, phone, scale)
     }
 
+    /// What kind of zone the session describes, without exposing its id or name in shared logs.
+    fn session_zone_kind(st: &State, zone: &str) -> &'static str {
+        if zone == media::BROWSER {
+            "browser"
+        } else if Self::phone_zone(st)
+            .and_then(|z| z.get("id").and_then(Value::as_str))
+            .is_some_and(|id| id == zone)
+        {
+            "phone"
+        } else {
+            "other"
+        }
+    }
     /// The phone's own zone, when it plays now (its id).
     fn phone_zone_playing(st: &State) -> Option<String> {
         let z = Self::phone_zone(st)?;
@@ -289,7 +303,7 @@ impl Media {
         if st
             .native_player
             .as_ref()
-            .map_or_else(|| st.page.playing(), |n| n.playing)
+            .map_or_else(|| st.page.playing(), |n| n.playing || n.opening)
         {
             v.push(media::BROWSER.into());
         }
@@ -338,7 +352,7 @@ impl Media {
             if let Some(a) = &art {
                 st.art = a.clone();
             }
-            let native = st.native_player.as_ref().is_some_and(|n| n.playing)
+            let native = st.native_player.as_ref().is_some_and(|n| n.playing || n.opening)
                 || crate::native::media_player().is_some_and(|p| p.focus_pending());
             let want = native || Self::phone_zone_playing(&st).is_some() || !st.paused_for_now.is_empty();
             let now = (want, want && Self::ducks());
@@ -346,7 +360,8 @@ impl Media {
             if let Some(f) = focus {
                 st.focus = f;
             }
-            let diag_key = (s.active, s.zone.clone(), s.state, s.duration_ms);
+            let zone_kind = Self::session_zone_kind(&st, &Self::target(&st));
+            let diag_key = (s.active, zone_kind, s.state, s.duration_ms);
             let diag_changed = st.session_diag.as_ref() != Some(&diag_key);
             if diag_changed {
                 st.session_diag = Some(diag_key);
@@ -358,7 +373,7 @@ impl Media {
                     "session",
                     &format!(
                         "active={} zone={} state={} pos_ms={} dur_ms={}",
-                        s.active, s.zone, s.state, s.position_ms, s.duration_ms
+                        s.active, zone_kind, s.state, s.position_ms, s.duration_ms
                     ),
                 );
             }
@@ -607,7 +622,8 @@ impl Media {
                 p.seek(ms);
             }
             Command::Toggle => {
-                if p.status().transport == pm_app_player::Transport::Playing {
+                let st = p.status();
+                if st.transport == pm_app_player::Transport::Playing || st.opening {
                     self.native_notice("pause");
                     p.pause();
                 } else {
@@ -756,7 +772,12 @@ impl Media {
                 let mut st = self.state();
                 // An actual WebView fallback clears the native snapshot only once its page
                 // state arrives; a stopped native engine cannot expose stale PLAYING meanwhile.
-                if !p.native && crate::native::media_player().is_none_or(|p| p.status().url.is_none()) {
+                if !p.native
+                    && crate::native::media_player().is_none_or(|p| {
+                        let s = p.status();
+                        s.url.is_none() && !s.opening
+                    })
+                {
                     st.native_player = None;
                 }
                 st.page = p;

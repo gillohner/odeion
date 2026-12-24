@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub const TAKEN_BY_NODE: &str = "the node plays on this device's zone now";
 /// How long an open waits for the node's session to let go of the output.
 const TAKE_WAIT: Duration = Duration::from_secs(3);
+/// How long an already-opened song has to produce its first sound before failing.
+const OPEN_SOUND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Position-only changes reach the page at most this often.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
 
@@ -33,6 +35,9 @@ pub struct Status {
     /// What plays (or is paused) now: the URL the page loaded or handed ahead.
     pub url: Option<String>,
     pub transport: Transport,
+    /// A new song is opening (HTTP open or waiting for its first sound): focus and service stay
+    /// active, while `transport` never claims Playing until it actually sounds.
+    pub opening: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     /// Songs that came to their end so far (the page's `ended`).
@@ -108,14 +113,31 @@ impl std::fmt::Display for LoadError {
     }
 }
 
+/// An active `load()` switch/open from start of HTTP open until the new song sounds, fails,
+/// or is paused/stopped/taken.
+#[derive(Debug, Clone)]
+struct Opening {
+    generation: u64,
+    /// `load()` began while the app was playing or already switching: the replaced song's end,
+    /// cancel error and Stopped stay silent to the page and Android.
+    replacing: bool,
+    /// Set once the opened source has been placed on the zone.
+    item_id: Option<u64>,
+    /// When the zone was asked to play `item_id` (bounded by `open_sound_timeout`).
+    zone_at: Option<Instant>,
+}
+
 /// Where the page and the zone stand.
 #[derive(Debug, Default, Clone)]
 struct Page {
     url: Option<String>,
     /// The zone's queue id of `url`.
     current: Option<u64>,
-    /// Queue item id handed to `play_index(0)` while switching tracks without stopping.
-    starting: Option<u64>,
+    /// Active open/switch state until the new song sounds or exits.
+    opening: Option<Opening>,
+    /// Queue id whose stream was cancelled by a new `load()` (so a late cancel error is not
+    /// reported as a mid-song break if the new load is refused).
+    cancelled_item: Option<u64>,
     /// The one the zone started last: just after a load still the song before it.
     started: Option<u64>,
     ahead: Option<(String, u64)>,
@@ -165,6 +187,10 @@ impl From<bool> for Heard {
 }
 
 impl Page {
+    fn opening_deadline(&self, timeout: Duration) -> Option<Instant> {
+        self.opening.as_ref().and_then(|o| o.zone_at).map(|t| t + timeout)
+    }
+
     /// What the zone says plays now (its id and position): where the current song is.
     fn note(&mut self, playing: Option<(u64, u64)>, transport: Transport) {
         // Playing again: a play from the pause is over (whatever the order its events came in)
@@ -174,8 +200,10 @@ impl Page {
         if let Some((id, at)) = playing {
             if Some(id) == self.current {
                 self.heard_at = at;
-                if self.starting == Some(id) {
-                    self.starting = None;
+                if transport == Transport::Playing
+                    && self.opening.as_ref().is_some_and(|o| o.item_id == Some(id))
+                {
+                    self.opening = None;
                 }
             }
         }
@@ -186,7 +214,20 @@ impl Page {
         if let ZoneEvent::TrackStarted { item, .. } = ev {
             self.started = Some(item.id);
         }
+        let replacing_in_open = self
+            .opening
+            .as_ref()
+            .is_some_and(|o| o.replacing && o.item_id.is_none());
         match ev {
+            // While switching, the replaced song's end (natural, cancel, or stop) says nothing.
+            ZoneEvent::TrackEnded { item, .. }
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|o| o.replacing && o.item_id != Some(item.id)) =>
+            {
+                false.into()
+            }
             // The stream broke (the zone ends the song on a decode error, and would go on to the
             // song handed ahead): not its end. The TrackEnded that follows the error is swallowed
             ZoneEvent::TrackEnded { item, .. } if Some(item.id) == self.current && self.breaking => {
@@ -217,8 +258,8 @@ impl Page {
             }
             // The song handed ahead didn't open: something the app can't play is the page's to
             // play; anything else is an error (the page's retry runs)
-            ZoneEvent::Skipped { item, reason } if Some(item.id) == self.current => {
-                self.starting = None;
+            ZoneEvent::Skipped { item, reason } if Some(item.id) == self.current && !replacing_in_open => {
+                self.opening = None;
                 if crate::source::is_refusal(reason) {
                     self.refused = Some(reason.clone());
                 } else {
@@ -243,12 +284,26 @@ impl Page {
                     self.missed_seeks += u64::from(its_own);
                     return its_own.into();
                 }
-                // (nor a break of it: a new choice ends the stream of the song before, whose error may
-                // be read only once the new one is this page's)
+                // During a switch's HTTP open, or for the song before the new one, ignore the
+                // replaced song's error.
                 let before = self.started.is_some() && self.started != self.current;
-                if message.starts_with("decode:") && before {
+                if replacing_in_open || (message.starts_with("decode:") && before) {
                     return false.into();
                 }
+                // A stream we ourselves cancelled for a new load that was then refused stops
+                // cleanly rather than reporting a mid-song network break.
+                if message.starts_with("decode:")
+                    && self.current.is_some()
+                    && self.current == self.cancelled_item
+                {
+                    self.cancelled_item = None;
+                    self.opening = None;
+                    return Heard {
+                        tell: true,
+                        stop: true,
+                    };
+                }
+                self.opening = None;
                 self.error = Some(message.clone());
                 // The output didn't open again for a play from the pause (another format now, the
                 // node's session not letting go): parked where it paused
@@ -276,8 +331,8 @@ impl Page {
                 }
                 true.into()
             }
+            ZoneEvent::Stopped { .. } if self.opening.is_some() => false.into(),
             ZoneEvent::Stopped { .. } => {
-                self.starting = None;
                 self.resuming = None;
                 true.into()
             }
@@ -289,9 +344,10 @@ impl Page {
                 }
                 true.into()
             }
+            ZoneEvent::Paused { .. } if replacing_in_open => false.into(),
             // (a device gone pauses before its error: that error stays a pause with its reason)
             ZoneEvent::Paused { .. } => {
-                self.starting = None;
+                self.opening = None;
                 self.resuming = None;
                 true.into()
             }
@@ -301,22 +357,18 @@ impl Page {
     }
 
     fn status(&self, z: Option<&ZoneState>, output: &dyn Output) -> Status {
+        let opening = self.opening.is_some();
         let np = z.and_then(|z| z.now_playing.as_ref());
         let mine = np.filter(|np| Some(np.item.id) == self.current);
-        // Switching directly from an already-playing track keeps Playing reported until the zone
-        // publishes the new track, so Android audio focus and the FGS are not dropped mid-swap.
-        let switching = self.starting.is_some()
-            && self.starting == self.current
-            && (z.is_some_and(|z| z.transport == Transport::Playing) || self.started == self.current);
         let (transport, position_ms) = match (self.taken_at.or(self.broke_at), z, mine) {
             (Some(at), _, _) => (Transport::Paused, at),
             (None, Some(z), Some(np)) => (z.transport, np.position_ms),
-            (None, Some(_), None) if switching => (Transport::Playing, self.heard_at),
             _ => (Transport::Stopped, 0),
         };
         Status {
             url: self.url.clone(),
             transport,
+            opening,
             position_ms,
             duration_ms: mine.and_then(|np| np.duration_ms),
             ended: self.ended,
@@ -353,6 +405,9 @@ struct Inner {
     paused_dac: Arc<Mutex<Option<String>>>,
     /// Automatic focus resume cannot preempt an owner who used the output since the pause.
     resume_owner: Arc<Mutex<Option<u64>>>,
+    /// Wakes `watch()` when a load enters Phase 2 so it arms `open_sound_timeout`.
+    wake_watch: tokio::sync::Notify,
+    open_sound_timeout: Duration,
 }
 
 /// The app's own player on one output. Cloning shares it.
@@ -365,6 +420,10 @@ impl AppPlayer {
     /// A player on `output`, taken through `owner` (the endpoint's, so the node's zone on the
     /// same output and this player never play at once).
     pub fn new(output: Arc<dyn Output>, owner: OutputOwner) -> Self {
+        Self::with_open_timeout(output, owner, OPEN_SOUND_TIMEOUT)
+    }
+
+    fn with_open_timeout(output: Arc<dyn Output>, owner: OutputOwner, open_sound_timeout: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
                 output,
@@ -377,6 +436,8 @@ impl AppPlayer {
                 delivery: Mutex::default(),
                 paused_dac: Arc::default(),
                 resume_owner: Arc::default(),
+                wake_watch: tokio::sync::Notify::new(),
+                open_sound_timeout,
             }),
         }
     }
@@ -447,19 +508,34 @@ impl AppPlayer {
     /// (the node busy, the network gone; or another load or a stop overtook this one).
     pub fn load(&self, url: &str, at_ms: u64, ahead: Option<&str>) -> Result<(), LoadError> {
         let cancel = crate::range::Cancel::new();
+        let z_playing = self
+            .zone_state()
+            .is_some_and(|s| s.transport == Transport::Playing);
         let mine = {
             let mut p = self.page();
             p.focus_resume = false;
             *self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let replacing = p.opening.as_ref().is_some_and(|o| o.replacing)
+                || (!p.hold && p.taken_at.is_none() && p.broke_at.is_none() && p.url.is_some() && z_playing);
             p.generation += 1;
+            let mine = p.generation;
             if let Some(prev) = p.load_cancel.replace(cancel.clone()) {
                 prev.cancel();
             }
+            self.inner.sources.cancel_zone_opens();
+            p.cancelled_item = p.current;
             p.loading = true;
             p.hold = false;
             p.want_ahead = ahead.map(str::to_string);
-            p.generation
+            p.opening = Some(Opening {
+                generation: mine,
+                replacing,
+                item_id: None,
+                zone_at: None,
+            });
+            mine
         };
+        self.changed(true);
         // (a decoder that panics on a strange file is a failure like another)
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.inner.sources.open_url_with(url, Some(cancel), Some(mine))
@@ -475,6 +551,11 @@ impl AppPlayer {
             Ok(s) => s,
             Err(message) if crate::source::is_refusal(&message) => {
                 tracing::info!("the app's player leaves this one to the page: {message}");
+                if p.opening.as_ref().is_some_and(|o| o.generation == mine) {
+                    p.opening = None;
+                }
+                drop(p);
+                self.changed(true);
                 return Err(LoadError {
                     refused: true,
                     overtaken: false,
@@ -484,9 +565,10 @@ impl AppPlayer {
             Err(message) => {
                 // The page shows this song now: what played before stops (the page tries again)
                 tracing::info!("the app's player: the song didn't open: {message}");
+                p.opening = None;
+                p.cancelled_item = None;
                 p.url = None;
                 p.current = None;
-                p.starting = None;
                 p.ahead = None;
                 p.want_ahead = None;
                 p.taken_at = None;
@@ -504,7 +586,10 @@ impl AppPlayer {
         };
         // The queue changes under the page's lock, so no other load or stop comes in between
         let zone = self.zone();
+        self.inner.sources.cancel_zone_opens();
         self.inner.sources.ready(url, source);
+        let replacing = p.opening.as_ref().is_some_and(|o| o.replacing);
+        p.cancelled_item = None;
         p.error = None;
         p.refused = None;
         p.taken_at = None;
@@ -518,7 +603,16 @@ impl AppPlayer {
         let ids = zone.replace(items);
         p.url = Some(url.to_string());
         p.current = ids.first().copied();
-        p.starting = (!p.hold).then_some(p.current).flatten();
+        p.opening = if p.hold {
+            None
+        } else {
+            p.current.map(|id| Opening {
+                generation: mine,
+                replacing,
+                item_id: Some(id),
+                zone_at: Some(Instant::now()),
+            })
+        };
         p.ahead = ahead.zip(ids.get(1).copied());
         zone.play_index(0);
         if at_ms > 1_000 {
@@ -528,6 +622,7 @@ impl AppPlayer {
             zone.pause();
         }
         drop(p);
+        self.inner.wake_watch.notify_one();
         self.changed(true);
         Ok(())
     }
@@ -566,6 +661,17 @@ impl AppPlayer {
             *self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
             p.hold = false;
             if p.loading {
+                if p.opening.is_none() {
+                    let generation = p.generation;
+                    p.opening = Some(Opening {
+                        generation,
+                        replacing: false,
+                        item_id: None,
+                        zone_at: None,
+                    });
+                    drop(p);
+                    self.changed(true);
+                }
                 return Ok(());
             }
         }
@@ -599,36 +705,49 @@ impl AppPlayer {
     }
 
     pub fn pause(&self) {
-        let mut p = self.page();
-        p.focus_resume = false;
-        p.hold = true;
-        p.starting = None;
-        if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            z.pause();
+        let was_opening = {
+            let mut p = self.page();
+            p.focus_resume = false;
+            p.hold = true;
+            let was = p.opening.take().is_some();
+            if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                z.pause();
+            }
+            was
+        };
+        if was_opening {
+            self.changed(true);
         }
     }
 
     /// Android's focus/noisy policy uses the engine directly, even while the WebView sleeps.
     pub fn pause_for_focus(&self, transient: bool) {
-        let mut p = self.page();
-        let playing = self
-            .zone_state()
-            .is_some_and(|s| s.transport == Transport::Playing);
-        p.focus_resume = transient
-            && (p.focus_resume || (!p.hold && (playing || p.loading)))
-            && (p.url.is_some() || p.loading)
-            && p.taken_at.is_none()
-            && p.broke_at.is_none()
-            && p.error.is_none();
-        p.hold = true;
-        p.starting = None;
-        let mut guard = self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(self.inner.owner.generation(&self.inner.output.id()));
-        }
-        drop(guard);
-        if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            z.pause();
+        let was_opening = {
+            let mut p = self.page();
+            let playing = self
+                .zone_state()
+                .is_some_and(|s| s.transport == Transport::Playing);
+            let active = playing || p.opening.is_some() || p.loading;
+            p.focus_resume = transient
+                && (p.focus_resume || (!p.hold && active))
+                && (p.url.is_some() || p.opening.is_some() || p.loading)
+                && p.taken_at.is_none()
+                && p.broke_at.is_none()
+                && p.error.is_none();
+            p.hold = true;
+            let was = p.opening.take().is_some();
+            let mut guard = self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = Some(self.inner.owner.generation(&self.inner.output.id()));
+            }
+            drop(guard);
+            if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                z.pause();
+            }
+            was
+        };
+        if was_opening {
+            self.changed(true);
         }
     }
 
@@ -655,6 +774,17 @@ impl AppPlayer {
         }
         p.hold = false;
         if p.loading {
+            if p.opening.is_none() {
+                let gen = p.generation;
+                p.opening = Some(Opening {
+                    generation: gen,
+                    replacing: false,
+                    item_id: None,
+                    zone_at: None,
+                });
+                drop(p);
+                self.changed(true);
+            }
             return;
         }
         if p.url.is_none() {
@@ -700,10 +830,12 @@ impl AppPlayer {
             if let Some(prev) = p.load_cancel.take() {
                 prev.cancel();
             }
+            self.inner.sources.cancel_zone_opens();
+            p.cancelled_item = None;
             p.focus_resume = false;
             p.loading = false;
             p.hold = false;
-            p.starting = None;
+            p.opening = None;
             p.want_ahead = None;
             p.ahead = None;
             p.broke_at = None;
@@ -726,10 +858,17 @@ impl AppPlayer {
         let at = self.status().position_ms;
         {
             let mut p = self.page();
-            if p.url.is_none() || p.taken_at.is_some() {
+            if (p.url.is_none() && p.opening.is_none()) || p.taken_at.is_some() {
                 return;
             }
-            p.starting = None;
+            p.generation += 1;
+            if let Some(prev) = p.load_cancel.take() {
+                prev.cancel();
+            }
+            self.inner.sources.cancel_zone_opens();
+            p.cancelled_item = None;
+            p.loading = false;
+            p.opening = None;
             p.taken_at = Some(at);
             p.focus_resume = false;
             p.error = Some(TAKEN_BY_NODE.into());
@@ -795,6 +934,26 @@ fn watch(player: Weak<Inner>, zone: &Zone) {
                             std::future::pending::<()>().await
                         }
                     };
+                    let (deadline, timeout_dur) = match player.upgrade() {
+                        Some(inner) => {
+                            let p = AppPlayer { inner };
+                            let d = p.page().opening_deadline(p.inner.open_sound_timeout);
+                            (d, p.inner.open_sound_timeout)
+                        }
+                        None => return,
+                    };
+                    let sound_timeout = async {
+                        match deadline {
+                            Some(until) => tokio::time::sleep_until(tokio::time::Instant::from_std(until)).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    let wake = async {
+                        match player.upgrade() {
+                            Some(inner) => inner.wake_watch.notified().await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
                     // Events first: the zone sends them before it publishes the state that follows
                     // them (a break's error before the state that names the next song)
                     let urgent = tokio::select! {
@@ -837,6 +996,35 @@ fn watch(player: Weak<Inner>, zone: &Zone) {
                                 (p, false)
                             })
                         }
+                        _ = sound_timeout => {
+                            player.upgrade().and_then(|inner| {
+                                let p = AppPlayer { inner };
+                                let mut pg = p.page();
+                                let expired = pg
+                                    .opening
+                                    .as_ref()
+                                    .and_then(|o| o.zone_at)
+                                    .is_some_and(|t| t.elapsed() >= timeout_dur);
+                                if !expired {
+                                    return None;
+                                }
+                                pg.opening = None;
+                                pg.generation += 1;
+                                if let Some(c) = pg.load_cancel.take() {
+                                    c.cancel();
+                                }
+                                p.inner.sources.cancel_zone_opens();
+                                pg.error = Some("the song took too long to start".into());
+                                let z = p.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                drop(pg);
+                                if let Some(z) = z {
+                                    z.stop();
+                                    z.clear();
+                                }
+                                Some((p, true))
+                            })
+                        }
+                        _ = wake => None,
                         // A position that moves with nothing else changing still reaches the page
                         _ = tick => player.upgrade().map(|inner| (AppPlayer { inner }, false)),
                     };
@@ -2323,7 +2511,14 @@ mod tests {
         let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
         let (b, _) = wav_bytes(44_100, 16, 44_100 * 5, 2);
         let (ua, _) = serve(a, "audio/wav", Mode::default());
-        let (ub, _) = serve(b, "audio/wav", Mode::default());
+        let (ub, _) = serve(
+            b,
+            "audio/wav",
+            Mode {
+                delay_ms: 3_000,
+                ..Mode::default()
+            },
+        );
         let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
         p.load(&ua, 0, None).unwrap();
         wait(&p, "first song playing", |s| {
@@ -2349,8 +2544,351 @@ mod tests {
             "expected updates during switch: {updates:?}"
         );
         assert!(
-            during_switch.iter().all(|s| s.transport == Transport::Playing),
-            "track switch must not emit Stopped or Paused: {during_switch:?}"
+            during_switch.iter().any(|s| s.opening),
+            "expected opening state while switching: {during_switch:?}"
         );
+        assert!(
+            during_switch.iter().all(|s| {
+                !s.broke
+                    && s.error.is_none()
+                    && s.ended == 0
+                    && ((s.transport == Transport::Playing && s.now_playing.is_some())
+                        || (s.opening && s.transport == Transport::Stopped && s.now_playing.is_none()))
+            }),
+            "track switch must stay playing (with audio) or opening (without false Playing/Paused/Stopped): {during_switch:?}"
+        );
+        let arrived = updates
+            .iter()
+            .find(|s| s.url.as_deref() == Some(ub.as_str()) && s.now_playing.is_some())
+            .expect("second song sounded");
+        assert!(
+            !arrived.opening && arrived.transport == Transport::Playing,
+            "{arrived:?}"
+        );
+    }
+
+    /// Table test for every exit out of an active switch: none stays "playing" or "opening".
+    #[test]
+    fn switch_exits_cleanly_for_every_outcome() {
+        #[derive(Clone, Copy)]
+        enum Way {
+            Refused,
+            DidntOpen,
+            Pause,
+            Stop,
+            FocusPause,
+            OutputTaken,
+            SecondLoad,
+            SameSongAgain,
+        }
+
+        let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
+        let (b, _) = wav_bytes(44_100, 16, 44_100 * 5, 2);
+
+        for way in [
+            Way::Refused,
+            Way::DidntOpen,
+            Way::Pause,
+            Way::Stop,
+            Way::FocusPause,
+            Way::OutputTaken,
+            Way::SecondLoad,
+            Way::SameSongAgain,
+        ] {
+            let (ua, _) = serve(a.clone(), "audio/wav", Mode::default());
+            let owner = OutputOwner::new();
+            let p = AppPlayer::new(Arc::new(NullOutput::realtime()), owner.clone());
+            p.load(&ua, 0, None).unwrap();
+            wait(&p, "initial song playing", |s| {
+                s.url.as_deref() == Some(ua.as_str())
+                    && s.transport == Transport::Playing
+                    && s.now_playing.is_some()
+            });
+
+            match way {
+                Way::Refused => {
+                    let (ur, _) = serve(b"<html>nope</html>".to_vec(), "text/html", Mode::default());
+                    let err = p.load(&ur, 0, None).unwrap_err();
+                    assert!(err.refused, "{err:?}");
+                    assert!(!p.status().opening, "refused clears opening immediately");
+                    let st = wait(&p, "refused settles", |s| {
+                        !s.opening && s.transport == Transport::Stopped
+                    });
+                    assert!(!st.opening && !st.broke, "{st:?}");
+                }
+                Way::DidntOpen => {
+                    let bad_now = Now::new(false);
+                    bad_now.refuse.store(true, Ordering::SeqCst);
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            now: Some(bad_now),
+                            ..Mode::default()
+                        },
+                    );
+                    let err = p.load(&ub, 0, None).unwrap_err();
+                    assert!(!err.refused && !err.overtaken, "{err:?}");
+                    let st = p.status();
+                    assert!(
+                        !st.opening && st.transport == Transport::Stopped && st.url.is_none(),
+                        "{st:?}"
+                    );
+                }
+                Way::Pause => {
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            delay_ms: 400,
+                            ..Mode::default()
+                        },
+                    );
+                    let p2 = p.clone();
+                    let ub2 = ub.clone();
+                    let h = std::thread::spawn(move || p2.load(&ub2, 0, None));
+                    std::thread::sleep(Duration::from_millis(80));
+                    p.pause();
+                    let st_mid = p.status();
+                    assert!(!st_mid.opening, "pause ends opening at once: {st_mid:?}");
+                    h.join().unwrap().unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    let st = p.status();
+                    assert!(
+                        !st.opening && st.transport != Transport::Playing,
+                        "pause holds after open: {st:?}"
+                    );
+                }
+                Way::Stop => {
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            delay_ms: 400,
+                            ..Mode::default()
+                        },
+                    );
+                    let p2 = p.clone();
+                    let ub2 = ub.clone();
+                    let h = std::thread::spawn(move || p2.load(&ub2, 0, None));
+                    std::thread::sleep(Duration::from_millis(80));
+                    p.stop();
+                    assert!(h.join().unwrap().unwrap_err().overtaken);
+                    let st = p.status();
+                    assert!(
+                        !st.opening && st.transport == Transport::Stopped && st.url.is_none(),
+                        "{st:?}"
+                    );
+                }
+                Way::FocusPause => {
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            delay_ms: 400,
+                            ..Mode::default()
+                        },
+                    );
+                    let p2 = p.clone();
+                    let ub2 = ub.clone();
+                    let h = std::thread::spawn(move || p2.load(&ub2, 0, None));
+                    std::thread::sleep(Duration::from_millis(80));
+                    p.pause_for_focus(true);
+                    assert!(p.focus_pending());
+                    let st_mid = p.status();
+                    assert!(!st_mid.opening, "focus pause ends opening at once: {st_mid:?}");
+                    h.join().unwrap().unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    let st_paused = p.status();
+                    assert!(
+                        !st_paused.opening && st_paused.transport != Transport::Playing,
+                        "{st_paused:?}"
+                    );
+                    p.resume_after_focus();
+                    let st_resumed = wait(&p, "focus resumed after switch", |s| {
+                        s.url.as_deref() == Some(ub.as_str())
+                            && s.transport == Transport::Playing
+                            && s.now_playing.is_some()
+                    });
+                    assert!(!st_resumed.opening, "{st_resumed:?}");
+                }
+                Way::OutputTaken => {
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            delay_ms: 400,
+                            ..Mode::default()
+                        },
+                    );
+                    let p2 = p.clone();
+                    let ub2 = ub.clone();
+                    let h = std::thread::spawn(move || p2.load(&ub2, 0, None));
+                    std::thread::sleep(Duration::from_millis(80));
+                    p.taken();
+                    assert!(h.join().unwrap().unwrap_err().overtaken);
+                    let st = p.status();
+                    assert!(
+                        !st.opening && st.transport == Transport::Paused && st.taken,
+                        "{st:?}"
+                    );
+                }
+                Way::SecondLoad => {
+                    let (ub, _) = serve(
+                        b.clone(),
+                        "audio/wav",
+                        Mode {
+                            delay_ms: 600,
+                            ..Mode::default()
+                        },
+                    );
+                    let (uc, _) = serve(b.clone(), "audio/wav", Mode::default());
+                    let seen = recorder(&p);
+                    let p2 = p.clone();
+                    let ub2 = ub.clone();
+                    let h = std::thread::spawn(move || p2.load(&ub2, 0, None));
+                    std::thread::sleep(Duration::from_millis(80));
+                    p.load(&uc, 0, None).unwrap();
+                    assert!(h.join().unwrap().unwrap_err().overtaken);
+                    let st = wait(&p, "second load plays", |s| {
+                        s.url.as_deref() == Some(uc.as_str())
+                            && s.transport == Transport::Playing
+                            && s.now_playing.is_some()
+                    });
+                    assert!(!st.opening, "{st:?}");
+                    let updates = seen.lock().unwrap();
+                    assert!(
+                        updates
+                            .iter()
+                            .take_while(
+                                |s| !(s.url.as_deref() == Some(uc.as_str()) && s.now_playing.is_some())
+                            )
+                            .all(|s| s.transport == Transport::Playing || s.opening),
+                        "second load dropped opening/playing: {updates:?}"
+                    );
+                }
+                Way::SameSongAgain => {
+                    let seen = recorder(&p);
+                    p.load(&ua, 0, None).unwrap();
+                    let st = wait(&p, "same song plays again", |s| {
+                        s.url.as_deref() == Some(ua.as_str())
+                            && s.transport == Transport::Playing
+                            && s.now_playing.is_some()
+                    });
+                    assert!(!st.opening && !st.broke && st.error.is_none(), "{st:?}");
+                    let updates = seen.lock().unwrap();
+                    assert!(
+                        updates
+                            .iter()
+                            .all(|s| s.transport == Transport::Playing || s.opening),
+                        "same song switch dropped opening/playing: {updates:?}"
+                    );
+                }
+            }
+            p.stop();
+        }
+    }
+
+    /// An already-opened song that fails to sound within the timeout reports an error and ends opening.
+    #[test]
+    fn opened_song_that_never_sounds_fails_after_timeout() {
+        struct SlowOpenOutput;
+        #[async_trait::async_trait]
+        impl Output for SlowOpenOutput {
+            fn id(&self) -> OutputId {
+                OutputId::new("slow", "slow")
+            }
+            fn name(&self) -> String {
+                "slow".into()
+            }
+            fn caps(&self) -> &OutputCaps {
+                Box::leak(Box::new(OutputCaps::unlimited()))
+            }
+            async fn open(&self, _fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
+                std::thread::sleep(Duration::from_secs(3));
+                Err(SinkError::Device("timed out".into()))
+            }
+        }
+        let (a, _) = wav_bytes(44_100, 16, 44_100 * 2, 1);
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+        let p = AppPlayer::with_open_timeout(
+            Arc::new(SlowOpenOutput),
+            OutputOwner::new(),
+            Duration::from_millis(300),
+        );
+        p.load(&ua, 0, None).unwrap();
+        let st = wait(&p, "open sound timeout reported", |s| {
+            !s.opening && s.transport == Transport::Stopped && s.error.is_some()
+        });
+        assert!(
+            st.error.as_deref().is_some_and(|e| e.contains("too long")),
+            "{st:?}"
+        );
+        p.stop();
+    }
+
+    /// A stalled read on a zone-opened (handed-ahead) stream must be aborted by a new `load()`
+    /// rather than blocking the zone thread for the 30 s HTTP read timeout.
+    #[test]
+    fn a_stalled_ahead_stream_does_not_block_a_new_song() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let (a, _) = wav_bytes(44_100, 16, 22_050, 1); // 0.5 s
+        let (b_wav, _) = wav_bytes(44_100, 16, 44_100 * 5, 2);
+        let (c_wav, _) = wav_bytes(44_100, 16, 44_100 * 3, 3);
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+        let (uc, _) = serve(c_wav, "audio/wav", Mode::default());
+
+        // Serve B: send enough WAV header/initial frames so open_stream() succeeds, then hold
+        // the TCP connection open without sending more bytes until the test drops.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ub = format!(
+            "http://{}/v1/library/tracks/2/file?token=t",
+            l.local_addr().unwrap()
+        );
+        let stalled_stop = Arc::new(AtomicBool::new(false));
+        let stalled_stop2 = stalled_stop.clone();
+        std::thread::spawn(move || {
+            let head_end = 44 + 4096;
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { break };
+                let b_part = b_wav[..head_end].to_vec();
+                let total = b_wav.len();
+                let stop = stalled_stop2.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    let _ = std::io::Read::read(&mut s, &mut buf);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {total}\r\nconnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(&b_part);
+                    let _ = s.flush();
+                    while !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                });
+            }
+        });
+
+        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        p.load(&ua, 0, Some(&ub)).unwrap();
+        wait(&p, "zone moved on to stalled ahead song", |s| {
+            s.url.as_deref() == Some(ub.as_str()) && s.advanced >= 1
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        let t0 = Instant::now();
+        p.load(&uc, 0, None).unwrap();
+        let st = wait(&p, "new song plays quickly past stalled ahead stream", |s| {
+            s.url.as_deref() == Some(uc.as_str())
+                && s.transport == Transport::Playing
+                && s.now_playing.is_some()
+        });
+        assert!(!st.opening, "{st:?}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
+        stalled_stop.store(true, Ordering::SeqCst);
+        p.stop();
     }
 }

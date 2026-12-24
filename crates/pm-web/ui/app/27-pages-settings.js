@@ -9,13 +9,17 @@
           const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
           const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
           const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
-          const appDiagRow = () => (window.pmDesktop && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button>${window.pmDesktop.platform === 'android' ? '<button class="btn sm ghost" id="pmdlogshare">Share</button>' : ''}</div>`) : '');
+          const appDiagRow = () => (window.pmDesktop && window.pmDesktop.platform === 'android' && window.pmDesktop.playbackLog && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button><button class="btn sm ghost" id="pmdlogshare">Share</button></div>`) : '');
           const wireAppDiag = (root) => {
             const copy = $('#pmdlogcopy', root);
             const share = $('#pmdlogshare', root);
             if (!copy && !share) return;
             const inv = tauriInvoke();
             if (!inv) return;
+            const diagErr = (er) => {
+              const msg = (er && er.message) || String(er);
+              return /not found|not allowed|unknown command/i.test(msg) ? 'Update the Odeion app to use this.' : msg;
+            };
             const fallbackCopy = (txt) => {
               const prev = document.activeElement;
               const ta = document.createElement('textarea');
@@ -35,10 +39,10 @@
                 } catch { /* fall back below on insecure HTTP origins */ }
                 if (fallbackCopy(txt)) toast('Playback log copied');
                 else toast('Couldn’t copy to clipboard', 'error');
-              } catch (er) { toast((er && er.message) || String(er), 'error'); }
+              } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
             if (share) share.onclick = (ev) => busy(share, async () => {
-              try { await inv('playback_share'); } catch (er) { toast((er && er.message) || String(er), 'error'); }
+              try { await inv('playback_share'); } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
           };
           if (isOffline()) {

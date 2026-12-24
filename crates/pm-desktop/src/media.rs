@@ -357,6 +357,7 @@ pub fn session_for_page(p: &PagePlayer, zone_name: &str) -> Session {
 pub struct NativePlayback {
     pub url: String,
     pub playing: bool,
+    pub opening: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
@@ -371,9 +372,13 @@ pub fn session_for_native(p: &PagePlayer, n: &NativePlayback, volume: &Value) ->
         ms => ms,
     };
     let mut s = session_for_page(&page, "This phone");
-    // While native audio actively plays, never deactivate Android's MediaSession or mark it
-    // stopped even if page metadata was not re-sent yet; an active session keeps FGS linked.
-    if n.playing && !s.active {
+    // While native audio plays or opens a new song, keep Android's MediaSession active
+    // (STATE_BUFFERING counts as active in AOSP PlaybackState.isActive()) so FGS stays linked.
+    if n.opening && !n.playing {
+        s.active = true;
+        s.state = "buffering";
+        s.speed = 0.0;
+    } else if n.playing && !s.active {
         s.active = true;
         s.state = "playing";
         s.speed = 1.0;
@@ -896,6 +901,7 @@ mod tests {
         let n = NativePlayback {
             url: "/a".into(),
             playing: true,
+            opening: false,
             position_ms: 42_000,
             duration_ms: 180_000,
         };
@@ -1037,6 +1043,7 @@ mod tests {
         let n = NativePlayback {
             url: "/a".into(),
             playing: true,
+            opening: false,
             position_ms: 0,
             duration_ms: 1_000,
         };
@@ -1589,11 +1596,21 @@ mod tests {
         let mut native = Some(NativePlayback {
             url: "/a".into(),
             playing: true,
+            opening: false,
             position_ms: 1_200,
             duration_ms: 30_000,
         });
         let s = session_for_native(&page, native.as_ref().unwrap(), &Value::Null);
         assert!(s.active && s.state == "playing", "{s:?}");
+        let buffering = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: true,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        let sb = session_for_native(&page, &buffering, &Value::Null);
+        assert!(sb.active && sb.state == "buffering" && sb.speed == 0.0, "{sb:?}");
         page_started(&mut page, &mut native);
         assert!(native.is_none());
         assert!(!session_for_page(&page, "This phone").active);

@@ -449,15 +449,36 @@ fn tell_app_playing(
     Ok(())
 }
 
-/// The share sheet for the crash report (`CrashReport.share`, tools/release/android/CrashReport.kt).
-pub fn share_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
+/// The system share sheet (`CrashReport.share`, tools/release/android/CrashReport.kt).
+pub fn share_text(
+    app: &tauri::AppHandle,
+    text: String,
+    subject: &'static str,
+    title: &'static str,
+) -> Result<(), String> {
+    use jni021::objects::JValue;
     use tauri::Manager;
     let window = app.get_webview_window(crate::MAIN).ok_or("no window")?;
     window
         .with_webview(move |wv| {
             wv.jni_handle().exec(move |env, activity, _webview| {
-                let r = crate::crash::guarded("sharing the crash report", || {
-                    call_static(env, activity, "CrashReport", "share", &text)
+                let r = crate::crash::guarded("opening the share sheet", || {
+                    let target = load_class(env, activity, "CrashReport")?;
+                    let jtext = env.new_string(&text)?;
+                    let jsubject = env.new_string(subject)?;
+                    let jtitle = env.new_string(title)?;
+                    env.call_static_method(
+                        &target,
+                        "share",
+                        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                        &[
+                            JValue::Object(activity),
+                            JValue::Object(&jtext),
+                            JValue::Object(&jsubject),
+                            JValue::Object(&jtitle),
+                        ],
+                    )?;
+                    Ok(())
                 });
                 if !matches!(r, Some(Ok(()))) {
                     if env.exception_check().unwrap_or(false) {
@@ -538,14 +559,11 @@ pub fn open_custom_tab(app: &tauri::AppHandle, url: String) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
-/// `<package>.<class>.<method>(Activity, String)`, loaded through the app's class loader.
-fn call_static(
-    env: &mut jni021::JNIEnv,
-    activity: &jni021::objects::JObject,
+fn load_class<'a>(
+    env: &mut jni021::JNIEnv<'a>,
+    activity: &jni021::objects::JObject<'_>,
     class: &str,
-    method: &str,
-    text: &str,
-) -> jni021::errors::Result<()> {
+) -> jni021::errors::Result<jni021::objects::JClass<'a>> {
     use jni021::objects::{JClass, JValue};
     let cls = env
         .call_method(activity, "getClass", "()Ljava/lang/Class;", &[])?
@@ -570,7 +588,19 @@ fn call_static(
             &[JValue::Object(&jname)],
         )?
         .l()?;
-    let target = JClass::from(target);
+    Ok(JClass::from(target))
+}
+
+/// `<package>.<class>.<method>(Activity, String)`, loaded through the app's class loader.
+fn call_static(
+    env: &mut jni021::JNIEnv,
+    activity: &jni021::objects::JObject,
+    class: &str,
+    method: &str,
+    text: &str,
+) -> jni021::errors::Result<()> {
+    use jni021::objects::JValue;
+    let target = load_class(env, activity, class)?;
     let jtext = env.new_string(text)?;
     env.call_static_method(
         &target,

@@ -34,8 +34,9 @@ const ownZone = { id: 'pixel-8-net', name: 'Pixel 8 · Speaker or headphones', o
 
 // The app's side, in the page: invoke() as Tauri's, a player that plays like the app's (each song
 // `len` ms, faster than life), its status sent as the app sends it
-const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform }) => {
-  window.pmDesktop = { version: '0.2.2', platform: platform || 'android', ...(nativePlayer ? { nativePlayer: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
+const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform, noPlaybackLog }) => {
+  const plat = platform || 'android';
+  window.pmDesktop = { version: '0.2.2', platform: plat, ...(nativePlayer ? { nativePlayer: true } : {}), ...(plat === 'android' && !noPlaybackLog ? { playbackLog: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
   const calls = window.__calls = []; window.__audioPlays = [];
   const play0 = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this); };
@@ -74,7 +75,7 @@ const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform }) => {
     // (__missSeek: the server refuses it; the song goes on from where it was)
     if (cmd === 'native_seek') { if (window.__missSeek) s.missed_seeks += 1; else s.position_ms = args.ms; send(); return null; }
     if (cmd === 'native_stop') { Object.assign(s, { url: null, transport: 'stopped', position_ms: 0, now_playing: null, ahead: null }); send(); return null; }
-    if (cmd === 'playback_log') return 'Odeion 0.2.2 (android) playback log\n2026-12-23 00:00:00.000 UTC [service] started (app)';
+    if (cmd === 'playback_log') { if (window.__failLog) throw new Error('Command playback_log not allowed'); return 'Odeion 0.2.2 (android) playback log\n2026-12-23 00:00:00.000 UTC [service] started (app)'; }
     if (cmd === 'playback_share') return null;
     throw `no command ${cmd}`;
   };
@@ -572,7 +573,7 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await r.context.close();
     }
 
-    // Settings › Playback log in Android (Copy + Share, focus retained) and desktop (Copy-only, execCommand fallback)
+    // Settings › Playback log in Android (Copy + Share, focus retained), hidden on desktop and older Android apps
     {
       const r = await open(browser, w, { nativePlayer: true, len: 60000 });
       await r.context.addInitScript(() => {
@@ -595,30 +596,32 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const cLog = await calls(r.page, 'playback_log');
       const cShare = await calls(r.page, 'playback_share');
       check(cLog.length === 1 && cShare.length === 1 && focusedAfterCopy === 'pmdlogcopy' && /\[service\] started \(app\)/.test(copied), `${at}: Android Settings Playback log copies (retaining focus) and shares (${JSON.stringify({ cLog: cLog.length, cShare: cShare.length, focusedAfterCopy })})`);
+      // On an older/restricted app that rejects playback_log, Settings shows a friendly update hint.
+      await r.page.evaluate(() => { window.__failLog = true; });
+      await noToast(r.page); await watchToasts(r.page);
+      await r.page.click('#pmdlogcopy');
+      await waitFor(() => r.page.evaluate(() => (window.__toastsSeen || []).length > 0), 3000);
+      const errToasts = await r.page.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      await r.page.evaluate(() => { window.__failLog = false; });
+      check(errToasts.some((t) => /Update the Odeion app/.test(t)) && !errToasts.some((t) => /not allowed/.test(t)), `${at}: disallowed playback_log shows friendly update message (${JSON.stringify(errToasts)})`);
       check(!r.state.errors.length, `${at}: Settings Playback log: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
 
-      // Desktop without navigator.clipboard: Copy button present (no Share), falls back cleanly to execCommand
+      // Desktop hides the Playback log row altogether (no native playback log on desktop)
       const rDesk = await open(browser, w, { nativePlayer: false, len: 60000, platform: 'linux' });
-      await rDesk.context.addInitScript(() => {
-        window.__execCopied = [];
-        try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }); } catch {}
-        document.execCommand = (cmd) => {
-          if (cmd === 'copy') { window.__execCopied.push((document.activeElement && document.activeElement.value) || ''); return true; }
-          return false;
-        };
-      });
       await fx.go(rDesk.page, '/settings/about');
-      await rDesk.page.waitForSelector('#pmdlogcopy');
-      const hasShare = await rDesk.page.$('#pmdlogshare');
-      await rDesk.page.focus('#pmdlogcopy');
-      await rDesk.page.click('#pmdlogcopy');
-      await waitFor(async () => (await rDesk.page.evaluate(() => window.__execCopied.length)) > 0);
-      const execCopied = await rDesk.page.evaluate(() => window.__execCopied[0]);
-      const focusedAfterExec = await rDesk.page.evaluate(() => document.activeElement && document.activeElement.id);
-      check(!hasShare && focusedAfterExec === 'pmdlogcopy' && /\[service\] started \(app\)/.test(execCopied), `${at}: Desktop Settings Playback log hides Share and copies via execCommand (${JSON.stringify({ hasShare: !!hasShare, focusedAfterExec, execCopied })})`);
+      await rDesk.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      check(!await rDesk.page.$('#pmdlogcopy') && !await rDesk.page.$('#pmdlogshare'), `${at}: Desktop Settings hides Playback log`);
       check(!rDesk.state.errors.length, `${at}: Desktop Settings Playback log: no page errors (${rDesk.state.errors.join(' | ')})`);
       await rDesk.context.close();
+
+      // Older Android app without playbackLog flag hides Playback log instead of failing with raw error
+      const rOld = await open(browser, w, { nativePlayer: true, len: 60000, noPlaybackLog: true });
+      await fx.go(rOld.page, '/settings/about');
+      await rOld.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      check(!await rOld.page.$('#pmdlogcopy') && !await rOld.page.$('#pmdlogshare'), `${at}: older Android app without playbackLog hides Playback log`);
+      check(!rOld.state.errors.length, `${at}: older Android app Settings: no page errors (${rOld.state.errors.join(' | ')})`);
+      await rOld.context.close();
     }
   }
   await browser.close();

@@ -156,7 +156,7 @@ jobs:
           # typed address and token but the connect form never submitted (the page stayed on "None
           # found"), and screencap returns the emulator's gfxstream assertion instead of a picture.
           zone_full='{"include":[{"api":"30","target":"google_apis"},{"api":"35","target":"google_apis"}]}'
-          if [ "$full" = true ]; then zm=$zone_full; rm=$three; um=$two; bm=$three; pm=$three; else zm=$one; rm=$one; um=$one; bm=$one; pm=$one; fi
+          if [ "$full" = true ]; then zm=$zone_full; rm=$three; um=$two; bm=$three; pm=$three; else zm=$one; rm=$one; um=$one; bm=$one; pm=$two; fi
           {
             echo "zone=$zone"; echo "ring=$ring"; echo "update=$update"; echo "background=$background"; echo "node=$node"; echo "sources=$sources"; echo "phone=$phone"
             echo "zone_matrix=$zm"; echo "ring_matrix=$rm"; echo "update_matrix=$um"; echo "background_matrix=$bm"; echo "phone_matrix=$pm"
