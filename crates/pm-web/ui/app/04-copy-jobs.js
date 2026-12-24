@@ -213,7 +213,16 @@
     };
     const loadList = async (kind) => {
       const box = $('#cplist', d);
-      const hadRetry = keyedLast && document.activeElement && document.activeElement.id === 'cplretry';
+      let hadRetry = keyedLast && document.activeElement && document.activeElement.id === 'cplretry';
+      const focusRetryList = () => {
+        if (!hadRetry) return;
+        hadRetry = false;
+        const a = document.activeElement;
+        if (!a || a === document.body) {
+          const first = $('[data-cpid]', box) || $('#cpq', d);
+          if (first) first.focus({ preventScroll: true });
+        }
+      };
       box.innerHTML = skelRows(4) + SLOW; const gen = ++loadGen; slowNote(box, () => gen === loadGen);
       try {
         if (kind === 'artists') lists.artists = await api('GET', '/library/artists');
@@ -226,6 +235,7 @@
             const page = await api('GET', `/library/albums?limit=1000${after != null ? `&after=${after}` : ''}`);
             if (gen !== loadGen) return;
             got = got.concat(page); partial.albums = got; pickList(kind);
+            focusRetryList();
             if (page.length < 1000 || !page.length) break;
             after = page[page.length - 1].id;
           }
@@ -247,11 +257,7 @@
       }
       if (gen === loadGen) {
         pickList(kind);
-        const a = document.activeElement;
-        if (hadRetry && (!a || a === document.body)) {
-          const first = $('[data-cpid]', box) || $('#cpq', d);
-          if (first) first.focus({ preventScroll: true });
-        }
+        focusRetryList();
       }
     };
     let loadGen = 0;

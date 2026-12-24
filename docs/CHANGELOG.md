@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Deleting a collection stays on the page you moved to if you left while it ran.** A failed Delete also resets the button right away instead of leaving "Really delete?" behind, and retrying a long album list in Copy to your homeserver moves keyboard focus onto the first album as soon as the first page arrives. Tests: `tools/ui-playlist-held-enter.js`, `tools/ui-copy-jobs-retry.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

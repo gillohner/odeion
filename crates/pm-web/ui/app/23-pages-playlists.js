@@ -470,12 +470,32 @@
               const fa = document.activeElement; if (key === 'description' && (!fa || fa === document.body) && state.view === 'playlist' && state.viewArg === plId) { const to = $('#pldesc') || $('#plmore'); if (to) to.focus({ preventScroll: true }); } } catch (er) { toast(er.message, 'error'); }
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
+          const deleteCollection = async () => {
+            try {
+              await api('DELETE', `/playlists/${d.summary.id}`);
+              toast('Collection deleted');
+              if (state.view === 'playlist' && state.viewArg === plId) setView('playlists');
+              return true;
+            } catch (er) {
+              toast(er.message, 'error');
+              return false;
+            }
+          };
           $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [{ label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
-            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from this node and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (!ok) return; try { await api('DELETE', `/playlists/${d.summary.id}`); toast('Collection deleted'); setView('playlists'); } catch (er) { toast(er.message, 'error'); } } }])] });
+            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from this node and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (ok) await deleteCollection(); } }])] });
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
-          if ($('#pldel')) $('#pldel').onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-          if ($('#pldel')) $('#pldel').onclick = async () => { if (!$('#pldel').dataset.armed) { $('#pldel').dataset.armed = '1'; $('#pldel').innerHTML = `${icon('trash')} Really delete?`; setTimeout(() => { if ($('#pldel')) { delete $('#pldel').dataset.armed; $('#pldel').innerHTML = `${icon('trash')} Delete`; } }, 3000); return; } try { await api('DELETE', `/playlists/${d.summary.id}`); toast('Collection deleted'); setView('playlists'); } catch (e) { toast(e.message, 'error'); } };
+          const delBtn = $('#pldel');
+          if (delBtn) {
+            let delTimer = null;
+            const disarm = () => { clearTimeout(delTimer); delTimer = null; if (!delBtn.isConnected) return; delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; };
+            delBtn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+            delBtn.onclick = async () => {
+              if (!delBtn.dataset.armed) { delBtn.dataset.armed = '1'; delBtn.innerHTML = `${icon('trash')} Really delete?`; clearTimeout(delTimer); delTimer = setTimeout(disarm, 3000); return; }
+              clearTimeout(delTimer); delTimer = null;
+              if (!(await deleteCollection())) disarm();
+            };
+          }
           // (Remove chosen from the keyboard in the row's ⋯ menu, as phones offer it: the menu gave the
           // focus back to that ⋯, so it goes on to the next song's ⋯, a card's if that one is a card)
           const viaMenu = (b) => { const fa = document.activeElement; const row = b.closest('[data-srow]'); return keyedLast && fa && row && row.contains(fa) && fa.matches('button[data-smore], button[data-cmore]'); };

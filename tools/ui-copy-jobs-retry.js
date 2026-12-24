@@ -388,6 +388,7 @@ async function runWidth(browser, width) {
     await page.locator('#cplretry').focus();
     await page.keyboard.press('Enter');
     await page.waitForSelector('[data-cpid="104"]', { timeout: 5000 });
+    check(await until(() => page.evaluate(() => document.activeElement?.dataset?.cpid === '100')), `${tag} Albums: keyboard retry focuses the first album row as soon as page 1 draws`);
     await page.locator('[data-cpid="104"]').focus();
     const drawn = await page.evaluate(() => { document.querySelector('#cplist').firstElementChild.dataset.mark = '1'; return true; });
     stateCfg.albumsHold.go();
