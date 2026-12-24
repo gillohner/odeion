@@ -137,7 +137,7 @@
       const act = watchAct(had && !!sel);
       libraryChangedNow();
       if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); }
-      if (state.view === 'library') render();
+      if (state.view === 'library') render(); else if (state.view === 'item') renderAfterTyping();
       if (had && sel) {
         try {
           while (lastDrawing && lastDrawing.on) await lastDrawing.done.catch(() => {});
@@ -331,13 +331,26 @@
   // (a comment deleted while a fresh read is already on its way stays gone when that read answers)
   let commentDelSeq = 0;
   const commentsDeleted = new Map();
+  // (the focus after a delete, handed to the read under way, also when the page is drawn once more before it answers)
+  const commentDelFocus = new Map(); // item's uri -> { typing, act, gen }
+  const takeDelFocus = (uri) => { const df = commentDelFocus.get(uri); commentDelFocus.delete(uri); return df && df.gen === navGen ? df : null; };
   let heldPostEnter = false;
   document.addEventListener('keyup', (e) => { if (e.key === 'Enter') heldPostEnter = false; }, true);
   document.addEventListener('pointerdown', () => { heldPostEnter = false; }, true);
   window.addEventListener('blur', () => { heldPostEnter = false; });
-  const commentWriting = () => $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
+  // (or a comment just posted, until the list shows it: its box is empty then, and the focus still on Post)
+  const commentWriting = () => !!$('.comment-form button[aria-busy="true"]') || $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   // (the notes box, open, too)
   const commentTyping = () => !!$('#notesedit:not([hidden])') || commentWriting();
+  // Draws the page again, or, with a comment or a tag being typed on it, once that is done (one redraw, however
+  // often it was asked for; none when another page is opened)
+  let typingDraw = -1; // (navGen of the page whose redraw waits)
+  const renderAfterTyping = () => {
+    if (!commentWriting()) { render(); return; }
+    const gen = navGen; if (typingDraw === gen) return; typingDraw = gen;
+    const look = () => setTimeout(() => { if (gen !== navGen) return; if (commentWriting()) { look(); return; } typingDraw = -1; render(); }, 250);
+    look();
+  };
   const mountComments = (sec) => {
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
@@ -375,7 +388,7 @@
     let reads = 0;
     // (the comment box; the section's heading after a tap on a phone, where the box would bring the keyboard up)
     const rowOf = (post) => $$('li.comment', body).find((x) => x.dataset.cpost === post);
-    const focusTop = (typing) => { const box = typing && $(':scope > form.comment-form textarea', body); if (box) box.focus({ preventScroll: true }); else { const h = $('h3', sec); if (h) focusPage(h); } };
+    const focusTop = (typing, cs = sec) => { const box = typing && cs && $('.comments-body > form.comment-form textarea', cs); if (box) box.focus({ preventScroll: true }); else { const h = cs && $('h3', cs); if (h) focusPage(h); } };
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
     // (someone typing in a comment box keeps it: the redraw would drop the focus to the page,
@@ -410,7 +423,7 @@
       let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
         if (!fresh()) return;
         sec._loading = false;
-        const df = sec._delFocus; sec._delFocus = null;
+        const df = takeDelFocus(uri);
         const failed = `<div class="notice warn retry" data-cunread>Couldn’t read the comments: ${esc(e.message)} ${again}</div>`;
         // (someone typing keeps their box, and the focus in it: only the notice changes)
         const a = typingBox(); const was = a && $('[data-cunread]', body); const top = a && $(':scope > form.comment-form', body);
@@ -424,7 +437,8 @@
       const comments = (t.comments || []).filter((c) => !(commentsDeleted.get(c.post) > delSeq0));
       sec._loading = false;
       draw(body, `${commentForm('Add a public comment')}${comments.length ? `<ul class="comments">${comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`);
-      if (sec._delFocus) { const df = sec._delFocus; sec._delFocus = null; if (!df.act.acted() && sec.isConnected && lostFocus()) focusTop(df.typing); df.act.stop(); }
+      const df = takeDelFocus(uri);
+      if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) focusTop(df.typing); df.act.stop(); }
     };
     // The count beside a comment is the replies listed under it. The node reads 20 at most and leaves
     // out what is no comment (a rating, a picture), so a longer thread keeps its number
@@ -561,7 +575,6 @@
         const had = !li0.isConnected || li0.contains(document.activeElement); const typing = shellMode() !== 'phone' || keyedLast; const act = watchAct(had, d);
         const liveSec = () => (sec.isConnected ? sec : $$('[data-curi]', main).find((s) => s.dataset.curi === uri));
         const liveRow = (cs) => { const b = cs && $('.comments-body', cs); return b && $$('li.comment', b).find((x) => x.dataset.cpost === li0.dataset.cpost); };
-        const focusIn = (cs) => { const b = typing && cs && $('.comments-body > form.comment-form textarea', cs); if (b) b.focus({ preventScroll: true }); else { const h = cs && $('h3', cs); if (h) focusPage(h); } };
         try {
           await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted');
           commentsDeleted.set(d.dataset.cdel, ++commentDelSeq);
@@ -572,8 +585,8 @@
           const mine = () => had && !act.acted() && !!cs && cs.isConnected && lostFocus();
           if (!li) {
             if (mine() && cs) {
-              if (cs._loading) cs._delFocus = { typing, act };
-              else { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusIn(cs); }
+              if (cs._loading) commentDelFocus.set(uri, { typing, act, gen: navGen });
+              else { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusTop(typing, cs); }
             }
             return;
           }
@@ -583,8 +596,8 @@
           li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1));
           // (the last one listed: the words of an empty list, unless more is there that isn't listed or couldn't be read)
           if (!$(':scope > li.comment', ul)) { if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) ul.remove(); else ul.outerHTML = `<p class="muted small">No ${over ? 'replies' : 'comments'} yet.</p>`; }
-          if (mine()) { const b = next && $(':scope > .toolbar button', next); if (b) b.focus({ preventScroll: true }); else focusIn(cs); }
-        } catch (err) { toast(err.message, 'error'); const cs = liveSec(); const li = li0.isConnected ? li0 : liveRow(cs); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { if (!(liveSec() || {})._delFocus) act.stop(); }
+          if (mine()) { const b = next && $(':scope > .toolbar button', next); if (b) b.focus({ preventScroll: true }); else focusTop(typing, cs); }
+        } catch (err) { toast(err.message, 'error'); const cs = liveSec(); const li = li0.isConnected ? li0 : liveRow(cs); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { if ((commentDelFocus.get(uri) || {}).act !== act) act.stop(); }
       }
     });
     show();

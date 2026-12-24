@@ -183,7 +183,7 @@
             const refs = p.about.filter(isRef);
             const credit = aboutCredit(p);
             if (!refs.length && !credit) return '';
-            return `<details class="section idetails" id="idetails"${wasDetailsOpen ? ' open' : ''}><summary><h3>Details</h3></summary>${credit}${refs.length ? `<dl class="kv">${refs.map((f) => `<dt>${esc(f.label)}</dt><dd>${factValue(f)}</dd>`).join('')}</dl>` : ''}</details>`;
+            return `<details class="section idetails" id="idetails"${detailsOpen ? ' open' : ''}><summary><h3>Details</h3></summary>${credit}${refs.length ? `<dl class="kv">${refs.map((f) => `<dt>${esc(f.label)}</dt><dd>${factValue(f)}</dd>`).join('')}</dl>` : ''}</details>`;
           };
           const aboutHtml = (p) => {
             const at = p.about_text;
@@ -198,7 +198,7 @@
           const oldColls = again ? $('#icollections', main) : null;
           const oldConcerts = again ? $('#iconcerts', main) : null;
           const prevDetails = again ? $('#idetails', main) : null;
-          const wasDetailsOpen = prevDetails ? prevDetails.open : window.innerWidth >= 600;
+          let detailsOpen = prevDetails ? prevDetails.open : window.innerWidth >= 600;
           const wasBlurbOpen = again ? !!($('#iblurbmore', main) && $('#iblurb', main) && !$('#iblurb', main).classList.contains('clamp')) : false;
           const wasNotesOpen = again ? !!($('#notesmore', main) && $('#notes', main) && !$('#notes', main).classList.contains('clamp')) : false;
           const place = again ? keepPlace() : null;
@@ -287,7 +287,6 @@
               if (!html) {
                 el.remove();
                 if (had && lostFocus()) {
-                  if (state.placeHold) state.placeHold();
                   const to = $('#imore', main) || $('[data-back]', main);
                   if (to) to.focus({ preventScroll: true });
                   else focusPage();
@@ -299,7 +298,6 @@
               if (bindFn) bindFn();
               if (back) back();
               if (had && lostFocus()) {
-                if (state.placeHold) state.placeHold();
                 const sec = $(`#${secId}`, main);
                 const to = (sec && $('button, a[href], [tabindex]:not([tabindex="-1"])', sec)) || $('#imore', main) || $('[data-back]', main);
                 if (to) to.focus({ preventScroll: true });
@@ -364,7 +362,8 @@
             bindReviewRow(target, myReview);
             if (wasNotesOpen) {
               const nb = $('#notes', main); const nm = $('#notesmore', main);
-              if (nb && nm && !nm.hidden) { nb.classList.remove('clamp'); nm.textContent = 'Less'; nm.setAttribute('aria-expanded', 'true'); }
+              // (under an open notes box, which hides them, they come back open too)
+              if (nb && nm && (!nm.hidden || nb.hidden)) { nb.classList.remove('clamp'); nm.textContent = 'Less'; nm.setAttribute('aria-expanded', 'true'); }
             }
           }
           $$('[data-view="sources"]', main).forEach((a) => a.onclick = inAppClick(() => openConnect(a)));
@@ -378,10 +377,7 @@
           const sh = $('#ishuffle'); if (sh) sh.onclick = (e) => playAll(true, 'replace', e.currentTarget);
           // Nothing here plays (the archive restricts the item): Play and Shuffle say why, off
           if (pg.unavailable) for (const b of [$('#iplay'), sh]) if (b) { b.disabled = true; b.title = pg.unavailable; }
-          $('#izone').onclick = (e) => {
-            const iz = e.currentTarget;
-            showMenu(iz, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (!pg.unavailable) return playAll(false, 'replace', iz); } }))]);
-          };
+          $('#izone').onclick = (e) => { const iz = e.currentTarget; playOnMenu(iz, () => (pg.unavailable ? null : playAll(false, 'replace', iz))); };
           $('#ifav').onclick = async () => {
             // A file not matched yet: "Which song is this?" first, then the heart
             // As it is now (the page stays on screen while it is drawn again): a second press undoes the first
@@ -447,14 +443,15 @@
               if (isListener()) np.about = (np.about || []).filter((f) => f.label !== 'File');
               // With an article now: the top part in place and Details at the foot; else About whole, as drawn
               const sec = $('#iabout', main); const got = { ...np, about: np.about || [] };
+              const blurbOpen = !!$('#iblurbmore', main) && !$('#iblurb', main).classList.contains('clamp');
               if (sec) {
                 if (got.about_text && got.about_text.text) {
                   // The music first: the top part goes under the hero (About was at the foot while pending)
-                  sec.remove(); const old = $('#idetails', main); if (old) old.remove();
+                  sec.remove(); const old = $('#idetails', main); if (old) { detailsOpen = old.open; old.remove(); }
                   const hero = $('.hero', main); if (hero) hero.insertAdjacentHTML('afterend', aboutTopHtml(got)); else main.insertAdjacentHTML('afterbegin', aboutTopHtml(got));
                   main.insertAdjacentHTML('beforeend', aboutDetailsHtml(got));
                 } else sec.outerHTML = aboutHtml(got);
-                bindBlurb();
+                bindBlurb(blurbOpen);
               }
               const ph = np.image && !pg.image && $('.hero .art.placeholder', main);
               // The picture goes over the monogram (and under the source badge), so one that fails to load leaves the monogram

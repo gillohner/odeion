@@ -175,6 +175,9 @@
     // A click outside only closes the menu (it does not also press what is under it).
     setTimeout(() => { const outside = (e) => { if (menuEl.hidden) { document.removeEventListener('click', outside, true); return; } if (!menuEl.contains(e.target)) { e.stopPropagation(); e.preventDefault(); document.removeEventListener('click', outside, true); closeMenu(); } }; document.addEventListener('click', outside, true); }, 0);
   };
+  // Play on… on the page of a song, album, artist or collection: the zone in use is marked, the one picked is
+  // used from now on and `play` starts there (its promise keeps the button busy). For everyone: a zone can have any name
+  const playOnMenu = (btn, play) => showMenu(btn, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); return play(); } }))], { all: true });
   // Songs not identified yet go in too, kept on this node until they are: the toast says how many
   // of the n songs, after an add to a playlist picked or a new one. A song from a page (itemMenu)
   // comes as { id, local }: its page id says whether it is matched.

@@ -55,7 +55,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         body: JSON.stringify({
           mine: suggestions.mine.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
           following: suggestions.following.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
-          genres: suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
+          // (the file's genres in their own spelling: the page leaves one out whose tag is there)
+          genres: [...suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)), ...['Hypnotic', 'Late-Night'].map((label) => ({ label, origin: 'genre', count: 0, by: [] }))],
         }),
       }));
       await page.route('**/v1/tags/rename', (route) => {
@@ -151,6 +152,10 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(writeLog.some((w) => w.op === 'put' && w.label === 'hypnotic'), `${at}: one tap wrote tag #hypnotic`);
       check(await page.$('.tag-d1') === null, `${at}: D1 public notice shows once and hides after first tag`);
 
+      // The suggestions asked again leave it out in every spelling
+      check(await page.waitForFunction(() => !document.querySelector('#nptagsugg [data-tsugg="hypnotic"]') && document.querySelector('#nptagsugg [data-tsugg="hardcore"]'), null, { timeout: 15000 }).then(() => true, () => false)
+        && await page.$('#nptagsugg [data-tsugg="Hypnotic"]') === null, `${at}: Now playing offers no tag that is there already, also spelled Hypnotic`);
+
       // Remove tag with X button in Now playing
       await page.click('[data-nptagrm="hypnotic"]');
       await page.waitForFunction(() => !document.querySelector('[data-np-tag="hypnotic"]'));
@@ -179,6 +184,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.keyboard.press('Enter');
       await page.waitForSelector('.tagdialog [data-tdopen="held-ime"]');
       check(puts() === 1, `${at}: Enter pressed anew sends the tag once (${puts()})`);
+      const ime = await page.evaluate(() => { const inp = document.querySelector('#tdinput'); const send = (extra) => { const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...extra }); inp.dispatchEvent(e); return e.defaultPrevented; }; return [send({ isComposing: true }), send({ keyCode: 229 })]; });
+      check(ime.every(Boolean), `${at}: the Enter that ends a word of an input method sends nothing (${ime})`);
       await page.waitForFunction(() => !document.querySelector('#tdinput').readOnly);
       // Focus stays on suggestion chip (aria-disabled, not disabled) while tag is being saved
       let releasePut; const holdPut = new Promise((r) => { releasePut = r; });
@@ -205,6 +212,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
       check(writeLog.filter((w) => w.op === 'put' && w.label === 'late-night').length === 1, `${at}: duplicate Enter while saving sends only one PUT`);
       check(await page.evaluate(() => document.activeElement?.id === 'tdinput'), `${at}: the box keeps the focus moved to it while the tag was saved`);
+      check(await page.$$eval('.tagdialog [data-tsugg]', (b) => b.map((x) => x.dataset.tsugg)).then((l) => l.includes('Hypnotic') && !l.includes('Late-Night')), `${at}: the Tag dialog offers no tag that is there already, also spelled Late-Night`);
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…

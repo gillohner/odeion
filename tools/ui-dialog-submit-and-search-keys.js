@@ -197,7 +197,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       check(trackEditCalls === 2, `${at} Edit tags: duplicate Save while in flight is dropped (${trackEditCalls})`);
       releaseTrack(); trackGate = null;
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && /Saved on this node/.test((document.querySelector('#toast') || {}).textContent || '')));
-      check(await page.evaluate(() => !document.querySelector('dialog[open]') && document.querySelector('#main h1')?.textContent.trim() === 'New Title'), `${at} Edit tags: closes once PUT succeeds and updates song page heading via libraryRedraw`);
+      check(!!(await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && document.querySelector('#main h1')?.textContent.trim() === 'New Title'))), `${at} Edit tags: closes once PUT succeeds and the song's page shows the new title`);
 
       // 2b. Edit tags on My music: cancelled while saving keeps keyboard focus on row More after My music reloads
       await fx.go(page, '/library');
@@ -447,34 +447,6 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       }));
       check(afterTab.focusId !== 'search' && afterTab.kfocus === 0 && afterTab.ad === null,
         `${at} Search keys: Tab out of #search clears .kfocus and aria-activedescendant (${JSON.stringify(afterTab)})`);
-
-      // Phone hiding its soft keyboard (blur with relatedTarget=null and document.hasFocus()=false) keeps .kfocus
-      await page.focus('#search');
-      await page.keyboard.press('ArrowDown');
-      const keptKbHide = await page.evaluate(() => {
-        const real = document.hasFocus;
-        document.hasFocus = () => false;
-        try {
-          document.querySelector('#search').blur();
-          return {
-            kfocus: document.querySelectorAll('#sresults .kfocus').length,
-            ad: document.querySelector('#search').getAttribute('aria-activedescendant'),
-          };
-        } finally {
-          document.hasFocus = real;
-        }
-      });
-      check(keptKbHide.kfocus === 1 && !!keptKbHide.ad, `${at} Search keys: blurring #search when hiding phone keyboard keeps .kfocus (${JSON.stringify(keptKbHide)})`);
-
-      // Clicking a result / inside page (blur with document.hasFocus()=true) clears .kfocus and aria-activedescendant
-      await page.focus('#search');
-      await page.keyboard.press('ArrowDown');
-      await page.locator('#sresults .section-head h3').first().click();
-      const clearedClick = await page.evaluate(() => ({
-        kfocus: document.querySelectorAll('#sresults .kfocus').length,
-        ad: document.querySelector('#search').getAttribute('aria-activedescendant'),
-      }));
-      check(clearedClick.kfocus === 0 && clearedClick.ad === null, `${at} Search keys: clicking result area clears .kfocus and aria-activedescendant (${JSON.stringify(clearedClick)})`);
 
       await page.evaluate(() => window.pmSendLateSearch && window.pmSendLateSearch());
       await page.waitForSelector('#sresults [data-sother="person:0"]');

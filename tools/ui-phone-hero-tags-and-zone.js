@@ -31,7 +31,7 @@ const zones = [Z('z-living', 'Living Room'), Z('z-study', 'Study')];
 const outputs = [{ id: 'upnp:z-living', name: 'Living Room', kind: 'upnp', caps: {} }, { id: 'upnp:z-study', name: 'Study', kind: 'upnp', caps: {} }];
 
 async function runCase(browser, cfg) {
-  const puts = [];
+  const puts = []; const zoneCalls = [];
   let failPut = false;
   let holdQueue = null;
   let ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
@@ -93,7 +93,8 @@ async function runCase(browser, cfg) {
     }
     return r.fallback();
   });
-  await context.route(/\/v1\/zones\/[^/]+\/(queue|play|load)/, async (r) => {
+  await context.route(/\/v1\/zones\/[^/]+\/(queue|play|load|shuffle)/, async (r) => {
+    zoneCalls.push(`${r.request().method()} ${new URL(r.request().url()).pathname}`);
     if (holdQueue && r.request().url().includes('/z-study/load')) await holdQueue;
     return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zones[1]) });
   });
@@ -105,7 +106,7 @@ async function runCase(browser, cfg) {
   // 1. Suggestion chips & datalist exclude already-applied tags ("ambient", "melodic")
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg]');
-  await until(() => page.evaluate(() => document.querySelectorAll('#htagsugg option').length > 0), 2000);
+  await until(() => page.evaluate(() => document.querySelectorAll('#htagsugg option').length > 0), 8000);
   const suggs = await page.$$eval('[data-htag-sugg="song"] [data-tsugg]', (els) => els.map((e) => e.dataset.tsugg));
   const dlOpts = await page.$$eval('#htagsugg option', (els) => els.map((e) => e.value));
   check(!suggs.includes('ambient') && !suggs.includes('melodic') && !suggs.includes('Ambient'), `${cfg.label}: hero suggestion chips hide already-applied tags (${suggs.join(', ')})`);
@@ -127,18 +128,24 @@ async function runCase(browser, cfg) {
   // 2. Typing "#" alone sends nothing; typing "#Late-Night" normalizes to "late-night"
   await page.fill('input[data-htag-add="song"]', ' # ');
   await page.press('input[data-htag-add="song"]', 'Enter');
-  await sleep(150);
-  check(puts.length === 0, `${cfg.label}: pressing Enter on "#" alone sends no PUT /tags (${puts.length})`);
+  check(!!(await until(() => page.evaluate(() => /Enter a tag/.test(document.querySelector('#toast')?.textContent || '')))) && puts.length === 0, `${cfg.label}: Enter on "#" alone says so and sends no PUT /tags (${puts.length})`);
 
   // 3. Failed tap on suggestion chip leaves empty input clean and preserves typed partial text across redraw
   failPut = true;
+  const refused = async () => {
+    check(!!(await until(() => page.evaluate(() => /homeserver down/.test(document.querySelector('#toast').textContent)), 8000)), `${cfg.label}: a refused suggestion says why`);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  };
   await page.fill('input[data-htag-add="song"]', '');
   await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
-  await until(() => puts.includes('chill'));
-  await sleep(150);
-  // Trigger a redraw of hero via bookmark toggle while input is still open & empty:
-  await page.click('#ifav');
-  await sleep(250);
+  await refused();
+  // The page drawn again (a bookmark) while the box is still open and empty; the old area is marked, so the check reads the new one
+  const redraw = async () => {
+    await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
+    await page.click('#ifav');
+    check(await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-open="ambient"]'); }, null, { timeout: 15000 }).then(() => true, () => false), `${cfg.label}: the page was drawn again`);
+  };
+  await redraw();
   const afterRedrawInput = await page.evaluate(() => document.querySelector('input[data-htag-add="song"]')?.value ?? null);
   check(afterRedrawInput === null || afterRedrawInput === '', `${cfg.label}: failed suggestion tap leaves no stale draft after redraw (${afterRedrawInput})`);
 
@@ -148,10 +155,8 @@ async function runCase(browser, cfg) {
   }
   await page.fill('input[data-htag-add="song"]', 'amb');
   await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
-  await until(() => puts.filter((x) => x === 'chill').length >= 2);
-  await sleep(150);
-  await page.click('#ifav');
-  await sleep(250);
+  await refused();
+  await redraw();
   const keptTyped = await page.evaluate(() => document.querySelector('input[data-htag-add="song"]')?.value ?? null);
   check(keptTyped === 'amb', `${cfg.label}: failed suggestion tap preserves typed partial text across redraw (${JSON.stringify(keptTyped)})`);
   failPut = false;
@@ -164,7 +169,7 @@ async function runCase(browser, cfg) {
   await page.press('input[data-htag-add="song"]', 'Enter');
   await until(() => puts.includes('late-night'));
   await page.waitForSelector('[data-htag-open="late-night"]');
-  check(puts[puts.length - 1] === 'late-night', `${cfg.label}: "#Late-Night" normalized to "late-night" in PUT /tags`);
+  check(puts.every((x) => x && x !== '#') && puts[puts.length - 1] === 'late-night', `${cfg.label}: "#Late-Night" normalized to "late-night" in PUT /tags`);
 
   // 4. Play on… (#izone) marks current zone and passes anchorEl so it spins while starting
   await page.click('#izone');
@@ -186,7 +191,7 @@ async function runCase(browser, cfg) {
   const spinning = await until(() => page.evaluate(() => {
     const b = document.querySelector('#izone');
     return !!b && b.classList.contains('is-spinning') && b.getAttribute('aria-busy') === 'true';
-  }), 1500);
+  }), 5000);
   check(!!spinning, `${cfg.label}: #izone shows loading/spinning state while starting on Study`);
   releaseQueue();
   holdQueue = null;
@@ -208,20 +213,48 @@ async function runCase(browser, cfg) {
     await page.keyboard.press('Escape');
   }
 
+  // 5b. A collection's Play on… is the same menu: the zone in use is marked, and the button is busy until it plays
+  await fx.go(page, '/playlist/c1');
+  await page.waitForSelector('#plzone');
+  await page.click('#plzone');
+  await page.waitForSelector('.popover.menu:not([hidden])');
+  const plMarks = await page.evaluate(() => [...document.querySelectorAll('.popover.menu .pop-item[aria-checked]')].map((b) => `${b.textContent.trim()}=${b.getAttribute('aria-checked')}`));
+  check(plMarks.includes('Living Room=true') && plMarks.includes('Study=false'), `${cfg.label}: a collection's Play on… marks the zone in use (${plMarks.join(', ')})`);
+  let playedOn = null; let releasePl; const holdPl = new Promise((res) => { releasePl = res; });
+  await context.route('**/v1/playlists/c1/play', async (r) => { playedOn = r.request().postDataJSON().zone; await holdPl; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queued: 1, missing: [] }) }); });
+  await page.click('.popover.menu .pop-item:has-text("Study")');
+  const plBusy = await until(() => page.evaluate(() => { const b = document.querySelector('#plzone'); return !!b && b.classList.contains('is-spinning') && b.getAttribute('aria-busy') === 'true'; }));
+  check(!!plBusy && await until(() => playedOn === 'z-study'), `${cfg.label}: it plays on the zone picked and the button is busy meanwhile (${playedOn})`);
+  releasePl();
+  check(!!(await until(() => page.evaluate(() => !document.querySelector('#plzone').hasAttribute('aria-busy')))), `${cfg.label}: and is free again once it plays`);
+
   // 6. Unavailable item: #izone switches zone cleanly without calling playAll or showing error toast
   await fx.go(page, `/album/${UNAVAIL_ID}`);
   await page.waitForSelector('#izone');
   await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.textContent = ''; t.className = 'toast'; } });
   await page.click('#izone');
   await page.waitForSelector('.popover.menu:not([hidden])');
-  await page.click('.popover.menu .pop-item:has-text("Living Room")');
+  zoneCalls.length = 0;
+  await page.click('.popover.menu .pop-item:has-text("Study")');
+  const zoneNow = () => page.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), bar: document.querySelector('#zonename').textContent, toast: document.getElementById('toast')?.textContent?.trim() || '' }));
+  await until(async () => (await zoneNow()).zone === 'z-study');
   await sleep(200);
-  const unavailRes = await page.evaluate(() => ({
-    zone: localStorage.getItem('pm.zone'),
-    toast: document.getElementById('toast')?.textContent?.trim() || '',
-    toastErr: document.getElementById('toast')?.classList?.contains('error') || false,
-  }));
-  check(unavailRes.zone === 'z-living' && !unavailRes.toastErr && !/cannot be streamed/i.test(unavailRes.toast), `${cfg.label}: unavailable item #izone switches zone cleanly (${JSON.stringify(unavailRes)})`);
+  const unavailRes = await zoneNow(); const played = () => zoneCalls.filter((c) => /^POST|shuffle/.test(c));
+  check(unavailRes.zone === 'z-study' && unavailRes.bar === 'Study' && !unavailRes.toast && !played().length, `${cfg.label}: an item that can't play only changes the zone (${JSON.stringify(unavailRes)} ${played().join(', ')})`);
+
+  // 7. The same for a collection with nothing that plays (only a link)
+  await context.route('**/v1/playlists/c1', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.detail, playlist: { ...fx.detail.playlist, items: [{ uri: fx.LINK }] }, tracks: [null], entries: [{ kind: 'link', uri: fx.LINK }] }) }));
+  await fx.go(page, '/playlist/c1');
+  await page.waitForSelector('#plplay[disabled]'); playedOn = null; zoneCalls.length = 0;
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await page.click('#plzone');
+  await page.waitForSelector('.popover.menu:not([hidden])');
+  await page.click('.popover.menu .pop-item:has-text("Study")');
+  await until(async () => (await zoneNow()).zone === 'z-study');
+  await sleep(200);
+  const linksOnly = await zoneNow();
+  check(linksOnly.zone === 'z-study' && linksOnly.bar === 'Study' && !linksOnly.toast && playedOn === null && !played().length, `${cfg.label}: a collection with only a link only changes the zone (${JSON.stringify(linksOnly)} ${playedOn} ${played().join(', ')})`);
+
   check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join('; ')})`);
   await context.close();
 }

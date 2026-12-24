@@ -56,17 +56,13 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let failDel = false;
       let postsSent = 0;
       let getsAsked = 0; // (reads of the comments of this page, not of replies)
-      let sendLibChanged = null;
 
       const { page, context, state } = await fx.create(browser, width, {
         mobile,
         fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
       });
-      await page.routeWebSocket(/\/v1\/events/, (ws) => {
-        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
-        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
-        sendLibChanged = () => ws.send(JSON.stringify({ type: 'library_changed' }));
-      });
+      // (the whole page drawn again, as after a bookmark; not a click of theirs, which would end the focus rules)
+      const redrawPage = () => page.evaluate(() => document.querySelector('#ifav').click());
 
       await page.route('**/v1/comments*', async (r) => {
         const req = r.request();
@@ -353,7 +349,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'redraw delete in flight');
         const readsPre = getsAsked;
         await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
-        if (sendLibChanged) sendLibChanged();
+        await redrawPage();
         await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelectorAll('#icomments li.comment').length === 2, 'full redraw listed comments before DELETE finished');
         const countAfterRedraw = await page.evaluate(() => document.querySelectorAll('#icomments li.comment').length);
         check(countAfterRedraw === 2 && getsAsked > readsPre, `${at}: full-page redraw ran while DELETE was in flight (${getsAsked - readsPre} GET)`);
@@ -375,13 +371,35 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'late delete in flight');
         let releaseLateGet; getGate = new Promise((res) => { releaseLateGet = res; });
         const lateReadsPre = getsAsked;
-        if (sendLibChanged) sendLibChanged();
-        await sleep(80);
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === lateReadsPre; k++) await sleep(40);
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the last delete's words)
         releaseLateDel(); delGate = null;
         await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
         releaseLateGet(); getGate = null;
         await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
         check(getsAsked > lateReadsPre && await page.evaluate(() => !document.querySelector('#icomments li.comment') && document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: stale GET /comments answering after DELETE does not resurrect deleted comment and moves focus to textarea`);
+
+        // The page drawn once more while that read still waits: the focus still gets its place
+        topThread = [{ post: post(ME, '0034TWICE'), id: '0034TWICE', author: ME, name: 'Me', content: 'Drawn twice', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'Drawn twice' }).waitFor();
+        await sec.locator('li.comment [data-cdel]').focus();
+        let releaseTwiceDel; delGate = new Promise((res) => { releaseTwiceDel = res; });
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).press('Enter');
+        await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'delete before two redraws in flight');
+        let releaseTwiceGet; getGate = new Promise((res) => { releaseTwiceGet = res; });
+        const nextRead = async () => { const n = getsAsked; await redrawPage(); for (let k = 0; k < 200 && getsAsked === n; k++) await sleep(40); return getsAsked > n; };
+        const readOnce = await nextRead();
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releaseTwiceDel(); delGate = null;
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        const readTwice = await nextRead();
+        releaseTwiceGet(); getGate = null;
+        await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
+        check(readOnce && readTwice && await page.evaluate(() => !document.querySelector('#icomments li.comment') && !!document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: a delete with the page drawn twice meanwhile still moves the focus to the comment box`);
 
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];

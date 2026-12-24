@@ -24,6 +24,13 @@
 
   const tagNoticeHtml = () => (hasSeenTagNotice() ? '' : '<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks. Nothing is added until you tap one.</p>');
 
+  // Suggestions without the tags already there (`own`: their labels, in any case)
+  const newTagsOnly = (sug, own) => {
+    if (!sug) return sug;
+    const has = new Set(own.map(cleanTag)); const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
+    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), genres: keep(sug.genres) };
+  };
+
   // Renders suggestion chips strictly ordered: mine -> following -> genre.
   const tagSuggestionsHtml = (sug) => {
     if (!sug) return '';
@@ -183,7 +190,7 @@
           };
         });
       }
-      if (applied) applied.forEach((t) => removeFromSug(t.label));
+      if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggBox = $('#tdsugg', d);
       suggBox.innerHTML = blocked ? '' : tagSuggestionsHtml(sugg);
       bindTagSuggestions(suggBox, applyLabel);
@@ -193,11 +200,6 @@
         const to = next || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
         if (to) to.focus({ preventScroll: true });
       }
-    };
-
-    const removeFromSug = (label) => {
-      if (!sugg) return;
-      for (const k of ['mine', 'following', 'genres']) sugg[k] = (sugg[k] || []).filter((x) => x.label !== label);
     };
 
     const applyLabel = async (raw, from) => {
@@ -230,7 +232,7 @@
       dlgGen++; // (a read from before this hasn't got the tag)
       markTagNoticeSeen();
       if (applied && !applied.some((x) => x.label === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
-      removeFromSug(label);
+      sugg = newTagsOnly(sugg, [label]);
       say(`Tagged #${label}`);
       paint(at < 0 || !onIt ? null : all[at + 1] || all[at - 1] || '');
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)

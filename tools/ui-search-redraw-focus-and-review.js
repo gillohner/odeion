@@ -326,9 +326,11 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           itemAsked++; if (itemGate) await itemGate;
           await json(r, pending-- > 0 ? { ...albumItem, pending: true } : albumItem); itemDone++; return undefined;
         });
+        let reviewsGate = null; let reviewsRead = 0;
         await page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
           const m = r.request().method();
-          if (m === 'GET') return json(r, { reviews: review ? [review] : [] });
+          // (answered with what was stored when it was asked)
+          if (m === 'GET') { const now = review; reviewsRead++; if (reviewsGate) await reviewsGate; return json(r, { reviews: now ? [now] : [] }); }
           if (m === 'PUT') {
             putCalls++; puts.push(r.request().postDataJSON());
             inFlightPuts++;
@@ -487,7 +489,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.keyboard.press('Enter');
         await until(async () => (await page.locator('#ratingval').textContent()) === '3 of 5');
         await quiet();
-        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Unsaved note draft'), `${tag}: star pressed while notes box is open keeps typed draft words`);
+        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Unsaved note draft'), `${tag}: star pressed while notes box is open keeps typed draft words (guard)`);
         await page.click('#notescancel');
 
         // 3e. Rating save redraw waits while a comment is being typed, then redraws once comment typing finishes
@@ -495,7 +497,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.fill('#icomments textarea', 'Typing a comment');
         const askedWhileTyping = itemAsked;
         await page.click('#stars [data-rate="10"]');
-        await until(() => review && review.rating === 10);
+        const tenShown = await until(() => page.evaluate(() => document.querySelector('#ratingval').textContent === '5 of 5' && document.querySelector('#stars [data-rate="10"]').getAttribute('aria-pressed') === 'true'));
+        check(!!tenShown && review.rating === 10, `${tag}: the new rating shows while the redraw waits for the comment`);
+        const putsAtTen = putCalls;
+        await page.click('#stars [data-rate="10"]'); // (the same star again clears it: the first press is over, though the page isn't drawn again yet)
+        const cleared = await until(() => page.evaluate(() => document.querySelector('#ratingval').textContent === '' && !document.querySelector('#stars [aria-pressed="true"]')));
+        check(!!cleared && putCalls === putsAtTen + 1 && !(review && review.rating), `${tag}: the same star pressed again clears it, also before that redraw (${putCalls - putsAtTen}, ${review && review.rating})`);
+        await page.click('#stars [data-rate="10"]'); await until(() => page.evaluate(() => document.querySelector('#ratingval').textContent === '5 of 5'));
         await sleep(350);
         check(itemAsked === askedWhileTyping && await page.evaluate(() => document.querySelector('#icomments textarea')?.value === 'Typing a comment'), `${tag}: rating save waits to redraw while comment draft is present`);
         await page.fill('#icomments textarea', '');
@@ -507,6 +515,31 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.evaluate(() => document.querySelector('#icomments textarea').blur());
         check(!!(await until(async () => itemAsked > askedWhileTyping && (await page.locator('#ratingval').textContent()) === '4 of 5')), `${tag}: rating redraw runs once comment typing finishes`);
         await quiet();
+
+        // 3e2. A comment posted while a star's redraw waits: the page isn't drawn again under the read of the comments
+        let commentsGate = null; let commentsRead = 0; let commentPosted = false;
+        const commentsRoute = async (r) => {
+          const m = r.request().method();
+          if (m === 'POST') { commentPosted = true; return json(r, { post: `pubky://me/pub/social/v1/posts/0035POSTED`, id: '0035POSTED', author: 'me', name: 'Me', content: 'Posted now', at: Date.now(), replies: 0, mine: true }); }
+          if (m !== 'GET') return r.fallback();
+          commentsRead++; if (commentsGate) await commentsGate; return json(r, { comments: [], indexed: true });
+        };
+        await page.route(/\/v1\/comments(\?.*)?$/, commentsRoute);
+        await page.fill('#icomments textarea', 'Posted now');
+        await page.click('#stars [data-rate="10"]');
+        await until(() => page.evaluate(() => document.querySelector('#ratingval').textContent === '5 of 5'));
+        let relComments; commentsGate = new Promise((res) => { relComments = res; }); commentsRead = 0;
+        const askedAtPost = itemAsked;
+        await page.focus('#icomments .comment-form button');
+        await page.keyboard.press('Enter');
+        const readStarted = await until(() => commentPosted && commentsRead > 0);
+        await sleep(800); // (the waiting redraw looks every 250 ms)
+        check(!!readStarted && itemAsked === askedAtPost, `${tag}: a star's waiting redraw also waits for a comment on its way`);
+        relComments(); commentsGate = null;
+        check(!!(await until(() => page.evaluate((phone) => !!document.activeElement?.matches(phone ? '#icomments h3, #icomments textarea' : '#icomments textarea'), mobile))), `${tag}: the focus stays in the comments after Post`);
+        await page.evaluate(() => document.activeElement.blur());
+        check(!!(await until(() => itemAsked > askedAtPost)), `${tag}: and the page is drawn again after it`);
+        await quiet(); await page.unroute(/\/v1\/comments(\?.*)?$/, commentsRoute);
 
         // 3f. Notes saved while item was left and opened again: star pressed before catch-up redraw keeps saved notes
         review = { rating: null, text: '' };
@@ -520,10 +553,11 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await until(() => putCalls === putsBeforeAway + 1);
         await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
         await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
-        // Hold goBack()'s GET /item so PUT /reviews settles while goBack() is still loading; then bindReviewRow runs with s.n === 0
-        let relBackItem; itemGate = new Promise((res) => { relBackItem = res; });
+        // The page opened again reads the reviews before the save lands, and is drawn after it: with the older text
+        let relBackItem; reviewsGate = new Promise((res) => { relBackItem = res; }); reviewsRead = 0;
         await page.goBack();
-        await sleep(60);
+        await until(() => reviewsRead >= 1); reviewsGate = null;
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the last save's words)
         putGate = null; relSaveAway();
         await page.waitForFunction(() => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
         // Now hold the catch-up redraw's GET /item, then let goBack()'s GET /item complete
@@ -556,7 +590,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.evaluate(() => document.getElementById('notestext').blur());
         putGate = null; relAwayRate();
         check(!!(await until(async () => (await page.locator('#ratingval').textContent()) === '5 of 5')), `${tag}: away rating catch-up updates #ratingval even with #notesedit open`);
-        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Open draft'), `${tag}: away rating catch-up preserves open #notesedit draft`);
+        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Open draft'), `${tag}: away rating catch-up preserves open #notesedit draft (guard)`);
         await page.click('#notescancel');
 
         await page.screenshot({ path: path.join(SHOTS, `review-failed-${tag}.png`) });

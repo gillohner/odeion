@@ -552,6 +552,8 @@ function createLocalNode() {
       check(!!endRevoked, `Part 2 [${ENGINE}]: end-of-queue revokes last preloaded blob: and clears <audio src>`);
 
       // FIX9 #5 (c4 09:42): seek after preloaded queue end (empty src) must NOT leak into next fresh song's start time
+      // (counted before "Fresh Start", whose own history post may come late)
+      const histBeforeT401Play = srv.historyPosts.filter((h) => h.body?.track_id === 4).length;
       const srcBeforeEmptySeek = await page.evaluate(() => document.querySelector('#browser').getAttribute('src'));
       await page.evaluate(() => {
         const a = document.querySelector('#browser');
@@ -564,7 +566,6 @@ function createLocalNode() {
         `Part 2 c4 [${ENGINE}]: seek after queue end (src=${srcBeforeEmptySeek}) does not carry into next song start (startAt=${freshPlayEvt?.time})`);
 
       // Play after end-of-queue replays via HTTP without extra history, and (FIX9 #3) seek on empty src after blob end keeps seek target on Play
-      const histBeforeT401Play = srv.historyPosts.filter((h) => h.body?.track_id === 4).length;
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 401, uri: 'track:4', track_id: 4, title: 'Track Four Blob End', duration_ms: 5000 },
@@ -572,7 +573,7 @@ function createLocalNode() {
       const t401Swapped = await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:')), 8000);
       await page.evaluate(() => { const a = document.querySelector('#browser'); a.dispatchEvent(new Event('ended')); });
       const end401Revoked = await until(() => page.evaluate(() => !document.querySelector('#browser').getAttribute('src')), 4000);
-      await until(() => srv.historyPosts.filter((h) => h.body?.track_id === 4).length >= histBeforeT401Play + 2, 2000);
+      await until(() => srv.historyPosts.filter((h) => h.body?.track_id === 4).length >= histBeforeT401Play + 3, 4000);
       const histBeforeBlobEndReplay = srv.historyPosts.filter((h) => h.body?.track_id === 4).length;
       await page.evaluate(() => {
         window.__playEvents = [];
@@ -1004,7 +1005,7 @@ function createLocalNode() {
       const rowSwitched = await until(() => page.evaluate(() => window.pmPlayer.now().index === 2 && /\/v1\/library\/tracks\/8\/file/.test(window.pmPlayer.now().src)), 3000);
       await sleep(80);
       const t8LiveCount = srv.hits.slice(hitsBeforeRowSkip).filter((h) => h.path === '/v1/library/tracks/8/file' && h.ahead !== '1').length;
-      check(!!abortedOnRow && !!rowSwitched && t8LiveCount === 1, `Part 2 [${ENGINE}]: tapping 3rd song row mid-preload cancels slow preload (${!!abortedOnRow}, asked=${!!rowPreAsked}) and plays 3rd song (${t8LiveCount} live req)`);
+      check(!!rowPreAsked && !!abortedOnRow && !!rowSwitched && t8LiveCount === 1, `Part 2 [${ENGINE}]: tapping 3rd song row mid-preload cancels slow preload (${!!abortedOnRow}, asked=${!!rowPreAsked}) and plays 3rd song (${t8LiveCount} live req)`);
 
       // FIX9 #1 (browserSeek): partway-buffered song [2.0..5.0] keeps preload on seek inside [2.0..5.0], cancels preload on seek before buffered range
       srv.abortedPreloads.length = 0;
@@ -1100,8 +1101,7 @@ function createLocalNode() {
       await sleep(100);
 
       // Identity check at ended (FIX7 #11): if next queue entry differs from the preloaded item, takePreloadedBlob rejects & revokes it and plays the current next item over HTTP
-      const createdBeforeIdentity = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await page.evaluate((q) => window.pmPlayer.play(q), [
+      const createdBeforeIdentity = await page.evaluate((q) => { const n = window.__blobUrlsCreated.length; window.pmPlayer.play(q); return n; }, [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Identity', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Prepared', duration_ms: 800 },
       ]);

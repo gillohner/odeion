@@ -491,7 +491,7 @@
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
           { const sh = $('#plshuffle'); if (sh) sh.onclick = (e) => playAll(true, e.currentTarget); }
-          $('#plzone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (isBrowser()) playAll(false); else playPlaylist(d.summary.id); } }))]);
+          $('#plzone').onclick = (e) => { const pz = e.currentTarget; playOnMenu(pz, () => (!songsHere ? null : isBrowser() ? playAll(false, pz) : playPlaylist(d.summary.id))); };
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
             let saved = false; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)

@@ -697,7 +697,7 @@
       if (sugAsk) sugAsk.then((sug) => {
         if (!live() || !sugBox.isConnected || !sug) return;
         const on = sugBox.contains(document.activeElement) ? document.activeElement.dataset.tsugg : null;
-        sugBox.innerHTML = tagSuggestionsHtml(sug); bindTagSuggestions(sugBox, saveNpTag);
+        sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindTagSuggestions(sugBox, saveNpTag);
         if (on != null) { const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || $('[data-tsugg]', sugBox) || $('#nptagadd', box); if (to) to.focus({ preventScroll: true }); }
         npRestore();
       });

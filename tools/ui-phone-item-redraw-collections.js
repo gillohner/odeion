@@ -114,9 +114,9 @@ const SIZES = [
       // 2. Focus #icollections [data-icoll="0"], trigger redraw with 500 on /extras -> stays visible & keeps focus
       await page.locator('#icollections [data-icoll="0"]').focus();
       extrasStatus = 500;
-      const errBefore = extrasCalls;
+      const errBefore = extrasCalls; const refused = page.waitForResponse((r) => /\/extras$/.test(r.url()) && r.status() === 500);
       await page.evaluate(() => document.querySelector('#ifav').click());
-      await until(() => extrasCalls > errBefore);
+      await until(() => extrasCalls > errBefore); await refused;
       await page.waitForTimeout(100);
       const afterErr = await page.evaluate(() => ({
         colls: document.querySelectorAll('#icollections [data-icoll]').length,
@@ -131,7 +131,7 @@ const SIZES = [
       curExtras = { similar: [], related: [], concerts: CONCERT, collections: COLLS_TWO };
       const c2Before = extrasCalls;
       await page.evaluate(() => document.querySelector('#ifav').click());
-      await until(() => extrasCalls > c2Before && document.querySelectorAll('#icollections [data-icoll]').length === 2);
+      check(!!(await until(async () => extrasCalls > c2Before && (await page.locator('#icollections [data-icoll]').count()) === 2)), `${label}: both collections are listed again`);
       await page.locator('#icollections [data-icoll="1"]').focus();
       extrasGate = gate();
       curExtras = { similar: [], related: [], concerts: CONCERT, collections: COLLS_ONE };

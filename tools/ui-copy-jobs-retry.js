@@ -356,6 +356,7 @@ async function runWidth(browser, width) {
       hSearch.go();
 
       // Hung first read, reconnect asks again and that retry fails -> Try again appears at once (not stuck on "Still loading…")
+      stateCfg.saving = false; // (the page isn't drawn again every 3 s meanwhile)
       const hHung = hold(); stateCfg.firstHold = hHung; stateCfg.firstAsks = 0; stateCfg.firstFail = false;
       await fx.go(page, '/library'); await linked();
       check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: hung first read before failed reconnect starts`);

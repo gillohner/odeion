@@ -580,7 +580,7 @@
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
     const submitLabel = async (raw, fromSugg = false) => {
       pickingSugg = false;
-      const label = cleanTag(raw); if (!label) return;
+      const label = cleanTag(raw); if (!label) { toast('Enter a tag', 'error'); return; }
       const at = document.activeElement; const tr = trackHeroFocus(suggEl.contains(at) ? at : inp, ht.page);
       inp.disabled = true; if (!fromSugg && inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(dk);
       try {
@@ -604,16 +604,15 @@
       await submitLabel(inp.value.trim());
     };
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
-    const own = new Set((g.own || []).map((t) => cleanTag(t.label)));
-    const notOwn = (l) => l.filter((s) => !own.has(cleanTag(s.label)));
+    const own = (g.own || []).map((t) => t.label);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
-    const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].filter((l) => !own.has(cleanTag(l))).slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
+    const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
-    if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; fill(); } catch { /* this page's labels will do */ } }
+    if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
       const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
       if (suggEl.isConnected && sug) {
-        suggEl.innerHTML = tagSuggestionsHtml({ mine: notOwn(sug.mine || []), following: notOwn(sug.following || []), genres: notOwn(sug.genres || []) });
+        suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
         bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl, true));
       }
     }
@@ -779,7 +778,8 @@
       : `[data-htag-faces="${fb.dataset.htagFaces}"][data-label="${CSS.escape(fb.dataset.label)}"]`
     ) : null;
     // What was typed on this page before it was drawn again, except one being sent
-    ht.groups.forEach((g) => { const dk = `${ht.page}|${g.scope}`; const wantFocus = heroDraftFocus.has(dk); heroDraftFocus.delete(dk); if (!open.has(g.scope) && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: wantFocus && lostFocus() }); });
+    let plusWant = null; // (a suggestion refused after a redraw: no box to open again, the + gets the focus)
+    ht.groups.forEach((g) => { const dk = `${ht.page}|${g.scope}`; const wantFocus = heroDraftFocus.has(dk); heroDraftFocus.delete(dk); if (wantFocus && !open.has(g.scope) && !heroDrafts.has(dk)) plusWant = g.scope; if (!open.has(g.scope) && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: wantFocus && lostFocus() }); });
     // An empty input nobody is in isn't kept (it would never close)
     const drafts = [...open].filter(([, d]) => d.value.trim() || d.focus).map(([scope, d]) => ({ scope, ...d }));
     // Not matched yet: one small row under Play and the others (owner, 2026-11-08: the full-width
@@ -794,6 +794,7 @@
     bindHeroTags(box, ht);
     drafts.forEach((d) => { const b = $(`[data-htag-plus="${d.scope}"]`, box); if (b) { openHeroAdd(box, ht, b, d.focus); const inp = $(`input[data-htag-add="${d.scope}"]`, box); if (inp) inp.value = d.value; } });
     foldHeroTags(box);
+    if (plusWant && lostFocus()) { const p = firstShown(`[data-htag-plus="${plusWant}"]`, box); if (p) p.focus({ preventScroll: true }); }
     if (fbScope && lostFocus()) {
       const want = fbSel && box.querySelector(fbSel);
       const more = fbSel && box.querySelector(`[data-htag-more="${fbScope}"]`);
@@ -818,7 +819,7 @@
   const reviewRow = (r) => { const v = r ? r.rating : null; return `<div class="reviewrow"><span class="eyebrow">My rating</span><span class="stars" id="stars" role="group" aria-label="My rating, in half stars">${[1, 2, 3, 4, 5].map((n) => `<span class="star f${starFill(v, n)}"><span class="glyph" aria-hidden="true">★</span><button class="half l" data-rate="${2 * n - 1}" aria-pressed="${v === 2 * n - 1}" aria-label="${n - 1 ? `${n - 1} and a half stars` : 'Half a star'}" title="${starsText(2 * n - 1)}"></button><button class="half r" data-rate="${2 * n}" aria-pressed="${v === 2 * n}" aria-label="${n} star${n === 1 ? '' : 's'}" title="${n}"></button></span>`).join('')}</span><span class="ratingval" id="ratingval">${v ? `${starsText(v)} of 5` : ''}</span><button class="btn sm ghost" id="notesbtn">${r && r.text ? 'Edit notes' : 'Add notes'}</button>${r && r.text ? `<div class="notes clamp" id="notes">${esc(r.text)}</div><button type="button" class="lnk small notes-more" id="notesmore" aria-controls="notes" aria-expanded="false" hidden>More</button>` : ''}<div class="notes-edit" id="notesedit" hidden><textarea class="input" id="notestext" rows="3" placeholder="Notes, kept privately on your homeserver">${esc(r ? r.text : '')}</textarea><div class="actions" style="margin-top:8px"><button class="btn primary sm" id="notessave">Save</button><button class="btn sm ghost" id="notescancel">Cancel</button></div></div></div>`; }; // lint-allow-glyph: the stars are the rating component's own styled glyphs
   // (an item's rating and notes are saved one after the other, each from what the one before came to: two
   // at once would each send the other's old value. They also go on when the page is left meanwhile)
-  const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last }
+  const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last, by: the page's draw at the last save }
   let reviewKey = null; // (the item whose stars are on the page)
   let reviewShow = () => {}; // (shows another rating on them, without a redraw)
   const notesDrafts = new Map(); // item -> { ta, was, gen, mark }: its open notes box, what it held when opened, and that opening (the same over redraws)
@@ -826,7 +827,8 @@
   const bindReviewRow = (ref, r) => {
     const stars = $('#stars'); if (!stars) return;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
-    reviewKey = key; if (!(reviewSaving.get(key) || { n: 1 }).n) reviewSaving.delete(key); // (drawn anew: the page has it)
+    // (drawn anew: the page has it, unless this draw began before the save, so it may have read the older one)
+    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && !kept.n && kept.by === lastDrawing; if (kept && !kept.n && !older) reviewSaving.delete(key);
     // (no notes while a star is saved: the redraw would take them)
     const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
     notesOff();
@@ -842,7 +844,7 @@
       const sent = s.last.then(async () => {
         const rating = rate ? next : s.rating; const text = rate ? s.text : val;
         if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString()); else await api('PUT', '/reviews', { ...ref, rating, text });
-        Object.assign(s, { rating, text });
+        Object.assign(s, { rating, text, by: lastDrawing });
       }).finally(() => { s.n--; if (rate) s.rates--; });
       s.last = sent.catch(() => {});
       try { await sent; } catch (e) { act.stop(); notesOff(); toast(e.message, 'error'); return; }
@@ -850,21 +852,18 @@
       const dr = !rate && notesDrafts.get(key);
       if (dr && dr.mark === mark) { if (dr.ta.value.trim() === val) { dr.was = dr.ta.value; dr.gen = -1; } else dr.was = val; }
       toast('Review saved');
-      // (never under a comment or a tag being typed: the star shows, and the page is drawn again after that)
-      const rest = async (go) => { while (go() && commentWriting()) { if (rate && reviewKey === key) reviewShow(s.rating); notesOff(); await new Promise((res) => setTimeout(res, 250)); } };
+      // (under a comment or a tag being typed the star shows, and the page is drawn again once that is done; the
+      // press itself is over, so the same star can be pressed again)
+      const showLater = () => { if (!rate || !commentWriting()) return false; if (reviewKey === key) reviewShow(s.rating); notesOff(); renderAfterTyping(); return true; };
       if (gen !== navGen) {
         // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
         // (also the same item under its other id, a library song's own and its match's)
         const same = () => state.view === 'item' && !!state.viewArg && ((state.viewArg.kind === k0 && state.viewArg.id === id0) || (reviewKey === key && !!$('#stars', main)));
         if (state.view === 'item' && lastDrawing && lastDrawing.on) await lastDrawing.done;
-        if (!same()) return;
-        // (until then the next star or note starts from what was saved here, not from what that page read)
-        if (!reviewSaving.has(key)) reviewSaving.set(key, s);
-        const nav = navGen; const here = () => same() && navGen === nav; await rest(here);
-        if (here()) render();
+        if (same() && !showLater()) render();
         return;
       }
-      if (rate) { await rest(() => gen === navGen); if (gen !== navGen) { act.stop(); return; } }
+      if (showLater()) { act.stop(); return; }
       // (outside the queue: a redraw of a page left meanwhile never ends)
       const back = { star, gen }; starBack = back; await Promise.resolve(render()).catch(() => {}); notesOff();
       if (had && !act.acted() && gen === navGen && lostFocus()) {
@@ -876,6 +875,7 @@
     let cur = r ? r.rating : null;
     const paint = (v) => $$('.star', stars).forEach((s, i) => { s.className = `star f${starFill(v, i + 1)}`; });
     reviewShow = (v) => { if (cur === v) return; cur = v; paint(v); $$('[data-rate]', stars).forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === v))); const rv = $('#ratingval'); if (rv) rv.textContent = v ? `${starsText(v)} of 5` : ''; };
+    if (older) reviewShow(kept.rating);
     stars.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     $$('[data-rate]', stars).forEach((b) => {
       b.onmouseenter = () => paint(Number(b.dataset.rate));
