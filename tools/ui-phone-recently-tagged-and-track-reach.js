@@ -442,12 +442,20 @@ async function measureBtnReach(page, sel) {
         });
         check(chipInset.top === '-4px' && chipInset.bottom === '-4px',
           `768-touch wrapped .chips keep -4px vertical ::before reach (${JSON.stringify(chipInset)})`);
-        const rows = await page.evaluate(() => {
-          const list = [...document.querySelectorAll('#favartists .chip')].map((c) => { const r = c.getBoundingClientRect(); const b = getComputedStyle(c, '::before'); return { top: r.top + parseFloat(b.top), bottom: r.bottom - parseFloat(b.bottom) }; });
+        const reachOf = (sel) => page.evaluate((s) => {
+          const list = [...document.querySelectorAll(s)].map((c) => { const r = c.getBoundingClientRect(); const b = getComputedStyle(c, '::before'); return { top: r.top + parseFloat(b.top), bottom: r.bottom - parseFloat(b.bottom) }; });
           const tops = [...new Set(list.map((x) => Math.round(x.top)))].sort((a, b) => a - b);
           return { rows: tops.length, reach: Math.min(...list.map((x) => x.bottom - x.top)), over: Math.max(...tops.slice(1).map((t, i) => Math.max(...list.filter((x) => Math.round(x.top) === tops[i]).map((x) => x.bottom)) - t)) };
-        });
+        }, sel);
+        const rows = await reachOf('#favartists .chip');
         check(rows.rows >= 2 && rows.reach >= 44 && rows.over <= 0.5, `768-touch chips on ${rows.rows} rows: at least 44 px to tap, no row reaches into the next (${JSON.stringify(rows)})`);
+        // Library's own sections above it, on two lines on a narrower tablet
+        await page.setViewportSize({ width: 620, height: 900 });
+        await page.addStyleTag({ content: '.main > .libnav { max-width: 400px; }' }); // (two lines in any font)
+        await page.waitForFunction(() => new Set([...document.querySelectorAll('.main > .libnav .chip')].map((c) => Math.round(c.getBoundingClientRect().top))).size >= 2, null, { timeout: 5000 }).catch(() => {});
+        const nav = await reachOf('.main > .libnav .chip'); const shell = await page.evaluate(() => document.documentElement.dataset.shell);
+        check(shell === 'desktop' && nav.rows >= 2 && nav.reach >= 44 && nav.over <= 0.5, `620-touch Library's sections on ${nav.rows} rows: at least 44 px to tap, no row reaches into the next (${shell}, ${JSON.stringify(nav)})`);
+        await page.setViewportSize({ width: 768, height: 900 });
 
         await page.fill('#search', 'Ada');
         await page.keyboard.press('Enter');
