@@ -37,24 +37,32 @@
 
   const initReadLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const isHereLabel = (s) => !s || s === hereName() || s === 'This browser' || s === 'This phone' || s === 'This computer' || s === 'Pick a zone';
-  const initZone = initReadLS('pm.zone') || '';
-  const initBarZone = (() => { try { const b = JSON.parse(initReadLS('pm.bar') || 'null'); return b && !isHereLabel(b.zone) ? b.zone : ''; } catch { return ''; } })();
-  const initZoneName = initZone && initZone !== BROWSER ? (initReadLS('pm.zoneName') || initBarZone || '') : '';
-  const initZoneGroup = initReadLS('pm.zoneGroup') || '';
-  const initZoneGone = initReadLS('pm.zoneGone') || '';
+  const readZoneState = () => {
+    const zone = initReadLS('pm.zone') || '';
+    const barZone = (() => { try { const b = JSON.parse(initReadLS('pm.bar') || 'null'); return b && !isHereLabel(b.zone) ? b.zone : ''; } catch { return ''; } })();
+    const name = zone && zone !== BROWSER ? (initReadLS('pm.zoneName') || barZone || '') : '';
+    const groupId = initReadLS('pm.zoneGroup') || '';
+    const gone = initReadLS('pm.zoneGone') || '';
+    return {
+      zone,
+      // One in-memory page choice filled once from storage at start; other tabs do not steer this page mid-flight.
+      zoneChoice: {
+        zone,
+        name,
+        group: !!(zone && zone !== BROWSER && groupId === zone),
+        gone,
+        browserPicked: initReadLS('pm.zonePicked') === BROWSER || zone === BROWSER,
+      },
+      alongHome: initReadLS('pm.alongHome') || null,
+    };
+  };
+  const initZoneState = readZoneState();
 
   const state = {
     token: initReadLS('pm.token') || '',
-    zone: initZone,
-    // One in-memory page choice filled once from storage at start; other tabs do not steer this page mid-flight.
-    zoneChoice: {
-      zone: initZone,
-      name: initZoneName,
-      group: !!(initZone && initZone !== BROWSER && initZoneGroup === initZone),
-      gone: initZoneGone,
-      browserPicked: initReadLS('pm.zonePicked') === BROWSER || initZone === BROWSER,
-    },
-    alongHome: initReadLS('pm.alongHome') || null,
+    zone: initZoneState.zone,
+    zoneChoice: initZoneState.zoneChoice,
+    alongHome: initZoneState.alongHome,
     zones: {},
     lyrics: new Map(),
     formats: null,

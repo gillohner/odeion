@@ -362,6 +362,15 @@
     return { zone: BROWSER, why: 'no-usable-zone', save: false };
   };
   window.pmZones = { resolve: resolveZone };
+  // What the bar showed last (zone, song, artist), kept in this browser: until the node answers,
+  // the bar shows it rather than "Zone" and "Nothing playing" (owner's recording: a second shell
+  // that swapped to the real one). index.html draws it before this script runs.
+  const barKept = () => { try { return JSON.parse(localStorage.getItem('pm.bar') || 'null') || {}; } catch { return {}; } };
+  // (asked on every draw of the bar: the same words as last time read and write nothing)
+  const barKeptLast = {};
+  const resetBarKept = () => { for (const k of Object.keys(barKeptLast)) delete barKeptLast[k]; };
+  const barZoneMatches = (zid) => { const saved = safeGetStorage('pm.zone'); return !saved || (!!zid && saved === zid); };
+  const barKeep = (part) => { const key = Object.keys(part).join(); const said = JSON.stringify(part); if (barKeptLast[key] === said) return; barKeptLast[key] = said; const was = barKept(); const next = { ...was, ...part }; if (JSON.stringify(next) !== JSON.stringify(was)) { try { localStorage.setItem('pm.bar', JSON.stringify(next)); } catch { /* private window */ } } };
   const ensureZone = () => {
     if (!state.zonesSeen) return;
     const prevZone = state.zone;
@@ -391,6 +400,7 @@
       ch.gone = res.goneName;
       try {
         if (safeGetStorage('pm.zone') === storedZone) {
+          resetBarKept();
           localStorage.removeItem('pm.zone');
           localStorage.removeItem('pm.zoneName');
           localStorage.setItem('pm.zoneGone', res.storeGone);
@@ -407,11 +417,17 @@
         ch.zone = res.zone;
         if (res.name && !isHereLabel(res.name)) ch.name = res.name;
         const zObj = zones[res.zone];
-        if (res.why === 'stored' && zObj && (groupMemberIds(zObj).length || isGroupId(res.zone))) {
-          ch.group = true;
+        if (res.why === 'stored' && zObj) {
+          const isGrp = !!groupMemberIds(zObj).length;
+          ch.group = isGrp;
+          if (!isGrp && state.removedGroups) state.removedGroups.delete(res.zone);
           try {
-            if (safeGetStorage('pm.zone') === res.zone && safeGetStorage('pm.zoneGroup') !== res.zone) {
-              localStorage.setItem('pm.zoneGroup', res.zone);
+            if (safeGetStorage('pm.zone') === res.zone) {
+              if (isGrp) {
+                if (safeGetStorage('pm.zoneGroup') !== res.zone) localStorage.setItem('pm.zoneGroup', res.zone);
+              } else if (safeGetStorage('pm.zoneGroup') === res.zone) {
+                localStorage.removeItem('pm.zoneGroup');
+              }
             }
           } catch {}
         }
@@ -424,10 +440,12 @@
   const selectZone = (id, explicit = true, save = true) => {
     state.zone = id;
     const ch = state.zoneChoice;
+    const prevChoice = ch.zone || '';
     ch.gone = '';
     if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
     const sz = state.zones && state.zones[id];
-    const isGrp = !!(id && id !== BROWSER && ((sz && groupMemberIds(sz).length) || isGroupId(id) || (id === ch.zone && ch.group)));
+    const isGrp = !!(id && id !== BROWSER && (sz ? groupMemberIds(sz).length : (isGroupId(id) || (id === ch.zone && ch.group))));
+    if (sz && !isGrp && state.removedGroups) state.removedGroups.delete(id);
     const rawName = id === BROWSER ? '' : ((sz && sz.name) || (id === ch.zone ? ch.name : '') || '');
     const zName = !isHereLabel(rawName) ? rawName : '';
     if (id === BROWSER) {
@@ -444,40 +462,30 @@
       ch.group = isGrp;
     }
     try {
-      if (save) {
+      if (save && (explicit || (safeGetStorage('pm.zone') || '') === prevChoice)) {
+        resetBarKept();
         localStorage.removeItem('pm.zoneGone');
+        if (id === BROWSER || !zName) localStorage.removeItem('pm.zoneName');
+        if (id === BROWSER || !isGrp) localStorage.removeItem('pm.zoneGroup');
+        if (id !== BROWSER) localStorage.removeItem('pm.zonePicked');
         localStorage.setItem('pm.zone', id);
         if (id !== BROWSER && zName) localStorage.setItem('pm.zoneName', zName);
-        else localStorage.removeItem('pm.zoneName');
         if (id !== BROWSER && isGrp) localStorage.setItem('pm.zoneGroup', id);
-        else localStorage.removeItem('pm.zoneGroup');
-        if (explicit) {
-          if (id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
-          else localStorage.removeItem('pm.zonePicked');
-        } else if (id !== BROWSER) {
-          localStorage.removeItem('pm.zonePicked');
-        }
+        if (explicit && id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
       }
     } catch { /* storage unavailable */ }
   };
-  // What the bar showed last (zone, song, artist), kept in this browser: until the node answers,
-  // the bar shows it rather than "Zone" and "Nothing playing" (owner's recording: a second shell
-  // that swapped to the real one). index.html draws it before this script runs.
-  const barKept = () => { try { return JSON.parse(localStorage.getItem('pm.bar') || 'null') || {}; } catch { return {}; } };
-  // (asked on every draw of the bar: the same words as last time read and write nothing)
-  const barKeptLast = {};
-  const barKeep = (part) => { const key = Object.keys(part).join(); const said = JSON.stringify(part); if (barKeptLast[key] === said) return; barKeptLast[key] = said; const was = barKept(); const next = { ...was, ...part }; if (JSON.stringify(next) !== JSON.stringify(was)) { try { localStorage.setItem('pm.bar', JSON.stringify(next)); } catch { /* private window */ } } };
   const renderZoneName = () => {
     if (!isBrowser() && typeof clearPreload === 'function') clearPreload();
     const z = currentZone();
     if (z && state.zonesSeen) {
-      barKeep({ zone: z.name });
+      if (barZoneMatches(z.id)) barKeep({ zone: z.name });
       if (z.id !== BROWSER && z.id === state.zone && z.id === state.zoneChoice.zone && !isHereLabel(z.name)) {
         state.zoneChoice.name = z.name;
         try { if (safeGetStorage('pm.zone') === z.id && safeGetStorage('pm.zoneName') !== z.name) localStorage.setItem('pm.zoneName', z.name); } catch {}
       }
     }
-    else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone) barKeep({ zone: '' });
+    else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone && barZoneMatches('')) barKeep({ zone: '' });
     const unavail = !z && state.zonesSeen && state.zone && !isBrowser();
     const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
     const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');

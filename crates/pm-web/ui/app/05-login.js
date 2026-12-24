@@ -125,6 +125,7 @@
     try { tok = localStorage.getItem('pm.token') || ''; } catch { return false; }
     if (!tok) return false;
     loginStop(); clearPending(); lg.renewal = null; state.token = tok;
+    Object.assign(state, readZoneState());
     hideLogin(); connect(); return true;
   };
   const drawRefused = (p) => {

@@ -2633,9 +2633,13 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       let presMode5 = 'empty';
       let presAsked5 = 0;
       let mePresAsked5 = 0;
+      let releaseMePres5 = null;
+      let mePresFinished5 = false;
+      p5.on('requestfailed', (req) => { try { if (new URL(req.url()).pathname === '/v1/me/presence') mePresFinished5 = true; } catch {} });
+      p5.on('requestfinished', (req) => { try { if (new URL(req.url()).pathname === '/v1/me/presence') mePresFinished5 = true; } catch {} });
       await c5.route(/\/v1\/(presence|me\/presence|zones)/, async (r) => {
         const u = new URL(r.request().url());
-        if (u.pathname === '/v1/me/presence') { mePresAsked5++; return new Promise(() => {}); } // hangs forever (Low 1)
+        if (u.pathname === '/v1/me/presence') { mePresAsked5++; await new Promise((res) => { releaseMePres5 = res; }); return r.fulfill({ status: 408, body: '' }); } // hangs until aborted (Low 1)
         if (u.pathname === '/v1/presence') {
           presAsked5++;
           if (presMode5 === 'fail') return r.fulfill({ status: 500, body: '{}' });
@@ -2652,10 +2656,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       });
       await p5.setViewportSize({ width: 390, height: 844 });
       await fx.go(p5, '/');
-      const endedNamed = await until(() => p5.evaluate(() => {
-        const g = localStorage.getItem('pm.zoneGone');
-        return g === 'Living + Study' && document.querySelector('#zonename')?.textContent === 'Pick a zone' ? g : null;
-      }), 8000);
+      let nameBeforeMePres5 = false;
+      const endedNamed = await until(async () => {
+        const g = await p5.evaluate(() => {
+          const gone = localStorage.getItem('pm.zoneGone');
+          return gone === 'Living + Study' && document.querySelector('#zonename')?.textContent === 'Pick a zone' ? gone : null;
+        });
+        if (g) { nameBeforeMePres5 = !mePresFinished5; return g; }
+        return null;
+      }, 8000);
       // Low 3: setSleep via #np -> #npzone -> #zpsleep with empty zone must not hit /zones//sleep
       await p5.click('#np');
       await until(() => p5.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npzone')), 4000);
@@ -2665,34 +2674,53 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => p5.evaluate(() => !!document.querySelector('.popover.menu:not([hidden]) .pop-item')), 4000);
       await p5.click('.popover.menu .pop-item:has-text("15 minutes")');
       const pickZoneToast = await until(() => p5.evaluate(() => document.querySelector('#toast')?.textContent || '').then((t) => (t.includes('Pick a zone') ? t : null)), 4000);
-      check(presAsked5 >= 1 && mePresAsked5 >= 1 && endedNamed === 'Living + Study' && sleepCalls === 0 && !!pickZoneToast,
-        `FIX8 Low 1+3+4 [${ENGINE}]: missing group asks /presence (${presAsked5}) and /me/presence (${mePresAsked5}), resolves fast without waiting, preserves name "${endedNamed}", and setSleep guards empty zone`);
+      if (releaseMePres5) releaseMePres5();
+      check(presAsked5 >= 1 && mePresAsked5 >= 1 && nameBeforeMePres5 && endedNamed === 'Living + Study' && sleepCalls === 0 && !!pickZoneToast,
+        `FIX8 Low 1+3+4 [${ENGINE}]: missing group asks /presence (${presAsked5}) and /me/presence (${mePresAsked5}), resolves before /me/presence ends (${nameBeforeMePres5}), preserves name "${endedNamed}", and setSleep guards empty zone`);
       await c5.close();
 
-      // FIX8 Low 5 (FIX10 Low 1): log out while missing-group /presence is held -> accountForgotten keeps pm.zoneGone empty even when /presence resolves afterward
+      // FIX8 Low 5 (FIX10 Low 1): log out while missing-group /presence is held -> accountForgotten keeps pm.zone/zoneName/zoneGone empty and never moves to own even when /presence resolves afterward
       let releasePresLogout = null;
+      let presFulfilledLogout = false;
+      let presHeldAtLogout = false;
+      let ownQueueCallsAfterLogout = 0;
       let logoutDone = false;
       const { context: c5f, page: p5f } = await fx.create(browser, 390, {
         mobile: true,
-        zone: 'group:a+b',
+        zone: null,
         fixtures: { '/me': { body: { role: 'listener', key: null, zones: ['study', 'own', 'group:a+b'] } } },
       });
       await c5f.addInitScript(() => {
         if (!sessionStorage.getItem('__f10_low5')) {
           sessionStorage.setItem('__f10_low5', '1');
+          localStorage.setItem('pm.zone', 'group:a+b');
           localStorage.setItem('pm.zoneGroup', 'group:a+b');
           localStorage.setItem('pm.zoneName', 'Living + Study');
+          localStorage.setItem('pm.alongHome', 'own');
         }
+        window.addEventListener('DOMContentLoaded', () => {
+          const zn = document.querySelector('#zonename');
+          if (!zn) return;
+          new MutationObserver(() => {
+            if (zn.textContent === 'Own Room') sessionStorage.setItem('__f10_low5_moved', '1');
+          }).observe(zn, { childList: true, characterData: true, subtree: true });
+        });
       });
-      await c5f.route(/\/v1\/(presence|zones|me\/token)$/, async (r) => {
+      await c5f.route(/\/v1\/(presence|zones|me\/token)/, async (r) => {
         const u = new URL(r.request().url());
         if (u.pathname === '/v1/presence') {
           await new Promise((res) => { releasePresLogout = res; });
+          presFulfilledLogout = true;
           return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
         }
         if (u.pathname === '/v1/me/token' && r.request().method() === 'DELETE') {
+          presHeldAtLogout = !!releasePresLogout && !presFulfilledLogout;
           logoutDone = true;
           return r.fulfill({ status: 204, body: '' });
+        }
+        if (u.pathname === '/v1/zones/own/queue') {
+          if (logoutDone) ownQueueCallsAfterLogout++;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
         }
         if (u.pathname === '/v1/zones') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([studyZ, ownZ]) });
         return r.fallback();
@@ -2712,8 +2740,14 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       });
       await p5f.click('#lsignout');
       await p5f.waitForFunction(() => document.title === 'logged-out', null, { timeout: 8000 });
-      const zoneGoneAfterLogout = await p5f.evaluate(() => localStorage.getItem('pm.zoneGone'));
-      check(!zoneGoneAfterLogout, `FIX10 Low 5 [${ENGINE}]: log out while /presence held keeps pm.zoneGone empty (${zoneGoneAfterLogout})`);
+      const afterLogoutStorage = await p5f.evaluate(() => ({
+        zone: localStorage.getItem('pm.zone'),
+        zoneName: localStorage.getItem('pm.zoneName'),
+        zoneGone: localStorage.getItem('pm.zoneGone'),
+        movedOwn: sessionStorage.getItem('__f10_low5_moved'),
+      }));
+      check(presHeldAtLogout && !afterLogoutStorage.zone && !afterLogoutStorage.zoneName && !afterLogoutStorage.zoneGone && !afterLogoutStorage.movedOwn && ownQueueCallsAfterLogout === 0,
+        `FIX10 Low 5 [${ENGINE}]: log out while /presence held (${presHeldAtLogout}) keeps pm.zone/zoneName/zoneGone empty (${JSON.stringify(afterLogoutStorage)}) and never moves to own (${ownQueueCallsAfterLogout})`);
       await c5f.close();
 
       // Low 2 & Low 6: enter HTTP fallback first, then trigger & hold one slow /presence read while >= 3 recurring 'poll' ticks run -> verify 0 extra /presence calls start/discard it, then fulfill Alice; then test followAlong & catch guards
@@ -2739,6 +2773,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         window.setInterval = (fn, ms, ...a) => origSI(fn, ms === 2500 ? 120 : ms, ...a);
       });
       let leaveAlongCalls6 = 0;
+      let failedPres6 = 0;
       await c6.route(/\/v1\/(presence|presence\/along|zones)/, async (r) => {
         const u = new URL(r.request().url());
         if (u.pathname === '/v1/presence/along' && r.request().method() === 'DELETE') {
@@ -2747,7 +2782,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         }
         if (u.pathname === '/v1/presence') {
           slowPresStarted++;
-          if (presMode6 === 'fail') return r.fulfill({ status: 500, body: '{}' });
+          if (presMode6 === 'fail') { failedPres6++; return r.fulfill({ status: 500, body: '{}' }); }
           if (presMode6 === 'idle-empty') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ you: true, hosting: true, person: 'Bob', name: 'Bob', zone: { id: 'host6', name: 'Host6' }, your_zone: 'own' }]) });
           if (presMode6 === 'hold-next') {
             slowPollPresReq++;
@@ -2786,7 +2821,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const stayedDuringGoodPres = await p6.evaluate(() => document.querySelector('#zonename')?.textContent === 'Study (unavailable)');
       presMode6 = 'fail';
       const pollsAtFail = zonesPolls6;
-      await until(() => zonesPolls6 >= pollsAtFail + 2, 8000);
+      await until(() => zonesPolls6 >= pollsAtFail + 2 && failedPres6 >= 2, 8000);
       const pollsAfterFail = zonesPolls6 - pollsAtFail;
       const stayedStudyWithLeave = await until(() => p6.evaluate(() => {
         const el = document.querySelector('#along');
@@ -2794,28 +2829,40 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       }), 8000);
       await p6.click('#alongleave');
       const leftAfterFail = await until(() => leaveAlongCalls6 >= 1, 8000);
-      check(startedDuringPolls === 1 && pollsDuringHold >= 3 && slowPresCompleted >= 1 && !!gotLeaveDespiteFastPolls && pollsAfterRemove >= 3 && stayedDuringGoodPres && pollsAfterFail >= 2 && !!stayedStudyWithLeave && !!leftAfterFail,
-        `FIX10 M3 + Low 2+6 [${ENGINE}]: slow /presence survives fallback polls (req=${startedDuringPolls}, polls=${pollsDuringHold}/${pollsAfterRemove}/${pollsAfterFail}) and failed /presence preserves Leave chip which works (left=${leaveAlongCalls6})`);
+      check(startedDuringPolls === 1 && pollsDuringHold >= 3 && slowPresCompleted >= 1 && !!gotLeaveDespiteFastPolls && pollsAfterRemove >= 3 && stayedDuringGoodPres && pollsAfterFail >= 2 && failedPres6 >= 2 && !!stayedStudyWithLeave && !!leftAfterFail,
+        `FIX10 M3 + Low 2+6 [${ENGINE}]: slow /presence survives fallback polls (req=${startedDuringPolls}, polls=${pollsDuringHold}/${pollsAfterRemove}/${pollsAfterFail}, failedPres=${failedPres6}) and failed /presence preserves Leave chip which works (left=${leaveAlongCalls6})`);
       await c6.close();
     }
 
-    // 11) FIX10 Medium 1, Medium 2, Medium 4 & Low 1: per-page memory choice vs shared storage
+    // 11) FIX10/FIX12: per-page memory choice, pm.bar ownership, automatic move guard, group mark clearing, adoptStoredToken
     {
       const k = makeZone('kitchen', 'Kitchen', 'upnp:k', 'playing', makeSong(201, 'Kettle'));
       const s = makeZone('study', 'Study', 'upnp:s', 'playing', makeSong(202, 'Desk'));
       let zones11 = [k, s];
       const trHits11 = [];
       let wsA = null;
+      let rejectWsA = false;
       let polHits11 = 0;
 
-      // 11a) Medium 1: Two tabs in ONE browser context share storage; picking in B never moves A
+      // 11a) Medium 1 + FIX12 Item 1/8/9/10: Two tabs in ONE browser context share storage; picking in B never moves A on wake, snapshot, or closed-WS poll; pm.bar belongs to pm.zone
       const { context: c11, page: tabA } = await fx.create(browser, 390, {
         mobile: true,
-        zone: 'kitchen',
+        zone: null,
         fixtures: {
           '/me': { body: { role: 'owner', key: null, zones: null } },
           '/presence': { body: [] },
         },
+      });
+      await c11.addInitScript(() => {
+        if (!sessionStorage.getItem('__f12_c11')) {
+          sessionStorage.setItem('__f12_c11', '1');
+          if (!localStorage.getItem('pm.zone')) {
+            localStorage.setItem('pm.zone', 'kitchen');
+            localStorage.setItem('pm.zoneName', 'Kitchen');
+          }
+        }
+        const origSI = window.setInterval;
+        window.setInterval = (fn, ms, ...a) => origSI(fn, ms === 2500 ? 120 : ms, ...a);
       });
       await c11.route(/\/v1\/zones/, (r) => {
         const u = new URL(r.request().url());
@@ -2823,20 +2870,31 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         const mTr = /^\/v1\/zones\/([^/]+)\/transport$/.exec(u.pathname);
         if (mTr) {
           trHits11.push(mTr[1]);
-          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mTr[1] === 'kitchen' ? k : s) });
+          const zObj = zones11.find((z) => z.id === mTr[1]) || k;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zObj) });
         }
         return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
       });
       await c11.routeWebSocket(/\/v1\/events/, (ws) => {
+        if (rejectWsA) { ws.close(); return; }
         if (!wsA) wsA = ws;
         ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f10m1', library_rev: 0, zones: zones11 }));
       });
       await tabA.setViewportSize({ width: 390, height: 844 });
       await fx.go(tabA, '/');
-      await until(() => tabA.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen'), 8000);
+      await until(() => tabA.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen' && document.querySelector('#np .np-title')?.textContent === 'Kettle'), 8000);
 
-      // Open Tab B in the SAME browser context, pick Study -> storage becomes Study
+      // Open Tab P in the same context with WS rejected so it enters HTTP fallback on Kitchen
+      rejectWsA = true;
+      const polBeforeTabP = polHits11;
+      const tabP = await c11.newPage();
+      await tabP.setViewportSize({ width: 390, height: 844 });
+      await fx.go(tabP, '/');
+      await until(() => polHits11 >= polBeforeTabP + 3 && tabP.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' && document.querySelector('#zonename')?.textContent === 'Kitchen'), 8000);
+      rejectWsA = false;
+
+      // Open Tab B in the SAME browser context, pick Study -> storage becomes Study and pm.bar becomes Study
       const tabB = await c11.newPage();
       await tabB.setViewportSize({ width: 390, height: 844 });
       await fx.go(tabB, '/');
@@ -2846,47 +2904,138 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await tabB.click('#npzone');
       await until(() => tabB.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="study"]')), 4000);
       await tabB.click('#zonepop [data-zone="study"]');
-      await until(() => tabB.evaluate(() => localStorage.getItem('pm.zone') === 'study' && document.querySelector('#zonename')?.textContent === 'Study'), 4000);
+      await until(() => tabB.evaluate(() => {
+        const b = JSON.parse(localStorage.getItem('pm.bar') || 'null');
+        return localStorage.getItem('pm.zone') === 'study' && document.querySelector('#zonename')?.textContent === 'Study' && b && b.zone === 'Study';
+      }), 4000);
 
-      // On Tab A: fire wake + WS snapshot + fallback-like zones poll (visibilitychange -> snapshot -> toggle)
-      const polBeforeWake = polHits11;
+      // On Tab A after Study pick: 1) Wake HTTP read with new song title, wait for song on screen, then check zone + pm.bar
       await tabA.bringToFront();
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(211, 'Wake After Study') } }, s];
+      const polBeforeWake1 = polHits11;
+      await sleep(120);
       await tabA.evaluate(() => {
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
         document.dispatchEvent(new Event('visibilitychange'));
       });
-      await until(() => polHits11 > polBeforeWake, 4000);
+      const wake1Ok = await until(() => polHits11 > polBeforeWake1 && tabA.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Wake After Study'), 4000);
+      const tabAWake1Zone = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
+      const barAfterWake1 = await tabA.evaluate(() => JSON.parse(localStorage.getItem('pm.bar') || 'null'));
+
+      // 2) Snapshot with new song title, wait for song on screen, then check zone + pm.bar + pause Kitchen
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(212, 'Snap After Study') } }, s];
       if (wsA) wsA.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'f10m1', library_rev: 0, zones: zones11 }));
-      await sleep(100);
-      const tabANameAfterStudy = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
+      const snap1Ok = await until(() => tabA.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Snap After Study'), 4000);
+      const tabASnap1Zone = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
+      const barAfterSnap1 = await tabA.evaluate(() => JSON.parse(localStorage.getItem('pm.bar') || 'null'));
       await tabA.click('#toggle');
       await until(() => trHits11.length >= 1, 4000);
 
-      // Tab B now picks This browser -> Tab A still stays on Kitchen and pauses Kitchen
+      // 2b) HTTP fallback poll on Tab P after Study pick
+      rejectWsA = true;
+      await tabP.bringToFront();
+      await sleep(150);
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(218, 'Poll After Study') } }, s];
+      const polBeforePoll1 = polHits11;
+      const poll1Ok = await until(() => polHits11 > polBeforePoll1 && tabP.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Poll After Study'), 6000);
+      const tabPPoll1Zone = await tabP.evaluate(() => document.querySelector('#zonename')?.textContent);
+      rejectWsA = false;
+
+      // New page Tab C1 in same context starts on Study (B's pick, fixture must not overwrite pm.zone)
+      const tabC1 = await c11.newPage();
+      await tabC1.setViewportSize({ width: 390, height: 844 });
+      await fx.go(tabC1, '/');
+      const tabC1Name = await until(() => tabC1.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' ? document.querySelector('#zonename')?.textContent : null), 8000);
+      await tabC1.close();
+
+      // Tab B now picks This browser
       await tabB.bringToFront();
       await tabB.click('#npzone');
       await until(() => tabB.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="browser"]')), 4000);
       await tabB.click('#zonepop [data-zone="browser"]');
       await until(() => tabB.evaluate(() => localStorage.getItem('pm.zonePicked') === 'browser'), 4000);
+
+      // On Tab A after Browser pick: 3) Wake HTTP read with new song title
       await tabA.bringToFront();
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(213, 'Wake After Browser') } }, s];
+      const polBeforeWake2 = polHits11;
+      await sleep(120);
+      await tabA.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const wake2Ok = await until(() => polHits11 > polBeforeWake2 && tabA.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Wake After Browser'), 4000);
+      const tabAWake2Zone = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
+
+      // 4) Snapshot with new song title
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(214, 'Snap After Browser') } }, s];
       if (wsA) wsA.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'f10m1', library_rev: 0, zones: zones11 }));
-      await sleep(100);
-      const tabANameAfterBrowser = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
+      const snap2Ok = await until(() => tabA.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Snap After Browser'), 4000);
+      const tabASnap2Zone = await tabA.evaluate(() => document.querySelector('#zonename')?.textContent);
       await tabA.click('#toggle');
       await until(() => trHits11.length >= 2, 4000);
 
-      // A new Tab C in the same context starts on Tab B's saved choice (This browser)
-      const tabC = await c11.newPage();
-      await tabC.setViewportSize({ width: 390, height: 844 });
-      await fx.go(tabC, '/');
-      const tabCName = await until(() => tabC.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' ? document.querySelector('#zonename')?.textContent : null), 8000);
-      check(tabANameAfterStudy === 'Kitchen' && tabANameAfterBrowser === 'Kitchen' && trHits11.length === 2 && trHits11.every((z) => z === 'kitchen') && tabCName === 'This browser',
-        `FIX10 M1 [${ENGINE}]: second tab picking Study/Browser never moves Tab A (A="${tabANameAfterStudy}"/"${tabANameAfterBrowser}", tr=${JSON.stringify(trHits11)}, C="${tabCName}")`);
+      // 5) HTTP fallback poll on Tab P (socket closed) with new song title
+      rejectWsA = true;
+      await tabP.bringToFront();
+      await sleep(150);
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(215, 'Poll After Browser') } }, s];
+      const polBeforePoll = polHits11;
+      const pollOk = await until(() => polHits11 > polBeforePoll && tabP.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Poll After Browser'), 6000);
+      const tabPPollZone = await tabP.evaluate(() => document.querySelector('#zonename')?.textContent);
+      await tabP.click('#toggle');
+      await until(() => trHits11.length >= 3, 4000);
+      await tabP.close();
+      rejectWsA = false;
+
+      // A new Tab C2 in the same context starts on Tab B's saved choice (This browser)
+      const tabC2 = await c11.newPage();
+      await tabC2.setViewportSize({ width: 390, height: 844 });
+      await fx.go(tabC2, '/');
+      const tabC2Name = await until(() => tabC2.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' ? document.querySelector('#zonename')?.textContent : null), 8000);
+      await tabC2.close();
+
+      // FIX12 Item 1 (barKeptLast reset): Study in Tab B -> Kitchen in Tab D -> Study again in Tab B => pm.bar must say Study / Desk
+      await tabB.bringToFront();
+      await tabB.click('#npzone');
+      await until(() => tabB.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="study"]')), 4000);
+      await tabB.click('#zonepop [data-zone="study"]');
+      await until(() => tabB.evaluate(() => JSON.parse(localStorage.getItem('pm.bar') || 'null')?.zone === 'Study'), 4000);
+      const tabD = await c11.newPage();
+      await tabD.setViewportSize({ width: 390, height: 844 });
+      await fx.go(tabD, '/');
+      await until(() => tabD.evaluate(() => document.querySelector('#zonename')?.textContent === 'Study'), 8000);
+      await tabD.click('#np');
+      await until(() => tabD.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npzone')), 4000);
+      await tabD.click('#npzone');
+      await until(() => tabD.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="kitchen"]')), 4000);
+      await tabD.click('#zonepop [data-zone="kitchen"]');
+      await until(() => tabD.evaluate(() => localStorage.getItem('pm.zone') === 'kitchen' && JSON.parse(localStorage.getItem('pm.bar') || 'null')?.zone === 'Kitchen'), 4000);
+      await tabD.close();
+      await tabB.bringToFront();
+      await tabB.click('#npzone');
+      await until(() => tabB.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="study"]')), 4000);
+      await tabB.click('#zonepop [data-zone="study"]');
+      const barAfterStudyAgain = await until(() => tabB.evaluate(() => {
+        const b = JSON.parse(localStorage.getItem('pm.bar') || 'null');
+        return localStorage.getItem('pm.zone') === 'study' && b && b.zone === 'Study' ? b : null;
+      }), 4000);
+
+      check(!!wake1Ok && !!wake2Ok && tabAWake1Zone === 'Kitchen' && tabAWake2Zone === 'Kitchen',
+        `FIX10 M1 wake [${ENGINE}]: second tab picking Study/Browser never moves Tab A on wake (zones="${tabAWake1Zone}"/"${tabAWake2Zone}")`);
+      check(!!snap1Ok && !!snap2Ok && tabASnap1Zone === 'Kitchen' && tabASnap2Zone === 'Kitchen',
+        `FIX10 M1 snapshot [${ENGINE}]: second tab picking Study/Browser never moves Tab A on snapshot (zones="${tabASnap1Zone}"/"${tabASnap2Zone}")`);
+      check(!!poll1Ok && !!pollOk && tabPPoll1Zone === 'Kitchen' && tabPPollZone === 'Kitchen',
+        `FIX10 M1 poll [${ENGINE}]: second tab picking Study/Browser never moves Tab P on HTTP poll (zones="${tabPPoll1Zone}"/"${tabPPollZone}")`);
+      check(trHits11.length === 3 && trHits11.every((z) => z === 'kitchen') && tabC1Name === 'Study' && tabC2Name === 'This browser' && barAfterWake1?.zone === 'Study' && barAfterSnap1?.zone === 'Study' && barAfterSnap1?.title === 'Desk' && barAfterStudyAgain?.zone === 'Study' && barAfterStudyAgain?.title === 'Desk',
+        `FIX12 M1+bar [${ENGINE}]: pauses stay on kitchen (${JSON.stringify(trHits11)}), new tabs open on Study/Browser (${tabC1Name}/${tabC2Name}), and pm.bar stays Study/Desk (${JSON.stringify({ barAfterWake1, barAfterSnap1, barAfterStudyAgain })})`);
       await c11.close();
 
-      // 11b) Medium 2: Dashboard /now-playing?zone=kitchen & ?zone=browser survive snapshot without being overwritten by pm.zone = study
+      // 11b) Medium 2 + FIX12 Item 1/7/8: Dashboard /now-playing?zone=kitchen & ?zone=browser handle snapshot before song starts, preserve pm.zone and pm.bar, and Space reaches audio
+      zones11 = [k, s];
       let dashWs = null;
       const dashTr = [];
+      let outputsHitsD = 0;
       const { context: cd, page: pd } = await fx.create(browser, 1280, {
         mobile: false,
         zone: 'study',
@@ -2897,15 +3046,17 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       });
       await cd.addInitScript(() => {
         localStorage.setItem('pm.zoneName', 'Study');
+        localStorage.setItem('pm.bar', JSON.stringify({ zone: 'Study', title: 'Desk', sub: 'Dr. Peacock', transport: 'playing' }));
         const aPlay = HTMLMediaElement.prototype.play;
         window.__dashAudioPlayCount = 0;
         HTMLMediaElement.prototype.play = function () { window.__dashAudioPlayCount++; return aPlay ? aPlay.call(this) : Promise.resolve(); };
       });
-      await cd.route(/\/v1\/zones/, (r) => {
+      await cd.route(/\/v1\/(zones|outputs)/, (r) => {
         const u = new URL(r.request().url());
+        if (u.pathname === '/v1/outputs') { outputsHitsD++; return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }); }
         if (u.pathname === '/v1/zones') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zones11) });
         const mTr = /^\/v1\/zones\/([^/]+)\/transport$/.exec(u.pathname);
-        if (mTr) { dashTr.push(mTr[1]); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(k) }); }
+        if (mTr) { dashTr.push(mTr[1]); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zones11[0]) }); }
         return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
       });
       await cd.routeWebSocket(/\/v1\/events/, (ws) => {
@@ -2916,29 +3067,34 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await pd.setViewportSize({ width: 1280, height: 800 });
       await fx.go(pd, '/now-playing?zone=kitchen');
       await until(() => pd.evaluate(() => (document.querySelector('#dash .eyebrow')?.textContent || '').includes('Kitchen')), 8000);
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(216, 'Dash Snap Song') } }, s];
       if (dashWs) dashWs.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'f10m2', library_rev: 0, zones: zones11 }));
-      await sleep(100);
+      const dashSnapKOk = await until(() => pd.evaluate(() => document.querySelector('#dash h1')?.textContent === 'Dash Snap Song'), 4000);
       const dashZoneK = await pd.evaluate(() => document.querySelector('#dash .eyebrow')?.textContent || '');
       await pd.keyboard.press('Space');
       await until(() => dashTr.length >= 1, 4000);
-      const dashStoredAfterK = await pd.evaluate(() => localStorage.getItem('pm.zone'));
+      const dashStoredAfterK = await pd.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), bar: JSON.parse(localStorage.getItem('pm.bar') || 'null') }));
 
       await fx.go(pd, '/now-playing?zone=browser');
       await until(() => pd.evaluate(() => (document.querySelector('#dash .eyebrow')?.textContent || '').includes('This browser')), 8000);
-      await pd.evaluate(() => window.pmPlayer?.play?.([{ id: 1, uri: 'track:1', track_id: 1, title: 'Local Dash', duration_ms: 800 }]));
-      if (dashWs) dashWs.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'f10m2', library_rev: 0, zones: zones11 }));
-      await sleep(100);
+      const outBeforeDashSnap = outputsHitsD;
+      zones11 = [{ ...k, now_playing: { ...k.now_playing, item: makeSong(217, 'Dash Snap Browser') } }, s];
+      if (dashWs) dashWs.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'f10m2', library_rev: 0, zones: zones11 }));
+      const dashSnapBOk = await until(() => outputsHitsD > outBeforeDashSnap, 4000);
       const dashZoneB = await pd.evaluate(() => document.querySelector('#dash .eyebrow')?.textContent || '');
+      await pd.evaluate(() => window.pmPlayer?.play?.([{ id: 1, uri: 'track:1', track_id: 1, title: 'Local Dash', duration_ms: 800 }]));
+      const playBeforeSpace = await until(() => pd.evaluate(() => (window.__dashAudioPlayCount >= 1 ? window.__dashAudioPlayCount : 0)), 4000);
       const trLenBeforeB = dashTr.length;
-      const playBeforeSpace = await pd.evaluate(() => window.__dashAudioPlayCount);
       await pd.keyboard.press('Space');
+      const playedAfterSpace = await until(() => pd.evaluate((n) => (window.__dashAudioPlayCount > n ? window.__dashAudioPlayCount : 0), playBeforeSpace), 4000);
       await sleep(120);
-      const dashBState = await pd.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), picked: localStorage.getItem('pm.zonePicked'), played: window.__dashAudioPlayCount }));
-      check(dashZoneK.includes('Kitchen') && dashTr[0] === 'kitchen' && dashStoredAfterK === 'study' && dashZoneB.includes('This browser') && dashTr.length === trLenBeforeB && dashBState.zone === 'study' && !dashBState.picked && dashBState.played >= playBeforeSpace,
-        `FIX10 M2 [${ENGINE}]: dashboard ?zone=kitchen and ?zone=browser survive snapshot and keep storage (${JSON.stringify({ dashZoneK, dashTr, dashZoneB, dashBState })})`);
+      const dashBState = await pd.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), picked: localStorage.getItem('pm.zonePicked'), bar: JSON.parse(localStorage.getItem('pm.bar') || 'null') }));
+      check(!!dashSnapKOk && dashZoneK.includes('Kitchen') && dashTr[0] === 'kitchen' && dashStoredAfterK.zone === 'study' && dashStoredAfterK.bar?.zone === 'Study' && dashStoredAfterK.bar?.title === 'Desk'
+        && !!dashSnapBOk && dashZoneB.includes('This browser') && !!playBeforeSpace && !!playedAfterSpace && playedAfterSpace > playBeforeSpace && dashTr.length === trLenBeforeB && dashBState.zone === 'study' && !dashBState.picked && dashBState.bar?.zone === 'Study' && dashBState.bar?.title === 'Desk',
+        `FIX10 M2 [${ENGINE}]: dashboard ?zone=kitchen and ?zone=browser handle snapshot before play, keep pm.zone/pm.bar, and Space plays audio (${JSON.stringify({ dashSnapKOk, dashZoneK, dashTr, dashSnapBOk, dashZoneB, playBeforeSpace, playedAfterSpace, dashBState })})`);
       await cd.close();
 
-      // 11c) Medium 4: pm.bar = This browser + missing pm.zone (no pm.zoneName) -> "Zone (unavailable)" and "That group ended"
+      // 11c) Medium 4: pm.bar = This browser + missing pm.zone (no pm.zoneName) -> "Zone (unavailable)" and "That group ended" (and pm.zoneName="This browser" filtered at 07:369)
       const { context: cm4p, page: pm4p } = await fx.create(browser, 390, {
         mobile: true,
         zone: 'missing-plain',
@@ -2968,7 +3124,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await cm4g.addInitScript(() => {
         if (!sessionStorage.getItem('__f10_m4g')) {
           sessionStorage.setItem('__f10_m4g', '1');
-          localStorage.removeItem('pm.zoneName');
+          localStorage.setItem('pm.zoneName', 'This browser');
           localStorage.setItem('pm.zoneGroup', 'group:missing');
           localStorage.removeItem('pm.zoneGone');
           localStorage.setItem('pm.bar', JSON.stringify({ zone: 'This browser' }));
@@ -2984,7 +3140,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         return g && npT.includes('ended') ? { g, npT } : null;
       }), 8000);
       check(plainUnavailText === 'Zone (unavailable)' && grpGoneTitle?.g === 'That group' && grpGoneTitle?.npT === 'That group ended',
-        `FIX10 M4 [${ENGINE}]: pm.bar="This browser" never leaks into missing zone (${plainUnavailText}) or ended group (${JSON.stringify(grpGoneTitle)})`);
+        `FIX10 M4 [${ENGINE}]: pm.bar/pm.zoneName="This browser" never leaks into missing zone (${plainUnavailText}) or ended group (${JSON.stringify(grpGoneTitle)})`);
       await cm4g.close();
 
       // 11d) Low 1: group stored by main (id="downstairs", no pm.zoneGroup) learns it is a group on connect and writes pm.zoneGroup if pm.zone matches
@@ -3013,6 +3169,134 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(!!learnedGroup && endedAfterMainGroup === 'Downstairs',
         `FIX10 Low 1 [${ENGINE}]: group without pm.zoneGroup from main is remembered (${!!learnedGroup}) and ends cleanly ("${endedAfterMainGroup}")`);
       await cl1.close();
+
+      // 11e) FIX12 Item 2+10: group ends in Tab A after Tab B picked Study -> Tab A moves in memory without overwriting pm.zone, next start is Study
+      const grpAB = makeZone('group:a+b', 'Living + Study', 'group:upnp:a+upnp:b', 'stopped', null);
+      const ownZ12 = makeZone('own', 'Own Room', 'upnp:own', 'stopped', null);
+      let zones12e = [grpAB, s, ownZ12];
+      let ws12e = null;
+      const { context: c12e, page: p12eA } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: null,
+        fixtures: {
+          '/me': { body: { role: 'listener', key: null, zones: ['group:a+b', 'study', 'own'] } },
+          '/presence': { body: [] },
+        },
+      });
+      await c12e.addInitScript(() => {
+        if (!sessionStorage.getItem('__f12_e')) {
+          sessionStorage.setItem('__f12_e', '1');
+          if (!localStorage.getItem('pm.zone')) {
+            localStorage.setItem('pm.zone', 'group:a+b');
+            localStorage.setItem('pm.zoneGroup', 'group:a+b');
+            localStorage.setItem('pm.zoneName', 'Living + Study');
+            localStorage.setItem('pm.alongHome', 'own');
+          }
+        }
+      });
+      await c12e.route(/\/v1\/zones/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zones12e) }));
+      await c12e.routeWebSocket(/\/v1\/events/, (ws) => {
+        if (!ws12e) ws12e = ws;
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f12e', library_rev: 0, zones: zones12e }));
+      });
+      await p12eA.setViewportSize({ width: 390, height: 844 });
+      await fx.go(p12eA, '/');
+      await until(() => p12eA.evaluate(() => document.querySelector('#zonename')?.textContent === 'Living + Study'), 8000);
+      const p12eB = await c12e.newPage();
+      await p12eB.setViewportSize({ width: 390, height: 844 });
+      await fx.go(p12eB, '/');
+      await until(() => p12eB.evaluate(() => document.querySelector('#zonename')?.textContent === 'Living + Study'), 8000);
+      await p12eB.click('#np');
+      await until(() => p12eB.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npzone')), 4000);
+      await p12eB.click('#npzone');
+      await until(() => p12eB.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="study"]')), 4000);
+      await p12eB.click('#zonepop [data-zone="study"]');
+      await until(() => p12eB.evaluate(() => localStorage.getItem('pm.zone') === 'study'), 4000);
+      await p12eB.close();
+      zones12e = [s, ownZ12];
+      if (ws12e) ws12e.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'group:a+b' }));
+      const tabAMovedOwn = await until(() => p12eA.evaluate(() => document.querySelector('#zonename')?.textContent === 'Own Room'), 4000);
+      const storedAfterGroupEnd = await p12eA.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), gone: localStorage.getItem('pm.zoneGone') }));
+      const p12eC = await c12e.newPage();
+      await p12eC.setViewportSize({ width: 390, height: 844 });
+      await fx.go(p12eC, '/');
+      const tabC12eName = await until(() => p12eC.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' ? document.querySelector('#zonename')?.textContent : null), 8000);
+      check(!!tabAMovedOwn && storedAfterGroupEnd.zone === 'study' && !storedAfterGroupEnd.gone && tabC12eName === 'Study',
+        `FIX12 Item 2 [${ENGINE}]: group ending in Tab A after Tab B picked Study keeps pm.zone="study" and next start opens Study (${JSON.stringify({ tabAMovedOwn, storedAfterGroupEnd, tabC12eName })})`);
+      await c12e.close();
+
+      // 11f) FIX12 Item 2 (adoptStoredToken): taking over login without reload loads pm.zone/pm.zoneName from storage
+      const { context: cAdopt, page: pAdopt } = await fx.create(browser, 390, {
+        mobile: true,
+        token: '',
+        zone: null,
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null } },
+          '/presence': { body: [] },
+        },
+      });
+      let adoptZones = [k, s];
+      await cAdopt.route(/\/v1\/auth\/pubky\/start$/, (r) => r.fulfill({ status: 412, contentType: 'application/json', body: '{}' }));
+      await cAdopt.route(/\/v1\/(info|zones)$/, (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname === '/v1/info') {
+          if (!r.request().headers().authorization) return r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"missing or wrong bearer token"}' });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', offline: false, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(adoptZones) });
+      });
+      await cAdopt.routeWebSocket(/\/v1\/events/, (ws) => { ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'adopt', library_rev: 0, zones: adoptZones })); });
+      await pAdopt.setViewportSize({ width: 390, height: 844 });
+      await fx.go(pAdopt, '/');
+      await until(() => pAdopt.evaluate(() => document.body.classList.contains('signedout')), 4000);
+      await pAdopt.evaluate(() => {
+        localStorage.setItem('pm.zone', 'study');
+        localStorage.setItem('pm.zoneName', 'Study');
+        localStorage.setItem('pm.token', 'fixture-owner');
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const adoptZoneName = await until(() => pAdopt.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected' ? document.querySelector('#zonename')?.textContent : null), 8000);
+      check(adoptZoneName === 'Study',
+        `FIX12 adoptStoredToken [${ENGINE}]: login takeover reads pm.zone from storage and opens on Study ("${adoptZoneName}")`);
+      await cAdopt.close();
+
+      // 11g) FIX12 Item 3+10: plain zone with id of an old group clears pm.zoneGroup/removedGroups and says "(unavailable)", not "ended"
+      const downPlain = makeZone('downstairs', 'Downstairs', 'upnp:downstairs', 'stopped', null);
+      let plainZones = [downPlain, s];
+      let wsPlain = null;
+      const { context: cPlain, page: pPlain } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: null,
+        fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
+      });
+      await cPlain.addInitScript(() => {
+        if (!sessionStorage.getItem('__f12_plain')) {
+          sessionStorage.setItem('__f12_plain', '1');
+          localStorage.setItem('pm.zone', 'downstairs');
+          localStorage.setItem('pm.zoneGroup', 'downstairs');
+          localStorage.setItem('pm.zoneName', 'Downstairs');
+          localStorage.removeItem('pm.zoneGone');
+        }
+      });
+      await cPlain.route(/\/v1\/zones/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(plainZones) }));
+      await cPlain.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsPlain = ws;
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f12plain', library_rev: 0, zones: plainZones }));
+      });
+      await pPlain.setViewportSize({ width: 390, height: 844 });
+      await fx.go(pPlain, '/');
+      const clearedGrpMark = await until(() => pPlain.evaluate(() => document.querySelector('#zonename')?.textContent === 'Downstairs' && localStorage.getItem('pm.zoneGroup') === null), 8000);
+      plainZones = [s];
+      if (wsPlain) wsPlain.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'downstairs' }));
+      const plainUnavailAfterRemove = await until(() => pPlain.evaluate(() => {
+        const z = document.querySelector('#zonename')?.textContent || '';
+        return z.includes('unavailable') ? z : null;
+      }), 4000);
+      const plainGoneAfterRemove = await pPlain.evaluate(() => ({ gone: localStorage.getItem('pm.zoneGone'), zone: localStorage.getItem('pm.zone') }));
+      check(!!clearedGrpMark && plainUnavailAfterRemove === 'Downstairs (unavailable)' && !plainGoneAfterRemove.gone && plainGoneAfterRemove.zone === 'downstairs',
+        `FIX12 Item 3 [${ENGINE}]: plain zone with old group id clears group mark (${!!clearedGrpMark}) and says "${plainUnavailAfterRemove}" without ended (${JSON.stringify(plainGoneAfterRemove)})`);
+      await cPlain.close();
     }
   } finally {
     await browser.close();

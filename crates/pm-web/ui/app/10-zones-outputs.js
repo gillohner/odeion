@@ -338,12 +338,14 @@
     alongInFlight = true;
     try {
       const ls = await apiTimed('GET', '/presence');
+      if (signedOut() || accountForgotten) return;
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
       if (state.presenceVisible == null && state.me) {
         apiTimed('GET', '/me/presence').then((v) => { if (v && 'visible' in v) state.presenceVisible = v.visible; }).catch(() => {});
       }
     } catch {
+      if (signedOut() || accountForgotten) return;
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       const home = state.alongHome || null;
       const moved = !isBrowser() && state.zone && !state.zones[state.zone] && isGroupZone(state.zone) && home && state.zones[home];
@@ -608,7 +610,7 @@
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
       selectZone(b.dataset.zone, true); state.zonePicked = true;
       closePop(); renderZoneName(); renderBar(); refreshQueue();
-      if (!overlay.hidden) renderNowPlaying();
+      if (!overlay.hidden) queueMicrotask(() => { if (!overlay.hidden) renderNowPlaying(); });
     });
     zonePop.scrollTop = top;
     if (keepKey === '#zonepop') zonePop.focus({ preventScroll: true });

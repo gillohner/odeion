@@ -196,6 +196,7 @@
         else nextZ.transport = pend.wanted;
       }
       nextZones[z.id] = nextZ;
+      if (state.removedGroups && !groupMemberIds(z).length) state.removedGroups.delete(z.id);
       countEvent(z.id);
       checkZoneStart(prev, nextZones[z.id]);
     }
@@ -381,6 +382,7 @@
       const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
       if (keepVol) volRecordSuppressed(z.id, z.volume);
       snapZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
+      if (state.removedGroups && !groupMemberIds(z).length) state.removedGroups.delete(z.id);
     }
     state.zones = snapZones;
     noteRemovedGroups(prevZones, snapZones, prevZoneId);
@@ -829,10 +831,11 @@
           else nextZone.transport = pend.wanted;
         }
         state.zones[ev.state.id] = nextZone; countEvent(ev.state.id);
+        if (state.removedGroups && !groupMemberIds(ev.state).length) state.removedGroups.delete(ev.state.id);
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
         syncVolumeSliders(nextZone);
         checkZoneStart(old, ev.state);
-        if (!old) { renderZoneName(); refreshAlong(); }
+        if (!old) { if (ev.state.id === state.zone && state.zonesSeen) ensureZone(); renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
         // (also a song that stops or starts with the queue as it was: a plain Stop changes no
         // queue_version, so no queue fetch draws it, and Now playing would keep the stopped song.

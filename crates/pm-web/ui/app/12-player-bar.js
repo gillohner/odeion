@@ -311,8 +311,11 @@
       putHtml(npEl, `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">${esc(kept.title)}</div><div class="np-sub">${kept.sub ? `${esc(kept.sub)} · ` : ''}<span class="np-stale">Last known · checking…</span></div></div>`);
       return;
     }
-    if (z && state.zonesSeen) barKeep(np ? { title: np.item.title || '', sub: np.item.artist || '', transport: z.transport || 'stopped' } : { title: '', sub: '', transport: 'stopped' });
-    else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone) barKeep({ title: '', sub: '', transport: 'stopped' });
+    if (z && state.zonesSeen) {
+      if (barZoneMatches(z.id)) barKeep(np ? { title: np.item.title || '', sub: np.item.artist || '', transport: z.transport || 'stopped' } : { title: '', sub: '', transport: 'stopped' });
+    } else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone && barZoneMatches('')) {
+      barKeep({ title: '', sub: '', transport: 'stopped' });
+    }
     if (!np) {
       // A zone that stopped on an error says so here, until the next track starts (the node clears it)
       const err = z && z.transport === 'stopped' && z.error;
