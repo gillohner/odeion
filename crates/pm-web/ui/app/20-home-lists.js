@@ -159,12 +159,17 @@
         } }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: async () => {
           // (after a click or key of theirs meanwhile the focus stays where they went)
-          const hadFocus = document.activeElement === b; let acted = false; const mark = (ev) => { if (!ev.repeat) acted = true; };
+          const gen = navGen; const hadFocus = document.activeElement === b; let acted = false; const mark = (ev) => { if (!ev.repeat) acted = true; };
           if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
           try {
             if (!(await setFavourite(favRef, !isRowFav))) return;
             await render();
-            if (hadFocus && !acted && state.view === 'favourites' && lostFocus()) {
+            while (hadFocus && !acted && gen === navGen && state.view === 'favourites' && state.favOther) {
+              const p = state.favOther;
+              await p;
+              if (state.favOther === p) break;
+            }
+            if (hadFocus && !acted && gen === navGen && state.view === 'favourites' && lostFocus()) {
               const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
               if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
             }

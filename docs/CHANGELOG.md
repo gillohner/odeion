@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Bookmarks and collections keep the keyboard's place through more changes.** In Bookmarks, removing an item under From other services with a filter on moves focus to the next shown control once the list settles. In a collection, pressing Try again when only local songs remain moves focus to the first local song's menu instead of a hidden heading, and when a collection fails or is deleted during a slow retry, focus moves to Try again or Back. Tests: `tools/ui-bookmarks-scale.js`, `tools/ui-playlist-filter-remove-focus.js`.
+
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
 - **Cancel ends a TIDAL or Qobuz download that is still waiting for its turn.** A download lets a song that is loading go first, for up to a minute.
 - **Move from Roon says what is in now.** The summary counts bookmarks, tags and collections, and says when nothing was imported for the options you ticked, or because songs need identifying first. The warning about an import whose answer got lost stays when you leave Import and come back, and is read aloud. Tests: `tools/ui-roon-import.js`, `tools/ui-roon-announce.js`.

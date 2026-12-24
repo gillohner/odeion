@@ -431,6 +431,69 @@ const DESCRIBED = OTHER.map((u, i) => ({
         check(!state.errors.length, `listener 1280: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
+
+    // > 12 bookmarks with a filter typed: removing a From other services row via keyboard keeps focus on a shown control after favOther settles
+    for (const width of [1280, 360]) {
+      const tracks = makeTracks(); // 6 songs -> total > 12 with 4 albums + 3 artists + 3 other
+      const other3 = [
+        'https://audius.co/solaris/ambient-waves',
+        'https://audius.co/solaris/ambient-drift',
+        'https://archive.org/details/midnight-dub',
+      ];
+      let described = [
+        { uri: other3[0], page: other3[0], title: 'Ambient Waves', artist: 'Solaris', site: 'audius.co', also_on: [], kind: 'track' },
+        { uri: other3[1], page: other3[1], title: 'Ambient Drift', artist: 'Solaris', site: 'audius.co', also_on: [], kind: 'track' },
+        { uri: other3[2], page: other3[2], title: 'Midnight Dub', artist: 'Dub Unit', site: 'archive.org', also_on: [], kind: 'track' },
+      ];
+      let favs = { uris: [...tracks.map((t) => `track:${t.id}`), ...other3], albums: ALBUMS, artists: ARTISTS, tracks, other: [...other3] };
+      let releaseDesc = null;
+      const { page, context, state } = await fx.create(browser, width, { tracks, mobile: width < 600 });
+      await page.route('**/v1/discover/describe', (r) => {
+        const snap = described.map((d) => ({ ...d }));
+        if (releaseDesc === 'hold') return new Promise((res) => { releaseDesc = () => res(r.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) })); });
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) });
+      });
+      await page.route('**/v1/favourites**', (r) => {
+        if (r.request().method() === 'DELETE') {
+          const uri = new URL(r.request().url()).searchParams.get('uri');
+          described = described.filter((d) => d.uri !== uri);
+          favs = { ...favs, uris: favs.uris.filter((u) => u !== uri), other: favs.other.filter((u) => u !== uri) };
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri, on: false }) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(favs) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-dmore]');
+        await page.fill('#filter', 'ambient');
+        await until(() => page.evaluate(() => document.querySelectorAll('#favother .list-row:not(.filtered)').length === 2));
+        // Hold the next /discover/describe so favOther settles asynchronously after render(), and remove the 2nd visible row (leaving row 0 shown, row 1 hidden)
+        releaseDesc = 'hold';
+        await page.locator('#favother [data-ditem="1"] [data-dmore]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        for (let i = 0; i < 20; i++) {
+          const cur = await page.evaluate(() => (document.activeElement?.closest('.popover.menu') ? document.activeElement.textContent.trim() : ''));
+          if (cur === 'Remove from Bookmarks') { await page.keyboard.press('Enter'); break; }
+          await page.keyboard.press('ArrowDown');
+        }
+        await until(() => typeof releaseDesc === 'function', 3000);
+        releaseDesc();
+        await until(() => page.evaluate(() => document.querySelectorAll('#favother .list-row').length === 2), 4000);
+        await page.waitForTimeout(150);
+        const at = await page.evaluate(() => {
+          const a = document.activeElement;
+          return {
+            tag: a ? a.tagName.toLowerCase() : null,
+            inMain: !!(a && document.getElementById('main')?.contains(a) && a !== document.getElementById('main')),
+            shown: !!(a && a.getClientRects().length > 0),
+            uri: a?.closest('[data-uri]')?.dataset.uri || null,
+          };
+        });
+        check(at.inMain && at.shown && at.uri === other3[0], `${width} filter + Remove from other services: focus moves to shown control (${JSON.stringify(at)})`);
+        check(!state.errors.length, `${width} filter + Remove from other services: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
