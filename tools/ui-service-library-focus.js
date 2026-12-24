@@ -60,6 +60,7 @@ async function setup(browser, w, opts = {}) {
     holdNextGet: false,
     stalePollAsked: false,
     stalePollServed: false,
+    heldReq: null,
     ownTracks: opts.ownTracks || [],
     svcVer: 1,
     svcGate: null,
@@ -91,6 +92,7 @@ async function setup(browser, w, opts = {}) {
     if (v === '/sources/downloads' && req.method() === 'GET') {
       if (sim.holdNextGet) {
         sim.holdNextGet = false;
+        sim.heldReq = req;
         sim.stalePollAsked = true;
         const snap = sim.jobs.map((j) => ({ ...j }));
         await new Promise((res) => { sim.stalePollHold = res; });
@@ -283,12 +285,10 @@ const armGate = (sim, kind) => {
     }
 
     // Stale poll started before Cancel of j2 must not resurrect j2
-    sim.stalePollAsked = false; sim.stalePollServed = false;
-    const pollGet = (x) => x.method() === 'GET' && new URL(x.url()).pathname === '/v1/sources/downloads';
-    const heldAsk = p.waitForRequest(pollGet, { timeout: 10000 });
+    sim.stalePollAsked = false; sim.stalePollServed = false; sim.heldReq = null;
     sim.holdNextGet = true;
-    const heldPoll = await heldAsk;
-    check(!!(await until(() => sim.stalePollAsked)), `${at} svcdl: held poll actually arrived before Cancel`);
+    check(!!(await until(() => sim.stalePollAsked && sim.heldReq)), `${at} svcdl: held poll actually arrived before Cancel`);
+    const heldPoll = sim.heldReq;
     await p.focus('[data-svcdlcancel="j2"]');
     await p.keyboard.press('Enter');
     check(!!(await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')))), `${at} svcdl: j2 cleared immediately on Cancel`);

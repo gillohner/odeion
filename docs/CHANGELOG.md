@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **A person's page and *Shared by* fit narrow phones even at 200 % text size.** *Profile on pubky.app* wraps instead of running off the side of the screen, and the key in *Shared by* moves onto a second line instead of losing its last letters to “…”; at normal text size it stays on one line. Tests: `tools/ui-phone-tile-head-search.js`, `tools/ui-phone-shared-list-and-row-actions.js`.
+- **Replies keep their count and your place when comments reload around you.** Posting a reply no longer adds an extra count when another read has already brought it in or at 19 replies when one is not a comment; if the list reloads while you are typing a reply two levels down, your draft stays and the keyboard moves to the nearest button still there. Test: `tools/ui-comments-public.js`.
 - **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.
 - **The installed web app opens *Your tags* while the node is away,** like its other pages. Test: `tools/pwa-check.js`.
 - **Enter in *Add to collection* only takes a collection you typed in full.** Part of a name moves to the first match, so you can pick it or make a new collection. A collection with exactly that name is taken, also when others hold the same words. Test: `tools/ui-hero-tags-picker-focus.js`.

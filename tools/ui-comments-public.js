@@ -95,6 +95,122 @@ const described = async (page, loc) => {
           check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
+      // 19 replies with a non-comment, overtaken read + failed re-read, and typing two levels down across show()
+      if (width === 360 || width === 1280) {
+        {
+          const at = `${width} nineteen-mixed`;
+          const replies18 = Array.from({ length: 18 }, (_, i) => ({ post: `pubky://${ME}/pub/social/v1/posts/m${i}`, id: `m${i}`, author: ME, content: `Reply ${i}`, at: Date.now() - 1000, replies: 0, mine: true, parent: one.post }));
+          let posted = false;
+          const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
+          await page.route(/\/v1\/comments(\?.*)?$/, (r) => {
+            const req = r.request(); const u = new URL(req.url());
+            if (req.method() === 'GET' && u.searchParams.get('post')) {
+              const list = posted ? [...replies18, { post: `pubky://${ME}/pub/social/v1/posts/m18`, id: 'm18', author: ME, content: 'Reply 19', at: Date.now(), replies: 0, mine: true, parent: one.post }] : replies18;
+              return r.fulfill({ json: { parent: one.post, comments: list, indexed: true } });
+            }
+            if (req.method() === 'GET') return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 19 }], indexed: true } });
+            if (req.method() === 'POST') { posted = true; return r.fulfill({ json: { post: `pubky://${ME}/pub/social/v1/posts/m18`, id: 'm18', author: ME, content: 'Reply 19', at: Date.now(), replies: 0, mine: true } }); }
+            return r.fallback();
+          });
+          try {
+            await fx.go(page, '/song/lib-1');
+            const sec = page.locator('#icomments');
+            await sec.locator('[data-creply]').first().click();
+            await sec.locator('.comment-sub textarea').fill('Reply 19');
+            await sec.locator('.comment-sub button').click();
+            await sec.locator('.comment-replies li.comment').nth(18).waitFor();
+            const got = (await sec.locator('[data-creplies]').first().textContent()).trim();
+            check(got === '19 replies', `${at}: 19 replies with a non-comment lists 19 comments without inflating to 20 ("${got}")`);
+            check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+          } finally { await context.close(); }
+        }
+        {
+          const at = `${width} overtaken-reply`;
+          const r0 = { post: `pubky://${ME}/pub/social/v1/posts/r0`, id: 'r0', author: ME, content: 'First reply', at: Date.now() - 2000, replies: 0, mine: true, parent: one.post };
+          const rNew = { post: `pubky://${ME}/pub/social/v1/posts/r1`, id: 'r1', author: ME, content: 'Second reply', at: Date.now(), replies: 0, mine: true, parent: one.post };
+          let releasePost; const postGate = new Promise((res) => { releasePost = res; });
+          let postAsked = false; let postReads = 0;
+          const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
+          await page.route(/\/v1\/comments(\?.*)?$/, async (r) => {
+            const req = r.request(); const u = new URL(req.url());
+            if (req.method() === 'GET' && u.searchParams.get('post')) {
+              postReads++;
+              if (postReads === 1) return r.fulfill({ json: { parent: one.post, comments: [r0], indexed: false } });
+              if (postReads === 2) return r.fulfill({ json: { parent: one.post, comments: [r0, rNew], indexed: true } });
+              return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
+            }
+            if (req.method() === 'GET') return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 1 }], indexed: true } });
+            if (req.method() === 'POST') { postAsked = true; await postGate; return r.fulfill({ json: rNew }); }
+            return r.fallback();
+          });
+          try {
+            await fx.go(page, '/song/lib-1');
+            const sec = page.locator('#icomments');
+            await sec.locator('[data-creplies]').first().click();
+            await sec.locator('.comment-replies li.comment').first().waitFor();
+            await sec.locator('[data-creply]').first().click();
+            await sec.locator('.comment-sub > form.comment-form textarea').fill('Second reply');
+            await sec.locator('.comment-sub > form.comment-form button').click();
+            for (let i = 0; i < 40 && !postAsked; i++) await page.waitForTimeout(25);
+            // Overtake POST with a replies read that already lists r1, then release POST and let the follow-up read fail
+            await sec.locator('[data-creplies]').first().click();
+            await sec.locator('[data-creplies]').first().click();
+            await sec.locator('.comment-replies li.comment').nth(1).waitFor();
+            releasePost();
+            await page.locator('.toast', { hasText: 'Nexus unavailable' }).waitFor();
+            const got = (await sec.locator('[data-creplies]').first().textContent()).trim();
+            check(got === '2 replies', `${at}: overtaken reply + failed re-read keeps 2 replies ("${got}")`);
+            check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+          } finally { await context.close(); }
+        }
+        {
+          const at = `${width} nested-reply-draw`;
+          const r0 = { post: `pubky://${ME}/pub/social/v1/posts/r0`, id: 'r0', author: ME, content: 'First reply', at: Date.now() - 2000, replies: 0, mine: true, parent: one.post };
+          const topNew = { post: `pubky://${ME}/pub/social/v1/posts/top1`, id: 'top1', author: ME, content: 'Top comment', at: Date.now(), replies: 0, mine: true, parent: fx.SONG };
+          let getUriCount = 0; let releaseShow; const showGate = new Promise((res) => { releaseShow = res; });
+          let showWaiting = false;
+          const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
+          await page.route(/\/v1\/comments(\?.*)?$/, async (r) => {
+            const req = r.request(); const u = new URL(req.url());
+            if (req.method() === 'GET' && u.searchParams.get('post')) return r.fulfill({ json: { parent: one.post, comments: [r0], indexed: true } });
+            if (req.method() === 'GET') {
+              getUriCount++;
+              if (getUriCount === 1) return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 1 }], indexed: true } });
+              showWaiting = true;
+              await showGate;
+              return r.fulfill({ json: { parent: fx.SONG, comments: [topNew, { ...one, replies: 1 }], indexed: true } });
+            }
+            if (req.method() === 'POST') return r.fulfill({ json: topNew });
+            return r.fallback();
+          });
+          try {
+            await fx.go(page, '/song/lib-1');
+            const sec = page.locator('#icomments');
+            await sec.locator('[data-creplies]').first().click();
+            await sec.locator('.comment-replies li.comment').first().waitFor();
+            await sec.locator('.comments-body > form.comment-form textarea').fill('Top comment');
+            await sec.locator('.comments-body > form.comment-form button').click();
+            for (let i = 0; i < 40 && !showWaiting; i++) await page.waitForTimeout(25);
+            // Type a reply two levels down while show() is in flight
+            const child = sec.locator('.comment-replies li.comment').first();
+            await child.locator(':scope > .toolbar [data-creply]').click();
+            const nestedTa = child.locator(':scope > .comment-sub > form.comment-form textarea');
+            await nestedTa.focus();
+            await nestedTa.fill('Nested draft');
+            releaseShow();
+            await sec.locator('li.comment', { hasText: 'Top comment' }).waitFor();
+            const focusOk = await page.evaluate((p) => {
+              const a = document.activeElement;
+              return !!a && a.matches('[data-creplies]') && a.dataset.creplies === p;
+            }, one.post);
+            check(focusOk, `${at}: outer redraw while typing two levels down moves focus to parent replies button`);
+            await sec.locator(`[data-creplies="${one.post}"]`).click();
+            const keptDraft = await sec.locator('.comment-replies li.comment').first().locator('textarea').inputValue();
+            check(keptDraft === 'Nested draft', `${at}: nested draft survives redraw ("${keptDraft}")`);
+            check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+          } finally { await context.close(); }
+        }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'comments-public: ok');
