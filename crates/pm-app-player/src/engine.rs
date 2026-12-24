@@ -295,6 +295,8 @@ impl Page {
                     self.advanced += 1;
                     self.heard_at = 0;
                     // Keep the player active (`opening`) until the handed-ahead song produces sound.
+                    // The zone itself may still wait on the network to open it; network read
+                    // limits bound it, not our 10 s open timer (`zone_at: None`).
                     if !self.loading
                         && !self.hold
                         && self.error.is_none()
@@ -306,7 +308,7 @@ impl Page {
                             replacing: true,
                             target_url: url,
                             item_id: Some(id),
-                            zone_at: Some(Instant::now()),
+                            zone_at: None,
                             at_ms: 0,
                             sound_past_ms: 0,
                         });
@@ -408,12 +410,11 @@ impl Page {
                 let refused =
                     crate::source::is_refusal(message) || message.contains(crate::source::CANT_PLAY_HERE);
                 // The output didn't open again for a play from the pause: parked where it paused
+                // (except when `device_gone` already paused the zone).
                 if let Some(at) = self.resuming.take() {
-                    if self.current.is_some() && self.broke_at.is_none() && !refused {
-                        if !gone {
-                            self.broke_at = Some(at);
-                            self.arm_retry_grace(retry_grace);
-                        }
+                    if self.current.is_some() && self.broke_at.is_none() && !refused && !gone {
+                        self.broke_at = Some(at);
+                        self.arm_retry_grace(retry_grace);
                         return Heard {
                             tell: true,
                             stop: true,
@@ -463,15 +464,9 @@ impl Page {
                 }
                 true.into()
             }
-            // Old song's late Paused never ends the new song's `opening`.
-            ZoneEvent::Paused { .. }
-                if self
-                    .opening
-                    .as_ref()
-                    .is_some_and(|o| o.item_id.is_none() || (!self.hold && self.started != o.item_id)) =>
-            {
-                false.into()
-            }
+            // `Paused` ends `opening` only while `hold` is set; a late `Paused` from a short
+            // alert after `resume_after_focus` cleared `hold` never ends the resumed `opening`.
+            ZoneEvent::Paused { .. } if !self.hold && self.opening.is_some() => false.into(),
             // (a device gone pauses before its error: that error stays a pause with its reason)
             ZoneEvent::Paused { .. } => {
                 self.opening = None;
@@ -957,13 +952,12 @@ impl AppPlayer {
                 .is_some_and(|s| s.transport == Transport::Playing);
             let in_load = p.loading || p.opening.is_some();
             let active = playing || in_load;
-            // While a retry load is under way, older `error`/`broke_at` belong to the failed try
-            // and do not prevent resuming after a transient focus loss.
+            // While a retry or taken-song reload load is under way, older `taken_at`/`error`/
+            // `broke_at` belong to the prior attempt and do not block `focus_resume`.
             p.focus_resume = transient
                 && (p.focus_resume || (!p.hold && active))
                 && (p.url.is_some() || in_load)
-                && p.taken_at.is_none()
-                && (in_load || (p.broke_at.is_none() && p.error.is_none()));
+                && (in_load || (p.taken_at.is_none() && p.broke_at.is_none() && p.error.is_none()));
             p.hold = true;
             let was = p.opening.take().is_some() | p.retry_until.take().is_some();
             let mut guard = self.inner.resume_owner.lock().unwrap_or_else(|e| e.into_inner());
@@ -993,8 +987,7 @@ impl AppPlayer {
         let mut p = self.page();
         let in_load = p.loading;
         if !std::mem::take(&mut p.focus_resume)
-            || p.taken_at.is_some()
-            || (!in_load && (p.broke_at.is_some() || p.error.is_some()))
+            || (!in_load && (p.taken_at.is_some() || p.broke_at.is_some() || p.error.is_some()))
         {
             return;
         }
@@ -1023,7 +1016,9 @@ impl AppPlayer {
             replacing: false,
             target_url: url,
             item_id: Some(id),
-            zone_at: Some(Instant::now()),
+            // Zone resume may seek/open over the network before `Resumed`; network read
+            // timeouts govern it, not our 10 s already-open sound timer (`zone_at: None`).
+            zone_at: None,
             at_ms,
             sound_past_ms: at_ms,
         });
@@ -1133,8 +1128,8 @@ impl AppPlayer {
             p.loading = false;
             p.opening_prev_url = None;
             p.retry_until = None;
-            p.ahead = None;
-            p.want_ahead = None;
+            let ahead = p.ahead.take().map(|a| a.0);
+            p.want_ahead = p.want_ahead.take().or(ahead);
             p.current = None;
             p.focus_resume = false;
             p.error = Some(TAKEN_BY_NODE.into());
@@ -3577,14 +3572,18 @@ mod tests {
     fn a_slow_song_that_works_is_not_ended_by_the_limit() {
         use std::io::Write;
         use std::net::TcpListener;
+        use std::sync::{Condvar, Mutex as StdMutex};
 
         let (wav, _) = wav_bytes(44_100, 16, 44_100 * 3, 2);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let u = format!("http://{}/slow.wav", l.local_addr().unwrap());
+        let body_gate = Arc::new((StdMutex::new(false), Condvar::new()));
+        let body_gate2 = body_gate.clone();
         std::thread::spawn(move || {
             for stream in l.incoming() {
                 let Ok(mut s) = stream else { break };
                 let wav = wav.clone();
+                let gate = body_gate2.clone();
                 std::thread::spawn(move || {
                     let mut req = Vec::new();
                     let mut byte = [0u8; 1024];
@@ -3609,7 +3608,11 @@ mod tests {
                     if s.write_all(&wav[..44]).is_err() || s.flush().is_err() {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(500));
+                    let (lock, cv) = &*gate;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cv.wait(go).unwrap();
+                    }
                     let _ = s.write_all(&wav[44..]);
                     let _ = s.flush();
                 });
@@ -3619,7 +3622,7 @@ mod tests {
         let p = AppPlayer::with_open_timeout(
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
-            Duration::from_millis(200),
+            Duration::from_millis(80),
         );
         p.load(&u, 0, None).unwrap();
         wait(&p, "zone started track", |_| {
@@ -3628,11 +3631,16 @@ mod tests {
                 .as_ref()
                 .is_some_and(|o| o.item_id.is_some() && o.zone_at.is_none())
         });
-        // Past the 200 ms open limit: opening stays active without timing out while audio arrives.
-        std::thread::sleep(Duration::from_millis(300));
+        // Hold body past the 80 ms open limit: opening stays active without timing out.
+        std::thread::sleep(Duration::from_millis(180));
         let mid = p.status();
         assert!(mid.opening && mid.error.is_none(), "{mid:?}");
 
+        {
+            let (lock, cv) = &*body_gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
         let st = wait(&p, "slow stream finally sounds", |s| {
             !s.opening && s.transport == Transport::Playing
         });
@@ -3642,9 +3650,54 @@ mod tests {
 
     #[test]
     fn focus_is_kept_from_the_end_of_a_call_until_the_song_sounds() {
+        use std::sync::{Condvar, Mutex as StdMutex};
+
+        struct ResumeGatedOutput {
+            inner: NullOutput,
+            opens: StdMutex<u8>,
+            gate: Arc<(StdMutex<u8>, Condvar)>,
+        }
+        #[async_trait::async_trait]
+        impl Output for ResumeGatedOutput {
+            fn id(&self) -> OutputId {
+                self.inner.id()
+            }
+            fn name(&self) -> String {
+                self.inner.name()
+            }
+            fn caps(&self) -> &OutputCaps {
+                self.inner.caps()
+            }
+            async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
+                let n = {
+                    let mut c = self.opens.lock().unwrap();
+                    *c += 1;
+                    *c
+                };
+                if n >= 2 {
+                    let (lock, cv) = &*self.gate;
+                    let mut g = lock.lock().unwrap();
+                    *g = 1;
+                    cv.notify_all();
+                    while *g < 2 {
+                        g = cv.wait(g).unwrap();
+                    }
+                }
+                self.inner.open(fmt).await
+            }
+        }
+
         let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
         let (ua, _) = serve(a, "audio/wav", Mode::default());
-        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        let gate = Arc::new((StdMutex::new(0u8), Condvar::new()));
+        let p = AppPlayer::new(
+            Arc::new(ResumeGatedOutput {
+                inner: NullOutput::realtime(),
+                opens: StdMutex::new(0),
+                gate: gate.clone(),
+            }),
+            OutputOwner::new(),
+        );
         p.load(&ua, 0, None).unwrap();
         wait(&p, "playing", |s| {
             s.transport == Transport::Playing && s.position_ms > 100
@@ -3657,33 +3710,28 @@ mod tests {
         assert!(p.focus_pending());
 
         p.resume_after_focus();
-        // Immediately after `focus_resume` clears, `opening` is already true so Android never
-        // drops focus/service before audio resumes sounding.
+        // While output reopen is held on resume, `focus_resume` is already cleared AND `opening`
+        // stays true so Android never drops focus/service before audio sounds again.
         assert!(!p.focus_pending());
+        {
+            let (lock, cv) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while *g < 1 {
+                g = cv.wait(g).unwrap();
+            }
+        }
         let immediate = p.status();
         assert!(immediate.opening, "{immediate:?}");
 
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = 2;
+            cv.notify_all();
+        }
         let resumed = wait(&p, "resumed song sounds", |s| {
             !s.opening && s.transport == Transport::Playing
         });
         assert!(resumed.error.is_none(), "{resumed:?}");
-
-        // `ZoneEvent::Resumed` disarms `zone_at` so slow stream buffering after a call is not
-        // killed by the short open timeout.
-        p.pause_for_focus(true);
-        wait(&p, "paused again for call", |s| {
-            s.transport == Transport::Paused && !s.opening
-        });
-        p.resume_after_focus();
-        {
-            let mut pg = p.page();
-            assert!(pg.opening.as_ref().is_some_and(|o| o.zone_at.is_some()));
-            assert!(pg.on(&ZoneEvent::Resumed).tell);
-            assert!(
-                pg.opening.as_ref().is_some_and(|o| o.zone_at.is_none()),
-                "ZoneEvent::Resumed must disarm zone_at"
-            );
-        }
         p.stop();
     }
 
@@ -3700,6 +3748,7 @@ mod tests {
             },
         );
         let (ua_retry, _) = serve(a, "audio/wav", Mode::default());
+        let (uref, _) = serve(b"<html>nope</html>".to_vec(), "text/html", Mode::default());
         let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
         p.load(&ua, 0, None).unwrap();
         wait(&p, "playing before break", |s| {
@@ -3711,7 +3760,6 @@ mod tests {
             broke.retrying && broke.transport == Transport::Paused,
             "focus and service must stay active while page sees error for retry: {broke:?}"
         );
-        std::thread::sleep(Duration::from_millis(200));
         assert!(p.status().retrying);
 
         // A retry load takes over cleanly.
@@ -3721,51 +3769,93 @@ mod tests {
         });
         assert!(recovered.error.is_none(), "{recovered:?}");
 
-        // Pause, Stop, focus loss, and node taken end retry grace immediately; refusal/device-gone do not arm it.
+        // Pause ends retry grace immediately.
         p.stop();
         {
             let mut pg = p.page();
+            pg.hold = false;
+            pg.taken_at = None;
             pg.arm_retry_grace(RETRY_GRACE);
             assert!(pg.retry_until.is_some());
         }
         p.pause();
         assert!(!p.status().retrying);
+
+        // Stop ends retry grace immediately.
         {
             let mut pg = p.page();
+            pg.hold = false;
+            pg.taken_at = None;
+            pg.arm_retry_grace(RETRY_GRACE);
+            assert!(pg.retry_until.is_some());
+        }
+        p.stop();
+        assert!(!p.status().retrying);
+
+        // Focus loss ends retry grace immediately.
+        {
+            let mut pg = p.page();
+            pg.hold = false;
+            pg.taken_at = None;
+            pg.url = Some(ua_retry.clone());
+            pg.arm_retry_grace(RETRY_GRACE);
+            assert!(pg.retry_until.is_some());
+        }
+        p.pause_for_focus(true);
+        assert!(!p.status().retrying);
+
+        // Node taking the output ends retry grace immediately.
+        {
+            let mut pg = p.page();
+            pg.hold = false;
+            pg.taken_at = None;
+            pg.url = Some(ua_retry);
+            pg.arm_retry_grace(RETRY_GRACE);
+            assert!(pg.retry_until.is_some());
+        }
+        p.taken();
+        assert!(!p.status().retrying);
+        p.stop();
+
+        // Device gone does not arm retry grace (starting cleanly with hold = false).
+        {
+            let mut pg = p.page();
+            pg.hold = false;
+            pg.taken_at = None;
             pg.retry_until = None;
             assert!(pg.on_test(&ZoneEvent::Error {
                 message: "USB DAC is no longer where this phone plays: paused".into(),
             }));
             assert!(pg.retry_until.is_none(), "device gone must not arm retry grace");
         }
-        // Check `pause_for_focus` and `taken` end retry grace immediately too.
-        {
-            let mut pg = p.page();
-            pg.url = Some(ua_retry.clone());
-            pg.arm_retry_grace(RETRY_GRACE);
-        }
-        p.pause_for_focus(true);
+
+        // Refusal does not arm retry grace (both load() refusal and zone event refusal).
+        assert!(p.load(&uref, 0, None).unwrap_err().refused);
         assert!(!p.status().retrying);
         {
             let mut pg = p.page();
-            pg.url = Some(ua_retry);
-            pg.arm_retry_grace(RETRY_GRACE);
+            pg.hold = false;
+            pg.taken_at = None;
+            pg.retry_until = None;
+            assert!(pg.on_test(&ZoneEvent::Error {
+                message: format!("{}nope", crate::source::CANT_PLAY_HERE),
+            }));
+            assert!(pg.retry_until.is_none(), "refusal must not arm retry grace");
         }
-        p.taken();
-        assert!(!p.status().retrying);
         p.stop();
     }
 
     #[test]
     fn and_end_when_no_retry_comes() {
         let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
+        let n = a.len();
 
-        // Break without retry -> retrying clears automatically when grace expires.
+        // Break without retry -> `watch()` timer branch must push `retrying: false`.
         let (ua, _) = serve(
-            a.clone(),
+            a,
             "audio/wav",
             Mode {
-                break_at: Some(a.len() / 5),
+                break_at: Some(n / 5),
                 break_always: true,
                 ..Mode::default()
             },
@@ -3774,16 +3864,30 @@ mod tests {
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
             Duration::from_secs(10),
-            Duration::from_millis(250),
+            Duration::from_millis(120),
         );
+        let seen = recorder(&p);
         p.load(&ua, 0, None).unwrap();
-        let broke = wait(&p, "stream broke", |s| s.broke && s.retrying);
-        assert!(broke.retrying, "{broke:?}");
-        let ended = wait(&p, "retry grace expired after break", |s| !s.retrying);
-        assert!(!ended.retrying && ended.broke, "{ended:?}");
+        wait(&p, "stream broke", |s| s.broke && s.retrying);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let pushed = {
+                let u = seen.lock().unwrap();
+                u.iter().skip_while(|s| !s.retrying).any(|s| !s.retrying)
+            };
+            if pushed {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "watch() never pushed retrying: false after break: {:?}",
+                seen.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         p.stop();
 
-        // Failed open without retry -> retrying starts true, then clears automatically when grace expires.
+        // Failed open without retry -> `watch()` timer branch must push `retrying: false`.
         let bad_now = Now::new(false);
         bad_now.refuse.store(true, Ordering::SeqCst);
         let (ubad, _) = serve(
@@ -3798,12 +3902,26 @@ mod tests {
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
             Duration::from_secs(10),
-            Duration::from_millis(250),
+            Duration::from_millis(120),
         );
+        let seen2 = recorder(&p2);
         assert!(!p2.load(&ubad, 0, None).unwrap_err().refused);
-        assert!(p2.status().retrying);
-        let ended2 = wait(&p2, "retry grace expired after failed open", |s| !s.retrying);
-        assert!(!ended2.retrying, "{ended2:?}");
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        loop {
+            let pushed = {
+                let u = seen2.lock().unwrap();
+                u.iter().skip_while(|s| !s.retrying).any(|s| !s.retrying)
+            };
+            if pushed {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline2,
+                "watch() never pushed retrying: false after failed open: {:?}",
+                seen2.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         p2.stop();
     }
 
@@ -3971,6 +4089,324 @@ mod tests {
             !later.iter().any(|r| r == "bytes=0-"),
             "play() while opening in Phase 2 must not reload from 0: {later:?}"
         );
+        p.stop();
+    }
+
+    #[test]
+    fn a_slow_handed_ahead_song_is_not_ended_by_the_limit() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::{Condvar, Mutex as StdMutex};
+
+        let (a, _) = wav_bytes(44_100, 16, 22_050, 1); // 0.5 s
+        let (b, _) = wav_bytes(44_100, 16, 44_100 * 2, 2);
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ub = format!("http://{}/ahead-slow.wav", l.local_addr().unwrap());
+        let gate = Arc::new((StdMutex::new(false), Condvar::new()));
+        let asked = Arc::new((StdMutex::new(false), Condvar::new()));
+        let (gate2, asked2) = (gate.clone(), asked.clone());
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { break };
+                let b = b.clone();
+                let gate = gate2.clone();
+                let asked = asked2.clone();
+                std::thread::spawn(move || {
+                    let mut req = Vec::new();
+                    let mut byte = [0u8; 1024];
+                    loop {
+                        match std::io::Read::read(&mut s, &mut byte) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                req.extend_from_slice(&byte[..n]);
+                                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    {
+                        let (lock, cv) = &*asked;
+                        *lock.lock().unwrap() = true;
+                        cv.notify_all();
+                    }
+                    {
+                        let (lock, cv) = &*gate;
+                        let mut go = lock.lock().unwrap();
+                        while !*go {
+                            go = cv.wait(go).unwrap();
+                        }
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        b.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(&b);
+                    let _ = s.flush();
+                });
+            }
+        });
+
+        let p = AppPlayer::with_open_timeout(
+            Arc::new(NullOutput::realtime()),
+            OutputOwner::new(),
+            Duration::from_millis(80),
+        );
+        p.load(&ua, 0, Some(&ub)).unwrap();
+        wait(&p, "advanced to slow handed-ahead track", |s| {
+            s.url.as_deref() == Some(ub.as_str()) && s.advanced >= 1 && s.opening
+        });
+        {
+            let (lock, cv) = &*asked;
+            let mut seen_req = lock.lock().unwrap();
+            while !*seen_req {
+                seen_req = cv.wait(seen_req).unwrap();
+            }
+        }
+        // Hold the network open longer than the 80 ms open limit.
+        std::thread::sleep(Duration::from_millis(180));
+        let mid = p.status();
+        assert!(
+            mid.opening && mid.error.is_none() && mid.url.as_deref() == Some(ub.as_str()),
+            "slow handed-ahead open must not be killed by open limit: {mid:?}"
+        );
+
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        let st = wait(&p, "handed-ahead slow stream plays", |s| {
+            !s.opening && s.transport == Transport::Playing && s.url.as_deref() == Some(ub.as_str())
+        });
+        assert!(st.error.is_none(), "{st:?}");
+        p.stop();
+    }
+
+    #[test]
+    fn a_slow_resume_after_a_call_is_not_ended_by_the_limit() {
+        use std::sync::{Condvar, Mutex as StdMutex};
+
+        struct SlowResumeOutput {
+            inner: NullOutput,
+            opens: StdMutex<u8>,
+            seen: Arc<(StdMutex<bool>, Condvar)>,
+            gate: Arc<(StdMutex<bool>, Condvar)>,
+        }
+        #[async_trait::async_trait]
+        impl Output for SlowResumeOutput {
+            fn id(&self) -> OutputId {
+                self.inner.id()
+            }
+            fn name(&self) -> String {
+                self.inner.name()
+            }
+            fn caps(&self) -> &OutputCaps {
+                self.inner.caps()
+            }
+            async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
+                let n = {
+                    let mut c = self.opens.lock().unwrap();
+                    *c += 1;
+                    *c
+                };
+                if n >= 2 {
+                    {
+                        let (lock, cv) = &*self.seen;
+                        *lock.lock().unwrap() = true;
+                        cv.notify_all();
+                    }
+                    let (lock, cv) = &*self.gate;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cv.wait(go).unwrap();
+                    }
+                }
+                self.inner.open(fmt).await
+            }
+        }
+
+        let (wav, _) = wav_bytes(44_100, 16, 44_100 * 6, 1);
+        let (u, _) = serve(wav, "audio/wav", Mode::default());
+        let seen = Arc::new((StdMutex::new(false), Condvar::new()));
+        let gate = Arc::new((StdMutex::new(false), Condvar::new()));
+        let p = AppPlayer::with_open_timeout(
+            Arc::new(SlowResumeOutput {
+                inner: NullOutput::realtime(),
+                opens: StdMutex::new(0),
+                seen: seen.clone(),
+                gate: gate.clone(),
+            }),
+            OutputOwner::new(),
+            Duration::from_millis(80),
+        );
+        p.load(&u, 0, None).unwrap();
+        let before = wait(&p, "playing past 400 ms", |s| {
+            s.transport == Transport::Playing && s.position_ms >= 400
+        });
+
+        p.pause_for_focus(true);
+        wait(&p, "paused for call", |s| s.transport == Transport::Paused);
+        p.resume_after_focus();
+
+        {
+            let (lock, cv) = &*seen;
+            let mut got = lock.lock().unwrap();
+            while !*got {
+                got = cv.wait(got).unwrap();
+            }
+        }
+        // Hold resume longer than the 80 ms open limit.
+        std::thread::sleep(Duration::from_millis(180));
+        let mid = p.status();
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        assert!(
+            mid.opening && mid.error.is_none(),
+            "slow resume after a call must not be ended by the open limit: {mid:?}"
+        );
+        let resumed = wait(&p, "resumed slow stream sounds at old place", |s| {
+            !s.opening && s.transport == Transport::Playing
+        });
+        assert!(
+            resumed.error.is_none() && resumed.position_ms >= before.position_ms.saturating_sub(250),
+            "expected resume near {}: {resumed:?}",
+            before.position_ms
+        );
+        p.stop();
+    }
+
+    #[test]
+    fn a_late_pause_from_before_the_resume_never_ends_opening() {
+        let mut pg = Page {
+            url: Some("a".into()),
+            current: Some(1),
+            started: Some(1),
+            hold: false,
+            opening: Some(Opening {
+                generation: 1,
+                replacing: false,
+                target_url: "a".into(),
+                item_id: Some(1),
+                zone_at: None,
+                at_ms: 1_200,
+                sound_past_ms: 1_200,
+            }),
+            ..Page::default()
+        };
+        assert!(!pg.on(&ZoneEvent::Paused { position_ms: 1_200 }).tell);
+        assert!(
+            pg.opening.is_some(),
+            "late Paused from short alert after resume must keep opening"
+        );
+        // Once the listener or focus policy actually holds playback, Paused ends opening.
+        pg.hold = true;
+        assert!(pg.on(&ZoneEvent::Paused { position_ms: 1_200 }).tell);
+        assert!(pg.opening.is_none());
+    }
+
+    #[test]
+    fn play_after_the_node_took_the_output_still_has_the_next_song() {
+        let (a, _) = wav_bytes(44_100, 16, 44_100, 1); // 1 s
+        let (b, _) = wav_bytes(44_100, 16, 44_100 * 2, 2);
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+        let (ub, _) = serve(b, "audio/wav", Mode::default());
+        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        p.load(&ua, 0, Some(&ub)).unwrap();
+        wait(&p, "A playing with B ahead", |s| {
+            s.transport == Transport::Playing && s.url.as_deref() == Some(ua.as_str())
+        });
+
+        p.taken();
+        let taken = p.status();
+        assert!(taken.taken && taken.transport == Transport::Paused, "{taken:?}");
+
+        p.play().unwrap();
+        let next = wait(&p, "B starts after A finishes post-taken Play", |s| {
+            !s.opening
+                && s.transport == Transport::Playing
+                && s.url.as_deref() == Some(ub.as_str())
+                && s.advanced >= 1
+        });
+        assert_eq!(next.url.as_deref(), Some(ub.as_str()));
+        p.stop();
+    }
+
+    #[test]
+    fn a_call_while_a_taken_song_loads_again_resumes_it() {
+        let (a, _) = wav_bytes(44_100, 16, 44_100 * 5, 1);
+        let (ua_taken, _) = serve(a.clone(), "audio/wav", Mode::default());
+        let (ua_slow, _) = serve(
+            a,
+            "audio/wav",
+            Mode {
+                delay_ms: 400,
+                ..Mode::default()
+            },
+        );
+        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        p.load(&ua_taken, 0, None).unwrap();
+        wait(&p, "playing before takeover", |s| {
+            s.transport == Transport::Playing && s.position_ms > 0
+        });
+        p.taken();
+        assert!(p.status().taken);
+
+        // Reload the taken song slowly while `taken_at` is still set during Phase 1.
+        let p2 = p.clone();
+        let ua2 = ua_slow.clone();
+        let h = std::thread::spawn(move || p2.load(&ua2, 1_500, None));
+        wait(&p, "taken song reloading", |s| s.opening);
+        p.pause_for_focus(true);
+        assert!(
+            p.focus_pending(),
+            "old taken_at must not block focus_resume while reloading"
+        );
+        h.join().unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_ne!(p.status().transport, Transport::Playing);
+
+        // Simulate `resume_after_focus` during Phase 1 (`loading == true, taken_at.is_some()`):
+        // and verify real Phase 2 resume after focus also resumes cleanly.
+        {
+            let mut pg = p.page();
+            pg.loading = true;
+            pg.taken_at = Some(1_500);
+            pg.focus_resume = true;
+            pg.pending_open = Some(Opening {
+                generation: pg.generation,
+                replacing: false,
+                target_url: ua_slow.clone(),
+                item_id: None,
+                zone_at: None,
+                at_ms: 1_500,
+                sound_past_ms: 1_500,
+            });
+            pg.opening = None;
+        }
+        p.resume_after_focus();
+        assert!(
+            p.page().opening.is_some(),
+            "old taken_at must not block resume_after_focus during Phase 1 load"
+        );
+        {
+            let mut pg = p.page();
+            pg.loading = false;
+            pg.taken_at = None;
+            pg.opening = None;
+            pg.focus_resume = true;
+        }
+        p.resume_after_focus();
+        let resumed = wait(&p, "taken song resumes after call", |s| {
+            !s.opening && s.transport == Transport::Playing && s.url.as_deref() == Some(ua_slow.as_str())
+        });
+        assert!(!resumed.taken && resumed.error.is_none(), "{resumed:?}");
         p.stop();
     }
 }

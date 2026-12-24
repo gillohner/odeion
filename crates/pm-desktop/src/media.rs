@@ -847,13 +847,24 @@ pub fn focus_action(change: i64, ducks: bool) -> FocusAction {
     }
 }
 
-/// Whether Android may lower the phone's audio itself for this output mode (shared playback can
-/// be ducked; bit-perfect and Exclusive USB cannot, regardless of whether packets are confirmed yet).
-pub fn ducks_for_mode(mode: Option<pm_app_player::DeviceMode>) -> bool {
-    !matches!(
-        mode,
-        Some(pm_app_player::DeviceMode::BitPerfect | pm_app_player::DeviceMode::Exclusive)
-    )
+pub fn focus_action_held(change: i64, held: (bool, bool)) -> FocusAction {
+    if !held.0 && change == FOCUS_LOSS_TRANSIENT_CAN_DUCK {
+        return FocusAction::Nothing;
+    }
+    focus_action(change, held.1)
+}
+
+/// Whether Android may lower the phone's audio itself: only when no DAC is attached or all
+/// modes the DAC allows are `Shared` (`BitPerfect` and `Exclusive` cannot be lowered by Android).
+pub fn ducks_for_modes(modes: Option<&[pm_app_player::DeviceMode]>) -> bool {
+    modes.is_none_or(|m| {
+        !m.iter().any(|mode| {
+            matches!(
+                mode,
+                pm_app_player::DeviceMode::BitPerfect | pm_app_player::DeviceMode::Exclusive
+            )
+        })
+    })
 }
 
 /// Decide the next `(want, ducks)` focus state while keeping an already-held focus request stable
@@ -864,7 +875,7 @@ pub fn next_focus(
     focus_pending: bool,
     phone_zone_playing: bool,
     paused_for_now: bool,
-    mode: Option<pm_app_player::DeviceMode>,
+    modes: Option<&[pm_app_player::DeviceMode]>,
 ) -> (bool, bool) {
     let want = native.is_some_and(|n| n.playing || n.opening || n.retrying)
         || focus_pending
@@ -876,7 +887,7 @@ pub fn next_focus(
     if held.0 {
         return held;
     }
-    (true, ducks_for_mode(mode))
+    (true, ducks_for_modes(modes))
 }
 
 /// The page's script for the app's side of the bridge, run before every page (the app's init
@@ -1677,7 +1688,7 @@ mod tests {
             false,
             false,
             false,
-            Some(DeviceMode::Exclusive),
+            Some(&[DeviceMode::Shared, DeviceMode::Exclusive]),
         );
         assert_eq!(
             first,
@@ -1693,7 +1704,7 @@ mod tests {
                 false,
                 false,
                 false,
-                Some(DeviceMode::Exclusive),
+                Some(&[DeviceMode::Shared, DeviceMode::Exclusive]),
             ),
             (true, true),
             "held focus must not flip ducks while opening"
@@ -1713,7 +1724,7 @@ mod tests {
                 false,
                 false,
                 false,
-                Some(DeviceMode::Shared),
+                Some(&[DeviceMode::Shared]),
             ),
             (true, false),
             "held focus must not flip ducks while playing"
@@ -1734,13 +1745,20 @@ mod tests {
                 false,
                 false,
                 false,
-                Some(DeviceMode::BitPerfect),
+                Some(&[DeviceMode::Shared, DeviceMode::BitPerfect]),
             ),
             (true, false)
         );
         // Focus ends when nothing plays/opens/retries/resumes.
         assert_eq!(
-            next_focus((true, false), None, false, false, false, Some(DeviceMode::Shared),),
+            next_focus(
+                (true, false),
+                None,
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared]),
+            ),
             (false, false)
         );
         // Next fresh request picks up the new mode.
@@ -1751,9 +1769,72 @@ mod tests {
                 false,
                 false,
                 false,
-                Some(DeviceMode::Shared),
+                Some(&[DeviceMode::Shared]),
             ),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn a_dac_that_can_play_unchanged_never_asks_to_be_lowered() {
+        use pm_app_player::DeviceMode;
+
+        let dac = pm_app_player::OutputDevice {
+            name: "FiiO KA17".into(),
+            kind: pm_app_player::DeviceKind::UsbDac,
+            summary: String::new(),
+            rates: vec![44_100],
+            bits: vec![16],
+            max_rate: 44_100,
+            max_bits: 16,
+            channels: 2,
+            hardware_volume: false,
+            // Nothing played on the DAC yet, so `mode` is still Shared while `modes` offers Exclusive.
+            mode: DeviceMode::Shared,
+            modes: vec![DeviceMode::Shared, DeviceMode::Exclusive],
+            ..Default::default()
+        };
+        assert!(!ducks_for_modes(Some(&dac.modes)));
+        let opening = NativePlayback {
+            url: "/a".into(),
+            playing: false,
+            opening: true,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&opening),
+                false,
+                false,
+                false,
+                Some(&dac.modes),
+            ),
+            (true, false),
+            "fresh request on a DAC offering Exclusive must not ask Android to lower it"
+        );
+        assert!(ducks_for_modes(Some(&[DeviceMode::Shared])));
+        assert!(ducks_for_modes(None));
+    }
+
+    #[test]
+    fn a_prompt_is_answered_by_the_held_request() {
+        // Held non-ducking request pauses even if today's output became Shared.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (true, false)),
+            FocusAction::PauseForNow
+        );
+        // Held ducking request lets Android duck.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (true, true)),
+            FocusAction::Nothing
+        );
+        // With no request held, a "may lower" event does nothing even when held.1 is false.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (false, false)),
+            FocusAction::Nothing
         );
     }
 }

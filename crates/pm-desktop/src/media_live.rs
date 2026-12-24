@@ -317,12 +317,6 @@ impl Media {
         v
     }
 
-    /// Whether Android may lower the phone's zone itself (shared playback): bit-perfect and
-    /// Exclusive USB can't be lowered, regardless of whether packets are confirmed yet.
-    fn ducks() -> bool {
-        media::ducks_for_mode(pm_out_local::usb_dac::current().map(|d| d.mode))
-    }
-
     /// The session to the app's side when it changed; the cover when it is another; the audio
     /// focus while the phone's own players play (or wait for a call to end).
     fn push(&self) {
@@ -360,7 +354,9 @@ impl Media {
                 focus_pending,
                 Self::phone_zone_playing(&st).is_some(),
                 !st.paused_for_now.is_empty(),
-                pm_out_local::usb_dac::current().map(|d| d.mode),
+                pm_out_local::usb_dac::current()
+                    .as_ref()
+                    .map(|d| d.modes.as_slice()),
             );
             let focus = (now != st.focus).then_some(now);
             if let Some(f) = focus {
@@ -796,8 +792,9 @@ impl Media {
     }
 
     async fn focus_changed(&self, change: i64) {
-        // Shared playback is lowered by Android itself; bit-perfect and Exclusive USB can't be
-        let action = media::focus_action(change, Self::ducks());
+        // Answer prompts according to the held focus request (not a later mode flip).
+        let held = self.state().focus;
+        let action = media::focus_action_held(change, held);
         crate::diag::record("focus", &format!("change={change} action={action:?}"));
         tracing::info!(change, ?action, "audio focus");
         match action {

@@ -395,13 +395,14 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const rTake = await open(browser, w, { nativePlayer: true, len: 60000, slow: 400 });
       const pTake = rTake.page;
       await pTake.evaluate((q) => window.pmPlayer.play(q.slice(0, 1)), queue(2));
-      await waitFor(async () => !(await now(pTake)).paused, 5000);
+      await waitFor(async () => (await now(pTake)).time > 0, 5000);
       await pTake.evaluate(() => { window.__takeWhileLoading = true; });
       await pTake.evaluate((q) => {
         const invoke = window.__TAURI_INTERNALS__.invoke;
         window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
           if (cmd === 'native_load' && /tracks\/2\//.test(args.url || '') && window.__takeWhileLoading) {
             window.__takeWhileLoading = false;
+            window.__app.gen = (window.__app.gen || 0) + 1;
             window.__calls.push([cmd, args || {}]);
             await new Promise((r) => setTimeout(r, 150));
             Object.assign(window.__app, {
@@ -427,9 +428,20 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       check(nTake.paused && btnLabel === 'Play' && /the node plays on this device/.test(barTake), `${at}: taken while loading shows Play (not Pause) and says why (${JSON.stringify({ paused: nTake.paused, btnLabel, bar: barTake.slice(0, 80) })})`);
       await sleep(2300);
       check((await calls(pTake, 'native_load')).length === loadsAfterTake, `${at}: taken while loading triggers no retry (${loadsAfterTake} -> ${(await calls(pTake, 'native_load')).length})`);
+      const playsBefore = (await calls(pTake, 'native_play')).length;
       await pTake.click('#toggle');
-      await waitFor(async () => !(await now(pTake)).paused && (await calls(pTake, 'native_play')).length > 0, 3000);
-      check((await now(pTake)).src === fileUrl(2) && !(await now(pTake)).paused, `${at}: pressing Play after taken while loading starts B (${JSON.stringify(await now(pTake))})`);
+      const startedB = await waitFor(async () => {
+        const n2 = await now(pTake);
+        const app = await pTake.evaluate(() => ({ url: window.__app.url, transport: window.__app.transport }));
+        const playsNow = (await calls(pTake, 'native_play')).length;
+        return !n2.paused && playsNow > playsBefore && app.transport === 'playing' && app.url === fileUrl(2);
+      }, 3000);
+      const afterB = await pTake.evaluate(() => ({
+        now: window.pmPlayer.now(),
+        app: { url: window.__app.url, transport: window.__app.transport },
+        calls: window.__calls.map((x) => x[0]),
+      }));
+      check(startedB, `${at}: pressing Play after taken while loading calls native_play and starts B (${playsBefore} -> ${afterB.calls.filter((c) => c === 'native_play').length}, ${JSON.stringify(afterB)})`);
       await rTake.context.close();
     }
     // The phone's own zone is not a second entry
