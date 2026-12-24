@@ -91,6 +91,22 @@ const fixtures = {
     },
   },
   '/item/album/tidal-5/extras': { body: { related: [], similar: [], concerts: [] } },
+  '/item/artist/tidal-9': {
+    body: {
+      ...fx.itemPage('artist', 'lib-11', [fx.track, fx.track2]),
+      id: 'tidal-9',
+      source: 'TIDAL',
+      source_id: 'tidal',
+      target: { uri: 'https://tidal.com/artist/9' },
+      link: 'https://tidal.com/artist/9',
+      uri: 'https://musicbrainz.org/artist/1',
+      song_uri: 'https://musicbrainz.org/artist/1',
+      also_on: [
+        { source: 'deezer', label: 'Deezer · artist', page: 'deezer-9', url: 'https://www.deezer.com/artist/9', uri: 'deezer:artist:9' },
+      ],
+    },
+  },
+  '/item/artist/tidal-9/extras': { body: { related: [], similar: [], concerts: [] } },
   [`/shared/${PERSON_KEY}/playlists/${SHARED_ID}`]: {
     body: {
       summary: { id: SHARED_ID, name: 'My Collection', description: '', items: 1 },
@@ -103,8 +119,8 @@ const fixtures = {
   '/comments': { body: { comments: [], indexed: true } },
 };
 
-const reach = (page, sel) => page.evaluate((s) => {
-  const e = document.querySelector(s);
+const reach = (page, sel, idx = 0) => page.evaluate(([s, i]) => {
+  const e = document.querySelectorAll(s)[i];
   if (!e || !e.getClientRects().length) return null;
   e.scrollIntoView({ block: 'center', behavior: 'instant' });
   const b = e.getBoundingClientRect();
@@ -117,7 +133,7 @@ const reach = (page, sel) => page.evaluate((s) => {
   while (l < 80 && on(cx - l - 0.5, cy)) l += 0.5;
   while (r < 80 && on(cx + r + 0.5, cy)) r += 0.5;
   return { w: l + r, h: up + dn, dw: b.width, dh: b.height };
-}, sel);
+}, [sel, idx]);
 
 const probeBoxHits = (page, sel) => page.evaluate((s) => {
   const els = [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length);
@@ -192,11 +208,16 @@ const probeBoxHits = (page, sel) => page.evaluate((s) => {
         await sleep(100);
 
         if (isPhone) {
-          // Every interactive control in .srcline reaches >= 44x44 px and keeps its own box
+          // Every interactive control in .srcline (including every #ialso .chiplink) reaches >= 44x44 px and keeps its own box
           const srcControls = ['#ialso .src.own a.chiplink', '#ialso [data-also="0"]', '#ialso [data-aplay="0"]', '#ialso .src:not(.own) a.chiplink', '#ialso [data-also="1"]', '#ialso [data-aplay="1"]'];
           for (const sel of srcControls) {
             const r = await reach(page, sel);
             check(!!r && r.w >= 44 && r.h >= 44, `${cfg.label}: ${sel} reaches >= 44x44 px (${r ? `${r.w}x${r.h}` : 'missing'})`);
+          }
+          const chipCount = await page.locator('#ialso .chiplink').count();
+          for (let ci = 0; ci < chipCount; ci++) {
+            const r = await reach(page, '#ialso .chiplink', ci);
+            check(!!r && r.w >= 44 && r.h >= 44, `${cfg.label}: #ialso .chiplink[${ci}] reaches >= 44x44 px (${r ? `${r.w}x${r.h}` : 'missing'})`);
           }
           const srcHits = await probeBoxHits(page, '#ialso .chiplink, #ialso [data-also], #iartist, #ialbum, #iglobal');
           check(srcHits.count >= 8 && !srcHits.bad.length, `${cfg.label}: source-line controls and nearby links keep distinct tap boxes (${srcHits.bad.join('; ') || `${srcHits.count} ok`})`);
@@ -276,6 +297,24 @@ const probeBoxHits = (page, sel) => page.evaluate((s) => {
         } else {
           const ab = await page.evaluate(() => getComputedStyle(document.querySelector('#ialso .src.own a.chiplink'), '::before').content);
           check(ab === 'none' || ab === 'normal', `${cfg.label}: desktop album own source link keeps no ::before reach (${ab})`);
+        }
+
+        // Artist page source-line & Also on controls (shares #ialso template) reach >= 44x44 px on phones
+        await fx.go(page, '/artist/tidal-9');
+        await page.waitForSelector('#ialso .src.own a.chiplink');
+        if (cfg.zoom !== 100) { await textZoom(page, cfg.zoom); await sleep(100); }
+        if (isPhone) {
+          const ar = await reach(page, '#ialso .src.own a.chiplink');
+          check(!!ar && ar.w >= 44 && ar.h >= 44, `${cfg.label}: artist own source link reaches >= 44x44 px (${ar ? `${ar.w}x${ar.h}` : 'missing'})`);
+          const aAlso = await reach(page, '.also-icons .also-ico');
+          check(!!aAlso && aAlso.w >= 44 && aAlso.h >= 44, `${cfg.label}: artist .also-icons .also-ico reaches >= 44x44 px (${aAlso ? `${aAlso.w}x${aAlso.h}` : 'missing'})`);
+          const ag = await reach(page, '#iglobal');
+          check(!!ag && ag.h >= 44, `${cfg.label}: artist #iglobal keeps >= 44 px height reach (${ag ? ag.h : 'missing'})`);
+          const aHits = await probeBoxHits(page, '#ialso .chiplink, .also-icons .also-ico, #iglobal');
+          check(aHits.count >= 3 && !aHits.bad.length, `${cfg.label}: artist source-line and Also on controls keep distinct tap boxes (${aHits.bad.join('; ') || `${aHits.count} ok`})`);
+        } else {
+          const ab = await page.evaluate(() => getComputedStyle(document.querySelector('#ialso .src.own a.chiplink'), '::before').content);
+          check(ab === 'none' || ab === 'normal', `${cfg.label}: desktop artist own source link keeps no ::before reach (${ab})`);
         }
 
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

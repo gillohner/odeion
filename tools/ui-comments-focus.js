@@ -129,7 +129,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         if (mobile) {
           // Phone touch tap on Post should NOT raise soft keyboard by focusing textarea, nor drop to body
           await topBox.fill('Phone tap post');
-          await topBtn.click();
+          await topBtn.tap();
           await sec.locator('li.comment', { hasText: 'Phone tap post' }).waitFor();
           check(await page.evaluate(() => document.activeElement?.matches('#icomments h3[data-navfocus]')), `${at}: phone touch Post moves focus to Comments heading (not textarea/body)`);
         }
@@ -241,7 +241,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         check(await ann.locator('.comment-sub p', { hasText: 'No replies yet.' }).count() === 0, `${at}: "1 reply" has no "No replies yet." under it`);
         failGet = false;
 
-        // 6. User acting elsewhere during an in-flight POST (clicking header edge -> body on desktop, or opening tag input -> typing) prevents focus theft
+        // 6. User acting elsewhere during an in-flight POST (clicking/tapping outside any control, or opening tag input -> typing) prevents focus theft
         await topBox.fill('Focus elsewhere');
         await topBtn.focus();
         let releaseMovePost; postGate = new Promise((res) => { releaseMovePost = res; });
@@ -253,11 +253,41 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           await sec.locator('li.comment', { hasText: 'Focus elsewhere' }).waitFor();
           check(await page.evaluate(() => document.activeElement === document.body), `${at}: clicking outside during POST does not steal focus back to textarea`);
         } else {
+          await sec.locator('li.comment .comment-text').first().tap();
+          releaseMovePost(); postGate = null;
+          await sec.locator('li.comment', { hasText: 'Focus elsewhere' }).waitFor();
+          check(await page.evaluate(() => document.activeElement === document.getElementById('main')), `${at}: tapping comment text during POST keeps focus on #main`);
+
+          await topBox.fill('Focus outside topbar');
+          await topBtn.focus();
+          let releaseBodyPost; postGate = new Promise((res) => { releaseBodyPost = res; });
+          await page.keyboard.press('Enter');
+          await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'Post in flight for outside tap test');
+          const gap = await page.evaluate(() => {
+            const t = document.querySelector('header.topbar')?.getBoundingClientRect();
+            if (!t) return null;
+            for (let x = t.left + 4; x < t.right - 4; x += 4) {
+              const el = document.elementFromPoint(x, t.top + 1);
+              if (el && el.matches('header.topbar')) return { x, y: t.top + 1 };
+            }
+            return null;
+          });
+          if (!gap) throw new Error('No non-control spot found on phone topbar');
+          await page.mouse.click(gap.x, gap.y);
+          releaseBodyPost(); postGate = null;
+          await sec.locator('li.comment', { hasText: 'Focus outside topbar' }).waitFor();
+          check(await page.evaluate(() => document.activeElement === document.body), `${at}: clicking header edge outside controls during POST leaves focus on body`);
+
+          await topBox.fill('Focus in tag');
+          await topBtn.focus();
+          let releaseTagPost; postGate = new Promise((res) => { releaseTagPost = res; });
+          await page.keyboard.press('Enter');
+          await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'Post in flight for tag input test');
           await page.locator('[data-htag-plus]').click();
           await page.locator('#htags input[data-htag-add]').waitFor();
           await page.keyboard.type('z');
-          releaseMovePost(); postGate = null;
-          await sec.locator('li.comment', { hasText: 'Focus elsewhere' }).waitFor();
+          releaseTagPost(); postGate = null;
+          await sec.locator('li.comment', { hasText: 'Focus in tag' }).waitFor();
           check(await page.evaluate(() => document.activeElement?.matches('#htags input[data-htag-add]')), `${at}: opening tag input during POST keeps focus in tag input`);
           await page.keyboard.press('Escape');
         }
@@ -283,6 +313,17 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
         check((await sec.locator('.comments-body > ul.comments').count()) === 0, `${at}: deleting last top-level comment replaces empty ul with "No comments yet."`);
         check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: deleting last top-level comment via keyboard focuses comment textarea`);
+
+        if (mobile) {
+          topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
+          await fx.go(page, '/playlists');
+          await fx.go(page, '/song/lib-1');
+          await sec.locator('li.comment', { hasText: 'Only mine tap' }).waitFor();
+          await sec.locator('li.comment [data-cdel]').tap();
+          await page.locator('dialog[open] .choice', { hasText: 'Delete' }).tap();
+          await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
+          check(await page.evaluate(() => document.activeElement?.matches('#icomments h3[data-navfocus]')), `${at}: deleting last top-level comment by tap focuses Comments heading (not textarea)`);
+        }
 
         await sec.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-comments-focus-${at}.png`) });
