@@ -355,6 +355,18 @@ async function runWidth(browser, width) {
       check((await page.inputValue('#mmq')) === 'Song 209' && await until(async () => (await page.locator('#mmlist .mrow').count()) === 1), `${tag} My music: reconnect search keeps words and shows match`);
       hSearch.go();
 
+      // Hung first read, reconnect asks again and that retry fails -> Try again appears at once (not stuck on "Still loading…")
+      const hHung = hold(); stateCfg.firstHold = hHung; stateCfg.firstAsks = 0; stateCfg.firstFail = false;
+      await fx.go(page, '/library'); await linked();
+      check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: hung first read before failed reconnect starts`);
+      stateCfg.firstHold = null; stateCfg.firstFail = true;
+      check(await drop() && await until(async () => stateCfg.firstAsks === 2), `${tag} My music: reconnect sends second read (${stateCfg.firstAsks})`);
+      check(await page.waitForSelector('[data-mmretry]', { timeout: 5000 }).then(() => true, () => false), `${tag} My music: failed reconnect retry shows Try again while first read is still hung`);
+      stateCfg.firstFail = false;
+      await page.click('[data-mmretry]');
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: Try again recovers after failed reconnect retry`);
+      hHung.go();
+
       // A song's tags edited while Show more waits: its new title shows at once, also when that answer comes
       // while the page is about to be drawn anew (it reads /storage first)
       stateCfg.saving = false; await fx.go(page, '/library');
@@ -813,6 +825,39 @@ async function runClockCases(browser) {
       check(await at() === before, `sessionEnded reload: the panels' step is taken back before the reload, so the first Back works (${before} -> ${await at()})`);
       check(/session ended/i.test(await page.textContent('#loginwhy')), `sessionEnded reload: Log in says why (${await page.textContent('#loginwhy')})`);
       check(state.errors.length === 0, `sessionEnded reload: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 3. Signing out while a 60 s My music reconnect repeat timer is pending stops that repeat
+  {
+    let asks = 0; let ws = null; let wsN = 0; let refuseJobs = false;
+    const job = { id: 'j1', kind: 'copy', state: 'running', total: 20, done: 1, failed: 0, skipped: 0, bytes_total: 6e8, bytes_done: 1e8, errors: [], errors_count: 0 };
+    const { context, page, state } = await fx.create(browser, 1280, { token: '', tracks: [fx.track] });
+    page.setDefaultNavigationTimeout(20000);
+    await context.routeWebSocket(/\/v1\/events/, (w) => { wsN++; ws = w; w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+    await page.route('**/v1/auth/pubky/start', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'a1', url: 'pubkyring://x', owner: KEY, owner_face: { id: KEY, name: 'Owner' } }) }));
+    await page.route('**/v1/auth/pubky/poll*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'pending' }) }));
+    await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
+    await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } }) }));
+    await page.route('**/v1/pubky/files/jobs', (r) => {
+      if (refuseJobs) return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ current: job, queued: [], last: null }) });
+    });
+    await page.route('**/v1/me/music*', () => { asks++; }); // (never answered)
+    await page.clock.install();
+    const up = (n) => until(async () => { await page.clock.fastForward(300); return wsN >= n && page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'); });
+    try {
+      await fx.go(page, '/library');
+      check(await up(1) && await until(async () => asks === 1), `clock signout mine: first read asked (${asks})`);
+      ws.close(); check(await up(2) && await until(async () => asks === 2), `clock signout mine: first reconnect asks once more (${asks})`);
+      ws.close(); check(await up(3), 'clock signout mine: second reconnect schedules 60 s timer');
+      refuseJobs = true;
+      await page.clock.fastForward(2500);
+      check(await until(async () => await page.isVisible('#loginpage')), 'clock signout mine: Log in screen opens');
+      await page.clock.fastForward(62000);
+      await sleep(100);
+      check(asks === 2, `clock signout mine: 60 s My music repeat stops at sign-out (${asks})`);
+      check(state.errors.length === 0, `clock signout mine: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
 }

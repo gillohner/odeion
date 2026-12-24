@@ -531,6 +531,53 @@ const K_CAROL = 'c'.repeat(52);
     } finally { await context.close(); }
   });
 
+  // 15 s limit on the post-join GET /presence read: hung /presence stays "Joining…" before 15 s and clears at 15 s
+  await check('1280: 15 s limit on post-join GET /presence clears Joining… and focuses Listening now', async () => {
+    const zones = [Z1, Z2];
+    const GROUP = { ...Z1, id: 'group:upnp:k+alice', name: 'Studio + Living room', output: 'group:upnp:k+alice' };
+    let presence = [
+      { key: 'owner', you: true, name: 'You' },
+      { key: K_ALICE, name: 'Alice', you: false, mine: false, playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
+    ];
+    let hangPresence = false;
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'z1',
+      fixtures: {
+        '/zones': { body: zones }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 },
+        '/outputs': { body: outputs }, '/zones/z1/queue': { body: q },
+        '/me/presence': { body: { visible: 'hidden' } },
+      },
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+    });
+    await page.route('**/v1/presence', (r) => {
+      if (hangPresence) return; // (never answered)
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) });
+    });
+    await page.route('**/v1/presence/along', (r) => {
+      presence = presence.map((p) => (p.key === K_ALICE ? { ...p, mine: true, your_zone: 'z1' } : p));
+      hangPresence = true;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(GROUP) });
+    });
+    await page.clock.install();
+    try {
+      await fx.go(page, '/');
+      const btn = page.locator(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
+      await btn.waitFor();
+      await btn.focus();
+      await page.keyboard.press('Enter');
+      await until(() => page.evaluate(() => /Listening along with/.test(document.querySelector('#toast')?.textContent || '')));
+      await page.clock.fastForward(14000);
+      assert.equal(await btn.getAttribute('aria-busy'), 'true', 'still Joining… before 15 s when GET /presence hangs');
+      await page.clock.fastForward(1500);
+      assert.ok(await until(async () => (await page.evaluate((k) => document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.getAttribute('aria-busy'), K_ALICE)) === null), 'Joining… clears after 15 s');
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'focus moves to Listening now heading when #along is not shown yet after 15 s');
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
   await browser.close();
   console.log(fails ? `${fails} FAIL` : 'all ok');
   process.exit(fails ? 1 : 0);

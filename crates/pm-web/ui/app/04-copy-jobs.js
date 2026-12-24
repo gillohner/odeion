@@ -440,7 +440,7 @@
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
       if (!ok) return;
-      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; now.load(); } catch (er) { toast(er.message, 'error'); }
+      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); const now = state.mineSt; if (!now || signedOut() || accountForgotten) return; toast('Deleted'); now.local = null; now.loaded = false; now.load(); } catch (er) { if (!signedOut() && !accountForgotten) toast(er.message, 'error'); }
     };
     const draw = () => {
       st.at = Date.now(); st.loaded = true;
@@ -498,11 +498,11 @@
         // (`again`: the connection dropped and came back while this one waits, so its answer may never come:
         // asked once more beside it, and the first answer counts. Once a minute at most, or a connection
         // that keeps dropping would have the node list every file again and again)
-        const nx = st.next = { url, more: !!more, left: 0, at: 0 };
+        const nx = st.next = { url, more: !!more, seq: 0, at: 0 };
         nx.p = new Promise((ok, no) => {
-          const ask = () => { nx.left++; api('GET', url).then(ok, (e) => { if (!--nx.left) no(e); }); };
+          const ask = () => { const id = ++nx.seq; api('GET', url).then(ok, (e) => { if (id === nx.seq) no(e); }); };
           nx.again = () => {
-            if (st.next !== nx || state.mineSt !== st || !$('#mmfiles')) return;
+            if (signedOut() || accountForgotten || st.next !== nx || state.mineSt !== st || !$('#mmfiles')) { clearTimeout(nx.t); return; }
             clearTimeout(nx.t); const wait = nx.at ? nx.at + 60000 - Date.now() : 0;
             if (wait > 0) { nx.t = setTimeout(nx.again, wait); return; }
             nx.at = Date.now(); ask();
@@ -588,6 +588,7 @@
   const closeJobPop = (fromBack) => { const jp = jobPop(); if (!jp || jp.hidden) return; const had = focusWasIn(jp); jp.hidden = true; $('#scrim').hidden = true; if (fromBack !== true) popTransient(); focusBack(had, jobChipOrNext()); };
   const hideJobChip = () => { const c = $('#jobchip'); if (c) c.hidden = true; };
   const stopJobs = () => {
+    if (state.mineSt) { clearTimeout(state.mineSt.qt); if (state.mineSt.next) clearTimeout(state.mineSt.next.t); state.mineSt.gen++; state.mineSt = null; }
     clearTimeout(jobs.timer); jobs.timer = null;
     clearTimeout(jobs.hideAt); jobs.hideAt = null;
     jobs.cur = null; jobs.queued = []; jobs.last = null; jobs.watch = null; jobs.lookFails = 0;

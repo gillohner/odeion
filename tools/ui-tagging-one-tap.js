@@ -200,9 +200,11 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       });
       check(whileSaving.focused && !whileSaving.disabled && whileSaving.ariaDisabled === 'true' && whileSaving.ariaBusy === 'true', `${at}: suggestion chip keeps focus (aria-disabled/aria-busy) while tag is saving (${JSON.stringify(whileSaving)})`);
       await page.keyboard.press('Enter'); // duplicate press while busy is ignored
+      await page.focus('#tdinput'); // (the person goes on to the box: it keeps the focus)
       releasePut();
       await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
       check(writeLog.filter((w) => w.op === 'put' && w.label === 'late-night').length === 1, `${at}: duplicate Enter while saving sends only one PUT`);
+      check(await page.evaluate(() => document.activeElement?.id === 'tdinput'), `${at}: the box keeps the focus moved to it while the tag was saved`);
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…
