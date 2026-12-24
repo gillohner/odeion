@@ -373,20 +373,20 @@
   // to open): the same list (its section's id), the same song (the row's data-np or data-uri) and the
   // same kind of Play. A Play without one, or a key that finds no Play or more than one, spins
   // nothing (not a button no longer on screen)
-  const PRESS_ROW = '[data-np], [data-uri]';
+  const PRESS_ROW = '[data-np], [data-uri], [data-mpath]';
   const pressKey = (b) => {
-    const attr = ['data-splay', 'data-dplay'].find((a) => b.hasAttribute(a)); const row = attr && b.closest(PRESS_ROW);
-    const song = row && (row.dataset.np || row.dataset.uri); const sec = row && row.closest('[id]');
+    const attr = ['data-splay', 'data-dplay', 'data-mplay'].find((a) => b.hasAttribute(a)); const row = attr && b.closest(PRESS_ROW);
+    const song = row && (row.dataset.np || row.dataset.uri || row.dataset.mpath); const sec = row && (row.closest('[id]') || b.closest('#mmfiles'));
     return song && sec ? { attr, sec: sec.id, song } : null;
   };
   const pressEl = (p) => {
     if (p.el.isConnected || !p.key) return p.el.isConnected ? p.el : null;
     const sec = document.getElementById(p.key.sec);
-    const found = sec ? [...sec.querySelectorAll(`[${p.key.attr}]`)].filter((b) => { const r = b.closest(PRESS_ROW); return r && (r.dataset.np || r.dataset.uri) === p.key.song; }) : [];
+    const found = sec ? [...sec.querySelectorAll(`[${p.key.attr}]`)].filter((b) => { const r = b.closest(PRESS_ROW); return r && (r.dataset.np || r.dataset.uri || r.dataset.mpath) === p.key.song; }) : [];
     return found.length === 1 ? found[0] : null;
   };
   // (`pressBefore`: the press as it stood just before this click, for a picker's pick below)
-  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #smplay, #smshuffle, #shplay, #hshufmine, [data-plplay], [data-sticky-play], #shuffle, #allshuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
+  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], [data-mplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #smplay, #smshuffle, #shplay, #hshufmine, [data-plplay], [data-sticky-play], #shuffle, #allshuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
   // A picker a Play opens to finish it (the 30 s preview of a song not on your services): its pick
   // goes on with that Play's press, so the Play pressed spins while the music starts, as with no
   // picker (the pick's own click took the press away). Wrap the picker's run with it as the picker
@@ -461,7 +461,7 @@
     const newer = (zid) => (queueAsks.get(zid) || 0) > ask.n;
     const stale = () => (browser || isBrowser() ? newer(BROWSER) : newer(state.zone) || newer(ask.zid));
     try {
-      const data = await load(rw.signal || ac.signal);
+      const data = await load(rw.signal || ac.signal, ask);
       // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
       if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
       rw.keep();

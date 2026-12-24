@@ -583,6 +583,67 @@ async function runWidth(browser, width) {
       await page.goBack();
       check(await until(async () => new URL(page.url()).pathname === '/albums'), `${tag} Copy dialog: Escape while start is in flight does not double-pop history (${new URL(page.url()).pathname})`);
       await fx.go(page, '/library');
+
+      // My music [data-mplay]: shows Starting… immediately via readAndPlay, survives savePoll redraw, and ignores stale node-zone Play
+      let trackHold = null;
+      await page.route('**/v1/library/tracks/*', async (r) => {
+        const id = Number(/\/library\/tracks\/(\d+)/.exec(r.request().url())[1]);
+        if (id === 1 && trackHold) await Promise.race([trackHold.p, sleep(10000)]);
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track, id, title: `Song ${id}` }) });
+      });
+      stateCfg.saving = true;
+      trackHold = hold();
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mrow="0"] [data-mplay]', { timeout: 15000 });
+      await page.click('[data-mrow="0"] [data-mplay]');
+      check(await until(() => page.evaluate(() => !!document.querySelector('[data-mrow="0"] [data-mplay].starting') && /Starting/.test(document.querySelector('#np .np-wait')?.textContent || ''))), `${tag} My music [data-mplay]: spins and shows "Starting…" while /library/tracks/1 loads`);
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!document.querySelector('[data-mrow="0"] [data-mplay].starting'); }), 6000), `${tag} My music [data-mplay]: keeps .starting across savePoll redraw`);
+      trackHold.go(); trackHold = null; stateCfg.saving = false;
+      check(await until(() => page.evaluate(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''))), `${tag} My music [data-mplay]: loads track 1 on This browser`);
+
+      // Node zone stale [data-mplay]: slower track 1 read failing never toasts over newer track 2
+      const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+      const kFiles = files.slice(0, 2);
+      const qPosts = [];
+      let kHold = hold();
+      const kCtx = await fx.create(browser, 1280, {
+        zone: 'kitchen',
+        tracks: [fx.track, fx.track2],
+        fixtures: {
+          '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } },
+          '/storage': { body: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
+          '/me/music': { body: { files: kFiles, count: 2, bytes: 60e6 } },
+          '/zones': { body: [kitchen] },
+          '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+          '/zones/kitchen/queue': { body: [] },
+        },
+      });
+      try {
+        const kp = kCtx.page;
+        await kCtx.context.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+        });
+        await kp.route('**/v1/library/tracks/*', async (r) => {
+          const id = Number(/\/library\/tracks\/(\d+)/.exec(r.request().url())[1]);
+          if (id === 1) { await Promise.race([kHold.p, sleep(10000)]); return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'stale track err' }) }); }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track, id, title: `Song ${id}` }) });
+        });
+        await kp.route('**/v1/zones/kitchen/queue', (r) => {
+          if (r.request().method() === 'POST') { qPosts.push(JSON.parse(r.request().postData()).track_ids); return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+        });
+        await fx.go(kp, '/library');
+        await kp.waitForSelector('[data-mrow="1"] [data-mplay]', { timeout: 15000 });
+        await until(() => kp.evaluate(() => /Kitchen/.test(document.querySelector('.player')?.textContent || '')));
+        await kp.click('[data-mrow="0"] [data-mplay]');
+        await kp.click('[data-mrow="1"] [data-mplay]');
+        check(await until(async () => qPosts.length === 1 && JSON.stringify(qPosts[0]) === '[2]'), `${tag} My music [data-mplay] on Kitchen: newer track 2 queued (${JSON.stringify(qPosts)})`);
+        kHold.go();
+        await sleep(300);
+        check(qPosts.length === 1 && !/stale track err/.test(await kp.locator('#toast').innerText()), `${tag} My music [data-mplay] on Kitchen: stale failing track 1 read stays silent and queues nothing`);
+      } finally { await kCtx.context.close(); }
     }
 
     if (width === 1280) {
