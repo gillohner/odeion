@@ -12,14 +12,29 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+
 const BARE = { id: 's1', name: 'Chill from friends', rules: [], matches: 'all', reach: 'following', tags: ['chill'] };
 const TIMED = { id: 's3', name: 'Half an hour', rules: [], matches: 'all', reach: 'following', tags: ['chill'], minutes: 30 };
 const RULED = { id: 's2', name: 'Nineties', rules: [{ field: 'year', op: 'between', value: 1990, to: 1999 }], matches: 'all' };
+const SEEDED = {
+  id: 's4',
+  name: 'Late night ambient',
+  tags: ['late-night-drones-20'],
+  match: 'any',
+  reach: 'me',
+  sort: 'random',
+  rules: [{ field: 'genre', op: 'contains', value: 'ambient' }],
+  seeds: [{ kind: 'artist', id: 'lib-1', label: 'Sefa' }],
+  matches: 'all',
+  limit: 100,
+};
 const result = (p) => ({ body: { playlist: p, tracks: [fx.track, fx.track2], matched: 2 } });
-const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s2': { body: RULED }, '/smart/s1/tracks': result(BARE), '/smart/s3/tracks': result(TIMED), '/smart/s2/tracks': result(RULED), '/library/tracks/2': { body: fx.track2 } };
+const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2': { body: RULED }, '/smart/s4': { body: SEEDED }, '/smart/s1/tracks': result(BARE), '/smart/s3/tracks': result(TIMED), '/smart/s2/tracks': result(RULED), '/smart/s4/tracks': result(SEEDED), '/library/tracks/2': { body: fx.track2 } };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     for (const [width, phone] of [[1280, false], [1024, false], [768, false], [360, true]]) {
       const at = `${width}px`;
@@ -188,6 +203,65 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s2': { body
       const errShown = await page.evaluate(() => ({ retry: !!document.querySelector('#main [data-failed] [data-retry]'), del: !!document.querySelector('#main #smdel') }));
       check(errShown.retry && !errShown.del, `${at}: failed smart-edit load shows Try again without Delete (${JSON.stringify(errShown)})`);
       check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
+    // ---- smart-edit on phone: no overflow at 320 px 200% text zoom, and >= 44 px reach targets ---
+    for (const cfg of [
+      { label: '320-phone-z200', width: 320, mobile: true, touch: true, zoom: 2 },
+      { label: '360-phone', width: 360, mobile: true, touch: true, zoom: 1 },
+      { label: '412-android', width: 412, mobile: true, touch: true, zoom: 1, android: true },
+      { label: '800-layout-phone', width: 800, mobile: false, touch: false, zoom: 1, layoutPhone: true },
+    ]) {
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, touch: cfg.touch, tracks: [fx.track, fx.track2], fixtures: FIXTURES });
+      if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      if (cfg.layoutPhone) await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+      await fx.go(page, '/smart/s4');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smrules .smrule');
+      if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+      const phone = await page.evaluate(() => {
+        const m = document.querySelector('#main');
+        const mr = m.getBoundingClientRect();
+        const over = [...m.querySelectorAll('.smartedit, .smartedit .field, #smtags, #smtags .ptag, #smtagq, #smseedq, #smrules .smrule input, #smsort')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && (r.right > mr.right + 1 || el.scrollWidth > el.clientWidth + 1);
+        }).map((el) => ({ id: el.id || el.className, r: Math.round(el.getBoundingClientRect().right), mr: Math.round(mr.right), sw: el.scrollWidth, cw: el.clientWidth }));
+        const reach = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          const b = getComputedStyle(el, '::before');
+          const has = b.content !== 'none';
+          const w = r.width - (has ? parseFloat(b.left || 0) + parseFloat(b.right || 0) : 0);
+          const h = r.height - (has ? parseFloat(b.top || 0) + parseFloat(b.bottom || 0) : 0);
+          return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 };
+        };
+        return {
+          sw: document.documentElement.scrollWidth,
+          vw: document.documentElement.clientWidth,
+          msw: m.scrollWidth,
+          mcw: m.clientWidth,
+          over,
+          targets: {
+            tagx: reach('[data-smtagrm="0"]'),
+            seedrm: reach('[data-smseedrm="0"]'),
+            rulerm: reach('[data-smrm="0"]'),
+            smadd: reach('#smadd'),
+            smtagq: reach('#smtagq'),
+            smtagmatch: reach('#smtagmatch'),
+            smsort: reach('#smsort'),
+            smsave: reach('#smsave'),
+          },
+        };
+      });
+      check(phone.sw <= phone.vw && phone.msw <= phone.mcw && phone.over.length === 0,
+        `${cfg.label} smart-edit: no horizontal overflow (doc ${phone.sw}/${phone.vw}, main ${phone.msw}/${phone.mcw}, over=${JSON.stringify(phone.over)})`);
+      for (const [k, box] of Object.entries(phone.targets)) {
+        check(box && box.w >= 43.5 && box.h >= 43.5, `${cfg.label} smart-edit ${k}: reach >= 44 px (${JSON.stringify(box)})`);
+      }
+      await page.screenshot({ path: path.join(SHOTS, `after-smart-edit-${cfg.label}.png`) });
+      check(!state.errors.length, `${cfg.label} smart-edit: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
   } finally { await browser.close(); }
