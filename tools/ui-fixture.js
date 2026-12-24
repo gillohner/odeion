@@ -117,4 +117,12 @@ async function cleanCopy(page) {
  assert.doesNotMatch(text,/\bundefined\b|\[object Object\]/,'rendered text and accessible labels');
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);assert.ok(overflow<=0,`no horizontal overflow: ${overflow}`);
 }
-module.exports={create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK,track2,detail2,pf2,twoSongs,SONG2};
+// Lets a held answer go (`go`) and waits until it has reached the page, or its request was ended, and what it
+// starts there has run. A fixed sleep passes on a slow machine before the answer is in.
+const landed=async(page,re,go)=>{
+ const hit=(q)=>re.test(new URL(q.url()).pathname);
+ const end=Promise.race(['requestfinished','requestfailed'].map((e)=>page.waitForEvent(e,{predicate:hit,timeout:30000}).then(()=>true,()=>false)));
+ go();if(!await end)throw new Error(`no answer to ${re} reached the page`);
+ await page.evaluate(()=>new Promise((res)=>{setTimeout(()=>requestAnimationFrame(()=>setTimeout(res,100)),50);}));
+};
+module.exports={landed,create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK,track2,detail2,pf2,twoSongs,SONG2};

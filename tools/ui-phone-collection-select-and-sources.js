@@ -149,7 +149,7 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
     // Tap/click the card row name area to toggle its checkbox
     await page.locator('#plsongs .card-row .name').click();
     const count1 = (await page.locator('.selbar .selcount').textContent()).trim();
-    check(count1 === '1 song selected', `${at}: tapping card row body selects it (${count1})`);
+    check(count1 === '1 item selected', `${at}: tapping card row body selects it (${count1})`);
     await page.locator('#plsongs .card-row .name').click();
     const count0 = (await page.locator('.selbar .selcount').textContent()).trim();
     check(count0 === '0 songs selected', `${at}: tapping card row body again unselects it (${count0})`);

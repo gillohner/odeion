@@ -369,7 +369,7 @@
     const importServerPl = async (b, path) => {
       const had = document.activeElement === b; const gen = navGen;
       const act = watchAct(had, b); b.disabled = true;
-      try { const r = await api('POST', path); state.playlists = await api('GET', '/playlists'); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} without an id skipped` : ''}`); }
+      try { const r = await api('POST', path); await askPlaylists(); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} without an id skipped` : ''}`); }
       catch (e) { toast(e.message, 'error'); }
       finally {
         act.stop(); b.disabled = false;

@@ -108,16 +108,21 @@
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
-  let playlistsSeq = 0;
-  const setPlaylists = (list) => { playlistsSeq++; state.playlists = list; state.playlistsFailed = false; };
+  // One rule for the kept list: only an answer to askPlaylists replaces it, in the order they were asked. A change
+  // made here shows at once (editPlaylists), and an answer asked for before it may not know it, so that one asks again
+  let playlistsAsked = 0; let playlistsKept = 0; let playlistsChanged = 0;
+  const askPlaylists = async () => {
+    const seq = ++playlistsAsked; const list = await api('GET', '/playlists');
+    if (seq < playlistsKept) return undefined; // (a later answer is in)
+    if (seq < playlistsChanged) return askPlaylists();
+    playlistsKept = seq; state.playlists = list; state.playlistsFailed = false; return undefined;
+  };
+  // (with no list kept there is nothing to change: a list made up from none would pass for all of them)
+  const editPlaylists = (change) => { playlistsChanged = ++playlistsAsked; if (state.playlists.length) state.playlists = change(state.playlists); };
   const readPlaylists = async (again) => {
     if (state.playlists.length && !again) return;
-    const seq = ++playlistsSeq;
-    try {
-      const list = await api('GET', '/playlists');
-      if (seq !== playlistsSeq) return;
-      state.playlists = list; state.playlistsFailed = false;
-    } catch { if (seq === playlistsSeq) state.playlistsFailed = true; }
+    const seq = playlistsAsked + 1; // (askPlaylists takes it)
+    try { await askPlaylists(); } catch { if (seq > playlistsKept) state.playlistsFailed = true; }
   };
   // The ⋯ menu, the same on a page's hero and on every song row.
   // "Add to playlist…" (UX review #3): one dialog instead of every playlist in the menu: a search
@@ -229,7 +234,7 @@
   };
   const createCollectionWith = async (name, col) => {
     await api('POST', '/playlists', postColBody(col, { name }));
-    state.playlists = await api('GET', '/playlists');
+    await askPlaylists();
     toast(`Created “${name}”${col.note}`);
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
@@ -552,7 +557,7 @@
     head.insertAdjacentHTML('beforeend', `<button class="btn ghost sm selstart${shown().length < 2 ? ' selone' : ''}" data-selstart aria-pressed="false">${icon('check')}<span>Select</span></button>`);
     const sel = new Set();
     const draw = (refocusBar = null) => {
-      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selected songs'); selBar.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-sel="all"]')) e.preventDefault(); }; document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
+      if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selection'); selBar.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-sel="all"]')) e.preventDefault(); }; document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
       const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
       // (the actions in a group of their own: on a phone they make the bar's second row, under the count,
       // All and Stop selecting, each an icon over a short word, as the tabs; the button's name stays
@@ -560,7 +565,7 @@
       const act = (what, cls, ic, label, short) => `<button class="btn sm${cls}" data-sel="${what}" ${short ? `aria-label="${label}"` : ''} ${sel.size ? '' : 'disabled'}>${icon(ic)}${short ? `<span class="sel-long">${label}</span><span class="sel-short">${short}</span>` : `<span>${label}</span>`}</button>`;
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
-      const selNoun = picked.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
+      const selNoun = rowsNoun(picked);
       selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const trackSelFocus = () => {
         const had = !!selBar && selBar.contains(document.activeElement);

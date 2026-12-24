@@ -605,6 +605,12 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), POD_URL))), `${label} another link opens its site`);
       await page.locator('#favother [data-ditem="2"] .name').tap();
       check(!!(await until(() => page.evaluate(() => /Nothing to open here/.test(document.querySelector('#toast').textContent)))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} a collection's link, which this phone can't open, says so`);
+      // (it has no /discover/play, so an album's ⋯ offers nothing that would only fail)
+      await page.locator('#favother [data-dmore="3"]').tap();
+      await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+      const albumMenu = (await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts()).map((t) => t.trim());
+      check(albumMenu.includes('Details, tags and notes') && !albumMenu.some((t) => /^(Play next|Add to queue)$/.test(t)), `${label} a bookmarked album's ⋯ has no Play next or Add to queue (${albumMenu.join(' · ')})`);
+      await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu', { state: 'hidden' });
       await page.locator('#favother [data-ditem="3"] .name').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/album/tidal-98765'))), `${label} a bookmarked TIDAL album opens its album page here (${await page.evaluate(() => location.pathname)})`);
       check((await page.evaluate(() => window.__opened)).length === 1, `${label} and no site beside it (${await page.evaluate(() => window.__opened.join(', '))})`);

@@ -29,6 +29,11 @@
   // MusicBrainz asks for the node's email or website: Settings › Discover keeps it (Get started on
   // Home can be hidden or done), and its field takes the keyboard, ready to type
   const openContact = () => setView('settings', 'discover').then(() => { const c = state.view === 'settings' && $('#contact'); if (c) c.focus(); });
+  // (each request of a match ends after a minute: Match on the song's page waits with it, and would be busy for good)
+  const inAMinute = async (who, method, path) => {
+    const ac = new AbortController(); ac.signal.why = new Error(`${who} didn’t answer in a minute. Try again later.`); const cut = setTimeout(() => ac.abort(ac.signal.why), 60000);
+    try { return await api(method, path, undefined, { signal: ac.signal }); } finally { clearTimeout(cut); }
+  };
   const whichSong = async (t, stillOpen) => {
     const gen = navGen;
     const still = stillOpen || (() => navGen === gen);
@@ -36,7 +41,7 @@
     const who = artists(t);
     // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
     const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still()) toast(looking); }, 400);
-    let c; try { c = await api('GET', `/library/tracks/${t.id}/candidates`); } catch (e) { if (still()) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
+    let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`); } catch (e) { if (still()) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
     toastDone(looking);
     if (!still()) return null;
     const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
@@ -46,14 +51,16 @@
       return null;
     }
     if (!c.suggestions.length) {
-      await choiceDialog({ title: 'Which song is this?', text: `MusicBrainz has nothing that matches ${about}${who ? '' : ' (the file has no artist)'}, so it can't go into collections or bookmarks yet. You can still play it and queue it. Giving the file its proper title and artist tags usually fixes this.`, choices: [{ label: 'OK', value: 'ok', primary: true }] });
+      const byHand = isOwner() && offers('library-admin'); // (the page that takes a title and artist typed by hand: renderFixMatches)
+      const next = await choiceDialog({ title: 'Which song is this?', text: `MusicBrainz has nothing that matches ${about}${who ? '' : ' (the file has no artist)'}, so it can't go into collections or bookmarks yet. You can still play it and queue it. Giving the file its proper title and artist tags usually fixes this${byHand ? ', or search for it by hand' : ''}.`, choices: [...(byHand ? [{ label: 'Search MusicBrainz…', value: 'search' }] : []), { label: 'OK', value: 'ok', primary: true }] });
+      if (next === 'search') setView('identify', { fix: [t.id] });
       return null;
     }
     const mins = (ms) => (ms ? fmt(ms) : '');
     const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${recTitle(x)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
     if (pick == null) return null;
     const picked = c.suggestions.find((x) => x.id === pick);
-    try { const done = await api('POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`); rememberTracks([done]); return done; } catch (e) { toast(e.message, 'error'); return null; }
+    try { const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`); rememberTracks([done]); return done; } catch (e) { toast(e.message, 'error'); return null; }
   };
   // "Wrong match?" (owner, 2026-11-11): the Confirm matches view for songs that have a match, each
   // with its match now, the options it was chosen from, a MusicBrainz search and "Not matched".
@@ -740,7 +747,7 @@
     mark.p = (async () => {
       let done = null;
       try {
-        done = await whichSong(state.trackCache.get('track:' + tid) || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => fallback), still);
+        done = await whichSong(state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => fallback), still);
         if (done) toast(`Identified: ${songTitle(done)}`);
       } finally {
         if (pageKey && heroMatching.get(pageKey) === mark) heroMatching.delete(pageKey);

@@ -630,11 +630,11 @@
   // A listener's own collection as what this library has of it, in its order: a song as itself, a
   // library album as its songs (as the node's Play on a zone queues it); `out` counts the items
   // with nothing here. Where songs play from is the owner's: no play-from for a listener.
-  const listenerSongs = async (d, signal) => {
+  const listenerSongs = async (d, signal, read = () => {}) => {
     const albums = new Map();
     const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
     const opts = signal ? { signal } : undefined;
-    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } }));
+    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
     albums.forEach((ts) => rememberTracks(ts));
     rememberTracks(d.tracks);
     const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms });
@@ -659,9 +659,9 @@
     const title = (state.playlists.find((x) => x.id === id) || {}).name || (state.view === 'playlist' && state.viewArg === id ? state.itemTitle : '') || '';
     if (isBrowser()) {
       if (isListener()) {
-        await readAndPlay(title, async (signal) => {
+        await readAndPlay(title, async (signal, ask, read) => {
           const d = await api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, signal ? { signal } : {});
-          return listenerSongs(d, signal);
+          read(); return listenerSongs(d, signal, read);
         }, async ({ songs, out }, ask, turn) => {
           if (!songs.length) return toast('None of its songs is in this library', 'error');
           if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
@@ -702,7 +702,7 @@
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
         return playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask, ...(turn ? { turn } : {}) });
-      });
+      }, 120);
       return;
     }
     try {

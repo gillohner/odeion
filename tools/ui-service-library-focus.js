@@ -607,8 +607,7 @@ const armGate = (sim, kind) => {
         await st.page.click('#h-svc-discover [data-splay="0"]');
         const playedSong = await until(() => st.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
         await st.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
-        relEmpty();
-        await sleep(250);
+        await fx.landed(st.page, /\/sources\/tidal\/items\/album(:|%3A)5$/, relEmpty);
         const toastMsg = await st.page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
         check(!!playedSong && !/Nothing in/.test(toastMsg), `${at} playSvcItem stale empty item: does not toast over newer Play (toast=${JSON.stringify(toastMsg)})`);
         await st.context.close();
@@ -617,7 +616,9 @@ const armGate = (sim, kind) => {
         const sh = await setup(browser, w);
         let relTracks = () => {};
         const tracksGate = new Promise((res) => { relTracks = res; });
+        let onTracksAsked = () => {}; const tracksAsked = new Promise((res) => { onTracksAsked = res; });
         await sh.page.route('**/v1/sources/tidal/library/tracks**', async (r) => {
+          onTracksAsked();
           await tracksGate;
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
         });
@@ -625,12 +626,11 @@ const armGate = (sim, kind) => {
         await sh.page.waitForSelector('#hshufmine', { timeout: 5000 });
         await sh.page.waitForSelector('#h-svc-discover [data-splay="0"]', { timeout: 5000 });
         await sh.page.click('#hshufmine');
-        await sleep(100);
+        await Promise.race([tracksAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for the saved songs')), 10000))]);
         await sh.page.click('#h-svc-discover [data-splay="0"]');
         const playedSong = await until(() => sh.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
         await sh.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
-        relTracks();
-        await sleep(250);
+        await fx.landed(sh.page, /\/sources\/tidal\/library\/tracks$/, relTracks);
         const toastMsg = await sh.page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
         check(!!playedSong && !/Nothing to shuffle|did not load/.test(toastMsg), `${at} shuffleAllMine stale empty: does not toast over newer Play (toast=${JSON.stringify(toastMsg)})`);
         await sh.context.close();

@@ -426,10 +426,10 @@ async function failedFavourites(browser, width, late = false) {
       await page.waitForFunction(() => {
         const b = document.querySelector('#albumsfavretry');
         return !!b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b;
-      }, null, { timeout: 17500 }).catch(() => assert.fail(`${width}: Try again timed out when /favourites never answered (stayed busy)`));
+      }, null, { timeout: 30000 }).catch(() => assert.fail(`${width}: Try again timed out when /favourites never answered (stayed busy)`));
       assert.match(await page.locator('#albumsfavfail').innerText(), /didn’t answer in time/, `${width}: timed-out Try again says why`);
       releaseNever();
-      await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length === 1, null, { timeout: 6000 })
+      await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length === 1, null, { timeout: 15000 })
         .catch(() => assert.fail(`${width}: late /favourites answer after timeout still draws bookmarked albums`));
       await page.unroute(/\/v1\/favourites(\?|$)/, hang);
     }

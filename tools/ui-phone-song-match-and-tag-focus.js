@@ -305,9 +305,23 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       await asked(calls10 + 1);
       await page.goBack();
       await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
-      free10(); candGate = null;
-      await sleep(150);
+      candGate = null; await fx.landed(page, /\/library\/tracks\/1\/candidates$/, free10);
       check((await page.locator('dialog[open]').count()) === 0 && await page.evaluate(() => location.pathname === '/tracks'), `${cfg.name}: lookup finished after leaving song does not open dialog over /tracks`);
+
+      // 11. A lookup that is never answered ends after a minute, so Match can be pressed again (the last step: the clock is the test's)
+      if (cfg.name === '360-phone') {
+        await page.clock.install();
+        const calls11 = candCalls; let free11; candGate = new Promise((r) => { free11 = r; });
+        await fx.go(page, '/song/lib-1');
+        const m = page.locator('#hmatch [data-htag-match]'); await m.waitFor({ timeout: 8000 });
+        await m.click(); await asked(calls11 + 1);
+        await page.clock.fastForward(61000);
+        const ended = await page.waitForFunction(() => { const b = document.querySelector('#hmatch [data-htag-match]'); return b && b.getAttribute('aria-busy') !== 'true' && /answer in a minute/.test(document.querySelector('#toast').textContent); }, null, { timeout: 8000 }).then(() => true, () => false);
+        if (ended) await m.click();
+        const again = ended && await asked(calls11 + 2).then(() => true, () => false);
+        check(ended && again && candCalls === calls11 + 2 && !state.errors.length, `${cfg.name}: a lookup never answered ends after a minute, says so, and Match asks again (${ended}, ${candCalls} vs ${calls11 + 2}, ${state.errors.join('; ')})`);
+        free11(); candGate = null;
+      }
 
       check(state.errors.length === 0, `${cfg.name}: no page errors (${state.errors.join('; ')})`);
       await context.close();

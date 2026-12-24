@@ -434,23 +434,24 @@
   // starting by itself, a `playing` or `pause` of its own, or its song's error leave the wait as it
   // is (before, they ended it, so Play stopped spinning while the songs were still read and spun
   // nothing when they started); a Play pressed meanwhile still takes over
-  const readWait = (zoneId, title, turnSignal) => {
+  // (`secs`: how long without an answer; a collection's songs are looked up on the node in one read, so its Play has longer)
+  const readWait = (zoneId, title, turnSignal, secs = 20) => {
     startWait('play', zoneId, title, true, true); const s = state.starting; s.reads = true; const p = s.anchor ? state.startAnchor : null;
     let signal = turnSignal || null; let cut = null; let read = () => {};
     if (zoneId === BROWSER) {
-      const ac = new AbortController(); ac.signal.why = new Error('The songs did not load in 20 seconds'); signal = ac.signal;
-      read = () => { clearTimeout(cut); if (!ac.signal.aborted) cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }; read();
+      const ac = new AbortController(); ac.signal.why = new Error(`The songs did not load in ${secs < 60 ? `${secs} seconds` : `${secs / 60} minutes`}`); signal = ac.signal;
+      read = () => { clearTimeout(cut); if (!ac.signal.aborted) cut = setTimeout(() => ac.abort(ac.signal.why), secs * 1000); }; read();
       if (turnSignal) { if (turnSignal.aborted) ac.abort(turnSignal.why); else turnSignal.addEventListener('abort', () => { ac.signal.why = turnSignal.why || ac.signal.why; ac.abort(ac.signal.why); }, { once: true }); }
     }
     return { signal, read: () => read(), keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (state.starting === s) startDone(); } };
   };
   // Wrap a pre-play fetch (album tracks, item page) so Play spins and the bar shows "Starting…"
   // right away, while letting a press on a node zone follow a switch to This browser mid-fetch.
-  const readAndPlay = async (title, load, play) => {
+  const readAndPlay = async (title, load, play, secs = 20) => {
     const ask = pressAsk();
     const browser = ask.zid === BROWSER;
     const turn = browser ? hereTurn() : null;
-    const rw = readWait(ask.zid, title || '');
+    const rw = readWait(ask.zid, title || '', null, secs);
     const ac = rw.signal ? null : new AbortController();
     let cut = null;
     if (ac) { ac.signal.why = new Error('The songs did not load in 20 seconds'); cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }
@@ -461,7 +462,7 @@
     const newer = (zid) => (queueAsks.get(zid) || 0) > ask.n;
     const stale = () => (browser || isBrowser() ? newer(BROWSER) : newer(state.zone) || newer(ask.zid));
     try {
-      const data = await load(rw.signal || ac.signal, ask);
+      const data = await load(rw.signal || ac.signal, ask, rw.read);
       // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
       if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
       rw.keep();

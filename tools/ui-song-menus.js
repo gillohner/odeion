@@ -28,6 +28,7 @@ const fixtures = {
   '/library/tracks': { body: { tracks, next: null } },
   '/library/tracks/1': { body: matched },
   '/library/tracks/2': { body: unmatched },
+  '/library/identify/fix': { body: { albums: [{ key: '/music/x', album: 'Journey', artist: 'Sefa', release: null, ready: 0, conflicts: 0, songs: [{ track: unmatched, options: [], status: 'none', pick: null, current: null }] }], next_after: null, songs: 1, total_albums: 1, offset: 0, next: null } },
   '/library/tracks/2/candidates': { body: { needs_contact: false, suggestions: [] } },
   '/item/song/lib-2': { body: fx.itemPage('song', 'lib-2', tracks) },
   '/item/song/lib-2/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
@@ -111,8 +112,11 @@ async function run(browser, width) {
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?…' }).click();
     await page.waitForSelector('dialog[open]');
     assert.match(await page.locator('dialog[open] h2').textContent(), /Which song is this\?/, `${width}: itemMenu Which song is this?… opens lookup dialog`);
-    await page.keyboard.press('Escape');
-    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 2000 }).catch(() => {});
+    // (MusicBrainz has nothing for it by its tags: the search by hand is one press away)
+    await page.locator('dialog[open] .choice', { hasText: 'Search MusicBrainz…' }).click();
+    await page.waitForFunction(() => location.pathname === '/identify', null, { timeout: 5000 });
+    const form = await page.waitForSelector('[data-find="2"] input', { timeout: 5000 }).then(() => true, () => false);
+    assert.ok(form, `${width}: Search MusicBrainz… opens the page with the search by hand for this song`);
 
     await fx.cleanCopy(page);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);

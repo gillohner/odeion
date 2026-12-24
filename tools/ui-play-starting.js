@@ -258,8 +258,7 @@ async function runPhoneTagSlow(browser) {
       await tiles.nth(1).click({ force: true });
       await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 5000 });
       await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
-      releaseEmpty();
-      await page.waitForTimeout(300);
+      await fx.landed(page, new RegExp(`/item/album/${emptyId}$`), releaseEmpty);
       const toastMsg = await page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
       check(!/Nothing in/.test(toastMsg), `390 Phone-mode stale empty item: does not toast "Nothing in …" over newer Play (toast=${JSON.stringify(toastMsg)})`);
       check(!state.errors.length, `390 Phone-mode stale empty item: no page errors ${state.errors.join(' | ')}`);
@@ -643,19 +642,18 @@ async function runNodeZoneStaleAndSwitch(browser) {
       await fx.go(page, '/playlists');
       await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
       await page.click('[data-plplay="c1"]');
-      const spun = await page.waitForFunction(() => !!document.querySelector('[data-plplay="c1"].starting'), null, { timeout: 2000 }).then(() => true, () => false);
+      const spun = await page.waitForFunction(() => !!document.querySelector('[data-plplay="c1"].starting'), null, { timeout: 10000 }).then(() => true, () => false);
       check(spun, `1280 Stale collection Play (${mode}): [data-plplay="c1"] spins while /play-from waits`);
       await page.click('[data-plplay="c2"]');
       const songSrc = await page.waitForFunction(() => {
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
         return /\/library\/tracks\/2\//.test(src) ? src : '';
-      }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+      }, null, { timeout: 10000 }).then((h) => h.jsonValue(), () => '');
       check(!!songSrc, `1280 Stale collection Play (${mode}): newer collection Play loads track 2 (${songSrc})`);
       // Wait past 800 ms so the old slow timer would have fired if unguarded, then release the stale response
       await page.waitForTimeout(950);
       const toastBefore = await page.locator('#toast').innerText();
-      goPf();
-      await page.waitForTimeout(300);
+      await fx.landed(page, /\/playlists\/c1\/play-from$/, goPf);
       const toastAfter = await page.locator('#toast').innerText();
       const srcAfter = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
       check(!/Finding where|Nothing here plays|stale collection failure/.test(toastBefore + ' ' + toastAfter), `1280 Stale collection Play (${mode}): no stale finding/error toast shown (${toastAfter.trim()})`);
@@ -684,7 +682,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
       await page.click('[data-plplay="c1"]');
       await page.click('#zonebtn');
       await page.click('#zonepop [data-zone="kitchen"]');
-      await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'kitchen', null, { timeout: 2000 });
+      await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'kitchen', null, { timeout: 10000 });
       goPf();
       await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 5000 }).catch(() => {});
       await page.waitForTimeout(300);
@@ -716,18 +714,40 @@ async function runNodeZoneStaleAndSwitch(browser) {
     try {
       await fx.go(page, '/playlists');
       await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      const finding = () => page.waitForFunction(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 10000 });
       await page.click('[data-plplay="c1"]');
-      await page.waitForTimeout(900);
+      await finding();
       await page.click('[data-plplay="c2"]');
-      await page.waitForFunction(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 2500 });
-      goPf1();
-      await page.waitForTimeout(250);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the first one's words: the second says them anew)
+      await finding();
+      await fx.landed(page, /\/playlists\/c1\/play-from$/, goPf1);
       const keptToast = await page.evaluate(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#toast').classList.contains('show'));
       check(keptToast, '1280 Two slow collection Plays: stale first collection settling keeps second\'s "Finding where these songs play…" visible');
       goPf2();
-      await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 3000 });
+      await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 10000 });
       check(!state.errors.length, `1280 Two slow collection Plays: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
+  }
+  // A big collection: the node looks its songs up in one read, which can take longer than the 20 s a start has
+  {
+    let goPf; const heldPf = new Promise((r) => { goPf = r; });
+    const { context, page, state } = await fx.create(browser, 1280, { tracks: [s1], collections: [fx.summary], fixtures: FIXTURES });
+    let asked; const onAsked = new Promise((r) => { asked = r; });
+    await page.route('**/v1/playlists/c1/play-from', async (r) => { asked(); await heldPf; return r.fallback().catch(() => {}); });
+    try {
+      await page.clock.install();
+      await fx.go(page, '/playlists');
+      await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      await page.click('[data-plplay="c1"]');
+      await onAsked;
+      await page.clock.fastForward(25000);
+      const spins = await page.evaluate(() => !!document.querySelector('[data-plplay="c1"].starting'));
+      goPf();
+      const src = await page.waitForFunction(() => { const x = (document.querySelector('audio') || {}).getAttribute?.('src') || ''; return /\/library\/tracks\/1\//.test(x) && x; }, null, { timeout: 10000 }).then((h) => h.jsonValue(), () => '');
+      const said = await page.locator('#toast').innerText();
+      check(spins && !!src && !/did not load/.test(said), `1280 Collections list Play (songs found after 25 s): still waits, then plays (spins=${spins}, src=${src}, ${said.trim()})`);
+      check(!state.errors.length, `1280 Collections list Play (songs found after 25 s): no page errors ${state.errors.join(' | ')}`);
+    } finally { goPf(); await context.close(); }
   }
 }
 

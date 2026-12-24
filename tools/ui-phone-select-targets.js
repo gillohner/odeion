@@ -205,6 +205,12 @@ const boxReach = (page, sel) => page.evaluate((s) => {
 
         if (cfg.name === '360-android') {
           await page.screenshot({ path: path.join(SHOTS, 'after-playlist-select-360.png') });
+          // Taking the link out says item too (the last step on this page)
+          await page.route('**/v1/playlists/c1/items/*', (r) => (r.request().method() === 'DELETE' ? r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) : r.fallback()));
+          await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+          await page.locator('.selbar [data-sel="remove"]').click();
+          const removed = await page.waitForFunction(() => { const t = document.querySelector('#toast').textContent.trim(); return /^Removed /.test(t) && t; }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => '');
+          check(removed === 'Removed 1 item', `${cfg.name}: removing a link says "Removed 1 item" (${removed})`);
         }
 
         // Check Bookmarks .track.seq .selbox

@@ -208,7 +208,7 @@
         libWrote(); importIds.delete(upKey(f)); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
-      api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => {});
+      askPlaylists().catch(() => {});
       { const o = out(); if (o) o.textContent = ''; }
       // Still here, doing nothing else? Asked again after a menu's history entry is popped, just before it opens.
       const here = () => {
@@ -362,7 +362,7 @@
           if (target) target.focus({ preventScroll: true });
         }
         // (not waited for: Import would stay busy, and drop a press, until it is answered)
-        if (!dry) api('GET', '/playlists').then((p) => { state.playlists = p; }).catch(() => {});
+        if (!dry) askPlaylists().catch(() => {});
       });
       $('#roonfiles').onchange = (e) => { roonFiles = [...(e.target.files || [])]; e.target.value = ''; roonDone = false; roonRun(true); };
       ['#roonfav', '#roonpl', '#roontags'].forEach((q) => { $(q).onchange = () => { if (!roonDone) roonRun(true); }; });

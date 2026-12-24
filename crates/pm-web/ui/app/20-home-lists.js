@@ -224,7 +224,8 @@
       const openSharedHere = sharedOf(it);
       showMenu(b, [
         { title: itemName(it) },
-        ...(it.in_library || it.playable || also.length || music ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
+        // (the phone without a node has no /discover/play: only its own songs go into a queue from here)
+        ...(it.in_library || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         ...(openSharedHere ? [{ label: 'Open shared collection', icon: 'playlist', run: () => setView('shared', openSharedHere) }] : []),
         ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }] : []),
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
@@ -234,7 +235,7 @@
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
             return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
-              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
+              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); await askPlaylists(); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
             });
           }
           return uriMenu(b, [it.uri || it.page], itemName(it));

@@ -144,8 +144,11 @@ async function runWidth(browser, width, android) {
   }
 }
 
-async function runEmptyReadRace(browser) {
-  const tag = '360-empty-read-race';
+// Save a copy before any collection was read. 'race': the read asked before the copy is answered after the one asked
+// behind it, and must not put the older list back. 'fails': the read behind the copy fails, so Add to collection reads
+// again instead of listing the copy as the only collection.
+async function runEmptyReadRace(browser, mode) {
+  const tag = `360-empty-read-${mode}`;
   const { context, page, state } = await fx.create(browser, 360, {
     mobile: true,
     tracks: [fx.track, fx.track2],
@@ -174,6 +177,7 @@ async function runEmptyReadRace(browser) {
         // Answered before the copy was stored: does not include copiedSummary
         return json(r, [existing]);
       }
+      if (mode === 'fails' && n === 2) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The node is busy' }) });
       return json(r, copiedOnServer ? [existing, copiedSummary] : [existing]);
     }
     if (p === '/playlists/c-copied') return json(r, copiedDetail);
@@ -200,26 +204,120 @@ async function runEmptyReadRace(browser) {
     await fx.go(page, '/tracks');
     await page.waitForSelector('#tracklist .track [data-act="more"]');
     await page.click('#tracklist .track [data-act="more"]', { force: true });
-    const askedFirst = async () => { const end = Date.now() + 5000; while (plCalls < 1 && Date.now() < end) await new Promise((r) => setTimeout(r, 20)); };
-    await askedFirst();
+    const askedTimes = async (n) => { const end = Date.now() + 10000; while (plCalls < n && Date.now() < end) await new Promise((r) => setTimeout(r, 20)); if (plCalls < n) throw new Error(`${tag}: read ${n} of /playlists never came`); };
+    await askedTimes(1);
     await page.evaluate((u) => { history.pushState(null, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/shared/${PK2}/${SH1}`);
     await page.waitForSelector('#shcopy');
+    const behind = fx.landed(page, /\/v1\/playlists$/, () => {});
     await page.click('#shcopy');
-    await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 5000 });
-    relFirstRead();
-    await new Promise((r) => setTimeout(r, 50));
+    await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 10000 });
+    await behind; // (the read behind the copy is answered first)
+    await askedTimes(2);
+    if (mode === 'race') { // (the older answer comes last, and has reached the page)
+      await fx.landed(page, /\/v1\/playlists$/, relFirstRead);
+    }
     await page.waitForSelector('#plsongs [data-smore="0"]');
     await page.click('#plsongs [data-smore="0"]');
     await page.waitForSelector('[data-mi]');
     await page.locator('[data-mi]:has-text("Add to collection")').click();
     await page.waitForSelector('dialog[open] #pplist');
     const pickerNames = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
-    check(plCalls >= 2 && pickerNames.includes('Shared Night Drive'), `${tag}: Save a copy when state.playlists was empty re-reads /playlists (${plCalls} calls, ${JSON.stringify(pickerNames)})`);
+    check(plCalls === (mode === 'fails' ? 3 : 2) && pickerNames.includes('Shared Night Drive') && pickerNames.includes('Music and notes'), `${tag}: after Save a copy, Add to collection lists the copy and the collection there was (${plCalls} reads, ${JSON.stringify(pickerNames)})`);
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally {
     relFirstRead();
     await context.close();
   }
+}
+
+// No collection yet: New collection's own read of the list is slow, and Save a copy comes meanwhile. The slow answer,
+// asked for before the copy, must not take the copy out of Add to collection again.
+async function runOlderCreateRead(browser) {
+  const tag = '360-older-create-read';
+  const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [fx.track, fx.track2] });
+  await page.setViewportSize({ width: 360, height: 640 });
+  const mk = (id, name) => ({ id, name, items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' });
+  const made = mk('c-made', 'Made first'); const copied = mk('c-copied', 'Shared Night Drive');
+  const detail = (s) => ({ summary: s, playlist: { ...s, items: [{ uri: SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: SONG }], local_tracks: [] });
+  const pf = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] };
+  let have = []; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
+  await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
+  await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
+    const p = new URL(r.request().url()).pathname.slice(3);
+    if (p === '/playlists' && r.request().method() === 'POST') { have = [made]; return json(r, detail(made)); }
+    if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
+    if (p === '/playlists/c-copied') return json(r, detail(copied));
+    if (p === '/playlists/c-copied/play-from') return json(r, pf);
+    return r.fallback();
+  });
+  await page.route(/\/v1\/shared\//, async (r) => {
+    const p = new URL(r.request().url()).pathname.slice(3);
+    if (p === `/shared/${PK2}/playlists/${SH1}`) return json(r, { summary: { id: SH1, name: copied.name, description: '', link: `pubky://${PK2}/pub/social/v1/posts/${SH1}` }, entries: [{ kind: 'track', uri: SONG }], play_from: { items: pf.items } });
+    if (p === `/shared/${PK2}/playlists/${SH1}/copy`) { have = [made, copied]; return json(r, detail(copied)); }
+    return r.fallback();
+  });
+  const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };
+  try {
+    await fx.go(page, '/tracks');
+    await page.click('#tracklist .track [data-act="more"]', { force: true });
+    await page.locator('[data-mi]:has-text("Add to collection")').click();
+    await page.click('dialog[open] [data-ppnew]');
+    await until(() => reads === 2, 'the read after New collection never came');
+    await page.evaluate((u) => { history.pushState(null, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/shared/${PK2}/${SH1}`);
+    await page.waitForSelector('#shcopy');
+    const behind = fx.landed(page, /\/v1\/playlists$/, () => {});
+    await page.click('#shcopy');
+    await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 10000 });
+    await behind;
+    await fx.landed(page, /\/v1\/playlists$/, relSlow);
+    await page.click('#plsongs [data-smore="0"]');
+    await page.locator('[data-mi]:has-text("Add to collection")').click();
+    await page.waitForSelector('dialog[open] #pplist');
+    const names = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+    check(reads === 3 && names.includes(copied.name) && names.includes(made.name), `${tag}: the older answer doesn't take the copy out of Add to collection (${reads} reads, ${JSON.stringify(names)})`);
+    check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
+  } finally { relSlow(); await context.close(); }
+}
+
+// With a collection there already: New collection's read is out, and a song is added to the other collection meanwhile.
+// In the end both show: the new collection, and the other one with its new count.
+async function runChangeDuringRead(browser) {
+  const tag = '360-change-during-read';
+  const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [fx.track, fx.track2] });
+  await page.setViewportSize({ width: 360, height: 640 });
+  const mk = (id, name, items) => ({ id, name, items, covers: [], visibility: 'private', synced: false, layout: 'list' });
+  let have = [mk('c-old', 'Music and notes', 4)]; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
+  await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
+  await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
+    const p = new URL(r.request().url()).pathname.slice(3); const post = r.request().method() === 'POST';
+    if (p === '/playlists' && post) { have = [...have, mk('c-made', 'Made first', 1)]; return json(r, { summary: have[1] }); }
+    if (p === '/playlists/c-old/items' && post) { have = have.map((x) => (x.id === 'c-old' ? { ...x, items: 5 } : x)); return json(r, { summary: have[0] }); }
+    if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
+    return r.fallback();
+  });
+  let ended = 0; page.on('requestfinished', (q) => { if (q.method() === 'GET' && new URL(q.url()).pathname === '/v1/playlists') ended++; });
+  const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };
+  const picker = async () => {
+    await page.click('#tracklist .track [data-act="more"]', { force: true });
+    await page.locator('[data-mi]:has-text("Add to collection")').click();
+    await page.waitForSelector('dialog[open] [data-ppi]');
+  };
+  try {
+    await fx.go(page, '/tracks');
+    await picker();
+    await page.click('dialog[open] [data-ppnew]');
+    await until(() => reads === 2, 'the read after New collection never came');
+    await picker();
+    await page.click('dialog[open] [data-ppi]');
+    await page.waitForFunction(() => /Added to/.test(document.querySelector('#toast').textContent), null, { timeout: 10000 });
+    await fx.landed(page, /\/v1\/playlists$/, relSlow);
+    await until(() => ended === 3, 'the list was not read again after the change'); // (its answer is in, not only asked for)
+    await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 50); }));
+    await picker();
+    const rows = (await page.locator('dialog[open] [data-ppi]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+    check(rows.some((t) => /Made first/.test(t)) && rows.some((t) => /Music and notes/.test(t) && /\b5\b/.test(t)), `${tag}: Add to collection lists the new collection and the changed one (${reads} reads, ${JSON.stringify(rows)})`);
+    check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
+  } catch (e) { check(false, e.message); } finally { relSlow(); await context.close(); }
 }
 
 (async () => {
@@ -228,7 +326,10 @@ async function runEmptyReadRace(browser) {
     for (const [w, android] of [[360, false], [412, true], [1280, false]]) {
       await runWidth(browser, w, android);
     }
-    await runEmptyReadRace(browser);
+    await runEmptyReadRace(browser, 'race');
+    await runEmptyReadRace(browser, 'fails');
+    await runOlderCreateRead(browser);
+    await runChangeDuringRead(browser);
   } finally {
     await browser.close();
   }
