@@ -6,6 +6,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **In Albums, Try again stops waiting after 15 seconds if your bookmarks still haven’t arrived,** so the button doesn’t stay busy forever, and lists them if they arrive later. Test: `tools/ui-library-sort.js`.
+- **On a tag page, taking a tag off right after closing a menu no longer pulls focus back** if you click elsewhere once the page starts drawing. Test: `tools/ui-tag-retry-focus.js`.
+- **In phone mode and your services, an older music lookup with nothing to play no longer shows an error over music you started since.** Tests: `tools/ui-play-starting.js`, `tools/ui-service-library-focus.js`.
+
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.

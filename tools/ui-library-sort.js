@@ -408,6 +408,31 @@ async function failedFavourites(browser, width, late = false) {
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('.empty h3')?.textContent === 'No bookmarked albums', null, { timeout: 6000 });
     assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-lfav')), true, `${width}: empty recovery moves focus to Bookmarks chip`);
+    if (width === 1280) {
+      state.fixtures['/favourites'] = { status: 503, body: { error: 'The homeserver did not answer' } };
+      state.favs = [`https://musicbrainz.org/release/${mbid(3)}`];
+      await page.reload();
+      await page.waitForSelector('#albumsfavretry');
+      delete state.fixtures['/favourites'];
+      let releaseNever = () => {};
+      const hang = (r) => {
+        if (r.request().method() !== 'GET') return r.fallback();
+        return new Promise((res) => { releaseNever = () => res(r.fallback()); });
+      };
+      await page.route(/\/v1\/favourites(\?|$)/, hang);
+      await page.locator('#albumsfavretry').focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#albumsfavretry');
+        return !!b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b;
+      }, null, { timeout: 17500 }).catch(() => assert.fail(`${width}: Try again timed out when /favourites never answered (stayed busy)`));
+      assert.match(await page.locator('#albumsfavfail').innerText(), /didn’t answer in time/, `${width}: timed-out Try again says why`);
+      releaseNever();
+      await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length === 1, null, { timeout: 6000 })
+        .catch(() => assert.fail(`${width}: late /favourites answer after timeout still draws bookmarked albums`));
+      await page.unroute(/\/v1\/favourites(\?|$)/, hang);
+    }
     assert.deepEqual(state.errors, [], 'no page errors');
     console.log(`PASS failed Bookmarks ${width}: says so with Try again, no count; lists them once they can be read`);
   } finally { await context.close(); }

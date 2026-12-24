@@ -432,6 +432,16 @@ async function concertAndSourceMore(browser, width) {
     assert.equal(afterFocus.isBody, false, `${where}: expanding more sources without inner links does not drop focus to body`);
     assert.equal(afterFocus.id, 'iglobal', `${where}: expanding more sources moves focus forward to #iglobal instead of backwards (${JSON.stringify(afterFocus)})`);
 
+    await fx.go(page, '/song/lib-1');
+    await smore.waitFor();
+    const restHiddenBefore = await page.locator('#ialso .srcrest').evaluate((el) => el.hidden);
+    assert.equal(restHiddenBefore, true, `${where}: extra sources start hidden before mouse click`);
+    await smore.click();
+    await page.waitForFunction(() => !document.querySelector('[data-srcmore]'), null, { timeout: 3000 });
+    const restAfterClick = await page.locator('#ialso .srcrest').evaluate((el) => ({ hidden: el.hidden, text: el.textContent.trim() }));
+    assert.equal(restAfterClick.hidden, false, `${where}: mouse click on more reveals .srcrest`);
+    assert.match(restAfterClick.text, /Bandcamp/, `${where}: mouse click reveals Bandcamp in .srcrest`);
+
     // When #iglobal is absent and #iplay is disabled (unavailable), focus lands on #izone instead of skipping to #imore
     await page.route('**/v1/item/song/lib-1', (r) => r.fulfill({
       status: 200,

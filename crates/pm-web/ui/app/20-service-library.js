@@ -87,9 +87,10 @@
     const rw = readWait(zoneOf(o), o.title || '', o.turn && o.turn.signal);
     try {
       const it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(id)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      if (passedOver(o)) return false;
       const q = ((it && it.tracks) || []).filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
       if (!q.length) { toast(`Nothing in “${(it && it.title) || o.title || 'this'}” plays here`, 'error'); return false; }
-      if (!passedOver(o)) rw.keep();
+      rw.keep();
       return await playSourceItems(q, true, 'end', { ...o, shuffle: false });
     } catch (e) {
       if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
@@ -302,13 +303,15 @@
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
     const kind = itemSeg(it.kind);
     const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal);
+    const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      if (late()) return false;
       if (!pg.songs || !pg.songs.length) { toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
       if (!passedOver(o)) rw.keep();
       return await playSongs(pg.songs, 0, 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
     } catch (e) {
-      if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
+      if ((!e || e.name !== 'AbortError') && !late()) toast(e.message, 'error');
       return false;
     } finally {
       rw.drop();
@@ -342,12 +345,13 @@
       const inTime = (read) => { let t; return Promise.race([read, new Promise((res) => { t = setTimeout(() => { late = true; res([]); }, SHUFFLE_WAIT); })]).finally(() => clearTimeout(t)); };
       const saved = await Promise.all(SVC_LIB.map(([svc]) => (offers('service-library') && !isOffline() ? inTime(api('GET', `/sources/${svc}/library/tracks?limit=${SHUFFLE_SAVED}`, undefined, sig).then((p) => p.items || [], () => [])) : [])));
       if (sig.signal && sig.signal.aborted) throw sig.signal.why || Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      if (passedOver(o)) return false;
       const q = [
         ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', duration_ms: t.duration_ms, image: null })),
         ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: '', duration_ms: h.duration_ms, image: h.image || null })),
       ];
       if (!q.length) { toast(late ? 'Your songs on TIDAL or Qobuz did not load. Try again in a moment.' : 'Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error'); return false; }
-      if (!passedOver(o)) rw.keep();
+      rw.keep();
       return await playSourceItems(q, true, 'end', { ...o, shuffle: true });
     } catch (e) {
       if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
