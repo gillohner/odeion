@@ -412,14 +412,26 @@
     transients.push(tr); pushTransient();
     $('[data-wdclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
-    $('#wdadd', d).onclick = async () => {
-      const b = $('#wdadd', d); b.disabled = true; $('#wdmsg', d).innerHTML = '<span class="spin"></span> Checking the share…';
-      try {
-        const sh = await api('POST', '/library/webdav', { url: $('#wdurl', d).value.trim(), user: $('#wduser', d).value.trim(), password: $('#wdpass', d).value, name: $('#wdname', d).value.trim() || undefined });
-        done(false, sh);
-      } catch (e) { b.disabled = false; $('#wdmsg', d).textContent = e.message; }
+    let saving = false;
+    const fields = $$('input', d);
+    $('#wdadd', d).onclick = async (ev) => {
+      if (saving) return;
+      saving = true;
+      const b = ev.currentTarget;
+      $('#wdmsg', d).innerHTML = '<span class="spin"></span> Checking the share…';
+      let sh = null;
+      const ok = await holdDialog(d, b, fields, async () => {
+        try {
+          sh = await api('POST', '/library/webdav', { url: $('#wdurl', d).value.trim(), user: $('#wduser', d).value.trim(), password: $('#wdpass', d).value, name: $('#wdname', d).value.trim() || undefined });
+        } catch (e) {
+          if (d.isConnected) { $('#wdmsg', d).textContent = e.message; if (lostFocus()) $('#wdurl', d).focus({ preventScroll: true }); }
+          return false;
+        }
+      });
+      saving = false;
+      if (ok && d.isConnected) done(false, sh);
     };
-    showFieldDialog(d, $('#wdurl', d), { submit: () => { const b = $('#wdadd', d); if (b && !b.disabled) b.click(); } });
+    showFieldDialog(d, $('#wdurl', d), { submit: () => { const b = $('#wdadd', d); if (b) b.click(); } });
   });
   // ---- An item page's tags, in its top card (TASK-tags-in-hero-pubky-design) ----
   // Each identity the page has is a group of its own: the item, whatever source plays it, and this

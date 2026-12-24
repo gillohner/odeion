@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Post about this, Edit tags, Rename album, Rename collection, Collection description and Add a folder keep what you typed when saving fails.** The dialog stays open and marks its button busy until the node answers, instead of closing right away and losing your text. Empty submits in Post about this, Rename album, Rename collection and Add a folder also keep the dialog open and return focus to the box; cancelling an in-flight Add a folder no longer navigates away later. Add a WebDAV share keeps its button focusable and its fields read-only while checking. After Rename album or Rename collection saves from the keyboard, focus returns to the item's or collection's More button. In Search, pressing Up from the search box jumps to the last result, moving focus out of the search box clears the result highlight, and input-method composition keys stay in the box. Test: `tools/ui-dialog-submit-and-search-keys.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
