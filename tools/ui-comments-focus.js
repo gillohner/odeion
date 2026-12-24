@@ -466,7 +466,8 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           return !li?.querySelector(':scope > .comment-sub > form.comment-form') && document.activeElement === li?.querySelector(':scope > .toolbar [data-creplies]');
         }), `${at}: reply posted while page redraws closes form, opens replies on live section, and focuses replies button`);
 
-        // 7e. Reply submit removes its form before reading replies: a star's deferred redraw waits for that read so replies do not stay closed
+        // 7e. Reply submit removes its form before reading replies: a star's deferred redraw waits for that read, so the new reply shows
+        // (the redraw after it closes the replies, as any does; the count stays)
         await annRedraw.locator(':scope > .toolbar [data-creply]').click();
         const rStarForm = annRedraw.locator(':scope > .comment-sub > form.comment-form');
         await rStarForm.locator('textarea').fill('Reply while rated');
@@ -477,12 +478,18 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await page.keyboard.press('Enter');
         await until(page, () => !document.querySelector('#icomments .comment-sub > form.comment-form'), 'reply form removed and reply GET in flight');
         const itemAtRead = itemAsked; const topReadsAtRead = getsAsked;
-        await sleep(450);
+        await page.evaluate(() => new Promise((r) => { setTimeout(r, 600); })); // (the page's own timer: past two looks of the waiting redraw, 250 ms each)
         check(itemAsked === itemAtRead && getsAsked === topReadsAtRead, `${at}: star redraw waits while post-submit reply GET is in flight (${itemAsked - itemAtRead} item, ${getsAsked - topReadsAtRead} top comments)`);
+        // (seen by the page itself: the redraw may come 250 ms later)
+        await page.evaluate(() => {
+          window.__replySeen = null; const old = window.__oldSec = document.querySelector('#icomments');
+          new MutationObserver(() => { const li = [...old.querySelectorAll('.comment-sub li.comment')].find((x) => x.textContent.includes('Reply while rated')); if (li && !window.__replySeen) setTimeout(() => { const b = li.parentElement.closest('li.comment')?.querySelector(':scope > .toolbar [data-creplies]'); window.__replySeen = window.__replySeen || (b ? b.getAttribute('aria-expanded') : 'no button'); }, 0); }).observe(old, { childList: true, subtree: true });
+        });
         releaseReplyGet(); replyGetGate = null;
-        await annRedraw.locator('.comment-sub li.comment', { hasText: 'Reply while rated' }).waitFor();
-        check(await annRedraw.locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded') === 'true', `${at}: replies open with the new reply instead of staying closed`);
-        { const end = Date.now() + 5000; while (itemAsked === itemAtRead && Date.now() < end) await sleep(40); }
+        await until(page, () => !!window.__replySeen, 'the new reply listed before the redraw');
+        const replySeen = await page.evaluate(() => window.__replySeen);
+        check(replySeen === 'true', `${at}: the new reply shows, its list open (${replySeen})`);
+        await until(page, () => { const s = document.querySelector('#icomments'); return s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, 'the star drawn after the reply');
         check(itemAsked > itemAtRead && await page.evaluate(() => document.querySelector('#ratingval')?.textContent === '4 of 5'), `${at}: deferred star redraw runs once post-submit reply read completes`);
         check(await annRedraw.locator(':scope > .toolbar [data-creplies]').textContent().then((s) => s.trim() === '2 replies'), `${at}: deferred star redraw keeps updated 2 replies count`);
 
@@ -500,6 +507,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         for (let k = 0; k < 200 && getsAsked === readsBeforeDouble; k++) await sleep(40);
         await redrawPage();
         for (let k = 0; k < 200 && getsAsked === readsBeforeDouble + 1; k++) await sleep(40);
+        check(getsAsked === readsBeforeDouble + 2, `${at}: both redraws read the comments, no answer yet (${getsAsked - readsBeforeDouble})`);
         releaseDoublePost(); postGate = null;
         await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
         releaseDoubleGet(); getGate = null;
@@ -524,6 +532,41 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await until(page, () => document.activeElement?.matches('#icomments [data-cagain]'), 'focus moved to Try again');
         check(await page.evaluate(() => document.activeElement?.matches('#icomments [data-cagain]')), `${at}: reply posted when redrawn comments GET failed moves focus to Try again`);
         failGet = false;
+
+        // 7g. A post that fails after the page was drawn again: the text is still in the new box, and the focus on its Post
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'First comment' }).waitFor();
+        await topBox.fill('Fails after a redraw');
+        await topBtn.focus();
+        let releaseLateFail; postGate = new Promise((res) => { releaseLateFail = res; }); failPost = true;
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'POST that will fail in flight');
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); document.querySelector('#toast').textContent = ''; });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && !!document.querySelector('#icomments li.comment'), 'page drawn again before the failed POST answered');
+        releaseLateFail(); postGate = null;
+        await page.locator('.toast', { hasText: 'Homeserver busy' }).waitFor();
+        const lateFail = await page.evaluate(() => { const f = document.querySelector('#icomments .comments-body > form.comment-form'); const b = f?.querySelector('button'); return { text: f?.elements.content.value, off: !!b?.disabled, on: document.activeElement === b }; });
+        check(lateFail.text === 'Fails after a redraw' && !lateFail.off && lateFail.on, `${at}: a post that fails after a redraw keeps its text and moves the focus to the new Post (${JSON.stringify(lateFail)})`);
+        // (and with the new section's comments still being read when it fails: once they are)
+        await topBtn.focus();
+        postGate = new Promise((res) => { releaseLateFail = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'second POST that will fail in flight');
+        let releaseLastGet; getGate = new Promise((res) => { releaseLastGet = res; });
+        const readsBeforeLate = getsAsked;
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === readsBeforeLate; k++) await sleep(40);
+        releaseLateFail(); postGate = null;
+        await page.locator('.toast', { hasText: 'Homeserver busy' }).waitFor();
+        const boxYet = await page.evaluate(() => !!document.querySelector('#icomments .comments-body > form.comment-form'));
+        releaseLastGet(); getGate = null;
+        await until(page, () => !!document.querySelector('#icomments li.comment'), 'the comments after the failed POST');
+        await page.waitForFunction(() => document.activeElement === document.querySelector('#icomments .comments-body > form.comment-form button'), null, { timeout: 3000 }).catch(() => {});
+        check(!boxYet && await page.evaluate(() => document.activeElement === document.querySelector('#icomments .comments-body > form.comment-form button') && document.activeElement.form.elements.content.value === 'Fails after a redraw'), `${at}: a post that fails while the redrawn comments are read moves the focus to the new Post once they show (box there before: ${boxYet})`);
+        failPost = false; await topBox.fill('');
 
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];

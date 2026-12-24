@@ -38,6 +38,9 @@ async function open(browser, width) {
 }
 const starts = (page) => page.evaluate(() => window.__starts.slice());
 const reset = (page) => page.evaluate(() => { window.__starts.length = 0; });
+// (a song's menu first reads your collections; a click outside closes it from the next timer on, so one of the
+// page's own timers goes first)
+const menuOpens = (page) => page.waitForFunction(() => { const m = document.querySelector('.popover.menu'); return !!m && !m.hidden; }, null, { timeout: 5000 }).then(() => page.evaluate(() => new Promise((r) => { setTimeout(() => r(!document.querySelector('.popover.menu').hidden), 50); })), () => false);
 const menuOpen = (page) => page.evaluate(() => { const m = document.querySelector('.popover.menu'); return !!m && !m.hidden; });
 // A point in the row's middle that is on no link or button (the row's own blank space)
 const blankPoint = (row) => row.evaluate((r) => {
@@ -60,8 +63,8 @@ async function run(browser, width) {
       if (!p) continue;
       // ⋯, then a click on the row closes the menu (and plays nothing), then a quick second click plays it
       await reset(page);
-      await row.hover(); await row.locator(pg.more).click(); await page.waitForTimeout(300);
-      check(await menuOpen(page), `${label}: ⋯ opens the row's menu`);
+      await row.hover(); await row.locator(pg.more).click();
+      check(await menuOpens(page), `${label}: ⋯ opens the row's menu`);
       await page.mouse.click(p.x, p.y); await page.waitForTimeout(150);
       check(!(await menuOpen(page)), `${label}: a click on the row closes the menu`);
       check((await starts(page)).length === 0, `${label}: the click that closes the menu plays nothing (${JSON.stringify(await starts(page))})`);

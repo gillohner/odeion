@@ -56,12 +56,16 @@
     const slice = songs.slice(k);
     const connect = !!(pf && pf.mode === 'connect');
     const spOnly = connect ? slice.filter((t) => t.track_id == null && isSpotifyUri(t.uri)).length : 0;
-    const skipped = slice.filter((t) => t.track_id == null && (!t.uri || (connect && !isSpotifyUri(t.uri)))).length;
+    // (a link's or post's card is no song: not counted)
+    const skipped = slice.filter((t) => !t.card && t.track_id == null && (!t.uri || (connect && !isSpotifyUri(t.uri)))).length;
     const add = how === 'next' || how === 'end';
     const first = songs[k];
     // (a page's Play or Shuffle starts from the songs that play; discovery when none does)
     const playsDirectly = (t) => !!(t && (t.track_id != null || (t.uri && (!connect || isSpotifyUri(t.uri)))));
-    const rowDiscover = !!(first && first.track_id == null && !first.uri && first.page && (o.row || !slice.some(playsDirectly)));
+    // (with Spotify Connect also a song with another service's address, one that isn't connected: the node looks for it on Spotify)
+    const rowDiscover = !!(first && first.track_id == null && first.page && (!first.uri || (connect && !isSpotifyUri(first.uri))) && (o.row || !slice.some(playsDirectly)));
+    // (nothing of the library's in it: refused before it takes a number or a turn, so it calls off no Play still being read)
+    if (connect && add && !slice.some((t) => t.track_id != null) && slice.some((t) => t.uri)) return spotifyNoQueue();
     if (connect) {
       const on = slice.filter((t) => isSpotifyUri(t.uri));
       const head = slice.find(playsDirectly);
@@ -83,13 +87,12 @@
     }
     const list = slice.filter((t) => t.track_id != null || (t.uri && !connect));
     if (!list.length) {
-      if (add && spOnly) return spotifyNoQueue();
       toast('Nothing here plays on your services', 'error');
       return false;
     }
     const leftParts = [
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
-      ...(skipped ? [`${countOf(skipped, 'songs')} without a playable source`] : []),
+      ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];
     let addedCount = list.length;
     let ok = false;

@@ -291,12 +291,19 @@ async function run(browser, width, { phone, android }) {
     const overNight = async () => { await fresh(); await paste(page, 'Night'); await until(() => new URL(page.url()).searchParams.get('q') === 'Night'); return depth(); };
     const postLink = (k) => `pubky://${KEY}/pub/social/v1/posts/${EDITS[k]}`;
     const asked = (k) => until(() => state.hits.some((h) => h.v === `/shared/${KEY}/playlists/${EDITS[k]}`));
+    // (the page went Back, once it had that answer, and the text was typed; then past the 250 ms a typed search waits:
+    // a page opened within them would get that search over it, as the box keeps the focus here)
+    // (300 ms by the page's own timer, set after the search's: never before it, however slow the machine)
+    const typed = async (k) => {
+      if (!(await asked(k)) || !(await until(async () => await page.locator('#search').inputValue() === 'Sefa'))) check(false, `${tag}: post ${k} read and the text typed`);
+      await page.evaluate(() => new Promise((r) => { setTimeout(r, 300); }));
+    };
     // Another page opened while that Back is landing (1.5 s): that page stays, the Back is undone, nothing
     // is decided later; Back from it is the post's page, which says it is no playlist
     {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 1500 });
-      await paste(page, postLink(12)); await asked(12); await sleep(300);
+      await paste(page, postLink(12)); await typed(12);
       await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
       check(await until(() => where(page) === '/tracks'), `${tag}: another page opened during Back opens (at ${at()})`);
       await sleep(3500);
@@ -357,7 +364,7 @@ async function run(browser, width, { phone, android }) {
     {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 1500, go: -3 });
-      await paste(page, postLink(21)); await asked(21); await sleep(300);
+      await paste(page, postLink(21)); await typed(21);
       await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
       check(await until(() => where(page) === '/tracks'), `${tag}: a page opened during Back, then its menu (at ${at()})`);
       await page.locator('#me').click();
@@ -373,7 +380,7 @@ async function run(browser, width, { phone, android }) {
     {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 5500 });
-      await paste(page, postLink(22)); await asked(22); await sleep(300);
+      await paste(page, postLink(22)); await typed(22);
       await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
       check(await until(() => where(page) === '/tracks'), `${tag}: a page opened during a Back that lands after 5.5 s (at ${at()})`);
       await sleep(6400);
@@ -416,7 +423,7 @@ async function run(browser, width, { phone, android }) {
     {
       const d0 = await overNight(); const nSefa = searchedFor(state, 'Sefa');
       await arm({ t: 'Sefa', ms: 1500 });
-      await paste(page, postLink(13)); await asked(13); await sleep(300);
+      await paste(page, postLink(13)); await typed(13);
       await page.goBack();
       check(await until(() => at() === '/search?q=Sefa'), `${tag}: the person's own Back during the app's: what was typed is searched (at ${at()})`);
       await sleep(2000);

@@ -526,7 +526,7 @@
       const typing = shellMode() !== 'phone' || keyedLast; const act = watchAct(had, b);
       const boxes = () => $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key);
       const settledSec = async () => { let cs = liveSec(); while (cs && cs.isConnected && cs._loading && cs._showing) { await cs._showing; cs = liveSec(); } return cs; };
-      const focusSec = (cs) => { if (had && !act.acted() && cs && cs.isConnected && lostFocus()) { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusTop(typing, cs); } };
+      const focusSec = (cs, box = typing) => { if (had && !act.acted() && cs && cs.isConnected && lostFocus()) { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusTop(box, cs); } };
       try {
         const created = await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
         commentsSending.delete(key);
@@ -563,9 +563,11 @@
         on(); await (cs && cs._replies ? cs._replies(at, replyTo, posted) : replies(at, replyTo, posted)); if (!act.acted()) on();
       } catch (err) {
         commentsSending.delete(key); b.disabled = false; boxes().forEach((x) => { x.querySelector('button').disabled = !x.elements.content.value.trim(); }); toast(err.message, 'error');
-        const cs = liveSec();
+        // (drawn again meanwhile, its comments perhaps still being read: the new box comes with them)
+        const cs = f.isConnected ? sec : await settledSec();
         const x = f.isConnected ? f : boxes().find((y) => cs && cs.contains(y));
-        if (had && !act.acted() && x && lostFocus()) { const p = x.querySelector('button'); (p.disabled ? x.elements.content : p).focus({ preventScroll: true }); }
+        if (!x) focusSec(cs, typing && !replyTo); // (a reply whose thread the redraw closed: not the comment box, the rest of it would be typed there)
+        else if (had && !act.acted() && lostFocus()) { const p = x.querySelector('button'); (p.disabled ? x.elements.content : p).focus({ preventScroll: true }); }
       } finally { act.stop(); }
     });
     onBusy(sec, 'click', async (e) => {
