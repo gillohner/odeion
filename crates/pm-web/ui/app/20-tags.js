@@ -102,15 +102,16 @@
     if (!canTag()) { resolve(false); return; }
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
+    const itemNoun = multi && items.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
     const target = multi ? null : targetOrList;
     if (!multi && !target) { toast('Nothing to tag for this item'); resolve(false); return; }
 
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
-    d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? `${items.length} songs` : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
+    d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
       <div id="tdbody">${multi ? '<p class="muted small">Tap a suggested tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
-      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? 'Tag songs' : 'Add tag'}</button></form>
+      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${itemNoun}` : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
     document.body.appendChild(d);
 
@@ -204,11 +205,11 @@
             res.unmatched ? `${res.unmatched} not matched yet` : '',
             res.failed ? `${res.failed} failed: ${res.err ? res.err.message : 'try again'}` : '',
           ].filter(Boolean).join(', ');
-          toast(`Tagged ${countOf(res.added, 'songs')} #${label}${rest ? ` (${rest})` : ''}`, res.failed ? 'error' : undefined);
+          toast(`Tagged ${countOf(res.added, itemNoun)} #${label}${rest ? ` (${rest})` : ''}`, res.failed ? 'error' : undefined);
           landed();
           finish();
         } else {
-          say(res.refused ? 'No songs tagged: your homeserver refused this tag.' : `No songs tagged (${res.unmatched} need a MusicBrainz match first).`, true);
+          say(res.refused ? `No ${itemNoun} tagged: your homeserver refused this tag.` : `No ${itemNoun} tagged (${res.unmatched} need a MusicBrainz match first).`, true);
         }
         return;
       }

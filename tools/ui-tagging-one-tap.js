@@ -157,7 +157,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(writeLog.some((w) => w.op === 'del' && w.label === 'hypnotic'), `${at}: X button removed tag via DELETE /tags`);
       await page.keyboard.press('Escape');
 
-      // Song row menu -> Tag… -> one-tap suggestion
+      // Song row menu -> Tag… -> held/IME Enter ignored, focus stays on suggestion while saving, one-tap suggestion
       await fx.go(page, '/tracks');
       await page.waitForSelector('#tracklist .track');
       await page.locator('[data-act="more"]').first().click({ force: true });
@@ -165,8 +165,39 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).count() > 0, `${at}: song row menu offers Tag…`);
       await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
       await page.waitForSelector('.tagdialog [data-tsugg="late-night"]');
-      await page.click('.tagdialog [data-tsugg="late-night"]');
+      const putsBeforeKey = writeLog.filter((w) => w.op === 'put').length;
+      await page.fill('#tdinput', 'held-ime');
+      await page.focus('#tdinput');
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat: true });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await cdp.detach();
+      await page.waitForTimeout(120);
+      check(writeLog.filter((w) => w.op === 'put').length === putsBeforeKey && await page.$eval('#tdinput', (el) => el.value) === 'held-ime', `${at}: trusted held Enter in tag dialog does not submit`);
+      await page.fill('#tdinput', '');
+      // Focus stays on suggestion chip (aria-disabled, not disabled) while tag is being saved
+      let releasePut; const holdPut = new Promise((r) => { releasePut = r; });
+      const origRoute = async (route) => {
+        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
+          await holdPut;
+          await page.unroute('**/v1/tags**', origRoute);
+          return route.fallback();
+        }
+        return route.fallback();
+      };
+      await page.route('**/v1/tags**', origRoute);
+      await page.focus('.tagdialog [data-tsugg="late-night"]');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="late-night"]')?.getAttribute('aria-busy') === 'true');
+      const whileSaving = await page.evaluate(() => {
+        const b = document.querySelector('.tagdialog [data-tsugg="late-night"]');
+        return { focused: document.activeElement === b, disabled: b.disabled, ariaDisabled: b.getAttribute('aria-disabled'), ariaBusy: b.getAttribute('aria-busy') };
+      });
+      check(whileSaving.focused && !whileSaving.disabled && whileSaving.ariaDisabled === 'true' && whileSaving.ariaBusy === 'true', `${at}: suggestion chip keeps focus (aria-disabled/aria-busy) while tag is saving (${JSON.stringify(whileSaving)})`);
+      await page.keyboard.press('Enter'); // duplicate press while busy is ignored
+      releasePut();
       await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
+      check(writeLog.filter((w) => w.op === 'put' && w.label === 'late-night').length === 1, `${at}: duplicate Enter while saving sends only one PUT`);
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…
@@ -382,17 +413,32 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await fx.go(page, '/playlist/m1');
       await page.click('#plsongs [data-selstart]'); await page.click('.selbar [data-sel="all"]'); await page.click('.selbar [data-sel="tag"]');
       const opened = await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 }).then(() => true, () => false);
+      const dlgWords = opened ? await page.evaluate(() => ({ h2: document.querySelector('.tagdialog h2')?.textContent?.trim(), btn: document.querySelector('.tagdialog #tdadd')?.textContent?.trim() })) : {};
+      check(dlgWords.h2 === 'Tag 1 item' && dlgWords.btn === 'Tag items', `listener: Tag dialog says items for a listener's album (${JSON.stringify(dlgWords)})`);
       if (opened) { await page.fill('#tdinput', 'mine'); await page.click('#tdadd'); }
       const closed = await page.waitForFunction(() => !document.querySelector('.tagdialog') && !document.querySelector('.selbar'), null, { timeout: 5000 }).then(() => true, () => false);
-      check(opened && closed && puts.length === 1 && puts[0].uri === REL && puts[0].label === 'mine', `listener: an album and a link picked in a collection: the album gets the tag, Select ends (${opened}, ${closed}, ${JSON.stringify(puts)})`);
+      const itemToast = await page.textContent('#toast');
+      check(opened && closed && puts.length === 1 && puts[0].uri === REL && puts[0].label === 'mine' && /Tagged 1 item #mine/.test(itemToast), `listener: an album and a link picked in a collection: the album gets the tag, toast says item, Select ends (${opened}, ${closed}, ${itemToast}, ${JSON.stringify(puts)})`);
       // The whole collection from its menu: the same
       puts.length = 0;
       await fx.go(page, '/playlist/m1');
       await page.click('#plmore'); await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
       await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 });
+      const menuBtnWord = await page.textContent('.tagdialog #tdadd');
+      check(menuBtnWord.trim() === 'Tag items', `listener: collection menu Tag… button says Tag items (${menuBtnWord})`);
       await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
       const done = await page.waitForFunction(() => !document.querySelector('.tagdialog'), null, { timeout: 5000 }).then(() => true, () => false);
       check(done && puts.length === 1 && puts[0].uri === REL, `listener: Tag… in the collection's menu leaves the link out (${done}, ${JSON.stringify(puts)})`);
+      // A collection with only links has no Tag… in its #plmore menu
+      const sumLinks = { ...fx.summary, id: 'm2', name: 'Links Only', items: 2 };
+      const PAGE2 = 'https://example.com/interview';
+      await page.route('**/v1/playlists/m2', (r) => r.fulfill({ json: { summary: sumLinks, playlist: { ...sumLinks, items: [{ uri: PAGE }, { uri: PAGE2 }] }, tracks: [null, null], entries: [{ kind: 'link', uri: PAGE }, { kind: 'link', uri: PAGE2 }], local_tracks: [] } }));
+      await fx.go(page, '/playlist/m2');
+      await page.click('#plmore');
+      await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+      const linkMenu = await page.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
+      check(linkMenu.length > 0 && !linkMenu.includes('Tag…'), `listener: link-only collection has no Tag… in #plmore (${JSON.stringify(linkMenu)})`);
+      await page.keyboard.press('Escape');
       await context.close();
     }
   } finally {
