@@ -35,8 +35,8 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
       const log = []; const slow = { tree: 0, music: 0, dry: 0 }; const holdDry = []; let paged = true; const musicAsks = []; let jobs500 = 0;
       const job = { current: null, queued: [], last: null };
-      let sock = null; let wsDown = false;
-      await ctx.routeWebSocket(/\/v1\/events/, (ws) => { if (wsDown) { ws.close(); return; } ws.connectToServer(); sock = ws; });
+      let sock = null; let wsDown = false; let pong = null;
+      await ctx.routeWebSocket(/\/v1\/events/, (ws) => { if (wsDown) { ws.close(); return; } ws.connectToServer().onMessage((m) => { if (/"type":\s*"pong"/.test(String(m))) pong = m; ws.send(m); }); sock = ws; });
       await ctx.route(/\/v1\/pubky$/, (r) => r.fulfill({ json: { user: KEY, unsynced: 0, needs_resign: false, sync: null } }));
       await ctx.route(/\/v1\/storage$/, (r) => r.fulfill({ json: { homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } }));
       await ctx.route(/\/v1\/library\/tree(\?.*)?$/, async (r) => {
@@ -151,6 +151,26 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       // A tick with 2 000 rows: under 200 ms of work
       const tickMs = await p.evaluate(async (a) => { const r = document.querySelector(`.ctrow[data-cpath="/music/${a}"]`); const t1 = performance.now(); r.click(); await new Promise((ok) => requestAnimationFrame(() => ok())); return performance.now() - t1; }, artist(1));
       check(tickMs < 200, `${W} a tick among 2 000 rows takes ${Math.round(tickMs)} ms`);
+      // The same just as the node answers the page's ping (one every 10 s, its last answer sent again
+      // here): the connection line's new words had the browser style all 2 000 rows again, which held
+      // the tick 0.2 to 0.3 s. On, off, on, off; the quickest counts, so a busy runner alone can't fail it.
+      // Counted from the page's last free moment before the answer, so what the answer itself costs is in it
+      const atPong = async (a) => {
+        const took = p.evaluate((a) => new Promise((ok) => {
+          const r = document.querySelector(`.ctrow[data-cpath="/music/${a}"]`); let late = 0; let beat = 0; let free = performance.now();
+          const next = () => { free = performance.now(); beat = setTimeout(next, 0); }; next();
+          const mo = new MutationObserver(() => { mo.disconnect(); clearTimeout(late); clearTimeout(beat); window.pongWait = false; r.click(); requestAnimationFrame(() => ok(performance.now() - free)); });
+          late = setTimeout(() => { mo.disconnect(); clearTimeout(beat); window.pongWait = false; ok(null); }, 3000);
+          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] }); window.pongWait = true;
+        }), a);
+        await p.waitForFunction(() => window.pongWait === true, null, { timeout: 5000 }).catch(() => {});
+        sock.send(pong); return took;
+      };
+      const pongMs = []; const boxAfter = [];
+      for (let k = 0; k < 4; k++) { pongMs.push(await atPong(artist(4))); boxAfter.push(await p.getAttribute(`.ctrow[data-cpath="/music/${artist(4)}"]`, 'aria-checked')); }
+      check(pongMs.every((x) => x != null) && Math.min(...pongMs) < 100 && boxAfter.join(' ') === 'true false true false', `${W} a tick as the node answers a ping is as quick (${pongMs.map((x) => (x == null ? 'no answer' : Math.round(x))).join(' ')} ms, the quickest under 100; box ${boxAfter.join(' ')})`);
+      // (Artist 0001 alone again, or the 20 files looked for below could be those of this step)
+      check(await until(async () => /(^|\D)10 files/.test(await p.textContent('#copytotals'))), `${W} and the totals are back at the one ticked folder (${(await p.textContent('#copytotals')).trim()})`);
       await p.click(`.ctrow[data-cpath="/music/${artist(2)}"]`);
       check(await p.getAttribute(`.ctrow[data-cpath="/music/${artist(1)}"]`, 'aria-checked') === 'true' && await p.getAttribute('.ctrow[data-cpath="/music"]', 'aria-checked') === 'mixed', `${W} two folders ticked; /music partly`);
       check(await until(async () => /20 files/.test(await p.textContent('#copytotals')) && /needs/.test(await p.textContent('#copytotals'))), `${W} the totals follow the selection (${(await p.textContent('#copytotals')).trim()})`);
@@ -200,7 +220,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       check(await until(async () => { if (await p.$('#copyretot')) { await p.click('#copyretot', { timeout: 2000 }).catch(() => {}); await until(async () => !(await p.$('#copyretot')), 3000); } return /20\D?040 files/.test(await p.textContent('#copytotals')); }, 40000), `${W} back again, Try again counts`);
       await p.click('[data-cpick="folders"]'); await p.waitForSelector(`.ctrow[data-cpath="/music/${artist(1)}"]`, { timeout: 5000 });
       // Copy: exactly the ticked folders; the dialog closes at once
-      log.length = 0; await p.click('#copygo');
+      log.length = 0; await p.click('#copygo'); await until(async () => log.some((b) => !b.dry_run)); // (the press is over before its request is here)
       const sent = log.find((b) => !b.dry_run);
       const want = [`/music/${artist(1)}`, `/music/${artist(2)}`, `/music/${artist(3)}/Album B`].sort().join('|');
       check(!!sent && [...sent.paths].sort().join('|') === want, `${W} the job gets exactly the ticked folders (${sent && sent.paths.join(', ')})`);

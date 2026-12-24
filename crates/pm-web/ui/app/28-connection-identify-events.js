@@ -38,6 +38,9 @@
   const link = { ws: null, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null, pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false, seq: null, boot: null, libRev: null, downSince: 0, waiters: [] };
   const HOLD_MS = 8000;
   const nodeLabel = () => (state.info ? `${state.info.name} · ${countOf(state.info.library.tracks, 'songs')}` : 'Connected');
+  // Words that change by themselves every few seconds go into the text that is there. A new text node
+  // has the browser style the whole page again (the :has() rules): 0.2 to 0.3 s with 2 000 rows open
+  const wordsIn = (el, s) => { const t = el.firstChild; if (!t || t !== el.lastChild || t.nodeType !== 3) el.textContent = s; else if (t.data !== s) t.data = s; };
   // kind: 'ok' (connected) | 'wait' (reconnecting) | 'bad' (offline); true/false for ok/bad.
   const setConn = (kind, text) => {
     if (kind === true) kind = 'ok'; else if (kind === false) kind = 'bad';
@@ -45,12 +48,12 @@
     c.className = 'node-status ' + kind;
     c.dataset.state = kind === 'ok' ? 'connected' : kind === 'wait' ? 'reconnecting' : 'offline';
     const ms = kind === 'ok' && link.rtt != null ? ` · ${link.rtt} ms` : '';
-    $('.node-text', c).textContent = text + ms;
+    wordsIn($('.node-text', c), text + ms);
     c.title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
     const bar = $('#connbar');
     if (bar) {
       const was = bar.hidden;
-      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); $('.connbar-text', bar).textContent = text;
+      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); wordsIn($('.connbar-text', bar), text);
       // (on a phone it sits above the mini player: placed each time, and a toast on screen moves
       // above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
       placeConnbar();

@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.
+- **The installed web app opens *Your tags* while the node is away,** like its other pages. Test: `tools/pwa-check.js`.
 - **Enter in *Add to collection* only takes a collection you typed in full.** Part of a name moves to the first match, so you can pick it or make a new collection. A collection with exactly that name is taken, also when others hold the same words. Test: `tools/ui-hero-tags-picker-focus.js`.
 - **Tag… in Select and in a collection's menu leaves links and posts out, as they can't be tagged.** It counts only what can be, and Select says so when nothing you picked can. Tests: `tools/ui-select-one-row.js`, `tools/ui-genre-select.js`, `tools/ui-tagging-one-tap.js`.
 - **Match keeps your place in the list.** After you say which song it is, its name opens the right page and the keyboard goes on from there. Test: `tools/ui-genre-select.js`.
