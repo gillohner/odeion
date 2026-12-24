@@ -344,11 +344,13 @@ impl Page {
                         o.sound_past_ms = 0;
                     }
                 }
-                self.error = None;
+                if self.broke_at.is_none() {
+                    self.error = None;
+                    self.retry_until = None;
+                }
                 self.refused = None;
                 self.breaking = false;
                 self.resuming = None;
-                self.retry_until = None;
                 true.into()
             }
             // The song handed ahead didn't open: something the app can't play is the page's to
@@ -425,6 +427,7 @@ impl Page {
                 // (except when `device_gone` already paused the zone).
                 if let Some(at) = self.resuming.take() {
                     if self.current.is_some() && self.broke_at.is_none() && !refused && !gone {
+                        self.breaking = message.starts_with("decode:");
                         self.broke_at = Some(at);
                         self.arm_retry_grace(retry_grace);
                         return Heard {
@@ -470,15 +473,19 @@ impl Page {
                     o.awaits_resume = false;
                 }
                 self.resuming = None;
-                self.retry_until = None;
-                if self.taken_at.is_none() && self.broke_at.is_none() {
-                    self.error = None;
+                if self.broke_at.is_none() {
+                    self.retry_until = None;
+                    if self.taken_at.is_none() {
+                        self.error = None;
+                    }
                 }
                 true.into()
             }
-            // `Paused` ends `opening` only while `hold` is set; a late `Paused` from a short
-            // alert after `resume_after_focus` cleared `hold` never ends the resumed `opening`.
-            ZoneEvent::Paused { .. } if !self.hold && self.opening.is_some() => false.into(),
+            // A late `Paused` from a short alert after `resume_after_focus` cleared `hold` never ends
+            // a resumed `opening` or a broken song's retry hold.
+            ZoneEvent::Paused { .. } if !self.hold && (self.opening.is_some() || self.broke_at.is_some()) => {
+                false.into()
+            }
             // (a device gone pauses before its error: that error stays a pause with its reason)
             ZoneEvent::Paused { .. } => {
                 self.opening = None;
@@ -3895,7 +3902,7 @@ mod tests {
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
             Duration::from_secs(10),
-            Duration::from_millis(120),
+            Duration::from_secs(1),
         );
         let seen = recorder(&p);
         p.load(&ua, 0, None).unwrap();
@@ -3933,7 +3940,7 @@ mod tests {
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
             Duration::from_secs(10),
-            Duration::from_millis(120),
+            Duration::from_secs(1),
         );
         let seen2 = recorder(&p2);
         assert!(!p2.load(&ubad, 0, None).unwrap_err().refused);
@@ -4519,5 +4526,89 @@ mod tests {
             pg.opening.is_none(),
             "sound near 0 after TrackStarted must end opening"
         );
+    }
+
+    #[test]
+    fn a_read_that_fails_after_a_short_alert_never_ends_the_song() {
+        let item = |id| QueueItem {
+            id,
+            ..QueueItem::new("a")
+        };
+        let format = pm_model::AudioFormat::pcm(44_100, 16, 2);
+        let signal_path = pm_model::SignalPath { stages: vec![] };
+        let base_page = || Page {
+            url: Some("a".into()),
+            current: Some(1),
+            started: Some(1),
+            ahead: Some(("b".into(), 2)),
+            heard_at: 1_200,
+            resuming: Some(1_200),
+            opening: Some(Opening {
+                generation: 1,
+                replacing: false,
+                target_url: "a".into(),
+                item_id: Some(1),
+                zone_at: None,
+                at_ms: 1_200,
+                sound_past_ms: 1_200,
+                awaits_resume: true,
+            }),
+            ..Page::default()
+        };
+
+        // First copy: Error during awaiting-resume + TrackEnded, then waiting Paused + Resumed + Stopped.
+        let mut pg = base_page();
+        pg.note(Some((1, 1_400)), Transport::Playing);
+        assert!(pg.on_test(&ZoneEvent::Error {
+            message: "decode: stalled read failed".into(),
+        }));
+        assert!(pg.on_test(&ZoneEvent::TrackEnded {
+            item: item(1),
+            verify_ok: None,
+        }));
+        assert_eq!((pg.ended, pg.advanced), (0, 0));
+        assert_eq!(pg.url.as_deref(), Some("a"));
+        assert_eq!(pg.broke_at, Some(1_200));
+        assert!(pg.retry_until.is_some());
+
+        pg.on(&ZoneEvent::Paused { position_ms: 1_400 });
+        pg.on(&ZoneEvent::Resumed);
+        assert!(
+            pg.retry_until.is_some() && pg.error.is_some(),
+            "waiting Resumed after break must keep retry_until and error"
+        );
+        pg.on(&ZoneEvent::Stopped { queue_ended: true });
+        assert_eq!(pg.broke_at, Some(1_200));
+
+        // Second copy: same sequence with TrackStarted of A instead of Resumed.
+        let mut pg2 = base_page();
+        pg2.note(Some((1, 1_400)), Transport::Playing);
+        assert!(pg2.on_test(&ZoneEvent::Error {
+            message: "decode: stalled read failed".into(),
+        }));
+        assert!(pg2.on_test(&ZoneEvent::TrackEnded {
+            item: item(1),
+            verify_ok: None,
+        }));
+        assert_eq!((pg2.ended, pg2.advanced), (0, 0));
+        assert_eq!(pg2.url.as_deref(), Some("a"));
+        assert_eq!(pg2.broke_at, Some(1_200));
+        assert!(pg2.retry_until.is_some());
+
+        pg2.on(&ZoneEvent::Paused { position_ms: 1_400 });
+        pg2.on(&ZoneEvent::TrackStarted {
+            item: item(1),
+            index: 0,
+            source_format: format,
+            output_format: format,
+            signal_path,
+            gapless: false,
+        });
+        assert!(
+            pg2.retry_until.is_some() && pg2.error.is_some(),
+            "waiting TrackStarted after break must keep retry_until and error"
+        );
+        pg2.on(&ZoneEvent::Stopped { queue_ended: true });
+        assert_eq!(pg2.broke_at, Some(1_200));
     }
 }

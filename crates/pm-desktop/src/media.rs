@@ -875,12 +875,12 @@ pub fn keep_paused_for_now(zone: Option<&Value>, ours: Option<u64>) -> bool {
     let Some(n) = ours else {
         return true;
     };
-    let paused = z.get("transport").and_then(Value::as_str) == Some("paused");
+    let transport = z.get("transport").and_then(Value::as_str);
     let acked = z.get("acked").and_then(Value::as_u64).unwrap_or(0);
     if acked < n {
-        return true;
+        return transport != Some("stopped");
     }
-    paused && acked <= n
+    transport == Some("paused") && acked <= n
 }
 
 /// Decide the next `(want, ducks)` focus state while keeping an already-held focus request stable
@@ -1861,9 +1861,11 @@ mod tests {
         let paused_same = serde_json::json!({ "transport": "paused", "acked": 5 });
         let paused_newer = serde_json::json!({ "transport": "paused", "acked": 6 });
         let playing_newer = serde_json::json!({ "transport": "playing", "acked": 6 });
+        let stopped_zero = serde_json::json!({ "transport": "stopped", "acked": 0 });
 
-        // acked < ours: zone state is from before our pause -> keep even while still "playing".
+        // acked < ours: zone state is from before our pause -> keep while playing/paused, drop if stopped (node restarted).
         assert!(keep_paused_for_now(Some(&playing_old), Some(5)));
+        assert!(!keep_paused_for_now(Some(&stopped_zero), Some(5)));
         // acked == ours: keep only while it says paused.
         assert!(keep_paused_for_now(Some(&paused_same), Some(5)));
         assert!(!keep_paused_for_now(Some(&playing_same), Some(5)));
