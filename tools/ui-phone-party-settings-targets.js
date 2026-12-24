@@ -220,6 +220,7 @@ async function testPartyRecover(browser) {
   const context = await browser.newContext({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
   const cfg = { join: 'hang', search: 'fail', adds: 0, joins: 0 };
   let addGo; const addHold = new Promise((res) => { addGo = res; });
+  let addGo2; const addHold2 = new Promise((res) => { addGo2 = res; });
   const view = { party: 'Friday', zone_name: 'Living Room', expires_at: 1800000000, you: 'Alex', adds_left: 4, waiting_left: 2, playing: null, waiting: [] };
   await context.route('**/*', async (r) => {
     const u = new URL(r.request().url()); const p = u.pathname;
@@ -229,7 +230,13 @@ async function testPartyRecover(browser) {
     if (p === '/app.css') return r.fulfill({ status: 200, contentType: 'text/css', body: APP_CSS });
     if (p === '/v1/party/join') { cfg.joins++; return cfg.join === 'hang' ? undefined : cfg.join === 'fail' ? js({ error: 'Pick a name first' }, 400) : js({ token: 'guest-tok' }); }
     if (p === '/v1/party/guest') { cfg.polls = (cfg.polls || 0) + 1; return js(view); }
-    if (p === '/v1/party/guest/queue') { if (cfg.addHang) return undefined; cfg.adds++; await addHold; return js(view); }
+    if (p === '/v1/party/guest/queue') {
+      if (cfg.addHang) return undefined;
+      cfg.adds++;
+      if (cfg.addFail) { await addHold2; return js({ error: 'Could not add song' }, 500); }
+      await addHold;
+      return js(view);
+    }
     if (p === '/v1/party/guest/search') return cfg.search === 'hang' ? undefined : cfg.search === 'fail' ? js({ error: 'The library is busy' }, 500) : js([{ track_id: 1, title: 'Road Home', artist: 'Sefa', cover: null }]);
     return js({}, 404);
   });
@@ -285,12 +292,68 @@ async function testPartyRecover(browser) {
     await page.clock.fastForward(16000);
     await page.waitForFunction(() => /Look under Coming up/.test(document.querySelector('#msg').textContent), null, { timeout: 3000 }).catch(() => {});
     check(/Look under Coming up/.test(await page.textContent('#msg')) && !(await page.locator('[data-add]').isDisabled()), `party recover: an Add with no answer comes back and says where to look (${await page.textContent('#msg')})`);
+    cfg.addHang = false; cfg.addFail = true;
+    await page.click('[data-add]');
+    view.adds_left = 0; view.next_add_at = 1799990000; view.party = 'Friday late';
+    await page.clock.fastForward(5000);
+    await page.waitForFunction(() => document.querySelector('#pname').textContent === 'Friday late'); // (the poll is drawn)
+    // (from here only the test moves the time; pauseAt refuses a time the page's clock has passed)
+    for (let i = 0, ok = false; i < 5 && !ok; i++) ok = await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000 * (i + 1))).then(() => true, () => false);
+    addGo2();
+    await page.waitForFunction(() => /Could not add song/.test(document.querySelector('#msg').textContent));
+    check(await page.locator('[data-add]').isDisabled(), 'party recover: failed Add stays off when no adds are left');
+    view.party = 'Friday'; await page.clock.fastForward(5000);
+    await page.waitForFunction(() => document.querySelector('#pname').textContent === 'Friday');
+    check(/Could not add song/.test(await page.textContent('#msg')), `party recover: a poll doesn't take the failed Add's words away (${await page.textContent('#msg')})`);
+    await page.clock.fastForward(1500);
+    await page.waitForFunction(() => /You can add another at/.test(document.querySelector('#msg').textContent), null, { timeout: 3000 }).catch(() => {});
+    check(/You can add another at/.test(await page.textContent('#msg')), `party recover: they go after 6 s (${await page.textContent('#msg')})`);
+    await page.clock.resume();
+    cfg.addFail = false; view.adds_left = 4; view.next_add_at = null;
+    await page.clock.fastForward(5000);
+    await page.waitForFunction(() => !document.querySelector('[data-add]').disabled);
     cfg.search = 'hang';
     await page.press('#q', 'Enter');
     check(await page.locator('#searchform button').isDisabled(), 'party recover: Search is off while it waits');
     await page.clock.fastForward(16000);
     await page.waitForFunction(() => !document.querySelector('#searchform button').disabled, null, { timeout: 3000 }).catch(() => {});
     check(!(await page.locator('#searchform button').isDisabled()) && /didn’t answer/.test(await page.textContent('#msg')), 'party recover: and comes back when no answer does');
+  } finally { await context.close(); }
+}
+
+// First load after joining: times out after 15 s, says so, and still starts polling to recover
+async function testPartyFirstLoadHang(browser) {
+  const context = await browser.newContext({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+  let guestMode = 'hang'; let guestHits = 0;
+  const view = { party: 'Friday', zone_name: 'Living Room', expires_at: 1800000000, you: 'Alex', adds_left: 4, waiting_left: 2, playing: null, waiting: [] };
+  await context.route('**/*', async (r) => {
+    const u = new URL(r.request().url()); const p = u.pathname;
+    const js = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (u.origin !== fx.ORIGIN) return r.abort();
+    if (p === '/party/abc123') return r.fulfill({ status: 200, contentType: 'text/html', body: PARTY_HTML });
+    if (p === '/app.css') return r.fulfill({ status: 200, contentType: 'text/css', body: APP_CSS });
+    if (p === '/v1/party/join') return js({ token: 'guest-tok' });
+    if (p === '/v1/party/guest') { guestHits++; return guestMode === 'hang' ? undefined : js(view); }
+    return js({}, 404);
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  try {
+    await fx.go(page, '/party/abc123');
+    await page.waitForSelector('#join:not([hidden])');
+    await page.fill('#name', 'Alex');
+    await page.click('#joinform button[type="submit"]');
+    await page.waitForSelector('#party:not([hidden])');
+    await page.clock.fastForward(16000);
+    await page.waitForFunction(() => /didn’t answer/.test(document.querySelector('#msg').textContent), null, { timeout: 3000 }).catch(() => {});
+    const errMsg = await page.textContent('#msg');
+    const errCls = await page.getAttribute('#msg', 'class');
+    check(/didn’t answer\. Try again/.test(errMsg) && /warn-text/.test(errCls || ''), `party first load: says when the node doesn't answer (${errMsg})`);
+    guestMode = 'ok'; const hitsBefore = guestHits;
+    await page.clock.fastForward(5000);
+    for (let i = 0; i < 40 && guestHits === hitsBefore; i++) await page.waitForTimeout(50);
+    await page.waitForFunction(() => document.querySelector('#pname').textContent === 'Friday', null, { timeout: 3000 }).catch(() => {});
+    check(await page.textContent('#pname') === 'Friday' && await page.textContent('#msg') === 'You can add 4 more this hour.', `party first load: recovers on next poll and clears error (${await page.textContent('#msg')})`);
   } finally { await context.close(); }
 }
 
@@ -538,6 +601,7 @@ async function testSettingsWrap(browser, label, width, zoom) {
     await testParty(browser, '360-zoom170', 360, { zoom: 170 });
     await testParty(browser, '800-desktop', 800);
     await testPartyRecover(browser);
+    await testPartyFirstLoadHang(browser);
 
     await testKeyAndHomeserver(browser, '360-phone', 360);
     await testKeyAndHomeserver(browser, '412-phone', 412);

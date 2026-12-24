@@ -23,6 +23,11 @@ const tracks = Array.from({ length: 5 }, (_, i) => ({ ...fx.track, id: i + 1, ti
 const fixtures = {
   '/library/tracks/1/edit': { body: { file: { title: fx.track.title, artist: 'Sefa', album: 'Journey' }, edit: {} } },
   '/library/webdav': { body: { id: 1, name: 'NAS' } },
+  '/people': { body: { homeserver: { configured: true, reachable: true, version: '0.6.0', users: 1, disk_used_mb: 2, public_key: 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy' }, people: [{ key: 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy', name: 'Ann', access: 'homeserver', music_enabled: true, homeserver_enabled: true, added_at: 1, storage_quota_mb: 500, used_bytes: null, sessions: 0, sign_ins: [] }], invites: [] } },
+  '/people/zones': { body: { zones: [], none: true } },
+  '/party': { body: [] },
+  '/me/sign-ins': { body: [] },
+  '/node/app-passwords': { body: [] },
 };
 for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
 
@@ -115,6 +120,48 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
     await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
     for (let i = 0; i < 80 && !renamePuts.length; i++) await sleep(25); // (the dialog closes before its change is sent)
     check(renamePuts.length === 1 && renamePuts[0].name === 'Renamed Mix', `${at}: Enter in Rename collection saves (${JSON.stringify(renamePuts)})`);
+
+    if (width < 600) {
+      await fx.go(page, '/settings/people');
+      await page.waitForSelector('[data-prename]');
+      await page.click('[data-prename]');
+      await page.waitForSelector('dialog.dialog[open] [data-field]');
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] h2[tabindex="-1"]') && document.querySelector('dialog[open] [data-field]')?.value === 'Ann'), `${at}: People Rename opens on heading with value preserved`);
+      await page.keyboard.down('Space');
+      await sleep(220);
+      const prevented = await page.evaluate(() => {
+        const f = document.querySelector('dialog [data-field]');
+        return [0, 1, 2].map(() => !f.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', repeat: true, bubbles: true, cancelable: true })));
+      });
+      await page.keyboard.up('Space');
+      const held = await page.evaluate(() => ({ onField: document.activeElement?.matches('dialog [data-field]'), val: document.querySelector('dialog [data-field]')?.value }));
+      check(held.onField && held.val === 'Ann' && prevented.every(Boolean), `${at}: short or held Space on People Rename heading blocks repeat Space and keeps value intact (${JSON.stringify({ ...held, prevented })})`);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+      await page.click('[data-prename]');
+      await page.waitForSelector('dialog.dialog[open] [data-field]');
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] h2[tabindex="-1"]')), `${at}: People Rename reopens on heading before typing`);
+      await page.keyboard.type('B');
+      const typed = await page.evaluate(() => ({ onField: document.activeElement?.matches('dialog[open] [data-field]'), val: document.querySelector('dialog[open] [data-field]')?.value }));
+      check(typed.onField && typed.val === 'B', `${at}: typing a letter on People Rename heading moves focus and replaces selected value (${JSON.stringify(typed)})`);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+
+      await page.click('[data-pquota]');
+      await page.waitForSelector('dialog.dialog[open] [data-field]');
+      check(await page.evaluate(() => document.activeElement?.matches('dialog[open] h2[tabindex="-1"]') && document.querySelector('dialog[open] [data-field]')?.value === '500'), `${at}: People Storage limit opens on heading with value preserved`);
+      await page.keyboard.down('Space');
+      await sleep(220);
+      const qPrev = await page.evaluate(() => {
+        const f = document.querySelector('dialog [data-field]');
+        return [0, 1, 2].map(() => !f.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', repeat: true, bubbles: true, cancelable: true })));
+      });
+      await page.keyboard.up('Space');
+      const qHeld = await page.evaluate(() => ({ onField: document.activeElement?.matches('dialog [data-field]'), val: document.querySelector('dialog [data-field]')?.value }));
+      check(qHeld.onField && qHeld.val === '500' && qPrev.every(Boolean), `${at}: short or held Space on People Storage limit heading blocks repeat Space and keeps value intact (${JSON.stringify({ ...qHeld, prevented: qPrev })})`);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 }).catch(() => {});
+    }
 
     if (width >= 600) {
       await fx.go(page, '/tracks');

@@ -187,6 +187,79 @@ const SHARED_CASES = [
         await page.locator('#shsongs').screenshot({ path: path.join(SHOTS, `collection-${tag.replace(/ /g, '-')}.png`) });
       } finally { await context.close(); }
     }
+
+    // Broken link-card pictures fall back to .card-thumb (no blank hole), repeated reading -> found
+    // polls never throw when replacing .card-thumb, and the card's ⋯ menu uses the resolved title
+    const BAD_IMG = 'http://odeion-fixture.test/missing-og.png';
+    for (const c of [
+      { label: 'reading-404-then-found-404', first: { uri: fx.LINK, status: 'reading', name: 'Liner notes', site: 'example.com', image: BAD_IMG }, second: { ...card(false), image: BAD_IMG }, wantImg: false },
+      { label: 'reading-404-then-found-ok', first: { uri: fx.LINK, status: 'reading', name: 'Liner notes', site: 'example.com', image: BAD_IMG }, second: card(true), wantImg: true },
+      { label: 'reading-ok-then-found-noimg', first: { uri: fx.LINK, status: 'reading', name: 'Liner notes', site: 'example.com', image: IMG }, second: card(false), wantImg: false },
+    ]) {
+      let asks = 0;
+      const { page, context, state } = await fx.create(browser, 1280, { fixtures: { '/playlists/c1': { body: detail }, '/playlists/c1/play-from': { body: pf } } });
+      try {
+        await context.route(IMG, (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+        await context.route(BAD_IMG, (r) => r.fulfill({ status: 404, body: '' }));
+        await context.route('**/v1/cards?*', (r) => {
+          asks++;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(asks === 1 ? c.first : c.second) });
+        });
+        await fx.go(page, '/playlist/c1');
+        const settled = await page.waitForFunction(() => {
+          const s = document.querySelector('#plsongs .card-row:not([data-search]) .card-sub');
+          return s && s.textContent.trim() === 'example.com · How it was made';
+        }, null, { timeout: 8000 }).then(() => true, () => false);
+        check(settled, `${c.label}: card settles to final description after reading poll`);
+        if (c.wantImg) {
+          const loaded = await page.waitForFunction(() => { const i = document.querySelector('#plsongs .card-row:not([data-search]) > img.thumb'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 4000 }).then(() => true, () => false);
+          check(loaded, `${c.label}: new valid image replaces fallback cleanly`);
+        } else {
+          const fb = await page.waitForFunction(() => {
+            const r = document.querySelector('#plsongs .card-row:not([data-search])');
+            if (!r || r.querySelector(':scope > img.thumb')) return false;
+            const t = r.querySelector(':scope > .card-thumb');
+            return t && getComputedStyle(t).visibility === 'visible' && !!t.querySelector('svg');
+          }, null, { timeout: 4000 }).then(() => true, () => false);
+          check(fb, `${c.label}: .card-thumb icon is visible with no hidden broken img`);
+        }
+        const [song, link] = await page.evaluate(rows, '#plsongs');
+        check(Math.abs(link.nameX - song.nameX) <= 1 && same(link.lead, song.lead, !song.wraps), `${c.label}: row alignment holds (${link.nameX} vs ${song.nameX})`);
+        await page.locator('#plsongs .card-row:not([data-search]) [data-cmore]').click();
+        await page.locator('.popover.menu:not([hidden])').waitFor();
+        const menuTitle = await page.locator('.popover.menu .pop-title').first().textContent();
+        check(menuTitle.trim() === 'Liner notes', `${c.label}: card ⋯ menu title uses resolved name ("${menuTitle.trim()}")`);
+        await page.keyboard.press('Escape');
+        check(!state.errors.length, `${c.label}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    for (const covers of [false, true]) {
+      const label = `shared-404-fallback${covers ? '-covers' : ''}`;
+      const { page, context, state } = await fx.create(browser, 1024, { fixtures: { [`/shared/${KEY}/playlists/${SHARED_ID}`]: { body: sharedOf(covers) }, '/cards': { body: { ...card(false), image: BAD_IMG } } } });
+      try {
+        await context.route(COVER, (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+        await context.route(BAD_IMG, (r) => r.fulfill({ status: 404, body: '' }));
+        await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+        await page.locator('#shsongs .card-row .name', { hasText: 'Liner notes' }).waitFor();
+        const fb = await page.waitForFunction(() => {
+          const r = document.querySelector('#shsongs .card-row');
+          if (!r || r.querySelector(':scope > img.thumb')) return false;
+          const t = r.querySelector('.card-thumb');
+          return t && getComputedStyle(t).visibility === 'visible' && !!t.querySelector('svg');
+        }, null, { timeout: 4000 }).then(() => true, () => false);
+        check(fb, `${label}: .card-thumb fallback stays visible on 404`);
+        const [song, link] = await page.evaluate(rows, '#shsongs');
+        check(Math.abs(link.nameX - song.nameX) <= 1, `${label}: title aligns with song (${link.nameX} vs ${song.nameX})`);
+        await page.locator('#shsongs .card-row [data-cmore]').click();
+        await page.locator('.popover.menu:not([hidden])').waitFor();
+        const menuTitle = await page.locator('.popover.menu .pop-title').first().textContent();
+        check(menuTitle.trim() === 'Liner notes', `${label}: shared card ⋯ menu title uses resolved name ("${menuTitle.trim()}")`);
+        await page.keyboard.press('Escape');
+        check(!state.errors.length, `${label}: no page errors (${state.errors.join(' | ')})`);
+        await page.locator('#shsongs').screenshot({ path: path.join(SHOTS, `${label}.png`) });
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

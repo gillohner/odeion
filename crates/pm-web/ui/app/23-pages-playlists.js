@@ -64,7 +64,11 @@
           const live = () => gen === state.pageGen && state.view === 'person' && state.viewArg === pid;
           const pageKey = `person:${pid}`; const again = redrawing(pageKey);
           if (!again) loading();
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { if (!live()) return; const had = main.contains(document.activeElement) && document.activeElement !== main; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if (had && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          // (the keyboard may have gone on to another control of the page meanwhile: that one goes too)
+          const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+          const had = inPage(); const act = watchAct(had);
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          act.stop();
           if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
           const readShared = async () => {
@@ -86,7 +90,7 @@
               <div class="actions" style="margin-top:12px">${pg.you || !can('owner_music') ? '' : `<button class="btn ${pg.following ? '' : 'primary'}" id="pfollow" aria-pressed="${!!pg.following}">${pg.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}<a class="btn ghost" href="${esc(webUrl(pg.profile_url))}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a></div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
             + `<section class="section"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => `<button class="chip" data-ptag="${esc(l)}">#${esc(l)} <span class="muted">${c}</span></button>`).join('')}</div>` : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
-            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => `<div class="list-row clickable" data-ptagged="${k}">${h.image ? `<img class="thumb" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="hide">` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div></div>`).join('')}</div></section>` : '')
+            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="button">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div></div>`).join('')}</div></section>` : '')
             + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`;
           $('[data-back]', main).onclick = () => goBack('home');
           $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
@@ -141,7 +145,8 @@
             let list; let partial = false; try { list = await api('GET', `/shared/${a.user}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }); } catch (e) { if (!live()) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break; }
             if (!live()) return;
             state.itemTitle = `Shared by ${who}`;
-            main.innerHTML = backBtn('playlists', 'Collections') + pageHead(`Shared by ${who}`, list.length) + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
+            const headCount = list.length ? `<span class="count">${esc(fmtCount(list.length))}</span>` : '';
+            main.innerHTML = backBtn('playlists', 'Collections') + libNav() + `<div class="page-head"><h2>Shared by <span class="nowrap">${esc(who)}</span>${headCount}</h2><div class="actions"></div></div>` + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
             $$('[data-shpl]', main).forEach((r) => r.onclick = () => setView('shared', { user: a.user, id: r.dataset.shpl }));
             break;
           }
@@ -191,7 +196,8 @@
           const playable = songs.filter((t) => !t.unavailable && !t.card);
           const songCount = songs.filter((t) => !t.card).length; const linkCount = songs.length - songCount;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
-          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((sp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by <code>${esc(who)}</code></div><h1>${esc(sp.summary.name)}</h1><p class="sub">${countOf(songCount, 'songs')}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''} · ${playable.length} play here</p>
+          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile"><code>${esc(who)}</code></a>` : `<code>${esc(who)}</code>`;
+          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((sp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub">${countOf(songCount, 'songs')}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''} · ${playable.length} play here</p>
               <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${playable.length ? '' : 'disabled title="None of these songs is on your services"'}>${icon('play')} Play</button>${can('owner_music') ? `<button class="btn" id="shcopy">${icon('plus')} Save a copy</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div></div></div>`
             + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on your node</span></div>${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
@@ -200,6 +206,7 @@
           if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
+          const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
           break;
         }
         case 'playlist': {
@@ -251,7 +258,8 @@
             if (!(e && e.status === 404) || drawStale()) throw e;
             const held = plHolds.get(plId); plHolds.delete(plId);
             const at = document.activeElement; const onPage = main.contains(at) && at !== main;
-            const had = onPage || (!!held && !!held.focus && (!at || at === document.body || at === main));
+            const heldOk = !!held && !!held.focus && (!held.focus.tf || (held.focus.tf.stop(), held.focus.tf.ok()));
+            const had = onPage || (heldOk && (!at || at === document.body || at === main));
             state.drawnPage = null; if (state.placeHold) state.placeHold();
             main.innerHTML = backBtn('playlists', 'Collections') + '<div class="notice" role="status" data-gone>This collection isn’t here any more.</div>';
             if (had) $('[data-back]', main).focus({ preventScroll: true });
@@ -330,7 +338,7 @@
             // A listener's library album shows as itself, in its place; Play and Shuffle play its
             // songs there (listenerSongs), a row's own play skips it as it does any card
             const ea = mine && kind === 'album' && d.entries[k].album;
-            if (ea) return { no: k + 1, card: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
+            if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
             const t = d.tracks[k]; const r = pfAt(k);
             const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
             const lib = r && r.plays_from && r.plays_from.service === 'library';
@@ -431,7 +439,7 @@
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
           if (localSongs.length) bindSongRows($('#pllocal'), localSongs, {});
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); return plWrite(plId, (signal) => api('DELETE', `/playlists/${d.summary.id}/local/${b.dataset.lrm}`, undefined, { signal }), document.activeElement === b ? plNextFocus('pllocal', localKeys, Number(b.dataset.lrm), 'button[data-lrm]') || plSongFocus('plsongs', keys, keys.length - 1, PL_MORE) : null); });
@@ -545,7 +553,7 @@
           // (plNextFocus), and there to its ⋯ (a card's), never its row, × or Move: a key already on its
           // way changes no song the person didn't pick. (A row without a ⋯ that takes it is passed over)
           const plFocusIn = (f) => {
-            const can = (x) => !!x && !x.disabled && !x.closest('[inert]') && x.getClientRects().length > 0;
+            const can = (x) => !!x && !x.disabled && !x.closest('[inert], [hidden]') && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden';
             const shown = (id) => $$(`#${id} [data-srow]`, main).filter((row) => row.getClientRects().length);
             // (no song to hand it on to found: never to the page. Its box still shows songs (the whole
             // list replaced at once): the song now at its old place, else the last, its ⋯. None shows
@@ -561,7 +569,14 @@
               const pm = $('#plmore', main); return can(pm) ? { b: pm } : null;
             };
             const box = $(`#${f.box}`, main); if (!box) return across();
-            if (f.song == null) { let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box); return can(b) ? { b } : null; }
+            if (f.song == null) {
+              let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box);
+              if (can(b)) return { b };
+              if (!f.after) return null;
+              const locEl = $('#pllocal', main); const loc = locEl && $(PL_MORE, locEl); if (can(loc)) return { b: loc };
+              const h = $('#plsongs .section-head h3', main); if (can(h)) { h.tabIndex = -1; return { b: h }; }
+              const more = $('#plmore', main); return can(more) ? { b: more } : null;
+            }
             const keys = f.box === 'pllocal' ? localKeys : d.playlist.items.map((it) => it.uri);
             let j = plPlaceOf(keys, f.song, f.copy); let gone = false;
             // (the song itself gone, another device removing it: on to the song after it in the list it
@@ -591,9 +606,10 @@
             }
           }
           const give = heldFocus || (rowWas && rowWas.song != null ? rowWas : null);
+          const giveOk = !give || !give.tf || (give.tf.stop(), give.tf.ok());
           // (passed on to another song, or its song moved far up or down the list by another device, it
           // is scrolled into sight when the row it was on was in sight: preventScroll keeps the place
           // otherwise. Not a control of the list itself, a chip: it was never followed)
-          if (give && nowhere()) { const to = plFocusIn(give); if (to) { to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } }
+          if (give && giveOk && nowhere()) { const to = plFocusIn(give); if (to) { to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } }
           break;
         }

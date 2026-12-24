@@ -64,8 +64,10 @@ async function openContext(browser, width, opts = {}) {
   if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
   return { context, page, state };
 }
-async function applyZoom(page, zoom) {
+async function applyZoom(page, zoom, wideFont) {
   if (zoom) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${zoom}%; text-size-adjust: ${zoom}%; }` });
+  // (digits 0.8 em wide in whichever font this machine draws; DejaVu Sans, 0.64 em, still fits one row at 360 px)
+  if (wideFont) await page.addStyleTag({ content: '* { font-size-adjust: ch-width 0.8 !important; }' });
 }
 
 // (the words' own height, to show that the enlarged text is on)
@@ -76,7 +78,7 @@ async function testRadio(browser, label, width, opts = {}) {
   try {
     await fx.go(page, '/radio');
     await page.waitForSelector('#rq');
-    await applyZoom(page, opts.zoom);
+    await applyZoom(page, opts.zoom, opts.wideFont);
     if (opts.zoom) { const h = await textH(page, '#rsearch'); check(h >= 24, `${label} radio: the text is enlarged (${h.toFixed(1)} px high)`); }
     await page.fill('#rq', 'paradise');
     await page.click('#rsearch');
@@ -84,6 +86,13 @@ async function testRadio(browser, label, width, opts = {}) {
     await page.waitForTimeout(100);
     const phone = width < 600 || !!opts.layoutPhone;
     const data = await page.evaluate(() => {
+      const list = document.querySelector('.list:has(> [data-st-row])');
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:absolute;visibility:hidden;width:calc(160px + 19ch)';
+      list.appendChild(probe);
+      const switchW = probe.getBoundingClientRect().width;
+      const listW = list.getBoundingClientRect().width;
+      probe.remove();
       const rows = [...document.querySelectorAll('[data-st-row]')];
       const overflow = tooWide();
       const out = [];
@@ -113,12 +122,13 @@ async function testRadio(browser, label, width, opts = {}) {
           home: box(home),
         });
       }
-      return { overflow, rows: out };
+      return { overflow, listW, switchW, switched: listW < switchW, rows: out };
     });
     check(data.overflow <= 0, `${label} radio: no horizontal overflow (${data.overflow})`);
     check(data.rows.length === 4, `${label} radio: 4 station rows rendered (${data.rows.length})`);
+    if (opts.wideFont) check(data.switched, `${label} radio: a wide font triggers the two-row switch (${data.listW.toFixed(1)} < ${data.switchW.toFixed(1)})`);
     if (phone) {
-      const twoRow = width <= 340 || !!opts.zoom;
+      const twoRow = width <= 340 || !!opts.zoom || !!opts.wideFont;
       for (const [idx, r] of data.rows.entries()) {
         if (twoRow) check(r.grow.w >= 155, `${label} radio (${idx} ${r.id}): .grow width ${r.grow.w.toFixed(1)} >= 155`);
         check(r.play.effW >= 43.5 && r.play.effH >= 43.5 && r.play.selfHit, `${label} radio (${idx} ${r.id}): Play ${r.play.effW.toFixed(1)}x${r.play.effH.toFixed(1)} >= 44, selfHit=${r.play.selfHit}`);
@@ -245,6 +255,7 @@ async function testPlayFrom(browser, label, width, opts = {}) {
       await testIdentify(browser, label, w, opts);
       await testPlayFrom(browser, label, w, opts);
     }
+    await testRadio(browser, '360-wide-font', 360, { wideFont: true });
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

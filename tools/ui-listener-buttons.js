@@ -124,6 +124,29 @@ const clean = async (page, state, where) => {
         await page.locator(`#main [data-pshared="${ID}"]`).click();
         await page.locator('#main .hero h1', { hasText: 'Night drives' }).waitFor();
         await page.locator('#shsongs .name', { hasText: track.title }).first().waitFor();
+        const author = page.locator('#shauthor');
+        assert.equal(await author.getAttribute('href'), `/person/${KEY}`, `${at}: shared collection links to sharer profile`);
+        if (width < 600) {
+          const hit = await page.evaluate(() => {
+            const a = document.getElementById('shauthor');
+            const r = a.getBoundingClientRect();
+            const midX = r.left + r.width / 2;
+            const midY = (r.top + r.bottom) / 2;
+            const topEl = document.elementFromPoint(midX, midY - 21.5);
+            const botEl = document.elementFromPoint(midX, midY + 21.5);
+            const h1 = document.querySelector('#main .hero h1').getBoundingClientRect();
+            const h1El = document.elementFromPoint(midX, h1.top + 1);
+            return { topHit: topEl === a || a.contains(topEl), botHit: botEl === a || a.contains(botEl), h1Clear: h1El !== a && !a.contains(h1El) && r.bottom <= h1.top + 1 };
+          });
+          assert.match(await page.evaluate(() => getComputedStyle(document.querySelector('#shauthor code')).textDecorationLine), /underline/, `${at}: the sharer's key reads as a link`);
+          assert.ok(hit.topHit && hit.botHit && hit.h1Clear, `${at}: #shauthor reaches >= 44 px vertically without overlapping heading (${JSON.stringify(hit)})`);
+        }
+        await author.click();
+        await page.locator('#main .hero.person h1', { hasText: 'Ada Lovelace' }).waitFor();
+        assert.equal(new URL(page.url()).pathname, `/person/${KEY}`, `${at}: #shauthor opens the sharer’s Person page`);
+        await page.goBack();
+        await page.locator('#main .hero h1', { hasText: 'Night drives' }).waitFor();
+        await page.locator('#shsongs .name', { hasText: track.title }).first().waitFor();
         row = await actionsRow(page);
         if (c.owner) {
           assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);

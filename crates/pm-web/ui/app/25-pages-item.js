@@ -11,18 +11,25 @@
           const refresh = state.viewArg.refresh ? '?refresh=1' : ''; delete state.viewArg.refresh;
           const pageKey = `item:${kind}:${id}`; const again = !refresh && redrawing(pageKey);
           if (!again) loading();
+          const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+          const hadFocus = again && inPage();
+          const act = watchAct(hadFocus);
           let pg; let rk;
           try { [pg, rk] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
           catch (e) {
-            if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
+            act.stop();
+            // (the keyboard may have gone on to another control of the page meanwhile: that one goes too)
+            if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold();
             // A library item the node doesn't have (removed or merged by a rescan, an old link or
             // bookmark, or the page open while it went) says so in words, not "no album 7", and
             // offers no Try again: asking again can't bring it back. Back leads on.
             const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
             const back = { artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums'];
             main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>` : failedHtml(e));
+            if ((still || (hadFocus && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); }
             break;
           }
+          act.stop();
           if (!live()) return;
           // The node leaves empty lists out of its answer.
           for (const k of ['songs', 'albums', 'versions', 'also_on', 'about', 'open_on', 'connect']) pg[k] = pg[k] || [];
@@ -46,7 +53,7 @@
           const hereName = pg.source === 'Your library' ? 'your library' : pg.source;
           const refQs = (r) => new URLSearchParams(Object.entries(r).map(([k, v]) => [k, String(v)])).toString();
           // An item with no identity yet (needs_match) takes no tags: the hero says so and leads to a match
-          const ownTags = (ref) => (!ref || isListener() || !offers('tags') ? Promise.resolve({ tags: null }) : api('GET', `/tags?${refQs(ref)}`).then((r) => ({ tags: r.needs_match ? null : r.tags || [], needsMatch: !!r.needs_match, uri: r.uri || null })).catch((e) => ({ tags: null, unread: !(e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) })));
+          const ownTags = (ref) => (!ref || !canTag() ? Promise.resolve({ tags: null }) : api('GET', `/tags?${refQs(ref)}`).then((r) => ({ tags: r.needs_match ? null : r.tags || [], needsMatch: !!r.needs_match, uri: r.uri || null })).catch((e) => ({ tags: null, unread: !(e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) })));
           // (unread: the node couldn't read them just now, so asking again can help; a 4xx (a link the node
           // can't keep tags on) takes none, and the group says nothing of yours)
           const [songOwn, linkOwn, myReview] = await Promise.all([
@@ -72,7 +79,7 @@
             ...(linkRef ? [{ scope: 'link', name: `On the ${linkName} link`, ref: linkRef, own: linkOwn.tags, unread: !!linkOwn.unread, pub: pubFrom(linkRef.uri, 'link', linkRef) }] : []),
           ];
           const htKey = `${kind}:${id}:${++heroTagsGen}`;
-          const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: !isListener(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set() };
+          const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set() };
           // No identity: say so; the owner's album leads to its folder in the matches to confirm
           const unmatched = () => { ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.'; ht.match = kind === 'album' && !isListener() ? { label: 'Match this album to tag it', tracks: songs.map((t) => t.track_id).filter((x) => x != null) } : null; };
           if (localRef && songOwn.needsMatch) unmatched();
@@ -197,7 +204,7 @@
             // what the list is when it isn't there: loading, an error with Try again, nothing found
             + (kind === 'artist' ? `<div id="ialbums" class="relsecs">${relStatus(pg, (state.viewArg.tries || 0) >= 12)}${pg.albums.length ? relSections(pg) : pg.pending ? `<section class="section"><div class="section-head"><h3>Releases</h3></div>${relSkeleton()}</section>` : pg.catalogue && pg.catalogue.error ? '' : `<section class="section"><div class="section-head"><h3>Releases</h3></div><p class="muted small relempty">No releases found on your services yet.</p></section>`}</div>` : '')
             + '<div id="iconcerts-slot"></div>'
-            + (kind === 'song' && pg.versions.length ? `<section class="section" id="iversions"><div class="section-head"><h3>Versions</h3><span class="muted small">other recordings: live, remastered, edits</span></div><div class="list compact">${pg.versions.map((v, k) => `<div class="list-row">${svcBadge(v.source === 'library' ? 'library' : v.source)}<div class="grow"><div class="name">${v.page ? `<a class="lnk" data-vpage="${k}"${hrefAttr(pathFor('item', { kind, id: v.page }))}>${esc(v.label.split(' · ')[0])}</a>` : esc(v.label.split(' · ')[0])}</div><div class="sub">${esc(v.label.split(' · ').slice(1).join(' · '))}</div></div><button class="icon-btn" data-vplay="${k}" title="Play this version" aria-label="Play this version">${icon('play')}</button></div>`).join('')}</div></section>` : '')
+            + (kind === 'song' && pg.versions.length ? `<section class="section" id="iversions"><div class="section-head"><h3>Versions</h3><span class="muted small">other recordings: live, remastered, edits</span></div><div class="list compact">${pg.versions.map((v, k) => `<div class="list-row${v.page ? ' clickable' : ''}"${v.page ? ` data-vrow="${k}" tabindex="-1"` : ''}>${svcBadge(v.source === 'library' ? 'library' : v.source)}<div class="grow"><div class="name">${v.page ? `<a class="lnk" data-vpage="${k}"${hrefAttr(pathFor('item', { kind, id: v.page }))}>${esc(v.label.split(' · ')[0])}</a>` : esc(v.label.split(' · ')[0])}</div><div class="sub">${esc(v.label.split(' · ').slice(1).join(' · '))}</div></div><button class="icon-btn" data-vplay="${k}" title="Play this version" aria-label="Play this version">${icon('play')}</button></div>`).join('')}</div></section>` : '')
             + '<div id="isimilar-slot"></div>'
             + '<div id="icollections-slot"></div>'
             + (commentUri && can('owner_music') ? `<section class="section" id="icomments" data-curi="${esc(commentUri)}"><div class="section-head"><h3>Comments</h3></div><div class="comments-body"><div class="skeleton" style="height:48px"></div></div></section>` : '')
@@ -262,11 +269,11 @@
               if (!ic || !ic.count || !ic.items.length) cl.remove();
               else {
                 const nameOf = (c) => c.name || `Collection by ${shortKey(c.author)}`;
-                cl.outerHTML = `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small">and ${ic.count - ic.items.length} more</p>` : ''}</section>`;
+                cl.outerHTML = `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${ic.count - ic.items.length} more</p>` : ''}</section>`;
                 $$('[data-icoll]', main).forEach((r) => r.onclick = () => { const c = ic.items[Number(r.dataset.icoll)]; setView('shared', { user: c.author, id: c.id }); });
               }
             }
-            const cs = $('#iconcerts-slot'); if (cs) { cs.outerHTML = (pg.concerts && pg.concerts.length ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>` : ''); }
+            const cs = $('#iconcerts-slot'); if (cs) { cs.outerHTML = (pg.concerts && pg.concerts.length ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>` : ''); }
             $$('[data-iconcert]', main).forEach((r) => r.onclick = () => { const c = pg.concerts[Number(r.dataset.iconcert)]; openWeb(c.page || c.uri); });
           }).catch(() => { /* extras are a bonus */ });
           if (offers('tags')) drawHeroTags(ht);
@@ -328,13 +335,38 @@
             } catch (er) { toast(er.message, 'error'); }
           };
           const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
-          $('#imore').onclick = (e) => itemMenu(e.currentTarget, { kind, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
-          const playVersion = async (v, b) => { if (v.source === 'library') { if (v.uri && v.uri.startsWith('track:')) { const ask = pressAsk(); const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`); return playTracks([t], true, 'end', { ask }); } return setView('item', { kind: 'album', id: 'lib-' + v.id }); } if (v.uri) return playSourceItems([qOf({ uri: v.uri, title: pg.title }, fallback)], true); if (ytOf(v.url)) return playSourceItems([qOf({ uri: `youtube:video:${ytOf(v.url)}`, title: pg.title }, fallback)], true); return discoverPlay({ uri: v.url, page: v.url, title: pg.title, artist: fallback.artist }, null, b); };
-          $$('[data-vplay]', main).forEach((b) => b.onclick = () => playVersion(pg.versions[Number(b.dataset.vplay)], b));
+          $('#imore').onclick = (e) => itemMenu(e.currentTarget, { kind, target, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          // (`name`: the version's own, for "Starting…")
+          const playVersion = async (v, b, name, o = {}) => {
+            if (v.source === 'library') {
+              if (v.uri && v.uri.startsWith('track:')) {
+                { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; }
+                if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playVersion(v, b, name, o2)); o = { ...o, turn: hereTurn() }; }
+                const rw = readWait(zoneOf(o), name || pg.title || '', o.turn && o.turn.signal);
+                try {
+                  const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+                  if (!passedOver(o)) rw.keep();
+                  return await playTracks([t], true, 'end', o);
+                } catch (er) {
+                  if ((!er || er.name !== 'AbortError') && !passedOver(o)) toast(er.message, 'error');
+                  return false;
+                } finally {
+                  rw.drop();
+                }
+              }
+              return setView('item', { kind: 'album', id: 'lib-' + v.id });
+            }
+            if (v.uri) return playSourceItems([qOf({ uri: v.uri, title: pg.title }, fallback)], true);
+            if (ytOf(v.url)) return playSourceItems([qOf({ uri: `youtube:video:${ytOf(v.url)}`, title: pg.title }, fallback)], true);
+            return discoverPlay({ uri: v.url, page: v.url, title: pg.title, artist: fallback.artist }, null, b);
+          };
+          $$('[data-vplay]', main).forEach((b) => b.onclick = () => { const v = pg.versions[Number(b.dataset.vplay)]; return playVersion(v, b, (v.label || '').split(' · ')[0]); });
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playVersion(pg.also_on[Number(b.dataset.aplay)], b));
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));
           const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); const first = $('a[href], button', rest); if (first) first.focus(); };
           $$('[data-vpage]', main).forEach((a) => a.onclick = inAppClick(() => setView('item', { kind, id: pg.versions[Number(a.dataset.vpage)].page })));
+          // (the keyboard's way is the row's link; words selected in the row don't open it)
+          $$('[data-vrow]', main).forEach((r) => r.onclick = (e) => { const s = getSelection(); if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (String(s) && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return; setView('item', { kind, id: pg.versions[Number(r.dataset.vrow)].page }); });
           const csec = $('#icomments'); if (csec) mountComments(csec);
           state.drawnPage = pageKey; if (place) place();
           // Not while someone types a comment: the render would take the box away under them

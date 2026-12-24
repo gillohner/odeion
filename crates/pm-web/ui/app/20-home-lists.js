@@ -7,14 +7,9 @@
   const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: it.artist || '' });
   // A Home row that didn't answer has Try again: it asks for that row again in place, under a
   // placeholder of the row's own height (nothing below moves). A keyboard that pressed it stays
-  // with the row: on its new Try again if it fails again, else on the row itself.
+  // with the row (holdFocus): on its new Try again if it fails again, else on the row itself.
   const retryOn = (el, again) => { const b = $('[data-hretry]', el); if (b) b.onclick = () => again(document.activeElement === b); };
   const holdRow = (el) => { el.innerHTML = `<div class="skeleton" style="height:${Math.round(el.offsetHeight)}px"></div>`; };
-  const focusRetry = (el, kept) => {
-    if (!kept || !el || !el.isConnected) return;
-    const b = $('[data-hretry]', el); if (b) { b.focus(); return; }
-    const row = el.closest('.section') || el; row.tabIndex = -1; row.focus({ preventScroll: true });
-  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
@@ -32,7 +27,7 @@
     const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
     return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index' }) : '')
       + (tiles.length ? `<div data-hgrid>${itemTileGrid(tiles.slice(0, full ? 60 : 12).map(asTile), 'album')}</div>` : '')
-      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div>` : '');
+      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div>` : '');
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
   // drawn from: a tile opens the item's page (a song's for a track), a podcast or a playlist its site
@@ -102,34 +97,64 @@
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
   const discoverPlay = async (it, v, anchor, o = {}) => {
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
-    if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, !!o.how && o.how !== 'replace' && o.how !== 'now') }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
+    if (!o.turn) {
+      if (!isBrowser()) return withTurn(state.zone, o, (o2) => discoverPlay(it, v, anchor, o2));
+      o = { ...o, turn: hereTurn() };
+    }
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
-    let plan;
-    try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, { signal: o.turn && o.turn.signal }); } catch (e) { return toast(e.message, 'error'); }
-    const pf = plan.plays_from;
-    if (pf && pf.service === 'library') {
-      try { const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, { signal: o.turn && o.turn.signal }))); return playTracks(tracks, replace, at, o); } catch (e) { return toast(e.message, 'error'); }
+    const stale = () => (replace || at === 'now') && onBrowser(o) && !lastAsked(BROWSER, o.ask);
+    const rw = (replace || at === 'now') ? readWait(zoneOf(o), o.shuffle ? '' : (it.title ? itemName(it) : ''), o.turn && o.turn.signal) : null;
+    try {
+      const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
+      let plan;
+      try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error'); return false; }
+      const pf = plan.plays_from;
+      // (nor does its picker open over what a later press started; a Spotify Connect play asks by itself: spotifyPlay)
+      if (!(pf && pf.mode === 'connect') && stale()) return false;
+      if (pf && pf.service === 'library') {
+        try {
+          const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, sig ? { signal: sig } : {}).then((t) => { if (rw) rw.read(); return t; })));
+          if (rw && !stale()) rw.keep();
+          return await playTracks(tracks, replace, at, o);
+        } catch (e) {
+          if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error');
+          return false;
+        }
+      }
+      if (pf && pf.mode === 'connect') {
+        if (o.how === 'next' || o.how === 'end') return spotifyNoQueue();
+        // (Spotify plays it on its own device: not waited for, so it holds no zone's turn)
+        spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask);
+        return false;
+      }
+      // "Playing from <service>" once the songs found start in place of the queue or now: not before a
+      // zone has them (nor when it refused them), not for songs found after a later press on This browser
+      // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
+      // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
+      // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews). When the
+      // zone in use changed while they went in, it names the one that plays them, as Start radio does
+      // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
+      if (pf && plan.items.length) {
+        const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+        const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
+        if (rw && !stale()) rw.keep();
+        const ok = await playSourceItems(plan.items, replace, at, o);
+        if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
+        return ok;
+      }
+      const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
+      if (plan.preview) {
+        if (rw && !stale()) rw.keep();
+        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
+      }
+      if (rw) rw.drop();
+      if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');
+      return false;
+    } finally {
+      if (rw) rw.drop();
     }
-    if (pf && pf.mode === 'connect') { spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor); return; }
-    // "Playing from <service>" once the songs found start in place of the queue or now: not before a
-    // zone has them (nor when it refused them), not for songs found after a later press on This browser
-    // (they start nothing, playSourceItems), not for YouTube a zone can't play (its menu, or the toast
-    // of what was left out, says so), not for an add (it says "Added to queue" itself), and not over
-    // anything said meanwhile (Deezer's once-only note that its songs are 30 s previews). When the
-    // zone in use changed while they went in, it names the one that plays them, as Start radio does
-    // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
-    if (pf && plan.items.length) {
-      const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
-      const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
-      const ok = await playSourceItems(plan.items, replace, at, o);
-      if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
-      return ok;
-    }
-    const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
-    if (plan.preview) options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
-    if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Sources', 'error');
   };
   const bindDiscoverRows = (items) => {
     $$('[data-ditem]', main).forEach((row) => row.onclick = (e) => { if (e.target.closest('[data-dplay],[data-dmore]')) return; { const it = items[Number(row.dataset.ditem)]; setView('discover-item', { uri: it.uri, kind: it.kind }); } });
@@ -143,10 +168,15 @@
       const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
       const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
       const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      const tagTarget = it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null;
+      const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
+      const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : discoverPlay(it, null, b, { how }));
       showMenu(b, [
         { title: itemName(it) },
+        ...(it.in_library || it.playable || also.length || music ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
-        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
+        ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
+        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
           if (it.in_library && it.in_library.id != null) {
             await readPlaylists();
@@ -164,15 +194,17 @@
           try {
             if (!(await setFavourite(favRef, !isRowFav))) return;
             await render();
+            if (state.view === 'favourites' && state.favOther) await state.favOther; // (these rows are drawn after the rest)
             if (hadFocus && !acted && state.view === 'favourites' && lostFocus()) {
               const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
               if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
             }
           } catch (er) { toast(er.message, 'error'); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
         } }] : []),
-        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []),
-        ...(it.also_on || []).filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })),
-        { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) },
+        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it, null, b) }] : []),
+        ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
+        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
+        ...(webUrl(it.uri) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }] : []),
       ]);
     });
   };

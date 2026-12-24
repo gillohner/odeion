@@ -24,7 +24,7 @@
   // An action here gives the keyboard's place on to the next control (Try again to Copy, Pause to
   // Resume, Leave to Play) while Enter may still be held: a held key presses nothing there. (at the
   // document, before the tree's own keys)
-  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np, #pfollow, #plshare, #plunshare, [data-svcdlcancel], .selbar';
+  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, #np, #npleave, #npclose, #pfollow, #plshare, #plunshare, [data-svcdlcancel], .selbar';
   // Everywhere else a held key presses only the control it went down on: a row that goes, or a page
   // drawn again, gives the keyboard's place to another control, and the key's next repeat would
   // press that one too (Play of another song, Cancel of the next download)
@@ -63,8 +63,9 @@
       + '<p class="small copytotals" id="copytotals" role="status" aria-live="polite"></p>'
       + '<div class="dialog-actions"><button class="btn ghost" type="button" data-cclose>Cancel</button><button class="btn primary" type="button" id="copygo" disabled>Copy</button></div>';
     document.body.appendChild(d);
+    let closed = false;
     const tr = { open: () => d.open, close: (fromBack) => done(null, fromBack) };
-    const done = (v, fromBack) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); clearTimeout(tot.timer); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(v); };
+    const done = (v, fromBack) => { if (closed) return; closed = true; const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); clearTimeout(tot.timer); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(v); };
     transients.push(tr); pushTransient();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
     $('[data-cclose]', d).onclick = () => done(null);
@@ -363,9 +364,17 @@
       restoreCopyFocus();
     };
     go.onclick = async () => {
-      if (!tot.body) return; const had = keyedLast && document.activeElement === go; go.disabled = true;
-      const r = await call('POST', '/pubky/files/upload', tot.body);
-      if (!r.ok) { totals.innerHTML = `<span class="warn-text">${esc(r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload'))}</span>`; go.disabled = false; if (had && document.activeElement === document.body) go.focus({ preventScroll: true }); return; }
+      const body = tot.body; if (!body) return;
+      const gen = tot.gen; const had = keyedLast && document.activeElement === go; go.disabled = true;
+      const r = await call('POST', '/pubky/files/upload', body);
+      if (!r.ok) {
+        if (closed) return;
+        const msg = r.status === 0 && r.down ? 'Not connected to the node.' : callErr(r, '/pubky/files/upload');
+        if (gen !== tot.gen) { toast(msg, 'error'); return; }
+        totals.innerHTML = `<span class="warn-text">${esc(msg)}</span>`; go.disabled = t.busy; // (a folder being ticked: its count turns it on)
+        if (had && document.activeElement === document.body) go.focus({ preventScroll: true });
+        return;
+      }
       done(true);
       toast(r.json.state === 'queued' ? 'Queued: it starts when the copy before it is done' : 'Copying in the background: the chip in the player bar shows how far it is');
       watchJob(r.json.id);
@@ -407,8 +416,10 @@
     // (a read on its way is waited for only by the page drawn again: one opened again asks anew, so an
     // answer that never comes doesn't hold it. No limit of its own: the node lists every file for each
     // page, which may take minutes)
+    // (drawn again after more than 15 s with nothing on its way: the words typed stay, the files are read anew)
     const was = state.mineSt; if (was && !redrawing('library:mine')) was.next = null;
-    const kept = was && (was.next || Date.now() - was.at < 15000) ? was : null;
+    if (was && !was.next && Date.now() - was.at >= 15000) { was.loaded = false; was.local = null; }
+    const kept = was && (redrawing('library:mine') || was.next || Date.now() - was.at < 15000) ? was : null;
     const st = kept || { q: '', files: [], count: 0, bytes: 0, gen: 0, local: null, at: 0, loaded: false };
     state.mineSt = st;
     // (the search field stays while a search asked before waits: the next letters go into it)
@@ -478,7 +489,20 @@
       const qs = new URLSearchParams({ offset: String(more ? st.files.length : 0), limit: String(MINE_PAGE) }); if (st.q) qs.set('q', st.q);
       const url = `/me/music?${qs}`;
       if (!(again && st.next && st.next.url === url)) {
-        const nx = st.next = { url, more: !!more, p: api('GET', url).finally(() => { if (st.next === nx) st.next = null; }) };
+        // (`again`: the connection dropped and came back while this one waits, so its answer may never come:
+        // asked once more beside it, and the first answer counts. Once a minute at most, or a connection
+        // that keeps dropping would have the node list every file again and again)
+        const nx = st.next = { url, more: !!more, left: 0, at: 0 };
+        nx.p = new Promise((ok, no) => {
+          const ask = () => { nx.left++; api('GET', url).then(ok, (e) => { if (!--nx.left) no(e); }); };
+          nx.again = () => {
+            if (st.next !== nx || state.mineSt !== st || !$('#mmfiles')) return;
+            clearTimeout(nx.t); const wait = nx.at ? nx.at + 60000 - Date.now() : 0;
+            if (wait > 0) { nx.t = setTimeout(nx.again, wait); return; }
+            nx.at = Date.now(); ask();
+          };
+          ask();
+        }).finally(() => { clearTimeout(nx.t); if (st.next === nx) st.next = null; });
       }
       let r; try { r = await st.next.p; } catch (e) {
         if (gen !== st.gen || !box.isConnected) return;
@@ -552,6 +576,14 @@
   const jobChipOrNext = () => { const c = $('#jobchip'); if (!c || !c.hidden) return c; return [...$$('.player-right button, .player-right input'), $('#toggle')].find((b) => b && b !== c && !b.disabled && b.getClientRects().length) || null; };
   const closeJobPop = (fromBack) => { const jp = jobPop(); if (!jp || jp.hidden) return; const had = focusWasIn(jp); jp.hidden = true; $('#scrim').hidden = true; if (fromBack !== true) popTransient(); focusBack(had, jobChipOrNext()); };
   const hideJobChip = () => { const c = $('#jobchip'); if (c) c.hidden = true; };
+  const stopJobs = () => {
+    clearTimeout(jobs.timer); jobs.timer = null;
+    clearTimeout(jobs.hideAt); jobs.hideAt = null;
+    jobs.cur = null; jobs.queued = []; jobs.last = null; jobs.watch = null; jobs.lookFails = 0;
+    jobs.actFocus = null; jobs.showErrors = false; jobs.busy.clear(); jobs.bringing.clear();
+    const jp = jobPop(); if (jp && !jp.hidden) { jp.hidden = true; $('#scrim').hidden = true; }
+    hideJobChip();
+  };
   // An error line, as the node sends it: text, or {path, reason}
   const jobErr = (e) => (typeof e === 'string' ? esc(e) : `<span class="jeprob">${esc(e.reason || '')}</span> <span class="muted">${esc(e.path || '')}</span>`);
   // The card in the popover and on Downloads
@@ -609,7 +641,7 @@
     const ac = new AbortController(); ac.signal.why = new Error('The node didn’t answer. Try again in a moment.');
     const cut = setTimeout(() => ac.abort(ac.signal.why), JOB_ACT_MS); const opts = { signal: ac.signal };
     try {
-      if (act === 'dismiss') { await api('DELETE', '/pubky/files/jobs/last', undefined, opts); jobs.last = null; }
+      if (act === 'dismiss') { await api('DELETE', '/pubky/files/jobs/last', undefined, opts); jobs.last = null; if (!gone() && !fjob.p) { drawJobs(); if (mine && jobs.actFocus === mine) jobs.actFocus = null; } }
       else if (act === 'cancel') await api('POST', `/pubky/files/jobs/${p.id}/cancel`, undefined, opts);
       else await api('POST', `/pubky/files/upload/${p.id}/${act}`, undefined, opts);
       jobs.busy.delete(key);
@@ -618,7 +650,10 @@
       jobs.busy.delete(key); if (!gone()) { toast(e.message, 'error'); drawJobs(); }
     } finally { clearTimeout(cut); }
     if (gone()) return;
-    await refreshJobs();
+    const lc = new AbortController(); lc.signal.why = new Error('The node didn’t answer. Try again in a moment.');
+    const lcut = setTimeout(() => lc.abort(lc.signal.why), JOB_ACT_MS);
+    try { await refreshJobs({ signal: lc.signal }); } finally { clearTimeout(lcut); }
+    if (gone()) return;
     const cur = root ? $(`[data-jact="${act}"]`, root) : btn;
     if (cur && !jobs.busy.has(key)) cur.disabled = false;
     if (mine && jobs.actFocus === mine) {
@@ -665,7 +700,8 @@
     const dj = $('#dljob'); if (dj) { const p = fjob.p; renderJobInto(dj, p ? `<div class="card jobcard">${jobCard(p)}</div>` : '', true); }
   };
   // What `/jobs` (or an event) says, in either shape: `{current, queued, last}`, or one job
-  const onJobs = async (j) => {
+  const onJobs = async (j, opts) => {
+    if (signedOut() || accountForgotten) { stopJobs(); return; }
     if (j && ('current' in j || 'queued' in j || 'last' in j)) { jobs.cur = j.current || null; jobs.queued = j.queued || []; if ('last' in j) jobs.last = j.last || null; }
     else if (j && j.id) { if (jobDone(j)) { jobs.last = j; jobs.cur = null; } else jobs.cur = j; }
     else jobs.cur = null;
@@ -675,8 +711,15 @@
     if (!jobs.cur && jobs.watch && !(jobs.last && jobs.last.id === jobs.watch)) {
       const id = jobs.watch; jobs.watch = null;
       // A failed look keeps following it (a few times); only a node that no longer knows the job ends it
-      try { const p = await api('GET', `/pubky/files/jobs/${id}`); jobs.lookFails = 0; if (p && p.id) jobs.last = p; }
-      catch (e) { if (e.status !== 404 && (jobs.lookFails = (jobs.lookFails || 0) + 1) <= 5) { jobs.watch = id; clearTimeout(jobs.timer); jobs.timer = setTimeout(refreshJobs, 4000); drawJobs(); return; } jobs.lookFails = 0; }
+      try {
+        const p = await api('GET', `/pubky/files/jobs/${id}`, undefined, opts);
+        if (signedOut() || accountForgotten) { stopJobs(); return; }
+        jobs.lookFails = 0; if (p && p.id) jobs.last = p;
+      } catch (e) {
+        if (signedOut() || accountForgotten) { stopJobs(); return; }
+        if (e.status !== 404 && (jobs.lookFails = (jobs.lookFails || 0) + 1) <= 5) { jobs.watch = id; clearTimeout(jobs.timer); jobs.timer = setTimeout(refreshJobs, 4000); drawJobs(); return; }
+        jobs.lookFails = 0;
+      }
     }
     if (jobs.cur == null && jobs.last && jobs.last.id === jobs.watch) jobs.watch = null;
     // A bring this page saw running says how it ended, once, whichever way the answer came
@@ -689,12 +732,20 @@
     if (!jobs.cur && jobs.last && !jobs.last.state) jobs.hideAt = setTimeout(() => { if (jobPop().hidden && !jobs.cur) { jobs.last = null; drawJobs(); } }, 8000);
   };
   const pollJobs = () => {
-    clearTimeout(jobs.timer);
+    clearTimeout(jobs.timer); jobs.timer = null;
+    if (signedOut() || accountForgotten) return;
     // While one runs: every 2 s, unless the node's events came lately
     if (jobs.cur && !jobDone(jobs.cur)) jobs.timer = setTimeout(() => { if (Date.now() - jobs.eventAt > 5000) refreshJobs(); else pollJobs(); }, 2000);
   };
   // A failed look while a job runs is tried again (the chip must not freeze on one bad answer)
-  const refreshJobs = async () => { try { onJobs(await api('GET', '/pubky/files/jobs')); } catch { if ((jobs.cur && !jobDone(jobs.cur)) || jobs.watch) { clearTimeout(jobs.timer); jobs.timer = setTimeout(refreshJobs, 4000); } } };
+  const refreshJobs = async (opts) => {
+    if (signedOut() || accountForgotten) { stopJobs(); return; }
+    try { await onJobs(await api('GET', '/pubky/files/jobs', undefined, opts), opts); }
+    catch {
+      if (signedOut() || accountForgotten) { stopJobs(); return; }
+      if ((jobs.cur && !jobDone(jobs.cur)) || jobs.watch) { clearTimeout(jobs.timer); jobs.timer = setTimeout(refreshJobs, 4000); }
+    }
+  };
   const watchJob = (id) => { if (id) jobs.watch = id; refreshJobs(); };
   // A job already running (another tab started it, or the node carried on after a restart)
   const findJob = refreshJobs;
@@ -713,7 +764,9 @@
   };
   let healthTimer = null;
   const checkHealth = async () => {
-    clearTimeout(healthTimer); healthTimer = setTimeout(checkHealth, 60000);
+    clearTimeout(healthTimer); healthTimer = null;
+    if (signedOut() || accountForgotten) return;
+    healthTimer = setTimeout(checkHealth, 60000);
     let parts; try { parts = await api('GET', '/health'); } catch { return; }
     const el = $('#upstreams'); if (!el) return;
     // The owner's chores (sign in again, change the API token) show to whoever can change the node's

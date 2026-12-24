@@ -406,9 +406,9 @@
   // in that wait.
   let lastStartAt = 0;
   const startWait = (what, zoneId = state.zone, title = '', replace = false, deferred = false, press = true) => {
-    startDone(true);
     const a = press && state.startAnchor && Date.now() - state.startAnchor.at < 1500 ? pressEl(state.startAnchor) : null;
-    if (a) a.classList.add('starting');
+    startDone(true, a);
+    if (a && !a.classList.contains('starting')) a.classList.add('starting');
     const zw = state.zones[zoneId]; const oldItem = replace && zw && zw.now_playing ? zw.now_playing.item.id : null;
     // `sent`: a replace waits for the node's answer first, so the old queue moving on by itself
     // (its song ended) isn't taken for the new one starting
@@ -444,6 +444,36 @@
     }
     return { signal, read: () => read(), keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (state.starting === s) startDone(); } };
   };
+  // Wrap a pre-play fetch (album tracks, item page) so Play spins and the bar shows "Starting…"
+  // right away, while letting a press on a node zone follow a switch to This browser mid-fetch.
+  const readAndPlay = async (title, load, play) => {
+    const ask = pressAsk();
+    const browser = ask.zid === BROWSER;
+    const turn = browser ? hereTurn() : null;
+    const rw = readWait(ask.zid, title || '');
+    const ac = rw.signal ? null : new AbortController();
+    let cut = null;
+    if (ac) { ac.signal.why = new Error('The songs did not load in 20 seconds'); cut = setTimeout(() => ac.abort(ac.signal.why), 20000); }
+    // (something newer was asked where they would land: this browser when pressed here, else the zone in use
+    // by now, so an album read too late never replaces a queue started on another speaker meanwhile. Or, on
+    // a speaker, where they were pressed: of two albums pressed there only the later one goes on to the next
+    // speaker. On This browser, taken meanwhile, only what was asked there counts: see ownAsk)
+    const newer = (zid) => (queueAsks.get(zid) || 0) > ask.n;
+    const stale = () => (browser || isBrowser() ? newer(BROWSER) : newer(state.zone) || newer(ask.zid));
+    try {
+      const data = await load(rw.signal || ac.signal);
+      // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
+      if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
+      rw.keep();
+      return await play(data, ask, turn);
+    } catch (er) {
+      if ((!er || er.name !== 'AbortError') && !stale()) toast(er.message, 'error');
+      return false;
+    } finally {
+      clearTimeout(cut);
+      rw.drop();
+    }
+  };
   const armStart = (at, zoneId) => setTimeout(() => { if (state.starting && state.starting.at === at) { const zn = state.zones[zoneId]; startFail(`${zn ? zn.name : 'The zone'} did not start playing in 20 seconds`); } }, 20000);
   // The node took the replace: from now on the zone playing another song ends the wait (it may
   // already be playing it)
@@ -455,7 +485,7 @@
     const s = state.starting; if (!s || s.sent || (wait && s.at !== wait)) return; s.sent = true;
     const z = state.zones[s.zone]; if (z && z.transport === 'playing' && z.now_playing && z.now_playing.item.id !== s.oldItem) startDone();
   };
-  const startDone = (quiet) => { const s = state.starting; if (!s) return; if (s.anchor) s.anchor.classList.remove('starting'); state.starting = null; if (!quiet) renderBar(); if (s.what === 'move' && !zonePop.hidden) renderZonePop(); };
+  const startDone = (quiet, keepAnchor = null) => { const s = state.starting; if (!s) return; if (s.anchor && s.anchor !== keepAnchor) s.anchor.classList.remove('starting'); state.starting = null; if (!quiet) renderBar(); if (s.what === 'move' && !zonePop.hidden) renderZonePop(); };
   const startFail = (msg, quiet, wait) => {
     const s = state.starting;
     if (wait && (!s || s.at !== wait)) { if (!quiet) toast(msg || 'something went wrong', 'error'); return; }
@@ -577,8 +607,11 @@
   let npHeartPaint = () => {};
   // (which song its Tags box is for: a tag saved while Now playing was drawn again shows there still)
   let npTagSong = null;
+  // (its own count: a tag saved draws only the Tags box again, not what loads beside it)
+  let npTagGen = 0;
   const fillNpPubky = async (it, gen = npGen) => {
-    const live = () => gen === npGen;
+    const tagGen = ++npTagGen;
+    const live = () => gen === npGen && tagGen === npTagGen;
     const song = `${it.id}|${it.track_id}|${it.uri}`; npTagSong = song;
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
     const songPage = npPageId(it.uri);
@@ -603,44 +636,107 @@
     if (!$('#nppubky', overlay)) return;
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
-    let tags = [];
-    if (target) { try { tags = (await api('GET', `/tags?${new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)]))}`)).tags || []; } catch { tags = []; } }
+    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null;
+    if (target && canTag()) {
+      const qs = tagTargetQs(target);
+      const wait = $('#nppubky', overlay);
+      if (wait && !wait.innerHTML.trim()) wait.innerHTML = '<p class="muted small" id="nptagload"><span class="spin"></span> Loading tags…</p>';
+      sugAsk = api('GET', `/tags/suggestions?${qs}`).catch(() => null);
+      const tr = await api('GET', `/tags?${qs}`).catch((e) => { tagsErr = e; return null; });
+      tags = (tr && tr.tags) || [];
+      needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)
+      hs = (tr && tr.homeserver) || null;
+    }
     const box = $('#nppubky', overlay); if (!box || !live()) return;
+    // (the suggestions on screen stay until the new ones come)
+    const sugWas = $('#nptagsugg', box) && box.dataset.for === song ? $('#nptagsugg', box).innerHTML : ''; box.dataset.for = song;
     const curTa = $('#nptagadd', box);
-    const hadTag = !!curTa && document.activeElement === curTa;
-    const tagSel = hadTag ? [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] : null;
-    box.innerHTML = pageRow + (target
-      ? `<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"></div>`
+    const act = document.activeElement;
+    const focusInfo = !act || !box.contains(act) ? null
+      : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
+        : act.id === 'nptagbtn' ? { kind: 'btn' }
+          : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm }
+            : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg }
+              : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null;
+    const hsNote = hs && (!hs.connected || hs.lost)
+      ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
+      : '';
+    box.innerHTML = pageRow + (target && !canTag() ? '' : target && needsMatch ? '<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>' : target
+      ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" aria-label="Add a tag to this song"><button class="btn sm" type="submit" id="nptagbtn">Add</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)}</p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
       : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
         : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
+    const hc = $('[data-hsconnect]', box);
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost)) && npTagSong === song) fillNpPubky(it); };
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
-    const ta = $('#nptagadd', overlay);
-    if (ta) {
-      // A half-typed tag survives re-renders while the song stays the same
+    $$('[data-nptagrm]', box).forEach((b) => {
+      b.onclick = async () => {
+        if (b.getAttribute('aria-disabled') || !target) return;
+        const lbl = b.dataset.nptagrm; b.setAttribute('aria-disabled', 'true');
+        try {
+          await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+          invalidateTagCaches();
+          if (npTagSong === song) fillNpPubky(it);
+        } catch (er) { toast(er.message, 'error'); if (b.isConnected) b.removeAttribute('aria-disabled'); }
+      };
+    });
+    const saveNpTag = async (label) => {
+      const clean = cleanTag(label);
+      if (!clean || !target) return;
+      await api('PUT', '/tags', { ...target, label: clean });
+      markTagNoticeSeen();
+      invalidateTagCaches();
+      toast(`Tagged #${clean}`);
+      const dr = state.npTagDraft;
+      if (dr && dr.id === it.id && dr.value.trim().replace(/^#+/, '').toLowerCase() === clean) state.npTagDraft = null;
+      if (npTagSong === song) fillNpPubky(it);
+    };
+    const sugBox = $('#nptagsugg', box);
+    if (sugBox) {
+      bindTagSuggestions(sugBox, saveNpTag);
+      if (sugAsk) sugAsk.then((sug) => {
+        if (!live() || !sugBox.isConnected || !sug) return;
+        const on = sugBox.contains(document.activeElement) ? document.activeElement.dataset.tsugg : null;
+        sugBox.innerHTML = tagSuggestionsHtml(sug); bindTagSuggestions(sugBox, saveNpTag);
+        if (on != null) { const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || $('[data-tsugg]', sugBox) || $('#nptagadd', box); if (to) to.focus({ preventScroll: true }); }
+        npRestore();
+      });
+    }
+    const ta = $('#nptagadd', overlay); const tf = $('#nptagform', overlay);
+    if (ta && tf) {
       if (state.npTagDraft && state.npTagDraft.id === it.id) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { id: it.id, value: ta.value }; };
       npRestore();
-      if (hadTag && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
-        ta.focus({ preventScroll: true });
-        if (tagSel && ta.value) { try { ta.setSelectionRange(...tagSel); } catch { /* no caret */ } }
+      if (focusInfo && (!document.activeElement || document.activeElement === document.body || box.contains(document.activeElement))) {
+        if (focusInfo.kind === 'input') {
+          ta.focus({ preventScroll: true });
+          if (focusInfo.sel && ta.value) { try { ta.setSelectionRange(...focusInfo.sel); } catch { /* no caret */ } }
+        } else {
+          const escVal = (s) => CSS.escape(s);
+          const to = focusInfo.kind === 'rm'
+            ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || $('[data-nptagrm]', box) || ta
+            : focusInfo.kind === 'sugg'
+              ? $(`[data-tsugg="${escVal(focusInfo.label)}"]`, box) || $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-tsugg]', box) || ta
+              : focusInfo.kind === 'open'
+                ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || ta
+                : $('#nptagbtn', box) || ta;
+          if (to) to.focus({ preventScroll: true });
+        }
       }
+      // (held down, or typing an accented letter: Enter doesn't send, or a refused tag goes again and again)
+      ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.repeat || e.isComposing || e.keyCode === 229)) e.preventDefault(); };
       let tagSaving = false;
-      ta.onkeydown = async (e) => {
-        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat || tagSaving || !ta.value.trim()) return;
+      tf.onsubmit = async (e) => {
         e.preventDefault();
+        if (tagSaving || !cleanTag(ta.value)) return;
         const label = ta.value.trim();
         tagSaving = true; ta.readOnly = true; ta.setAttribute('aria-busy', 'true');
+        const btn = $('#nptagbtn', tf); if (btn) btn.disabled = true;
         try {
-          await api('PUT', '/tags', { ...target, label });
-          toast(`Tagged #${label.toLowerCase()}`);
-          const dr = state.npTagDraft; if (dr && dr.id === it.id && dr.value.trim() === label) state.npTagDraft = null;
-          // (Now playing drawn again meanwhile, as when the connection comes back: the same song's box
-          // is filled again, another song's stays)
-          if (npTagSong === song) fillNpPubky(it);
+          await saveNpTag(label);
         } catch (er) {
           toast(er.message, 'error');
-          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); }
+          if (ta.isConnected) { tagSaving = false; ta.readOnly = false; ta.removeAttribute('aria-busy'); if (btn) btn.disabled = false; }
         }
       };
     }

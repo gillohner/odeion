@@ -3,10 +3,11 @@
 // Kitchen), pressed within 1.5 s of it starts again, and that start puts no spinner back on the
 // row's Play (before, it spun again, as if pressed a second time, and stayed spinning).
 // A picker the Play opens to finish it (a song not on your services: its 30 s preview, played in
-// this browser) keeps that press: the pick, made after 1.5 s, spins the Play pressed (before, the
-// pick's own click took the press away and nothing spun). But only that Play's press, and only
-// with no newer one since: Space while the picker is open, or another Play pressed while the
-// first one's answer was still coming, leaves no Play spinning for the pick. A row drawn anew
+// this browser) keeps that press: the Play spins while its answer is on its way, stops when the
+// picker opens, and the pick, made after 1.5 s, spins it again (before, the pick's own click took
+// the press away and nothing spun). But only with no newer press since: Space while the picker is
+// open leaves no Play spinning for the pick, and after another Play the first one's picker doesn't
+// open at all (it would stand over what was pressed last). A row drawn anew
 // while its Play's answer was still coming: the pick spins that row's Play as it is now on screen
 // (before, the spin went to the old button, no longer on screen). The phone width too.
 // Real candidate assets, isolated API fixtures; no node or external network required.
@@ -39,7 +40,8 @@ const logSpins = (page) => page.addInitScript(() => {
   DOMTokenList.prototype.add = function (...c) { if (c.includes('starting')) window.__spins.push({ at: Date.now(), el: who(owner.get(this)) }); return add.apply(this, c); };
 });
 
-async function run(browser, width, how) {
+// (`tries`: on a loaded machine the second press can come after those 1.5 s, which tests nothing: pressed anew)
+async function run(browser, width, how, tries = 4) {
   const tag = `${width} ${how}`;
   const { context, page, state } = await fx.create(browser, width, { fixtures, zone: 'z1' });
   await logSpins(page);
@@ -79,6 +81,7 @@ async function run(browser, width, how) {
       check(sent.some((b) => /"play"/.test(b || '')), `${tag}: Space plays the paused Kitchen (${sent.join(', ')})`);
     }
     const gap = (await page.evaluate(() => Date.now())) - t0;
+    if (gap >= 1500 && tries > 1) { console.log(`     ${tag}: second press after ${gap} ms, once more`); await context.close(); return run(browser, width, how, tries - 1); }
     // (within the 1.5 s a Play's press lasts, or this check means nothing)
     check(gap < 1500, `${tag}: the second press came within 1.5 s of the Play (${gap} ms)`);
     await page.waitForTimeout(300);
@@ -96,8 +99,8 @@ async function run(browser, width, how) {
 //   'late':  picked after the 1.5 s a press lasts: the pick is the Play's press going on
 //   'space': Space pressed while the picker is open, then the pick: Space was the newer press, so
 //            no Play spins (before, the Play that opened the picker spun again)
-//   'other': B's Play pressed while A's answer is still coming, then A's picker opens and is picked:
-//            B's press is not A's picker's, so B doesn't spin (before, B spun for A's preview)
+//   'other': B's Play pressed while A's answer is still coming: B is the last word, so A stops
+//            spinning, B spins, and A's answer opens no picker (before, A's picker opened over B's press)
 //   'redraw': the list is drawn anew while A's answer is still coming, then A's picker is picked:
 //            A's Play in the list as drawn now spins (before, the old, detached one did)
 const ELSE = 'https://sefa.bandcamp.com/track/elsewhere';
@@ -112,14 +115,14 @@ async function picker(browser, width, how) {
   const plan = { plays_from: null, items: [], connect: [], preview: { service: 'deezer', id: 'track:123' } };
   await page.addInitScript(({ plan, hold }) => {
     const f = window.fetch;
-    window.__release = () => {};
+    window.__release = () => {}; let done; window.__read = new Promise((r) => { done = r; });
     window.fetch = function (u, o) {
       const url = String(u && u.url || u);
       if (!/\/discover\/play\?/.test(url)) return f.call(this, u, o);
       const answer = () => new Response(JSON.stringify(plan), { status: 200, headers: { 'content-type': 'application/json' } });
       if (!hold) return Promise.resolve(answer());
       if (/elsewhere-too/.test(decodeURIComponent(url))) return new Promise(() => {});
-      return new Promise((res) => { window.__release = () => res(answer()); });
+      return new Promise((res) => { window.__release = () => { const a = answer(); const t = a.text.bind(a); a.text = () => t().then((x) => { done('read'); return x; }); const j = a.json.bind(a); a.json = () => j().then((x) => { done('read'); return x; }); res(a); }; });
     };
   }, { plan, hold: how === 'other' || how === 'redraw' });
   await logSpins(page);
@@ -134,15 +137,26 @@ async function picker(browser, width, how) {
       await page.waitForTimeout(100);
       await plays.nth(1).click(); // (B, pressed while A's answer is still coming)
       await page.waitForTimeout(100);
-      await page.evaluate(() => window.__release());
+      const spinning = () => page.evaluate(() => [...document.querySelectorAll('#favother .list-row [data-dplay]')].map((b) => b.classList.contains('starting')).join());
+      check(await spinning() === 'false,true', `${tag}: only B's Play spins once it is pressed (${await spinning()})`);
+      const came = page.evaluate(() => { const r = window.__read; window.__release(); return r; });
+      check(await came === 'read', `${tag}: A's answer was read`);
+      await page.waitForTimeout(400);
+      check(await menu.count() === 0 && await spinning() === 'false,true', `${tag}: A's answer opens no picker over B's press, and B goes on spinning (${await menu.count()} open, ${await spinning()})`);
+      const none = await page.evaluate(() => (document.querySelector('audio') && document.querySelector('audio').getAttribute('src')) || '');
+      check(none === '' && !state.hits.some((h) => /^\/zones\//.test(h.v) && h.m === 'POST'), `${tag}: nothing plays for A (${none})`);
+      check(state.errors.length === 0, `${tag}: no page errors (${state.errors.join(' | ')})`);
+      return;
     } else if (how === 'redraw') {
       await plays.nth(0).click(); // (A: its answer is held)
       await page.waitForTimeout(100);
-      await page.evaluate(() => { const l = document.querySelector('#favother .list'); l.innerHTML = l.innerHTML; window.__release(); });
+      await page.evaluate(() => { const l = document.querySelector('#favother .list'); l.innerHTML = l.innerHTML; l.querySelectorAll('.starting').forEach((b) => b.classList.remove('starting')); window.__release(); }); // (drawn from the data, a Play has no spinner of its own)
     } else await plays.nth(0).click();
     await menu.waitFor();
     check(/Not on your services/.test(await menu.textContent()), `${tag}: the Play opens "Not on your services"`);
-    check((await page.evaluate(() => window.__spins.length)) === 0, `${tag}: nothing spins while the picker is open`);
+    // (it spun while its answer was on its way; from here on only the pick's own spinners count)
+    const before = await page.evaluate(() => ({ now: document.querySelectorAll('.starting').length, el: window.__spins.splice(0).map((s) => s.el).join() }));
+    check(before.now === 0 && before.el === '[data-dplay]', `${tag}: the Play spun for its answer, and nothing spins while the picker is open (${JSON.stringify(before)})`);
     if (how === 'late') await page.waitForTimeout(1700);
     if (how === 'space') {
       // (off the Play the click left focused: Space is the zone's play or pause, a press of its own)

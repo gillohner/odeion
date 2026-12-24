@@ -41,7 +41,7 @@ const tidalSong = () => ({
         [SONG]: [{ label: 'alpha', synced: true }, { label: 'beta', synced: true }, { label: 'delta', synced: true }],
         [LINK]: [{ label: 'cut1', synced: true }, { label: 'cut2', synced: true }],
       };
-      let pubStatus = 200; let pubGate = null; let pubAsks = []; let pubTags = [['gamma', 4]]; let putGate = null; let putStatus = 200; let delGate = null; let delStatus = 200; let puts = 0; let dels = 0;
+      let pubStatus = 200; let pubGate = null; let pubAsks = []; let pubTags = [['gamma', 4]]; let putGate = null; let putStatus = 200; let delGate = null; let delStatus = 200; let itemStatus = 200; let itemGates = []; let itemGateHits = 0; let puts = 0; let dels = 0;
       let curReview = null; let plsStatus = 200; let pls = [];
       const created = []; const added = [];
       const { context, page, state } = await fx.create(browser, width, {
@@ -49,9 +49,14 @@ const tidalSong = () => ({
         tracks: [{ ...fx.track }],
         collections: pls,
         fixtures: {
-          '/item/song/tidal-123': { body: tidalSong() },
           '/profiles': { body: [{ id: 'pk1', name: 'Alice', known: true, following: true }] },
         },
+      });
+      await context.route(/\/v1\/item\/song\/tidal-123(\?|$)/, async (r) => {
+        const g = itemGates.shift();
+        if (g) { itemGateHits++; await g.p; }
+        if (itemStatus !== 200) return r.fulfill({ status: itemStatus, json: { error: 'node busy' } });
+        return r.fulfill({ json: tidalSong() });
       });
       await context.route('**/v1/tags*', async (r) => {
         const req = r.request(); const m = req.method(); const q = Object.fromEntries(new URL(req.url()).searchParams);
@@ -237,6 +242,41 @@ const tidalSong = () => ({
       check(a !== 'BODY' && a.move === 'link' && a.label === 'cut1', `${at}: failed move after disconnected redraw restores focus to redrawn move (${JSON.stringify(a)})`);
       putStatus = 200;
 
+      // The tag is removed, but the page can't be read again after it: the keyboard is on the page's Try again
+      own[SONG] = [{ label: 'alpha', synced: true }];
+      await fx.go(page, '/song/tidal-123');
+      await page.waitForSelector('#htags [data-htag-del="song"][data-label="alpha"]');
+      itemStatus = 500;
+      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#main [data-failed] [data-retry]', { timeout: 5000 });
+      const onRetry = await page.waitForFunction(() => document.activeElement?.matches('#main [data-failed] [data-retry]'), null, { timeout: 3000 }).then(() => true, () => false);
+      check(onRetry, `${at}: a tag removed and the page not read again: the focus is on the page's Try again`);
+      itemStatus = 200;
+
+      // Overtaking redraw: a newer render() (e.g. rating saved) starts while tag delete's own render() is waiting ->
+      // focus waits for the latest draw instead of being wiped when the second draw replaces #htags
+      own[SONG] = [{ label: 'alpha', synced: true }, { label: 'beta', synced: true }];
+      await fx.go(page, '/song/tidal-123');
+      await page.waitForSelector('#htags [data-htag-del="song"][data-label="alpha"]');
+      const g1 = gate(); const g2 = gate();
+      const hits0 = itemGateHits;
+      itemGates.push(g1, g2);
+      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]')?.disabled === true);
+      const reads = async (n) => { for (let k = 0; k < 300 && itemGateHits < hits0 + n; k++) await page.waitForTimeout(20); check(itemGateHits >= hits0 + n, `${at}: overtaking redraw: page read ${n} of 2 is on its way (${itemGateHits - hits0})`); };
+      await reads(1);
+      await page.evaluate(() => document.querySelector('#stars [data-rate="8"]').click());
+      await reads(2);
+      g1.go();
+      await page.waitForTimeout(80);
+      g2.go();
+      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]'), null, { timeout: 3000 });
+      await page.waitForFunction(() => document.activeElement?.dataset?.htagDel === 'song' && document.activeElement?.dataset?.label === 'beta', null, { timeout: 3000 }).catch(() => {});
+      a = await active();
+      check(a !== 'BODY' && a.del === 'song' && a.label === 'beta', `${at}: tag delete overtaken by newer redraw waits for latest draw to restore focus (${JSON.stringify(a)})`);
+
       // 2. Failed add after a full render() disconnects inp (e.g. an earlier in-flight delete lands
       //    while PUT /tags is waiting) restores draft & focus via heroDraftFocus
       own[LINK] = [{ label: 'cut1', synced: true }];
@@ -347,13 +387,58 @@ const tidalSong = () => ({
         await page.keyboard.press('ArrowDown');
         a = await active();
         check(a.ppnew === true, `${at}: picker ArrowDown from #ppq moves to New collection (${JSON.stringify(a)})`);
-        // Filter to 1 match ("Late") and press Enter -> adds directly
-        await page.fill('dialog[open] #ppq', 'Late');
+        // Partial match ("Jazz" when only "Acid Jazz" exists) moves focus to row rather than adding silently;
+        // exact match (case-insensitive) adds directly
+        pls.push({ id: 'c3', name: 'Acid Jazz', items: 1, covers: [], updated_at: Date.now() + 5000 });
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track [data-act="more"]');
+        await page.focus('.track [data-act="more"]');
+        await page.keyboard.press('Enter');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
+        await page.waitForSelector('dialog[open] #ppq');
+        const addCountBefore = added.length;
+        await page.fill('dialog[open] #ppq', 'Jazz');
+        await page.keyboard.press('Enter');
+        a = await active();
+        check(added.length === addCountBefore && !!(await page.$('dialog[open] #ppq')) && a.ppi === '0', `${at}: picker Enter on partial single match ("Jazz" -> "Acid Jazz") focuses row instead of adding (${JSON.stringify(a)})`);
+        await page.keyboard.press('ArrowUp');
+        a = await active();
+        check(a.ppnew === true, `${at}: picker ArrowUp from partial match reaches New collection: "Jazz" (${JSON.stringify(a)})`);
+        await page.fill('dialog[open] #ppq', 'acid jazz');
+        const exactReq = page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/playlists\/c3\/items$/.test(new URL(r.url()).pathname));
+        await page.keyboard.press('Enter');
+        await exactReq;
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(added.includes('c3'), `${at}: picker Enter on exact match ("acid jazz") adds directly (${JSON.stringify(added)})`);
+
+        // The collection named exactly as typed, among others that hold the words and stand above it
+        pls.push({ id: 'c4', name: 'Jazz', items: 1, covers: [], updated_at: Date.now() - 5000 });
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track [data-act="more"]');
+        await page.focus('.track [data-act="more"]');
+        await page.keyboard.press('Enter');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
+        await page.waitForSelector('dialog[open] #ppq');
+        await page.fill('dialog[open] #ppq', 'jazz');
+        const names = await page.locator('dialog[open] [data-ppi] .name').allTextContents();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 }).catch(() => {});
+        check(names.length === 2 && names[0].trim() === 'Acid Jazz' && added[added.length - 1] === 'c4', `${at}: picker Enter takes the collection of that very name, not the one above it (${JSON.stringify([names, added])})`);
+        if (await page.$('dialog[open]')) await page.keyboard.press('Escape');
+
+        // Filter to exact 1 match ("Late night") and press Enter -> adds directly
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track [data-act="more"]');
+        await page.focus('.track [data-act="more"]');
+        await page.keyboard.press('Enter');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
+        await page.waitForSelector('dialog[open] #ppq');
+        await page.fill('dialog[open] #ppq', 'Late night');
         const addReq = page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/playlists\/c2\/items$/.test(new URL(r.url()).pathname));
         await page.keyboard.press('Enter');
         await addReq;
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        check(added.includes('c2'), `${at}: picker Enter on single filtered match adds directly (${JSON.stringify(added)})`);
+        check(added.includes('c2'), `${at}: picker Enter on single exact filtered match adds directly (${JSON.stringify(added)})`);
 
         // Unread collections + empty Enter focuses Try again
         pls = []; plsStatus = 500;

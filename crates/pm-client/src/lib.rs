@@ -814,6 +814,7 @@ impl NodeClient {
             album_id: r.album_id,
             artist_id: r.artist_id,
             label: Some(label.to_string()),
+            include_pending: None,
         };
         if on {
             self.send(reqwest::Method::PUT, "tags", Some(&req)).await

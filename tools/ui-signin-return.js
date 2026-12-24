@@ -60,6 +60,7 @@ const SHELLS = [['web', 360, null], ['web', 412, null], ['android', 360, APP], [
       const at = `${shell} ${width} px, back with ${query.split('&')[0]}`;
       const ok = !query.includes('error');
       const { page, context, state } = await fx.create(browser, width, { touch: width < 600, fixtures: fixturesFor(svc, ok), ...(more || {}) });
+      page.setDefaultTimeout(12000);
       if (desktop) await context.addInitScript((d) => { window.pmDesktop = d; }, desktop);
       await fx.go(page, '/' + query);
       const where = listener ? '/settings' : `/sources/${svc}`;
@@ -86,11 +87,12 @@ const SHELLS = [['web', 360, null], ['web', 412, null], ['android', 360, APP], [
       }
       if (ok && !listener) check(!(await failNote(page, svc, again)), `${at}: no "Last sign-in failed" line on the panel`);
       if (width === 360 || width === 1280) await page.screenshot({ path: path.join(SHOTS, `${svc}-${ok ? 'ok' : 'error'}-${shell.replace(' ', '-')}-${width}.png`) });
+      await page.evaluate(() => { for (const c of document.querySelectorAll('#main > *')) c.dataset.fxOld = '1'; });
       await page.goBack();
       // A listener's Home is their Albums (the same page, its address replaced)
       const home = listener ? ['/', '/albums'] : ['/'];
-      await page.waitForFunction((h) => location.origin === 'http://odeion-fixture.test' && h.includes(location.pathname) && !!document.querySelector('#main > :not(.navskel)'), home, { timeout: 3000 }).catch(() => {});
-      const back = await page.evaluate(() => ({ url: location.href, drawn: !!document.querySelector('#main > :not(.navskel)') }));
+      await page.waitForFunction((h) => location.origin === 'http://odeion-fixture.test' && h.includes(location.pathname) && !!document.querySelector('#main > :not(.navskel):not([data-fx-old])'), home, { timeout: 6000 }).catch(() => {});
+      const back = await page.evaluate(() => ({ url: location.href, drawn: !!document.querySelector('#main > :not(.navskel):not([data-fx-old])') }));
       check(home.some((h) => back.url === fx.ORIGIN + h) && back.drawn, `${at}: Back returns to Home, in the app (${back.url})`);
       // A later visit still says why; pressing Sign in there (a new try) puts the line away
       if (!ok && !listener) {

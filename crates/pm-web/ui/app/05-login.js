@@ -8,7 +8,7 @@
   // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
-  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin'];
+  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
   // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
   // polls the same sign-in instead of starting another (never put in the address). Kept only once
   // Ring was opened from here: a page loaded again before that shows every way to log in.
@@ -45,7 +45,7 @@
   // and its last queue save must not write the old account's queue back
   let accountForgotten = false;
   const forgetAccount = () => {
-    const mine = state.token; state.token = ''; accountForgotten = true;
+    const mine = state.token; state.token = ''; accountForgotten = true; stopJobs();
     if (window.PM_FEEDBACK) PM_FEEDBACK.reset(); // a draft or open report goes with the sign-in
     if (window.PM_USAGE) PM_USAGE.end(); // and anything usage insights still had (never sent after)
     try {
@@ -214,6 +214,7 @@
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;
     document.body.classList.add('signedout');
+    stopJobs();
     endSelect();
     for (const d of document.querySelectorAll('dialog[open]')) d.close();
     $('#loginpage').hidden = false;

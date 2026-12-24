@@ -354,7 +354,7 @@ async function barRedrawnDialogs(browser, width) {
     // 3. Tag… cancelled after bar redrawn behind dialog -> focus returns to new [data-sel="tag"]
     await page.focus('.selbar [data-sel="tag"]');
     await page.keyboard.press('Enter');
-    await page.waitForSelector('dialog[open] [data-ci="-1"]');
+    await page.waitForSelector('dialog[open] #tdclose');
     await redrawBehind('tag');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));
@@ -368,7 +368,7 @@ async function barRedrawnDialogs(browser, width) {
     await page.waitForFunction(() => document.querySelector('.selbar [data-sel="queue"]')?.getAttribute('aria-busy') === 'true');
     await page.focus('.selbar [data-sel="tag"]');
     await page.keyboard.press('Enter');
-    await page.waitForSelector('dialog[open] [data-ci="-1"]');
+    await page.waitForSelector('dialog[open] #tdclose');
     await redrawBehind('tag');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));

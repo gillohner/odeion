@@ -83,6 +83,7 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;
 pub mod playlists;
@@ -412,6 +413,10 @@ fn v1_routes() -> access::Routes {
         )
         .route("/tags", get(tags::list).put(tags::put).delete(tags::delete))
         .route("/tags/bulk", post(tags::bulk))
+        .route("/tags/tracks", post(tags::tracks))
+        .route("/tags/suggestions", get(tags::suggestions))
+        .route("/tags/rename", post(tags::rename))
+        .route("/tags/merge", post(tags::merge))
         .route(
             "/reviews",
             get(reviews::list).put(reviews::put).delete(reviews::delete),
@@ -466,9 +471,11 @@ fn v1_routes() -> access::Routes {
         .route("/smart/preview", post(smart::preview))
         .route(
             "/smart/{id}",
-            axum::routing::put(smart::update).delete(smart::delete),
+            get(smart::get).put(smart::update).delete(smart::delete),
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
+        .route("/smart/{id}/play", post(smart::play))
+        .route("/home/tag", get(home::tag_section))
         .route("/home/{section}", get(home::section))
         .route("/item/{kind}/{id}", get(item::page))
         .route("/item/{kind}/{id}/extras", get(item::page_extras))
@@ -877,6 +884,11 @@ fn v1_routes() -> access::Routes {
         .route("/party/guest", get(party::guest))
         .route("/party/guest/search", get(party::search))
         .route("/party/guest/queue", post(party::add))
+}
+
+/// At the node's start: goes on with the listeners' tag changes their homeservers don't have yet.
+pub fn resume_listener_tags(s: &Arc<NodeState>) {
+    personal_tags::resume(s);
 }
 
 pub fn router(state: Arc<NodeState>) -> Router {
@@ -3081,6 +3093,10 @@ async fn update_node_settings(
     }
     if let Some(g) = req.genre_tags {
         let lib = s.library.lock().expect("library poisoned");
+        // (switched on anew: the genres taken off since the last time come back too)
+        if g && !tags::genre_tags_on(&lib) {
+            lib.delete_setting(tags::GENRES_OFF_KEY)?;
+        }
         lib.set_setting(tags::GENRE_TAGS_KEY, if g { "1" } else { "0" })?;
         // Switched on: the tags now (they go out with the next sync); off keeps the ones made
         if g {
@@ -3982,7 +3998,7 @@ mod tests {
         state_with(dir, token, Default::default()).await
     }
 
-    async fn state_with(
+    pub(crate) async fn state_with(
         dir: &std::path::Path,
         token: Option<&str>,
         pubky: pm_pubky::config::PmPubkyConfig,
@@ -4188,7 +4204,12 @@ mod tests {
         w.finalize().unwrap();
     }
 
-    fn untagged_track(path: std::path::PathBuf, title: &str, artist: &str) -> pm_model::Track {
+    /// A person as Nexus answers them to a viewer who follows them, or not.
+    pub(crate) fn followed_user(id: &str, following: bool) -> serde_json::Value {
+        serde_json::json!({"details": {"id": id, "name": "Someone"}, "relationship": {"following": following}})
+    }
+
+    pub(crate) fn untagged_track(path: std::path::PathBuf, title: &str, artist: &str) -> pm_model::Track {
         pm_model::Track {
             id: None,
             title: title.into(),

@@ -541,6 +541,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/item/{kind}/{id}/extras"),
             (Get, "/discover/uri"),
             (Get, "/discover/tag/{label}"),
+            (Get, "/home/tag"),
             (Get, "/discover/friends/{viewer}"),
             (Get, "/library/artists/{id}/similar"),
             (Get, "/radio/search"),
@@ -610,6 +611,14 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
     (
         Own,
         &[
+            (Get, "/tags"),
+            (Put, "/tags"),
+            (Delete, "/tags"),
+            (Post, "/tags/bulk"),
+            (Post, "/tags/tracks"),
+            (Get, "/tags/suggestions"),
+            (Post, "/tags/rename"),
+            (Post, "/tags/merge"),
             (Get, "/me/sign-ins"),
             (Delete, "/me/sign-ins"),
             (Delete, "/me/sign-ins/{id}"),
@@ -711,10 +720,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/comments"),
             (Delete, "/comments"),
             (Post, "/posts"),
-            (Get, "/tags"),
-            (Put, "/tags"),
-            (Delete, "/tags"),
-            (Post, "/tags/bulk"),
             (Get, "/reviews"),
             (Put, "/reviews"),
             (Delete, "/reviews"),
@@ -733,9 +738,11 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/smart"),
             (Post, "/smart"),
             (Post, "/smart/preview"),
+            (Get, "/smart/{id}"),
             (Put, "/smart/{id}"),
             (Delete, "/smart/{id}"),
             (Get, "/smart/{id}/tracks"),
+            (Post, "/smart/{id}/play"),
             (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
@@ -1473,11 +1480,24 @@ mod tests {
                                         (Verb::Delete, "/sources/tidal/unofficial/login")
                                             | (Verb::Delete, "/sources/qobuz/unofficial/login")
                                     );
+                                // Listeners have their own tags on their own homeserver (personal_tags.rs).
+                                let opened_tags = matches!(
+                                    *route,
+                                    "/tags"
+                                        | "/tags/bulk"
+                                        | "/tags/tracks"
+                                        | "/tags/suggestions"
+                                        | "/tags/rename"
+                                        | "/tags/merge"
+                                        | "/home/tag"
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
+                                } else if opened_tags {
+                                    assert!(was.is_some() && now.is_none(), "listener tags: {ctx}");
                                 } else {
                                     assert_eq!(
                                         was.is_some(),

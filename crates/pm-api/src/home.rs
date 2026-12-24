@@ -157,11 +157,23 @@ pub(crate) fn location(s: &NodeState) -> Option<HomeLocation> {
         .and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// How many sections are kept, and how long the list of tags one is asked for may be.
+const MAX_KEPT: usize = 500;
+const MAX_LABELS: usize = 1000;
+
 /// Where a section is cached: per person asking, since what plays in full on its cards depends on
 /// their own sign-ins.
 pub(crate) fn section_key(name: &str, q: &HomeQuery) -> String {
     let who = crate::accounts::asking();
     format!("{name}|{:?}|{:?}|{:?}|{}", q.window, q.limit, q.labels, who.tag())
+}
+
+/// `GET /v1/home/tag` (shared with listeners so clicking any tag chip opens `/tag/<label>`).
+pub(crate) async fn tag_section(
+    State(s): State<Arc<NodeState>>,
+    Query(q): Query<HomeQuery>,
+) -> ApiResult<HomeSection> {
+    section(State(s), Path("tag".into()), Query(q)).await
 }
 
 /// `GET /v1/home/{section}`.
@@ -173,6 +185,9 @@ pub(crate) async fn section(
     if !SECTIONS.contains(&name.as_str()) && name != "tag" {
         return Err(ApiError::not_found(format!("no Home section {name}")));
     }
+    if q.labels.as_ref().is_some_and(|l| l.len() > MAX_LABELS) {
+        return Err(ApiError::bad_request("too many tags at once"));
+    }
     let key = section_key(&name, &q);
     if let Some((at, c)) = cache().lock().expect("home cache").get(&key) {
         if at.elapsed() < TTL {
@@ -183,10 +198,15 @@ pub(crate) async fn section(
     out.section = name;
     // "Needs a contact / sign-in" is not kept: it changes the moment the owner acts
     if out.error.is_none() && out.needs.is_none() {
-        cache()
-            .lock()
-            .expect("home cache")
-            .insert(key, (Instant::now(), out.clone()));
+        let mut kept = cache().lock().expect("home cache");
+        // (any tag a person types has an entry of its own)
+        if kept.len() >= MAX_KEPT {
+            kept.retain(|_, (at, _)| at.elapsed() < TTL);
+            if kept.len() >= MAX_KEPT {
+                kept.clear();
+            }
+        }
+        kept.insert(key, (Instant::now(), out.clone()));
     }
     Ok(Json(out))
 }
@@ -650,6 +670,7 @@ mod merge_tests {
             site: None,
             pinakes_id: None,
             group_size: None,
+            group_id: None,
             playable: None,
             also_on: Vec::new(),
             page: None,

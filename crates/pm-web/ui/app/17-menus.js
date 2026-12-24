@@ -229,6 +229,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => playlistPicker((pl) => addToPlaylist(pl, tracks), (tracks.length === 1 ? tracks[0].title : (tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection', async (name) => { try { const d = await api('POST', '/playlists', { name, track_ids: tracks.map((t) => t.id) }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote(tracks)); } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
       ...(single ? svcDlItems(svcRefOf(single.uri), single.title) : []),
       ...favItem,
@@ -299,12 +300,25 @@
   const bindTiles = () => {
     // Only library album tiles (tile()): other grids' tiles carry a list index in data-tileplay and
     // bind their own Play before this runs after every page.
-    $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = async (e) => {
+    $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = (e) => {
       e.stopPropagation();
-      const ask = pressAsk();
-      try { const r = await api('GET', `/library/albums/${p.dataset.tileplay}/tracks`); playTracks(r.tracks, true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); }
+      const tile = p.closest('.tile[data-album]');
+      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn) => playTracks(r.tracks, true, 'end', { ask, ...(turn ? { turn } : {}) }));
     });
-    $$('.tile[data-album]', main).forEach((el) => el.onclick = () => setView('album', Number(el.dataset.album)));
+    $$('.tile[data-album]', main).forEach((el) => {
+      el.onclick = () => setView('album', Number(el.dataset.album));
+      el.oncontextmenu = (e) => {
+        if (!canTag() || e.target.closest('[data-tileplay]')) return;
+        e.preventDefault();
+        const id = Number(el.dataset.album);
+        const title = el.getAttribute('title') || 'Album';
+        showMenu(el, [
+          { title },
+          { label: 'Go to album', icon: 'disc', run: () => setView('album', id) },
+          { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ album_id: id }, title) },
+        ]);
+      };
+    });
     $$('[data-more]', main).forEach((b) => b.onclick = () => setView(b.dataset.more));
   };
   // Discover rows: a Pinakes card joined to the library. Play what you own, else the service page the node can stream, else "Play on…".
@@ -312,7 +326,7 @@
   // ("album", "song", never the describer's "other"), and an album's Play says it is the album. On a
   // phone it stays in the line under the title: next to a plays chip a row-end word left the
   // title no room.
-  const discoverRows = (items) => `<div class="list">${items.map((it, i) => { const kind = it.kind && it.kind !== 'other' ? homeKind(it) : ''; return `<div class="list-row clickable" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''}>${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy">` : `<div class="avatar" style="background:hsl(${hue(it.title || it.uri)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`}<div class="grow"><div class="name">${esc(itemName(it))} ${it.site ? `<span class="src-badge">${esc(it.site.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc([it.artist, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean).join(' · '))}${kind ? `<span class="subkind">${it.artist || it.group_size || it.taggers ? ' · ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${playsChip(it)}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(itemName(it))}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></span></div>`; }).join('')}</div>`;
+  const discoverRows = (items) => `<div class="list">${items.map((it, i) => { const kind = it.kind && it.kind !== 'other' ? homeKind(it) : ''; const lead = it.image ? `<span class="thumbwrap"><span class="thumb mono" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${hue(it.title || it.uri)} 38% 30%), hsl(${(hue(it.title || it.uri) + 40) % 360} 42% 18%))">${esc(initials(it.title || 'M'))}</span><img class="thumb" src="${esc(imgSrc(it.image))}" alt="" loading="lazy" data-err="remove"></span>` : `<div class="avatar" style="background:hsl(${hue(it.title || it.uri)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`; return `<div class="list-row clickable" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''}>${lead}<div class="grow"><div class="name">${esc(itemName(it))} ${it.site ? `<span class="src-badge">${esc(it.site.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc([it.artist, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean).join(' · '))}${kind ? `<span class="subkind">${it.artist || it.group_size || it.taggers ? ' · ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${playsChip(it)}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(itemName(it))}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></span></div>`; }).join('')}</div>`;
   // Charts and search as artwork tiles (Roon-style), with the same play/menu actions as the rows.
   // Service marks for badges: simple monochrome glyphs in the spirit of each
   // service's logo (no trademarked artwork copied), a note for the rest.

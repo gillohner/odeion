@@ -108,7 +108,7 @@ pub fn router() -> Router {
 }
 
 /// Top-level views of the web UI that have their own path.
-pub const WEB_VIEWS: [&str; 15] = [
+pub const WEB_VIEWS: [&str; 16] = [
     "library",
     "add-music",
     "downloads",
@@ -116,6 +116,7 @@ pub const WEB_VIEWS: [&str; 15] = [
     "albums",
     "artists",
     "genres",
+    "tags",
     "tracks",
     "playlists",
     "radio",

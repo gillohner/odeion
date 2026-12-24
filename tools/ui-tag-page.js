@@ -27,7 +27,7 @@ const item = (t) => ({ kind: 'other', title: t, name: t, description: 'A fixture
 const CO = [['live', 4], ['a-rather-long-tag-label-that-has-to-wrap', 3], ['track', 2], ['dracula', 2]];
 
 // One page; `answer(labels)` gives { status, body, wait, hold } for a /home/tag request, each of which is counted.
-// `hold`: the answer waits until the test calls release() (at most 10 s), so "still loading" is read before it
+// `until`: the answer waits for that promise. `hold`: the answer waits until the test calls release() (at most 10 s), so "still loading" is read before it
 // arrives however slow the page load is (a fixed wait raced a slow CI runner's first page).
 const open = async (browser, w, url, answer) => {
   const { page, context, state } = await fx.create(browser, w, { touch: w < 1025 });
@@ -37,6 +37,7 @@ const open = async (browser, w, url, answer) => {
     const labels = new URL(r.request().url()).searchParams.get('labels'); asked.push(labels);
     const a = answer(labels.split(','));
     if (a.hold) await Promise.race([gate, sleep(10000)]);
+    if (a.until) await Promise.race([a.until, sleep(10000)]);
     if (a.wait) await sleep(a.wait);
     r.fulfill({ status: a.status || 200, contentType: 'application/json', body: JSON.stringify(a.body) }).catch(() => {});
   });
@@ -123,7 +124,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
     // ---- keyboard: × and a picked tag leave the focus where the user is ----
     {
       const { page, context, state } = await open(browser, w, '/tag/music,live,track', (l) => ({ body: { items: [item('On ' + l.join(' and '))], tags: [] } }));
-      const focus = () => page.evaluate(() => { const a = document.activeElement; return a === document.body ? 'body' : a.dataset.tagRm ? 'x:' + a.dataset.tagRm : a.dataset.tagSolo ? 'tag:' + a.dataset.tagSolo : a.matches('.page-head h2') ? 'heading:' + a.textContent.trim() : a.tagName; });
+      const focus = () => page.evaluate(() => { const a = document.activeElement; return a === document.body ? 'body' : a.dataset.tagRm ? 'x:' + a.dataset.tagRm : a.dataset.tagSolo ? 'tag:' + a.dataset.tagSolo : a.matches('.page-head h2') ? 'heading:' + a.textContent.trim() + (a.hasAttribute('data-navfocus') ? ':quiet' : ':ring') : a.tagName; });
       const press = async (sel, path) => { await page.focus(sel); await page.keyboard.press('Enter'); await until(page, (p) => decodeURIComponent(location.pathname) === p && !document.querySelector('#tagbody .skeleton'), path); await sleep(100); return focus(); };
       const mid = await press('[data-tag-rm="live"]', '/tag/music,track');
       check(mid === 'x:track', `${w}: Enter on a middle × moves focus to the next × (${mid})`);
@@ -131,12 +132,12 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const back = await focus();
       check(back === 'tag:track', `${w}: Shift+Tab from there goes to its tag, not the top of the page (${back})`);
       const last = await press('[data-tag-rm="track"]', '/tag/music');
-      check(last.startsWith('heading:'), `${w}: Enter on × with two tags left: focus on the heading (${last})`);
+      check(last.startsWith('heading:') && last.endsWith(':quiet'), `${w}: Enter on × with two tags left: focus on the heading without ring (${last})`);
       await fx.go(page, '/tag/music,live,track'); await page.waitForSelector('[data-tag-rm="track"]');
       const end = await press('[data-tag-rm="track"]', '/tag/music,live');
       check(end === 'x:live', `${w}: Enter on the last × moves focus to the one before (${end})`);
       const solo = await press('[data-tag-solo="live"]', '/tag/live');
-      check(solo.startsWith('heading:') && /#live/.test(solo), `${w}: Enter on a picked tag: focus on the heading of its page (${solo})`);
+      check(solo.startsWith('heading:') && /#live/.test(solo) && solo.endsWith(':quiet'), `${w}: Enter on a picked tag: focus on the heading of its page without ring (${solo})`);
       // A click on × keeps the same place too
       await fx.go(page, '/tag/music,live,track'); await page.waitForSelector('[data-tag-rm="music"]');
       await page.click('[data-tag-rm="music"]'); await until(page, () => location.pathname.endsWith('/tag/live,track') && !document.querySelector('#tagbody .skeleton'));
@@ -155,23 +156,43 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const focusOn = (sel) => page.evaluate((q) => !!document.activeElement && document.activeElement.matches(q), sel);
       await until(page, () => document.querySelector('#tagbody [data-hretry]'));
       check(asked.length === 1 && /Pubky did not answer/.test((await read(page)).body), `${w}: an error from Pubky: Try again (${asked.length} asked)`);
-      // Fails again: asked once more, under a placeholder, the picked tags stay; a new Try again
+      // Fails again: asked once more, under a placeholder, the picked tags stay; a held repeat Enter
+      // doesn't cancel focus restoration onto the new Try again
       plan = { status: 502, body: { error: PINAKES }, wait: 600 };
       await press('#tagbody [data-hretry]');
       const held = await until(page, () => !!document.querySelector('#tagbody .skeleton'), null, 500);
+      await page.evaluate(() => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true })));
       const mid = await read(page);
       check(!!held && mid.del.join() === 'music,live', `${w}: Try again: a placeholder while Pubky is asked again, the picked tags stay (${mid.del.join()})`);
       await until(page, () => document.querySelector('#tagbody [data-hretry]') && !document.querySelector('#tagbody .skeleton'));
       check(asked.length === 2 && (await read(page)).path === '/tag/music,live', `${w}: failing again: asked once more on the same page, Try again again (${asked.length} asked)`);
       if (keys) check(await focusOn('#tagbody [data-hretry]'), `${w}: failing again, the keyboard is on the new Try again`);
-      // Answers: the songs and Also tagged are drawn, no Try again left
+      // Answers: the songs and Also tagged are drawn, no Try again left, #tagbody keeps data-navfocus
       plan = { body: { items: [item('On music and live')], tags: CO } };
       await press('#tagbody [data-hretry]');
       await until(page, () => /On music and live/.test(document.querySelector('#tagbody').textContent));
       const ok = await read(page);
       check(asked.length === 3 && !(await page.locator('#tagbody [data-hretry]').count()) && ok.add.join() === 'a-rather-long-tag-label-that-has-to-wrap,track,dracula' && fits(ok), `${w}: Try again draws the answer and its Also tagged (${ok.add.join()}, ${asked.length} asked)`);
-      if (keys) check(await focusOn('#tagbody'), `${w}: answered, the keyboard is on the tag page's results`);
+      if (keys) check(await focusOn('#tagbody[data-navfocus]'), `${w}: answered, the keyboard is on #tagbody without ring`);
       await page.screenshot({ path: path.join(SHOTS, `retry-answered-${w}.png`) });
+      // Clicking non-focusable space outside #main while Try again is in flight keeps focus on body instead of pulling it back
+      if (keys) {
+        await fx.go(page, '/tag/music,live'); plan = { status: 502, body: { error: PINAKES } };
+        await until(page, () => document.querySelector('#tagbody [data-hretry]'));
+        let answer; plan = { body: { items: [item('Moved away')], tags: CO }, until: new Promise((res) => { answer = res; }) };
+        await press('#tagbody [data-hretry]');
+        const emptyBox = await page.evaluate(() => {
+          const takes = 'button, a[href], input, select, textarea, label, summary, [tabindex], [contenteditable], #main, dialog';
+          for (let y = 4; y < innerHeight; y += 12) for (let x = 4; x < innerWidth; x += 12) { const el = document.elementFromPoint(x, y); if (el && !el.closest(takes)) return { x, y }; }
+          return null;
+        });
+        check(!!emptyBox, `${w}: found empty space outside #main to click`);
+        if (emptyBox) await page.mouse.click(emptyBox.x, emptyBox.y);
+        check(await page.evaluate(() => !!document.querySelector('#tagbody .skeleton') && document.activeElement === document.body), `${w}: the click is before the answer`);
+        answer();
+        await until(page, () => /Moved away/.test(document.querySelector('#tagbody').textContent));
+        check(await page.evaluate(() => document.activeElement === document.body), `${w}: clicking empty space outside #main while Try again loads keeps focus on body`);
+      }
       if (ok.add.includes('track')) { await page.click('[data-tag-add="track"]'); await until(page, () => location.pathname.endsWith('/tag/music,live,track')); }
       check(asked[asked.length - 1] === 'music,live,track', `${w}: an Also tagged chip drawn by Try again narrows the page (${asked[asked.length - 1]})`);
       // A late answer for a page since left draws nothing there
@@ -187,6 +208,95 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors with Try again${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
+    // ---- mixed tag results (songs, tiles, events) keep spacing and Also tagged alignment ----
+    {
+      const { page, context, state } = await open(browser, w, '/tag/electronic', () => ({
+        body: {
+          items: [
+            { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+            { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
+            { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
+          ],
+          tags: [['electronic', 4], ['live', 3], ['ambient', 2]],
+        },
+      }));
+      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagcotags .ptag'));
+      const g = await page.evaluate(() => {
+        const list1 = document.querySelector('#tagbody > .list');
+        const grid = document.querySelector('#tagbody > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        const chips = document.querySelector('#tagcotags .chips');
+        const lbl = chips && chips.querySelector('span');
+        const chip = chips && chips.querySelector('.ptag');
+        const lr = lbl && lbl.getBoundingClientRect();
+        const cr = chip && chip.getBoundingClientRect();
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+          align: chips ? getComputedStyle(chips).alignItems : '',
+          lblH: lr ? Math.round(lr.height) : 0,
+          chipH: cr ? Math.round(cr.height) : 0,
+          midDiff: lr && cr ? Math.abs((lr.top + lr.height / 2) - (cr.top + cr.height / 2)) : 99,
+        };
+      });
+      check(g.gap1 >= 16 && g.gap2 >= 16, `${w}: tag page songs, tiles and events keep vertical gaps (${g.gap1} px, ${g.gap2} px)`);
+      check(g.align === 'center' && g.lblH > 0 && g.lblH < g.chipH - 4 && g.midDiff <= 2, `${w}: Also tagged label centers beside tag chips (align ${g.align}, ${g.lblH} vs ${g.chipH} px, diff ${g.midDiff.toFixed(1)})`);
+      check(!state.errors.length, `${w}: no page errors on mixed tag page`);
+      await page.screenshot({ path: path.join(SHOTS, `mixed-tags-${w}.png`) });
+      await context.close();
+    }
+    // ---- same spacing inside Home section card (.hbody) and full Home section page (#hsfull) ----
+    {
+      const mixedHome = {
+        items: [
+          { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+          { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
+          { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
+        ],
+        tags: [],
+      };
+      const { page, context, state } = await fx.create(browser, w, {
+        touch: w < 1025,
+        fixtures: {
+          '/home/following': { body: mixedHome },
+          '/home/tags': { body: { tags: [], items: [] } },
+          '/home/trending-songs': { body: { items: [] } },
+          '/home/trending-albums': { body: { items: [] } },
+          '/home/trending-artists': { body: { items: [] } },
+          '/home/concerts': { body: { items: [] } },
+          '/home/podcasts': { body: { items: [] } },
+          '/home/yours': { body: { items: [] } },
+          '/home/new': { body: { items: [] } },
+        },
+      });
+      await page.setViewportSize({ width: w, height: 900 });
+      await fx.go(page, '/home/following');
+      await until(page, () => !!document.querySelector('#hsfull [data-hopen]'));
+      const hg = await page.evaluate(() => {
+        const list1 = document.querySelector('#hsfull > .list');
+        const grid = document.querySelector('#hsfull > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+        };
+      });
+      check(hg.gap1 >= 16 && hg.gap2 >= 16, `${w}: full Home section keeps vertical gaps (${hg.gap1} px, ${hg.gap2} px)`);
+      await fx.go(page, '/');
+      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]'));
+      const cg = await page.evaluate(() => {
+        const list1 = document.querySelector('#h-following .hbody > .list');
+        const grid = document.querySelector('#h-following .hbody > [data-hgrid]');
+        const list2 = grid && grid.nextElementSibling;
+        return {
+          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
+          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+        };
+      });
+      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Home card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
+      check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
+      await context.close();
+    }
     // ---- long labels, nothing found ----
     {
       const long = ['a-rather-long-tag-label-that-has-to-wrap', 'another-quite-long-label-for-a-phone', 'third'];
@@ -194,6 +304,24 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       await until(page, () => !document.querySelector('#tagbody .skeleton'));
       const r = await read(page);
       check(r.del.length === 3 && fits(r), `${w}: long labels and nothing found: chips stay, nothing wider than the screen (page ${r.wide}, chips end at ${r.right} of ${r.vw})`);
+      await context.close();
+    }
+    // ---- event/other rows on a tag page are keyboard-reachable and open with Enter ----
+    if (w >= 1025) {
+      const { page, context, state } = await open(browser, w, '/tag/ambient', () => ({ body: { items: [item('Ambient Festival')], tags: [] } }));
+      await page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return {}; }; });
+      await fx.go(page, '/tag/ambient');
+      await until(page, () => document.querySelector('#tagbody [data-hopen]'));
+      const rowMeta = await page.evaluate(() => {
+        const r = document.querySelector('#tagbody [data-hopen]');
+        return { tab: r.getAttribute('tabindex'), role: r.getAttribute('role') };
+      });
+      await page.focus('#tagbody [data-hopen]');
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      const opened = await page.evaluate(() => window.__opened || []);
+      check(rowMeta.tab === '0' && rowMeta.role === 'link' && opened.some((u) => /Ambient%20Festival/.test(u)), `${w}: tag page link row is a link to a screen reader and opens on Enter (${JSON.stringify(rowMeta)}, ${JSON.stringify(opened)})`);
+      check(!state.errors.length, `${w}: no page errors on tag page link row`);
       await context.close();
     }
   }

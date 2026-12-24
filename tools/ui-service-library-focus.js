@@ -32,6 +32,11 @@ const nodeInfo = () => ({
 async function setup(browser, w, opts = {}) {
   const phone = w < 600 && !opts.forceNode;
   const r = await fx.create(browser, w, { mobile: w < 600, zone: opts.zone || 'browser' });
+  await r.context.addInitScript(() => {
+    window.__audioPlays = [];
+    const play0 = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this).catch(() => {}); };
+  });
   const zones = [{ id: 'z1', name: 'Kitchen', transport: 'stopped', queue: [] }];
   if (opts.zone === 'z1' || opts.live) {
     await r.context.routeWebSocket(/\/v1\/events/, (ws) => {
@@ -53,6 +58,9 @@ async function setup(browser, w, opts = {}) {
     offlineReads: 0,
     stalePollHold: null,
     holdNextGet: false,
+    stalePollAsked: false,
+    stalePollServed: false,
+    ownTracks: opts.ownTracks || [],
     svcVer: 1,
     svcGate: null,
     tidalOff: false,
@@ -75,7 +83,7 @@ async function setup(browser, w, opts = {}) {
     if (v === '/zones') return json([{ id: 'z1', name: 'Kitchen', transport: 'stopped', queue: [] }]);
     if (v === '/outputs' || v === '/sources' || v === '/presence' || v === '/playlists') return json([]);
     if (v === '/bookmarks' || v === '/favourites') return json({ uris: [], tracks: [], albums: [], artists: [], other: [] });
-    if (v === '/library/tracks') return json({ tracks: [], next: null });
+    if (v === '/library/tracks') return json({ tracks: sim.ownTracks, next: null });
     if (v === '/library/home') return json({ played: [], added: [], forgotten: [] });
     if (v === '/play-order') return json({ order: [], services: [] });
     if (v.startsWith('/zones/z1') && req.method() !== 'GET') { sim.zoneSent.push(`${req.method()} ${v}`); return json({}); }
@@ -83,8 +91,10 @@ async function setup(browser, w, opts = {}) {
     if (v === '/sources/downloads' && req.method() === 'GET') {
       if (sim.holdNextGet) {
         sim.holdNextGet = false;
+        sim.stalePollAsked = true;
         const snap = sim.jobs.map((j) => ({ ...j }));
         await new Promise((res) => { sim.stalePollHold = res; });
+        sim.stalePollServed = true;
         return json(snap);
       }
       const now = sim.jobs.map(({ ending, ...j }) => j);
@@ -250,12 +260,11 @@ const armGate = (sim, kind) => {
     sim.delFail = false;
     await p.focus('[data-svcdlcancel="j1"]');
     await p.keyboard.press('Enter');
-    await sleep(250);
-    const afterOk = await p.evaluate(() => ({
-      hasJ1: !!document.querySelector('[data-svcdljob="j1"]'),
-      activeCancel: document.activeElement?.dataset?.svcdlcancel || null,
+    const afterOk = await until(() => p.evaluate(() => {
+      if (document.querySelector('[data-svcdljob="j1"]')) return null;
+      return { hasJ1: false, activeCancel: document.activeElement?.dataset?.svcdlcancel || null };
     }));
-    check(!afterOk.hasJ1 && afterOk.activeCancel === 'j2', `${at} svcdl: Cancel removes row immediately and moves focus to j2 (${JSON.stringify(afterOk)})`);
+    check(!!afterOk && !afterOk.hasJ1 && afterOk.activeCancel === 'j2', `${at} svcdl: Cancel removes row immediately and moves focus to j2 (${JSON.stringify(afterOk)})`);
 
     // Navigate away and back in-app while DELETE succeeds on j3 (with j2 still queued) -> j3 clears on return immediately
     if (w === 1280) {
@@ -268,22 +277,25 @@ const armGate = (sim, kind) => {
       await p.waitForSelector('[data-svcdlcancel="j3"]', { timeout: 5000 });
       sim.delHold.forEach((res) => res());
       sim.delHold = null;
-      await sleep(200);
-      check(await p.evaluate(() => !document.querySelector('[data-svcdljob="j3"]')), `${at} svcdl: succeeded Cancel after leaving and returning refreshes #svcdl immediately`);
+      check(!!(await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j3"]')))), `${at} svcdl: succeeded Cancel after leaving and returning refreshes #svcdl immediately`);
       // Re-add j3 for the last-Cancel check below
       sim.jobs.push({ id: 'j3', source: 'tidal', item: 'album:2', title: 'Third Album', total: 2, done: 0, failed: 0, state: 'queued', current: '' });
-      await sleep(2100);
     }
 
     // Stale poll started before Cancel of j2 must not resurrect j2
+    sim.stalePollAsked = false; sim.stalePollServed = false;
+    const pollGet = (x) => x.method() === 'GET' && new URL(x.url()).pathname === '/v1/sources/downloads';
+    const heldAsk = p.waitForRequest(pollGet, { timeout: 10000 });
     sim.holdNextGet = true;
-    await sleep(2100);
+    const heldPoll = await heldAsk;
+    check(!!(await until(() => sim.stalePollAsked)), `${at} svcdl: held poll actually arrived before Cancel`);
     await p.focus('[data-svcdlcancel="j2"]');
     await p.keyboard.press('Enter');
-    await sleep(250);
-    check(await p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')), `${at} svcdl: j2 cleared immediately on Cancel`);
+    check(!!(await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')))), `${at} svcdl: j2 cleared immediately on Cancel`);
+    const heldIn = p.waitForResponse((x) => x.request() === heldPoll, { timeout: 8000 }).then((x) => x.finished()).then(() => true, () => false);
     if (sim.stalePollHold) sim.stalePollHold();
-    await sleep(200);
+    check(await heldIn && !!(await until(() => sim.stalePollServed)), `${at} svcdl: held stale poll actually answered`);
+    await sleep(100);
     check(await p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')), `${at} svcdl: stale poll does not resurrect cancelled j2`);
 
     // A held Enter cancels the one it was pressed on, not the next ones the focus goes to
@@ -309,14 +321,16 @@ const armGate = (sim, kind) => {
     }
     await p.focus('[data-svcdlcancel="j3"]');
     await p.keyboard.press('Enter');
-    await sleep(250);
-    const afterLast = await p.evaluate(() => ({
-      empty: !document.querySelector('#svcdl .list-row'),
-      tag: document.activeElement?.tagName,
-      inMain: !!document.querySelector('#main')?.contains(document.activeElement),
-      inUpload: !!document.querySelector('#libupload')?.contains(document.activeElement),
+    const afterLast = await until(() => p.evaluate(() => {
+      if (document.querySelector('#svcdl .list-row')) return null;
+      return {
+        empty: true,
+        tag: document.activeElement?.tagName,
+        inMain: !!document.querySelector('#main')?.contains(document.activeElement),
+        inUpload: !!document.querySelector('#libupload')?.contains(document.activeElement),
+      };
     }));
-    check(afterLast.empty && /^H[1-4]$/.test(afterLast.tag) && afterLast.inMain && !afterLast.inUpload, `${at} svcdl: last Cancel keeps focus in main without jumping backwards (${JSON.stringify(afterLast)})`);
+    check(!!afterLast && afterLast.empty && /^H[1-4]$/.test(afterLast.tag) && afterLast.inMain && !afterLast.inUpload, `${at} svcdl: last Cancel keeps focus in main without jumping backwards (${JSON.stringify(afterLast)})`);
 
     // Starting a download from Your TIDAL song ⋯ shows #svcdl immediately without waiting 2 s
     await p.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-smore="0"]');
@@ -325,8 +339,7 @@ const armGate = (sim, kind) => {
       const m = [...document.querySelectorAll('[role="menuitem"]')].find((x) => /Download to/.test(x.textContent));
       if (m) m.click();
     });
-    await sleep(250);
-    check(await p.evaluate(() => !!document.querySelector('#svcdl [data-svcdljob="j4"]')), `${at} svcdl: starting download from song menu shows #svcdl immediately`);
+    check(!!(await until(() => p.evaluate(() => !!document.querySelector('#svcdl [data-svcdljob="j4"]')))), `${at} svcdl: starting download from song menu shows #svcdl immediately`);
     if (phone) {
       // Cancelled after a song was saved: the phone keeps that song, so My songs is read again
       sim.jobs = sim.jobs.filter((j) => j.id === 'j4'); Object.assign(sim.jobs[0], { total: 3, done: 1 });
@@ -334,9 +347,32 @@ const armGate = (sim, kind) => {
       const reads = sim.offlineReads;
       await p.click('[data-svcdlcancel="j4"]');
       check(!!(await until(() => sim.offlineReads > reads, 9000)), `${at} svcdl: My songs is drawn again after a Cancel that kept songs (${sim.offlineReads - reads} reads)`);
+
+      // When the last download ends while a row's menu is open on My songs, wait until it is closed before redrawing
+      sim.jobs = [];
+      await p.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-smore="0"]');
+      await p.waitForSelector('[role="menuitem"]', { timeout: 3000 });
+      await p.evaluate(() => {
+        const m = [...document.querySelectorAll('[role="menuitem"]')].find((x) => /Download to/.test(x.textContent));
+        if (m) m.click();
+      });
+      await p.waitForSelector('#svcdl [data-svcdljob="j4"]', { timeout: 3000 });
+      await p.click('[data-svclib="tidal"] [data-svckind="tracks"] [data-smore="0"]');
+      await p.waitForSelector('.popover.menu:not([hidden])', { timeout: 3000 });
+      const readsBeforeDone = sim.offlineReads;
+      await p.evaluate(() => { window.__markMenuRow = document.querySelector('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]'); });
+      Object.assign(sim.jobs[0], { state: 'done', done: 1 });
+      const sawToast = await until(() => p.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded/.test(t.textContent))));
+      await sleep(400); // (time enough for a redraw that didn't wait)
+      const stayedOpen = await p.evaluate(() => !document.querySelector('.popover.menu')?.hidden && !!window.__markMenuRow?.isConnected);
+      check(!!sawToast && stayedOpen && sim.offlineReads === readsBeforeDone, `${at} svcdl: My songs waits to redraw while row menu is open (${sawToast}, ${stayedOpen}, ${sim.offlineReads - readsBeforeDone} reads)`);
+      await p.screenshot({ path: path.join(SHOTS, `after-svcdl-menu-${w}.png`) });
+      await p.keyboard.press('Escape');
+      const redrewAfterClose = await until(() => sim.offlineReads > readsBeforeDone);
+      check(!!redrewAfterClose, `${at} svcdl: My songs redraws once row menu closes (${sim.offlineReads - readsBeforeDone} reads)`);
     }
     sim.jobs = [];
-    await sleep(2100);
+    await until(() => p.evaluate(() => !document.querySelector('#svcdl .list-row')));
 
     // 2. loadSvcLib (!same) preserves focus on exact song button ([data-sfav] on desktop/tablet, [data-smore] on phone) and tile even when new items are prepended
     const songSel = phone ? '[data-svclib="tidal"] [data-svckind="tracks"] [data-smore="0"]' : '[data-svclib="tidal"] [data-svckind="tracks"] [data-sfav="0"]';
@@ -459,28 +495,26 @@ const armGate = (sim, kind) => {
     await fx.go(p, homePath);
     await p.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
     await p.click('#h-svc-new [data-tileplay="0"]');
-    await sleep(100);
-    const startingBar = await p.evaluate(() => ({
-      text: document.querySelector('.np-title')?.textContent || '',
-      spin: document.querySelector('#h-svc-new [data-tileplay="0"]')?.classList.contains('starting') || false,
+    const startingBar = await until(() => p.evaluate(() => {
+      const t = document.querySelector('.np-title')?.textContent || '';
+      const spin = document.querySelector('#h-svc-new [data-tileplay="0"]')?.classList.contains('starting') || false;
+      return /Starting/.test(t) && spin ? { text: t, spin } : null;
     }));
-    check(/Starting/.test(startingBar.text) && startingBar.spin, `${at} playSvcItem: shows Starting immediately on tile play (${JSON.stringify(startingBar)})`);
-    await sleep(600);
-    const clearedBar = await p.evaluate(() => ({
-      text: document.querySelector('.np-title')?.textContent || '',
-      spin: document.querySelector('#h-svc-new [data-tileplay="0"]')?.classList.contains('starting') || false,
+    check(!!startingBar && /Starting/.test(startingBar.text) && startingBar.spin, `${at} playSvcItem: shows Starting immediately on tile play (${JSON.stringify(startingBar)})`);
+    const clearedBar = await until(() => p.evaluate(() => {
+      const t = document.querySelector('.np-title')?.textContent || '';
+      const spin = document.querySelector('#h-svc-new [data-tileplay="0"]')?.classList.contains('starting') || false;
+      return !/Starting/.test(t) && !spin ? { text: t, spin } : null;
     }));
-    check(!/Starting/.test(clearedBar.text) && !clearedBar.spin, `${at} playSvcItem: clears Starting on item fetch failure (${JSON.stringify(clearedBar)})`);
+    check(!!clearedBar && !/Starting/.test(clearedBar.text) && !clearedBar.spin, `${at} playSvcItem: clears Starting on item fetch failure (${JSON.stringify(clearedBar)})`);
 
     if (phone) {
       await p.waitForSelector('#h-trending-albums [data-tileplay="0"]', { timeout: 5000 });
       await p.click('#h-trending-albums [data-tileplay="0"]');
-      await sleep(100);
-      const phoneStarting = await p.evaluate(() => /Starting/.test(document.querySelector('.np-title')?.textContent || ''));
-      check(phoneStarting, `${at} playItemPage: shows Starting immediately on trending album tile play`);
-      await sleep(600);
-      const phoneCleared = await p.evaluate(() => !/Starting/.test(document.querySelector('.np-title')?.textContent || ''));
-      check(phoneCleared, `${at} playItemPage: clears Starting on failure`);
+      const phoneStarting = await until(() => p.evaluate(() => /Starting/.test(document.querySelector('.np-title')?.textContent || '')));
+      check(!!phoneStarting, `${at} playItemPage: shows Starting immediately on trending album tile play`);
+      const phoneCleared = await until(() => p.evaluate(() => !/Starting/.test(document.querySelector('.np-title')?.textContent || '')));
+      check(!!phoneCleared, `${at} playItemPage: clears Starting on failure`);
 
       // Node zone on phone-width node client: playSvcItem holds zone turn and shows "Starting on Kitchen…" immediately
       const nz = await setup(browser, w, { zone: 'z1', forceNode: true });
@@ -489,17 +523,19 @@ const armGate = (sim, kind) => {
       await fx.go(nz.page, '/home');
       await nz.page.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
       await nz.page.click('#h-svc-new [data-tileplay="0"]');
-      await sleep(120);
-      const svcZoneStart = await nz.page.evaluate(() => document.querySelector('.np-title')?.textContent || '');
-      check(/Starting on Kitchen/.test(svcZoneStart), `${at} playSvcItem(node zone): shows Starting on Kitchen immediately (${svcZoneStart})`);
-      await sleep(600);
-      const svcZoneClear = await nz.page.evaluate(() => document.querySelector('.np-title')?.textContent || '');
-      check(!/Starting/.test(svcZoneClear), `${at} playSvcItem(node zone): clears Starting on failure (${svcZoneClear})`);
+      const svcZoneStart = await until(() => nz.page.evaluate(() => {
+        const t = document.querySelector('.np-title')?.textContent || '';
+        return /Starting on Kitchen/.test(t) ? t : null;
+      }));
+      check(!!svcZoneStart && /Starting on Kitchen/.test(svcZoneStart), `${at} playSvcItem(node zone): shows Starting on Kitchen immediately (${svcZoneStart})`);
+      const svcZoneClear = await until(() => nz.page.evaluate(() => !/Starting/.test(document.querySelector('.np-title')?.textContent || '')));
+      check(!!svcZoneClear, `${at} playSvcItem(node zone): clears Starting on failure`);
       check(!nz.state.errors.length, `${at} node zone: no page errors (${nz.state.errors.join(' | ')})`);
       await nz.context.close();
     }
 
-    // 5. shuffleAllMine shows timeout error rather than "Nothing to shuffle yet" when 20s readWait aborts
+    // 5. shuffleAllMine shows timeout error rather than "Nothing to shuffle yet" when 12s readWait aborts,
+    //    and still shuffles & plays own songs while a service is slow
     if (w === 1280) {
       const relShuf = armGate(sim, 'tracks');
       await p.evaluate(() => {
@@ -508,18 +544,33 @@ const armGate = (sim, kind) => {
         window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 12000 ? 200 : ms, ...rest);
       });
       await p.click('#hshufmine');
-      await sleep(450);
-      const shufMsg = await p.evaluate(() => {
-        if (window.__restoreTimeout) window.__restoreTimeout();
-        return [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ');
-      });
-      check(/did not load/.test(shufMsg) && !/Nothing to shuffle yet/.test(shufMsg), `${at} shuffleAllMine: a service that is too slow is said, not "nothing to shuffle" (${shufMsg})`);
+      const shufMsg = await until(() => p.evaluate(() => {
+        const txt = [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ');
+        return /did not load/.test(txt) ? txt : null;
+      }));
+      await p.evaluate(() => { if (window.__restoreTimeout) window.__restoreTimeout(); });
+      check(!!shufMsg && /did not load/.test(shufMsg) && !/Nothing to shuffle yet/.test(shufMsg), `${at} shuffleAllMine: a service that is too slow is said, not "nothing to shuffle" (${shufMsg})`);
       relShuf();
-      await sleep(100);
+
+      const ownShuf = await setup(browser, w, { ownTracks: [{ id: 1, title: 'Own Song', artists: [{ name: 'Local Band' }], album: { id: 1, title: 'Own Album' }, duration_ms: 60000 }] });
+      const relOwn = armGate(ownShuf.sim, 'tracks');
+      await fx.go(ownShuf.page, '/home');
+      await ownShuf.page.waitForSelector('#hshufmine', { timeout: 5000 });
+      await ownShuf.page.evaluate(() => {
+        const orig = window.setTimeout;
+        window.__restoreTimeout = () => { window.setTimeout = orig; };
+        window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 12000 ? 200 : ms, ...rest);
+      });
+      await ownShuf.page.click('#hshufmine');
+      const ownPlayed = await until(() => ownShuf.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/library\/tracks\/1\/file/.test(u))));
+      await ownShuf.page.evaluate(() => { if (window.__restoreTimeout) window.__restoreTimeout(); });
+      check(!!ownPlayed, `${at} shuffleAllMine: shuffles and plays own songs while a service is slow (${ownPlayed})`);
+      relOwn();
+      await ownShuf.context.close();
     }
 
     if (w === 1280) {
-      // Pressed on This browser, then Kitchen picked while the songs are read: Kitchen's queue is left alone
+      // Pressed on This browser, then Kitchen picked while the songs are read: plays in This browser and leaves Kitchen's queue alone
       const hz = await setup(browser, w, { live: true });
       hz.sim.itemDelay = 2500;
       await fx.go(hz.page, homePath);
@@ -531,8 +582,8 @@ const armGate = (sim, kind) => {
       const onKitchen = await until(() => hz.page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen'), 1500);
       const inTime = hz.sim.itemAnswers === 0;
       await until(() => hz.sim.itemAnswers > 0);
-      await sleep(700);
-      check(readAsked && onKitchen && inTime && !hz.sim.zoneSent.length, `${at} playSvcItem: a play meant for This browser is not sent to the zone picked meanwhile (${readAsked}, ${onKitchen}, ${inTime}, ${hz.sim.zoneSent.join(', ')})`);
+      const playedHere = await until(() => hz.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\/2/.test(u))));
+      check(readAsked && onKitchen && inTime && !!playedHere && !hz.sim.zoneSent.length, `${at} playSvcItem: a play meant for This browser plays in This browser and is not sent to Kitchen (${readAsked}, ${onKitchen}, ${inTime}, ${playedHere}, ${hz.sim.zoneSent.join(', ')})`);
       await hz.context.close();
     }
 

@@ -362,6 +362,27 @@ const CASES = [
           check(!state.errors.length, `${width} Try again in place: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
+      if (width === 1280) {
+        // Keyboard Try again on Your Pubky tags when 0 genres, 0 songs, and no #genretags switch:
+        // returning 0 tags moves focus onto the section heading instead of document.body
+        const { page, context, state } = await fx.create(browser, width, { tracks: [], fixtures: { '/library/stats': stats(0) } });
+        try {
+          let reads = 0;
+          await page.route((u) => u.pathname === '/v1/tags', (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            if (++reads === 1) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'the node is busy' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [] }) });
+          });
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#mytags [data-retry]', { timeout: 8000 });
+          await page.focus('#mytags [data-retry]');
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => !document.querySelector('#mytags [data-retry]'), null, { timeout: 3000 });
+          const focused = await page.evaluate(() => ({ tag: document.activeElement?.tagName, text: document.activeElement?.textContent?.trim(), navfocus: document.activeElement?.dataset?.navfocus != null }));
+          check(focused.tag === 'H3' && focused.text === 'Your Pubky tags' && focused.navfocus, `${width}: empty tags Try again moves focus to heading (${JSON.stringify(focused)})`);
+          check(!state.errors.length, `${width} empty tags Try again: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
       {
         // (g) A tags re-read after turning the switch on answers while a redraw of Genres is still
         // waiting on /library/genres: the redraw must keep the newer tags instead of drawing its own

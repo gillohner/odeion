@@ -147,14 +147,17 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
             hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
             await page.locator('#plname').fill('Road');
-            answer(); await offered(); await sleep(100);
+            await page.evaluate(() => { window.__oldPlName = document.querySelector('#plname'); });
+            answer(); await offered();
+            await until(() => page.evaluate(() => { const n = document.querySelector('#plname'); return !!n && n !== window.__oldPlName; }));
             const typing = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(typing.path === '/playlists' && typing.name === 'Road' && typing.open.includes('Open collection'), `${tag}: someone typing a name meanwhile stays (${typing.path}, "${typing.name}"), with ${JSON.stringify(typing.open)}`);
             // 6. A name typed and left (the box lost the keyboard): stay, the name is kept.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
             hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
-            await page.locator('#plname').fill('Road'); await page.evaluate(() => document.activeElement && document.activeElement.blur());
-            answer(); await offered(); await sleep(100);
+            await page.locator('#plname').fill('Road'); await page.evaluate(() => { document.activeElement && document.activeElement.blur(); window.__oldPlName = document.querySelector('#plname'); });
+            answer(); await offered();
+            await until(() => page.evaluate(() => { const n = document.querySelector('#plname'); return !!n && n !== window.__oldPlName; }));
             const leftName = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, focus: document.activeElement === document.body, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
             check(leftName.path === '/playlists' && leftName.name === 'Road' && leftName.focus && leftName.open.includes('Open collection'), `${tag}: a name typed and left meanwhile keeps them there (${leftName.path}, "${leftName.name}"), with ${JSON.stringify(leftName.open)}`);
             // 7. Create pressed meanwhile (the page is drawn again, the box empty): stay; the toast offers Open playlist.

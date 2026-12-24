@@ -116,10 +116,23 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
           });
           check(repeatCheck.enterRepeat && repeatCheck.spaceRepeat && !repeatCheck.enterFresh && !repeatCheck.spaceFresh && repeatCheck.text === 'None' && repeatCheck.checked === tracks.length, `${at}: holding Enter/Space on All ignores key repeat (${JSON.stringify(repeatCheck)})`);
           await page.keyboard.press('Enter');
-          // Stop selecting: the page's usual bottom edge is back
-          await page.click('.selbar [data-sel="cancel"]'); await sleep(100);
+          // Stop selecting from the keyboard returns focus to Select (and puts the page's bottom edge back)
+          await page.focus('.selbar [data-sel="cancel"]');
+          await page.keyboard.press('Enter'); await sleep(100);
           const pad1 = await pad(page);
-          check(!(await page.$('.selbar')) && pad1 === pad0, `${at}: Stop selecting puts the page's bottom edge back (${padOn} → ${pad1} px)`);
+          const afterCancel = await page.evaluate(() => document.activeElement && document.activeElement.matches('[data-selstart]'));
+          check(!(await page.$('.selbar')) && pad1 === pad0 && afterCancel, `${at}: Stop selecting via keyboard returns focus to Select and restores bottom edge (${padOn} → ${pad1} px, focus ${afterCancel})`);
+          // Escape from inside .selbar and from a row checkbox both return focus to Select
+          await sel.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.selbar [data-sel="all"]');
+          await page.focus('.selbar [data-sel="all"]');
+          await page.keyboard.press('Escape'); await sleep(100);
+          const afterEscBar = await page.evaluate(() => !document.querySelector('.selbar') && document.activeElement && document.activeElement.matches('[data-selstart]'));
+          check(afterEscBar, `${at}: Escape from .selbar closes Select and returns focus to Select`);
+          await sel.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.selbox input');
+          await page.locator('.selbox input').first().focus();
+          await page.keyboard.press('Escape'); await sleep(100);
+          const afterEscBox = await page.evaluate(() => !document.querySelector('.selbar') && document.activeElement && document.activeElement.matches('[data-selstart]'));
+          check(afterEscBox, `${at}: Escape from row checkbox closes Select and returns focus to Select`);
           // Signed out hides .selbar immediately
           await sel.click(); await page.waitForSelector('.selbar');
           await page.evaluate(() => document.body.classList.add('signedout'));
@@ -130,6 +143,171 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
           check(state.errors.length === 0, `${at}: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
         } finally { await context.close(); }
       }
+    }
+    // Tag… and Add to collection… from the keyboard: failed Tag… stays open with an error; success returns focus to Select
+    {
+      const { context, page, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
+      try {
+        let tagStatus = 500;
+        await page.route('**/v1/tags/tracks', (r) => (r.request().method() === 'POST'
+          ? r.fulfill({ status: tagStatus, contentType: 'application/json', body: JSON.stringify(tagStatus === 200 ? { label: 'ambient', tagged: 1, already: 0, skipped_no_identity: 0 } : { error: 'homeserver down' }) })
+          : r.continue()));
+        await page.route('**/v1/playlists/c1/items', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.focus('#isongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#isongs .selbox input');
+        await page.locator('#isongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        // All PUT /tags failing keeps Select open and warns instead of "Tagged 0 songs"
+        await page.focus('.selbar [data-sel="tag"]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'ambient');
+        await page.keyboard.press('Enter');
+        const said = await page.waitForFunction(() => document.querySelector('dialog[open] #tdmsg')?.textContent.trim(), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+        const typed = await page.evaluate(() => ({ val: document.querySelector('dialog[open] #tdinput')?.value, focus: document.activeElement?.id }));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.sel === 'tag', null, { timeout: 5000 }).catch(() => {});
+        const failedTag = await page.evaluate(() => ({ bar: !!document.querySelector('.selbar'), focusSel: document.activeElement?.dataset?.sel }));
+        check(/homeserver down/.test(said) && typed.val === 'ambient' && typed.focus === 'tdinput' && failedTag.bar && failedTag.focusSel === 'tag', `Tag… failing says why with the word kept, and closing it goes back to Tag with Select open (${JSON.stringify({ said, ...typed, ...failedTag })})`);
+        // Succeeding Tag… closes Select and returns focus to Select
+        tagStatus = 200;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'ambient');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const okTagFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#isongs [data-selstart]'));
+        check(okTagFocus, `Tag… succeeding via keyboard closes Select and returns focus to Select (${okTagFocus})`);
+        // Add to collection… succeeding via keyboard closes Select and returns focus to Select
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#isongs .selbox input');
+        await page.locator('#isongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="playlist"]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        await page.locator('dialog[open] [data-ppi]').first().click();
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const okPlFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#isongs [data-selstart]'));
+        check(okPlFocus, `Add to collection… succeeding closes Select and returns focus to Select (${okPlFocus})`);
+        // If the selecting section becomes hidden before Select closes, focus falls back to the page h1
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#isongs .selbox input');
+        await page.locator('#isongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="tag"]');
+        await page.evaluate(() => { document.querySelector('#isongs').hidden = true; });
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] #tdinput');
+        await page.fill('dialog[open] #tdinput', 'hidden-test');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const hiddenFallback = await page.evaluate(() => document.activeElement && document.activeElement.matches('.hero h1'));
+        check(hiddenFallback, `hidden section on Select close falls back to page h1 (${hiddenFallback})`);
+        check(state.errors.length === 0, `Tag…/Collection… focus: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    // Collection Select -> Remove via keyboard: fail -> Select, partial -> Select, 1 left -> row ⋯, empty -> section heading, click-away -> not stolen
+    {
+      let plTracks = tracks.slice(0, 3);
+      let failDel = true; let holdDel = null;
+      const sum = { ...summary, items: 3 };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: plTracks, collections: [sum] });
+      await page.route(/\/v1\/playlists\/c1/, async (r) => {
+        const req = r.request(); const u = new URL(req.url());
+        if (u.pathname === '/v1/playlists/c1' && req.method() === 'GET') {
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...sum, items: plTracks.length }, playlist: { ...sum, items: plTracks.map((t) => ({ uri: `track:${t.id}` })) }, tracks: plTracks, entries: plTracks.map((t) => ({ kind: 'track', uri: `track:${t.id}` })), local_tracks: [] }) });
+        }
+        if (u.pathname === '/v1/playlists/c1/play-from' && req.method() === 'GET') {
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: plTracks.map((t, k) => ({ index: k, uri: `track:${t.id}`, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' } })) }) });
+        }
+        if (u.pathname.startsWith('/v1/playlists/c1/items/') && req.method() === 'DELETE') {
+          if (holdDel) await holdDel;
+          if (failDel) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver down' }) });
+          const idx = Number(u.pathname.split('/').pop());
+          plTracks.splice(idx, 1);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        }
+        return r.continue();
+      });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        // 1. Failed delete returns focus to Select after hold ends
+        await page.focus('#plsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#plsongs .selbox input');
+        await page.locator('#plsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#plsongs[inert]'), null, { timeout: 5000 });
+        const failFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#plsongs [data-selstart]:not(.selone)'));
+        check(failFocus, `Collection Select -> Remove fail: focus returns to Select (${failFocus})`);
+
+        // 2. Partial remove (3 -> 2) returns focus to redrawn Select
+        failDel = false;
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#plsongs .selbox input');
+        await page.locator('#plsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#plsongs[inert]') && document.querySelectorAll('#plsongs .srow').length === 2, null, { timeout: 5000 });
+        const partialFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#plsongs [data-selstart]:not(.selone)'));
+        check(partialFocus, `Collection Select -> Remove partial (3→2): focus moves to Select (${partialFocus})`);
+
+        // 3. Remove leaving 1 song (.selone hides Select): focus moves to remaining song's ⋯
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#plsongs .selbox input');
+        await page.locator('#plsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#plsongs[inert]') && document.querySelectorAll('#plsongs .srow').length === 1, null, { timeout: 5000 });
+        const oneLeftFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#plsongs [data-smore]'));
+        check(oneLeftFocus, `Collection Select -> Remove to 1 song: focus moves to song ⋯ instead of hidden Select (${oneLeftFocus})`);
+
+        // 4. User click-away while Remove is in flight does not steal focus after hold finishes
+        plTracks = tracks.slice(0, 2);
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        let relDel; holdDel = new Promise((res) => { relDel = res; });
+        await page.focus('#plsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#plsongs .selbox input');
+        await page.locator('#plsongs .selbox input').first().focus();
+        await page.keyboard.press('Space');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await sleep(80);
+        const pt = await page.locator('#search').evaluate((el) => { const r = el.parentElement.getBoundingClientRect(); return { x: r.right + 20, y: r.top + 4 }; });
+        await page.mouse.click(pt.x, pt.y);
+        relDel(); holdDel = null;
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#plsongs[inert]') && document.querySelectorAll('#plsongs .srow').length === 1, null, { timeout: 5000 });
+        const awayFocus = await page.evaluate(() => document.activeElement === document.body);
+        check(awayFocus, `Collection Select -> Remove click-away: focus is not stolen back (${awayFocus})`);
+
+        // 5. Removing all remaining songs moves focus to #plsongs .section-head h3
+        plTracks = tracks.slice(0, 2);
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.focus('#plsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar [data-sel="all"]');
+        await page.focus('.selbar [data-sel="all"]');
+        await page.keyboard.press('Enter');
+        await page.focus('.selbar [data-sel="remove"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar') && !document.querySelector('#plsongs[inert]') && document.querySelectorAll('#plsongs .srow').length === 0, null, { timeout: 5000 });
+        const emptyFocus = await page.evaluate(() => document.activeElement && document.activeElement.matches('#plsongs .section-head h3'));
+        check(emptyFocus, `Collection Select -> Remove all songs: focus moves to Songs heading (${emptyFocus})`);
+        check(state.errors.length === 0, `Collection Select -> Remove focus: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
     }
     // Sign-out via showLogin (401 with no token) ends selection and removes .selbar and .selbox
     {

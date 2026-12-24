@@ -1,5 +1,5 @@
 // A song played from a service says "Playing from <service>" only when it plays. On This browser, a
-// Bookmarks row's Play for a song not in the library first asks where it plays from (1.5 s here);
+// Bookmarks row's Play for a song not in the library first asks where it plays from (5 s here, 1.5 s alone);
 // Bookmarks' Play pressed meanwhile is the last word, so the song found late starts nothing, and now
 // it says nothing either (before: "Playing from TIDAL" while Bookmarks' songs played on). With no
 // later press the song plays and the toast says so, as before.
@@ -46,13 +46,13 @@ const src = (page) => page.evaluate(() => (document.querySelector('audio') && do
 
 async function run(browser, width, later) {
   const at = `${width} ${later ? "Bookmarks' Play pressed while the row's song is found" : 'the row\'s Play alone'}`;
-  const { page, context, state } = await fx.create(browser, width, { fixtures, zone: 'browser', delay: (v) => (v === '/discover/play' ? 1500 : 0) });
+  const { page, context, state } = await fx.create(browser, width, { fixtures, zone: 'browser', delay: (v) => (v === '/discover/play' ? (later ? 5000 : 1500) : 0) });
   await logToasts(page);
   let answered = 0; page.on('requestfinished', (r) => { if (new URL(r.url()).pathname === '/v1/discover/play') answered++; });
   try {
     await fx.go(page, '/favourites');
     const play = page.locator('#favother .list-row [data-dplay]').first();
-    const there = await play.waitFor({ timeout: 5000 }).then(() => true, () => false) && await page.locator('#favplay').waitFor({ timeout: 3000 }).then(() => true, () => false);
+    const there = await play.waitFor({ timeout: 15000 }).then(() => true, () => false) && await page.locator('#favplay').waitFor({ timeout: 3000 }).then(() => true, () => false);
     check(there, `${at}: the row's Play and Bookmarks' Play are there`);
     if (!there) return;
     await page.waitForTimeout(300);
@@ -62,9 +62,9 @@ async function run(browser, width, later) {
       await page.click('#favplay');
       const ms = Date.now() - t0;
       const first = await page.waitForFunction(() => /\/library\/tracks\/21\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 3000 }).then(() => true, () => false);
-      check(first && ms < 1200, `${at}: Bookmarks' Play, ${ms} ms after the row's, plays Bookmarks' songs (${await src(page)})`);
+      check(first && ms < 4700, `${at}: Bookmarks' Play, ${ms} ms after the row's, plays Bookmarks' songs (${await src(page)})`);
     }
-    for (let k = 0; k < 80 && !answered; k++) await page.waitForTimeout(50);
+    for (let k = 0; k < 200 && !answered; k++) await page.waitForTimeout(50);
     check(answered === 1, `${at}: where the song plays from is answered (${answered})`);
     await page.waitForTimeout(800); // (what it starts, and says, once found)
     const said = await page.evaluate(() => window.__toasts);
@@ -91,17 +91,17 @@ async function runKitchen(browser, width) {
   const album = { ...fx.track.album, id: 7, title: 'Album Seven', album_artist: 'Sefa', year: 2020, tracks: 3 };
   const kfix = { ...fixtures, ...kitchenFixtures, '/favourites': { body: { ...fixtures['/favourites'].body, uris: [...fixtures['/favourites'].body.uris, 'album:7'], albums: [album] } }, '/library/albums/7/tracks': { body: { tracks: albumSongs } } };
   for (const t of albumSongs) kfix[`/library/tracks/${t.id}`] = { body: t };
-  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: 'kitchen', delay: (v) => (v === '/library/albums/7/tracks' ? 3000 : 0) });
+  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: 'kitchen', delay: (v) => (v === '/library/albums/7/tracks' ? 7000 : 0) });
   await kitchenEvents(context);
   await logToasts(page);
   try {
     await fx.go(page, '/favourites');
     const tile = page.locator('.tile[data-album="7"] [data-tileplay]');
     const play = page.locator('#favother .list-row [data-dplay]').first();
-    const there = await tile.waitFor({ state: 'attached', timeout: 5000 }).then(() => true, () => false) && await play.waitFor({ timeout: 5000 }).then(() => true, () => false);
+    const there = await tile.waitFor({ state: 'attached', timeout: 15000 }).then(() => true, () => false) && await play.waitFor({ timeout: 15000 }).then(() => true, () => false);
     check(there, `${at}: the album's Play and the row's Play are there`);
     if (!there) return;
-    await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
     const t0 = Date.now();
     const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).length;
     await tile.click();
@@ -113,8 +113,8 @@ async function runKitchen(browser, width) {
     await page.click('#zonepop [data-zone="browser"]');
     const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'browser', null, { timeout: 2000 }).then(() => true, () => false);
     const ms = Date.now() - t0;
-    check(switched && ms < 2800, `${at}: the zone is This browser before the album is read (${ms} ms)`);
-    const started = await page.waitForFunction(() => /\/library\/tracks\/31\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 4000 }).then(() => true, () => false);
+    check(switched && ms < 6700, `${at}: the zone is This browser before the album is read (${ms} ms)`);
+    const started = await page.waitForFunction(() => /\/library\/tracks\/31\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 12000 }).then(() => true, () => false);
     await page.screenshot({ path: path.join(SHOTS, `kitchen-then-browser-${width}.png`) });
     check(started, `${at}: once read, the album plays on This browser (${await src(page)})`);
     check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
@@ -122,8 +122,8 @@ async function runKitchen(browser, width) {
 }
 
 // What a song found on a service says on Kitchen: `how` is 'slow' (Kitchen answers the queue after
-// 1.5 s), 'refused' (it answers with an error), 'youtube' (found on YouTube, which Kitchen can't play)
-// or 'add' (a Home song's Add to queue, answered after 1.5 s); 'deezer' is the row's Play on This
+// 5 s), 'refused' (it answers with an error), 'youtube' (found on YouTube, which Kitchen can't play)
+// or 'add' (a Home song's Add to queue, answered after 5 s); 'deezer' is the row's Play on This
 // browser for a song found on Deezer; 'switch' is 'slow' with the zone switched to This browser
 // while Kitchen takes the song
 const YT = 'youtube:video:dQw4w9WgXcQ';
@@ -133,7 +133,7 @@ async function runZoneSays(browser, width, how) {
   if (how === 'youtube') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: YT, title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } };
   if (how === 'deezer') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'deezer', label: 'Deezer' }, items: [{ uri: 'deezer:track:77', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 30000, image: null }], track_ids: [], connect: [] } };
   const slow = how === 'slow' || how === 'add' || how === 'switch';
-  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: how === 'deezer' ? 'browser' : 'kitchen', delay: (v, m) => (slow && m === 'POST' && v === '/zones/kitchen/queue' ? 1500 : 0) });
+  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: how === 'deezer' ? 'browser' : 'kitchen', delay: (v, m) => (slow && m === 'POST' && v === '/zones/kitchen/queue' ? 5000 : 0) });
   await kitchenEvents(context);
   if (how === 'refused') await page.route('**/v1/zones/kitchen/queue', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Kitchen is not answering' }) }) : r.fallback()));
   await logToasts(page);
@@ -142,10 +142,10 @@ async function runZoneSays(browser, width, how) {
   try {
     await fx.go(page, how === 'add' ? '/home/trending-songs' : '/favourites');
     const press = how === 'add' ? page.locator('[data-srow] [data-smore]').first() : page.locator('#favother .list-row [data-dplay]').first();
-    const there = await press.waitFor({ timeout: 5000 }).then(() => true, () => false);
+    const there = await press.waitFor({ timeout: 15000 }).then(() => true, () => false);
     check(there, `${at}: the ${how === 'add' ? "song's menu" : "row's Play"} is there`);
     if (!there) return;
-    if (how !== 'deezer') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+    if (how !== 'deezer') await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
     const t0 = Date.now();
     const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue' && h.at >= t0).length;
     await press.click();
@@ -169,7 +169,7 @@ async function runZoneSays(browser, width, how) {
     } else {
       for (let k = 0; k < 40 && !sent() && !answered; k++) await page.waitForTimeout(50); // (a refused POST is answered by its own route: not in state.hits)
       if (slow) {
-        await page.waitForTimeout(700); // (Kitchen still has the queue: 1.5 s)
+        await page.waitForTimeout(700); // (Kitchen still has the queue: 5 s)
         const before = await said();
         check(sent() === 1 && !answered && !before.some((s) => /^Playing from/.test(s)), `${at}: while Kitchen takes the song, no "Playing from TIDAL" yet (${sent()} sent, ${answered} answered, ${JSON.stringify(before)})`);
       }
@@ -179,7 +179,7 @@ async function runZoneSays(browser, width, how) {
         const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'browser', null, { timeout: 1000 }).then(() => true, () => false);
         check(switched && !answered, `${at}: the zone is This browser before Kitchen has the song (${answered} answered)`);
       }
-      for (let k = 0; k < 60 && !answered; k++) await page.waitForTimeout(50);
+      for (let k = 0; k < 200 && !answered; k++) await page.waitForTimeout(50);
       await page.waitForTimeout(400);
       const all = await said();
       await page.screenshot({ path: path.join(SHOTS, `kitchen-${how}-${width}.png`) });
@@ -192,6 +192,55 @@ async function runZoneSays(browser, width, how) {
   } finally { await context.close(); }
 }
 
+// (`add`: a saved song added to the queue meanwhile, while the song is found ('found') or while Spotify's
+// devices are read ('devices'). Spotify plays on its own device, so it still starts)
+async function runSpotifyStale(browser, width, add) {
+  const at = `${width} This browser, slow Spotify Connect ${add ? `with a song added to the queue meanwhile (${add})` : "overtaken by Bookmarks' Play"}`;
+  const spFix = {
+    ...fixtures,
+    '/discover/play': { body: { uri: ELSE, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, spotify_uris: ['spotify:track:99'], items: [], track_ids: [], connect: [] } },
+    '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] },
+    '/sources/spotify/play': { body: {} },
+  };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: spFix, zone: 'browser', delay: () => 0 });
+  await logToasts(page);
+  // (the answer it waits for is held until the other press is in)
+  let devices = 0; let finds = 0; let go; const held = new Promise((r) => { go = r; }); const found = add === 'found';
+  await page.route('**/v1/sources/spotify/devices', async (r) => { devices++; if (!found) await held; return r.fallback(); });
+  if (found) await page.route('**/v1/discover/play*', async (r) => { finds++; await held; return r.fallback(); });
+  try {
+    await fx.go(page, '/favourites');
+    const play = page.locator('#favother .list-row [data-dplay]').first();
+    await play.waitFor({ timeout: 15000 });
+    await page.locator('#favplay').waitFor({ timeout: 3000 });
+    await page.waitForTimeout(200);
+    await play.click();
+    const asked = () => devices;
+    if (add !== 'found') { for (let k = 0; k < 40 && !asked(); k++) await page.waitForTimeout(50); check(asked() === 1, `${at}: Spotify's devices are asked for first (${asked()})`); }
+    if (found) for (let k = 0; k < 80 && !finds; k++) await page.waitForTimeout(50);
+    if (add) {
+      const row = page.locator('#favsongs .track').first(); await row.hover();
+      await row.locator('[data-act="more"]').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+      await page.waitForFunction(() => (window.__toasts || []).includes('Added to queue'), null, { timeout: 3000 });
+      const sp = () => state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+      check(sp() === 0 && asked() === (add === 'found' ? 0 : 1), `${at}: the song is in before Spotify is asked to play (${asked()} asks for its devices)`);
+      go();
+      for (let k = 0; k < 120 && !sp(); k++) await page.waitForTimeout(50);
+      check(sp() === 1, `${at}: Spotify still starts (${sp()})`);
+      check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      return;
+    }
+    await page.click('#favplay');
+    await page.waitForFunction(() => /\/library\/tracks\/21\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 3000 });
+    const read = page.waitForResponse((r) => /spotify\/devices/.test(r.url())); go(); await (await read).finished(); await page.waitForTimeout(400);
+    const spCalls = state.hits.filter((h) => h.v === '/sources/spotify/play').length;
+    const said = await page.evaluate(() => window.__toasts);
+    check(spCalls === 0 && !said.includes('Playing on Spotify'), `${at}: superseded Spotify Connect plan does not start Spotify (${spCalls} calls, ${JSON.stringify(said)})`);
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -200,6 +249,7 @@ async function runZoneSays(browser, width, how) {
         try { await run(browser, width, later); } catch (e) { failed++; console.log(`FAIL ${width} ${later ? 'late' : 'alone'}: ${e.message}`); }
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
+      for (const add of ['', 'found', 'devices']) { try { await runSpotifyStale(browser, width, add); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale${add ? ' add' : ''}: ${e.message}`); } }
       for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer', 'switch']) {
         try { await runZoneSays(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} kitchen ${how}: ${e.message}`); }
       }

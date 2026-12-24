@@ -35,7 +35,7 @@ const fixtures = {
 
 // (Spotify Connect: one active device, so a Play there needs no device pick)
 const connectFixtures = { ...fixtures,
-  '/item/album/lib-7': { body: { ...albumPage, plays_from: { service: 'spotify', kind: 'album', id: 'album:sp7', label: 'Spotify · plays on a Connect device', url: 'https://open.spotify.com/album/sp7', mode: 'connect' }, connect: ['spotify'], songs: [{ ...song, uri: 'spotify:track:sp1' }] } },
+  '/item/album/lib-7': { body: { ...albumPage, plays_from: { service: 'spotify', kind: 'album', id: 'album:sp7', label: 'Spotify · plays on a Connect device', url: 'https://open.spotify.com/album/sp7', mode: 'connect' }, connect: ['spotify'], songs: [{ ...song, uri: 'spotify:track:sp1' }, { ...song, no: 2, title: 'Spotify only', uri: 'spotify:track:sp2', track_id: null, id: 'sp-2', page: 'sp-2' }] } },
   '/sources/spotify/devices': { body: [{ id: 'sp-phone', name: 'Phone', type: 'Smartphone', is_active: true }] },
   '/sources/spotify/play': { body: {} } };
 
@@ -136,6 +136,22 @@ async function connectCase(page, state, context, width) {
   check(!sent().some((s) => /spotify/.test(s)), `${tag}: nothing goes to Spotify (${sent().join(', ')})`);
   check(!toasts.some((t) => /Playing on Spotify/.test(t)) && toasts.includes(want), `${tag}: the toast says "${want}" only (${toasts.join(' | ')})`);
   await page.screenshot({ path: path.join(SHOTS, `after-item-radio-${width}-connect.png`) });
+  // Play next and Add to queue there: the library's own file goes into the queue, nothing starts on Spotify
+  for (const add of ['Play next', 'Add to queue']) {
+    const m = state.hits.length; const since = () => state.hits.slice(m).filter((h) => h.m !== 'GET' || /spotify/.test(h.v)).map((h) => `${h.m} ${h.v}`);
+    await page.click('#isongs [data-smore="0"]', { force: true });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: add }).click();
+    for (let i = 0; i < 100 && !since().length; i++) await page.waitForTimeout(50);
+    check(since()[0] === 'POST /zones/z1/queue' && !since().some((s) => /spotify/.test(s)), `${tag}: ${add} puts the library's song in the Kitchen's queue, nothing starts on Spotify (${since().join(', ')})`);
+  }
+  // (a song only Spotify has can't go into a queue: it says so)
+  for (const add of ['Play next', 'Add to queue']) {
+    const m = state.hits.length; await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.click('#isongs [data-smore="1"]', { force: true });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: add }).click();
+    const told = await page.waitForFunction(() => /can’t join this queue|Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+    check(/can’t join this queue/.test(told) && !state.hits.slice(m).some((h) => /spotify/.test(h.v) || (h.m !== 'GET' && /\/queue$/.test(h.v))), `${tag}: ${add} of a song only Spotify has says it can't be queued and starts nothing (${told})`);
+  }
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();
 }

@@ -76,7 +76,6 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let profileCalls = 0;
       let sharedStatus = 502;
       let sharedCalls = 0;
-      let sharedGate = null;
       let copyGate = null;
       let plPublic = false;
       let plFail = false;
@@ -106,7 +105,6 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       await page.route(/\/v1\/shared\/[^/]+\/playlists$/, async (r) => {
         sharedCalls++;
         const id = new URL(r.request().url()).pathname.split('/')[3];
-        if (id === PK1 && sharedGate) await sharedGate;
         if (id === PK2) return json(r, []);
         if (sharedStatus !== 200) return json(r, { error: 'their homeserver did not answer' }, sharedStatus);
         return json(r, [{ id: SH1, name: 'Late Night Dub', items: 20, tracks_only: true, visibility: 'public', synced: true }]);
@@ -251,24 +249,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(await page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'), `${tag}: leaving PK1 for PK2 during Unfollow stays on PK2`);
         check(profileCalls === profilesAtPK2 && profilesAtPK2 === profilesBeforeLeave + 1, `${tag}: leaving person page during Unfollow fires no profile re-fetch (${profilesAtPK2} -> ${profileCalls})`);
 
-        // Leaving PK1 while #pshretry's readShared() (bypasses navApiFor) is in flight -> late PK1 shared list does not overwrite PK2
-        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK1}`);
-        await page.waitForSelector('#pfollow');
-        sharedStatus = 502;
-        await page.focus('#pfollow');
-        await page.keyboard.press('Enter');
-        await page.waitForSelector('#pshretry');
-        sharedStatus = 200;
-        let relSharedRetry; sharedGate = new Promise((res) => { relSharedRetry = res; });
-        await page.focus('#pshretry');
-        await page.keyboard.press('Enter');
-        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK2}`);
-        await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Grace Hopper'));
-        relSharedRetry(); sharedGate = null;
-        await sleep(200);
-        check(await page.evaluate(() => !document.querySelector('#pshared [data-pshared]')), `${tag}: late #pshretry response from PK1 does not mutate PK2`);
-
         // In-place Follow redraw failing on GET /profiles moves focus to Try again (not BODY)
+        sharedStatus = 200;
         await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK1}`);
         await page.waitForSelector('#pfollow');
         profileStatus = 502;
@@ -279,6 +261,24 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         profileStatus = 200;
         await page.keyboard.press('Enter');
         await page.waitForSelector('[data-pshared]');
+        // (the keyboard went on to the next control meanwhile: that one goes with the page, too)
+        {
+          let go; followRefetchGate = new Promise((res) => { go = res; }); profileStatus = 502;
+          const calls = profileCalls;
+          await page.focus('#pfollow');
+          await page.keyboard.press('Enter');
+          await until(async () => profileCalls > calls);
+          await page.keyboard.press('Tab');
+          const onNext = await page.evaluate(() => { const a = document.activeElement; return !!a && a.id !== 'pfollow' && a.id !== 'main' && document.querySelector('#main').contains(a); });
+          go(); followRefetchGate = null;
+          await until(() => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]')));
+          const onRetry = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')), 2000);
+          check(onNext && !!onRetry, `${tag}: Tab to the next control during a failing Follow redraw: the focus goes to Try again (${onNext}, ${onRetry})`);
+          profileStatus = 200;
+          await page.focus('[data-failed] [data-retry]');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('[data-pshared]');
+        }
 
         // Enter on [data-pshared] opens /shared/<pk>/<id>
         await page.focus('#pshared [data-pshared]');

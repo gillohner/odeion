@@ -41,7 +41,25 @@
     const h = shellMode() === 'phone' && $('h2', d);
     if (h) {
       h.tabIndex = -1;
-      h.onkeydown = (e) => { e.stopPropagation(); if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) { if (select && e.key === ' ') e.preventDefault(); field.focus(); if (select) field.select(); } };
+      let spaceFromHeading = false;
+      h.onkeydown = (e) => {
+        e.stopPropagation();
+        if (select && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          if (e.repeat) return;
+          spaceFromHeading = true; field.focus(); field.select();
+          return;
+        }
+        if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) { field.focus(); if (select) field.select(); }
+      };
+      if (select) {
+        field.addEventListener('keydown', (e) => {
+          if (spaceFromHeading && e.key === ' ' && e.repeat) { e.preventDefault(); return; }
+          spaceFromHeading = false;
+        });
+        field.addEventListener('keyup', (e) => { if (e.key === ' ') spaceFromHeading = false; });
+        field.addEventListener('blur', () => { spaceFromHeading = false; });
+      }
     }
     if (submit) $$('input:not([type="hidden"])', d).forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); submit(); } }; });
     nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
@@ -72,7 +90,7 @@
     const v = await editTagsDialog(cur); if (!v) return;
     try {
       if (v.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, v);
-      toast(v.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.view === 'library') render();
+      toast(v.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
     } catch (e) { toast(e.message, 'error'); }
   };
   // (anchor: the ⋯ it was chosen from; on a search result, the focus goes on to the next result's ⋯
@@ -191,7 +209,7 @@
   });
   // Comments (TASK-pinakes-social-ux.md B1): social v1 notes whose parent is the item's link, read
   // from Nexus by parent; reply to one, delete your own. One handler per section, by delegation.
-  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}" data-n="${esc(c.replies)}">${countOf(c.replies, 'replies', 'reply')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
+  const commentRow = (c) => `<li class="comment" data-cpost="${esc(c.post)}"><div class="comment-head"><b>${esc(c.name || `${c.author.slice(0, 8)}…`)}</b> <span class="muted small">${c.at ? esc(ago(Math.floor(c.at / 1000))) : ''}</span></div><p class="comment-text">${esc(c.content)}</p><div class="toolbar">${c.replies ? `<button class="btn ghost sm" data-creplies="${esc(c.post)}" data-n="${esc(c.replies)}" aria-expanded="false">${countOf(c.replies, 'replies', 'reply')}</button>` : ''}<button class="btn ghost sm" data-creply="${esc(c.post)}">Reply</button>${c.mine ? `<button class="btn ghost sm" data-cdel="${esc(c.post)}">Delete</button>` : ''}</div><div class="comment-sub"></div></li>`;
   // (that a comment is public says the box itself, "Add a public comment": the line under every thread
   // that said it is now the boxes' description, read out by a screen reader, not drawn)
   const commentForm = (label) => `<form class="comment-form"><textarea class="input" name="content" rows="2" maxlength="2000" placeholder="${esc(label)}" aria-label="${esc(label)}" aria-describedby="cpublic" required></textarea><button class="btn primary sm" disabled>Post</button></form>`;
@@ -209,11 +227,13 @@
   // (a reply box closed with Reply or Escape stays closed when the page draws again; what was typed is
   // there again with the next Reply)
   const closedReplies = new Set();
+  // (a comment or reply on its way: its box, drawn again meanwhile, can't send it a second time)
+  const commentsSending = new Set();
   const commentTyping = () => $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   const mountComments = (sec) => {
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
-    const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = false; };
+    const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = commentsSending.has(draftKey(f)); };
     const setReplyExpanded = (li, on) => { const b = li && $(':scope > .toolbar [data-creply]', li); if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false'); };
     const openReply = (li, post) => {
       const sub = $(':scope > .comment-sub', li); if (!$(':scope > form.comment-form', sub)) { sub.insertAdjacentHTML('afterbegin', commentForm('Reply')); $(':scope > form.comment-form', sub).dataset.replyTo = post; fill($(':scope > form.comment-form', sub), commentDrafts.get(`${uri}|${post}`)); }
@@ -247,6 +267,24 @@
     let reads = 0;
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
+    // (someone typing in a comment box keeps it: the redraw would drop the focus to the page,
+    // where Space pauses and the arrows skip songs; the same box gets it back, the cursor where it was)
+    const draw = (box, html) => {
+      const a = typingBox(); const typing = a && box.contains(a)
+        ? { key: draftKey(a.form), post: a.form.dataset.replyTo, at: [a.selectionStart, a.selectionEnd, a.selectionDirection] } : null;
+      box.innerHTML = html;
+      $$('[data-creply]', box).forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      fill($(':scope > form.comment-form', box), commentDrafts.get(`${uri}|`));
+      for (const [k, text] of commentDrafts) {
+        const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
+        const li = u === uri && post && !closedReplies.has(k) ? $$('li.comment', box).find((x) => x.dataset.cpost === post) : null;
+        if (li) fill(openReply(li, post), text);
+      }
+      // (a reply box still empty has no draft to open it again: it opens for the focus)
+      const li = typing && typing.post ? $$('li.comment', box).find((x) => x.dataset.cpost === typing.post) : null;
+      const f = typing && ($$('form.comment-form', box).find((x) => draftKey(x) === typing.key) || (li ? openReply(li, typing.post) : null));
+      if (f) { const ta = f.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
+    };
     const show = async () => {
       const n = ++reads; const fresh = () => n === reads && sec.isConnected;
       let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
@@ -260,22 +298,7 @@
       if (!fresh()) return;
       const note = t.indexed === false ? await unread() : t.comments.length ? '' : '<p class="muted small">No comments yet.</p>';
       if (!fresh()) return;
-      // (someone typing in a comment box keeps it: the redraw would drop the focus to the page,
-      // where Space pauses and the arrows skip songs; the same box gets it back, the cursor where it was)
-      const a = typingBox(); const typing = a
-        ? { key: draftKey(a.form), post: a.form.dataset.replyTo, at: [a.selectionStart, a.selectionEnd, a.selectionDirection] } : null;
-      body.innerHTML = `${commentForm('Add a public comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`;
-      $$('[data-creply]', body).forEach((b) => b.setAttribute('aria-expanded', 'false'));
-      fill($('form.comment-form', body), commentDrafts.get(`${uri}|`));
-      for (const [k, text] of commentDrafts) {
-        const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
-        const li = u === uri && post && !closedReplies.has(k) ? $$('li.comment', body).find((x) => x.dataset.cpost === post) : null;
-        if (li) fill(openReply(li, post), text);
-      }
-      // (a reply box still empty has no draft to open it again: it opens for the focus)
-      const li = typing && typing.post ? $$('li.comment', body).find((x) => x.dataset.cpost === typing.post) : null;
-      const box = typing && ($$('form.comment-form', body).find((f) => draftKey(f) === typing.key) || (li ? openReply(li, typing.post) : null));
-      if (box) { const ta = box.elements.content; ta.focus({ preventScroll: true }); ta.setSelectionRange(...typing.at); }
+      draw(body, `${commentForm('Add a public comment')}${t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`);
     };
     // The count beside a comment is the replies listed under it. The node reads 20 at most and leaves
     // out what is no comment (a rating, a picture), so a longer thread keeps its number
@@ -286,25 +309,36 @@
       b.dataset.n = String(n); b.textContent = countOf(n, 'replies', 'reply');
     };
     const repliesNow = (li) => { const b = $(':scope > .toolbar [data-creplies]', li); return b ? Number(b.dataset.n) || 0 : 0; };
-    const replies = async (li, post, preserveReply = false) => {
+    // The replies are listed in a box of their own under the reply box: their button hides and shows it.
+    // They are read at the first press, after a reply is posted, and again at the next press when the
+    // last answer was an error or without Pubky's part (`stale`): what was read before stays until then
+    const shownReplies = (li) => { const b = $(':scope > .toolbar [data-creplies]', li); const box = $(':scope > .comment-sub > .comment-replies', li); if (b) b.setAttribute('aria-expanded', String(!!box && !box.hidden)); };
+    const replies = async (li, post, posted = false) => {
       if (!li || !li.isConnected) return;
-      let t; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { toast(e.message, 'error'); return; }
-      const sub = $(':scope > .comment-sub', li); if (!sub || !sub.isConnected) return;
-      const was = preserveReply ? $(':scope > form.comment-form', sub) : null;
-      const kept = was ? { val: was.elements.content.value, focused: document.activeElement === was.elements.content, at: [was.elements.content.selectionStart, was.elements.content.selectionEnd, was.elements.content.selectionDirection] } : null;
-      sub.innerHTML = t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : '<p class="muted small">No replies yet.</p>';
-      $$('[data-creply]', sub).forEach((b) => b.setAttribute('aria-expanded', 'false'));
-      if (kept) {
-        const nf = openReply(li, post);
-        if (kept.val.trim()) fill(nf, kept.val); else if (kept.val) nf.elements.content.value = kept.val;
-        if (kept.focused) { const ta = nf.elements.content; ta.focus({ preventScroll: true }); try { ta.setSelectionRange(...kept.at); } catch { /* */ } }
-      } else setReplyExpanded(li, false);
-      if (t.indexed !== false) { const was = repliesNow(li); setReplies(li, was < 20 ? t.comments.length : Math.max(was, t.comments.length)); }
+      const sub = $(':scope > .comment-sub', li); const list = () => $(':scope > .comment-replies', sub);
+      const had = list(); const again = posted || !had || (had.hidden && sub.stale);
+      if (had) { had.hidden = posted ? false : !had.hidden; shownReplies(li); }
+      if (!again) return;
+      const n = sub.reads = (sub.reads || 0) + 1;
+      let t = null; let why; try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { why = e; }
+      if (n !== sub.reads || !sub.isConnected) return; // (a later read lists them, or the page was drawn again)
+      sub.stale = !t || t.indexed === false;
+      if (!t) { shownReplies(li); toast(why.message, 'error'); return; }
+      let box = list();
+      if (!box) { sub.insertAdjacentHTML('beforeend', '<div class="comment-replies"></div>'); box = list(); }
+      const rows = () => $$(':scope > ul > li.comment', box);
+      const seen = new Set(rows().map((x) => x.dataset.cpost)); const more = t.comments.filter((c) => !seen.has(c.post));
+      if (sub.stale && seen.size) more.forEach((c) => $(':scope > ul', box).insertAdjacentHTML('beforeend', commentRow(c))); // (only this node's own: added to those already listed)
+      else draw(box, t.comments.length ? `<ul class="comments">${t.comments.map(commentRow).join('')}</ul>` : sub.stale ? '' : '<p class="muted small">No replies yet.</p>');
+      $$('[data-creply]:not([aria-expanded])', box).forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      if (sub.stale && !$(':scope > [data-runread]', box)) box.insertAdjacentHTML('beforeend', '<p class="muted small" data-runread>Replies from people on Pubky couldn’t be read just now.</p>');
+      const was = repliesNow(li); const now = rows().length; setReplies(li, sub.stale || was >= 20 ? Math.max(was, now) : now);
+      shownReplies(li);
     };
     // Post wakes up once there is something to post
     sec.addEventListener('input', (e) => {
       const f = e.target.closest('form.comment-form'); if (!f) return;
-      const text = f.elements.content.value; f.querySelector('button').disabled = !text.trim();
+      const text = f.elements.content.value; f.querySelector('button').disabled = !text.trim() || commentsSending.has(draftKey(f));
       if (text.trim()) commentDrafts.set(draftKey(f), text); else commentDrafts.delete(draftKey(f));
     });
     sec.addEventListener('keydown', (e) => {
@@ -319,17 +353,28 @@
       const content = f.elements.content.value.trim(); if (!content) return;
       const replyTo = f.dataset.replyTo || '';
       const li = replyTo ? f.closest('li.comment') : null;
-      const b = f.querySelector('button'); b.disabled = true; const key = draftKey(f);
+      const had = f.contains(document.activeElement);
+      const b = f.querySelector('button'); b.disabled = true; const key = draftKey(f); commentsSending.add(key);
+      const boxes = () => $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key);
       try {
         await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
+        commentsSending.delete(key);
         // (posted: no draft any more, nor in a box drawn meanwhile, on this page or on it opened again;
         // what was typed after Post stays)
         if ((commentDrafts.get(key) || '').trim() === content) { commentDrafts.delete(key); closedReplies.delete(key); }
-        $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key && x.elements.content.value.trim() === content).forEach((x) => { x.elements.content.value = ''; x.querySelector('button').disabled = true; });
+        boxes().forEach((x) => { const same = x.elements.content.value.trim() === content; if (same) x.elements.content.value = ''; x.querySelector('button').disabled = !x.elements.content.value.trim(); });
         toast(replyTo ? 'Reply posted' : 'Comment posted');
-        const open = li && $(':scope > .comment-sub > form.comment-form', li); const more = open ? open.elements.content.value.trim() : '';
-        if (replyTo) await replies(li, replyTo, !!more && more !== content); else await show();
-      } catch (err) { b.disabled = false; toast(err.message, 'error'); }
+        if (!replyTo) { await show(); return; }
+        // (the list may have been drawn again meanwhile)
+        const at = li.isConnected ? li : $$('li.comment', body).find((x) => x.dataset.cpost === replyTo); if (!at) return;
+        setReplies(at, repliesNow(at) + 1); shownReplies(at); // (counted also when the replies can't be read now)
+        // The empty reply box goes, and the keyboard with it on to the replies, or Reply
+        const open = $(':scope > .comment-sub > form.comment-form', at); const gone = !open || !open.elements.content.value.trim();
+        const mine = (had && lostFocus()) || (!!open && open.contains(document.activeElement));
+        if (open && gone) { open.remove(); setReplyExpanded(at, false); }
+        const on = () => { if (mine && gone && at.isConnected && lostFocus()) { const to = $(':scope > .toolbar [data-creplies]', at) || $(':scope > .toolbar [data-creply]', at); if (to) to.focus({ preventScroll: true }); } };
+        on(); await replies(at, replyTo, true); on();
+      } catch (err) { commentsSending.delete(key); b.disabled = false; boxes().forEach((x) => { x.querySelector('button').disabled = !x.elements.content.value.trim(); }); toast(err.message, 'error'); }
     });
     onBusy(sec, 'click', async (e) => {
       if (e.target.closest('[data-ccontact]')) return openContact();
@@ -352,13 +397,24 @@
         else openReply(li, r.dataset.creply).elements.content.focus();
         return;
       }
-      const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies, true); return; }
+      const rp = e.target.closest('[data-creplies]'); if (rp) { await replies(rp.closest('li.comment'), rp.dataset.creplies); return; }
       const d = e.target.closest('[data-cdel]');
       if (d) {
         const go = await choiceDialog({ title: 'Delete this comment?', text: 'It goes from your homeserver; apps that already showed it drop it once Nexus sees it gone.', choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
         if (!go) return;
         d.disabled = true;
-        try { await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted'); const li = d.closest('li.comment'); const over = li.parentElement.closest('li.comment'); li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1)); } catch (err) { d.disabled = false; toast(err.message, 'error'); }
+        const li = d.closest('li.comment');
+        try {
+          await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted');
+          const key = `${uri}|${li.dataset.cpost}`; commentDrafts.delete(key); closedReplies.delete(key);
+          if (!li.isConnected) return; // (the list was drawn again meanwhile)
+          // (the keyboard was on it: on to the next comment, the one before, the one it replied to, or the heading)
+          const had = lostFocus() || li.contains(document.activeElement);
+          const row = (el) => (el && el.matches('li.comment') ? el : null);
+          const over = li.parentElement.closest('li.comment'); const next = row(li.nextElementSibling) || row(li.previousElementSibling) || over;
+          li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1));
+          if (had) { const b = next && $(':scope > .toolbar button', next); const h = $('h3', sec); if (b) b.focus({ preventScroll: true }); else if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
+        } catch (err) { d.disabled = false; toast(err.message, 'error'); }
       }
     });
     show();

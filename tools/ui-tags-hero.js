@@ -190,15 +190,30 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       // ---- touch targets, no sideways scroll ----
       await go('/song/tidal-a'); await chip('song', 'frenchcore').waitFor();
       if (width < 1100) {
-        for (const sel of ['.tagitem .ptag', '[data-htag-plus]', '.tagitem .tagfaces']) {
+        const tagMin = width < 600 ? 44 : 40;
+        for (const sel of ['.tagitem .ptag', '.tagitem .tagfaces']) {
           const bb = await page.locator(`#htags ${sel}`).first().evaluate((e) => e.getBoundingClientRect());
-          assert.ok(bb.height >= 40 && bb.width >= 40, `${sel} is 40 px to touch at ${width} (${bb.width}×${bb.height})`);
+          assert.ok(bb.height >= tagMin && bb.width >= tagMin, `${sel} is ${tagMin} px to touch at ${width} (${bb.width}×${bb.height})`);
+        }
+        const plus = page.locator('#htags [data-htag-plus]').first();
+        const plusBox = await plus.evaluate((e) => e.getBoundingClientRect());
+        assert.ok(plusBox.height >= 40 && plusBox.width >= 40, `[data-htag-plus] is 40 px drawn at ${width} (${plusBox.width}×${plusBox.height})`);
+        if (width < 600) {
+          const plusReach = await plus.evaluate((e) => {
+            e.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const b = e.getBoundingClientRect();
+            const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+            const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h)); };
+            const out = (sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+            return { w: out(-1, 0) + out(1, 0), h: out(0, -1) + out(0, 1) };
+          });
+          assert.ok(plusReach.w >= 44 && plusReach.h >= 44, `[data-htag-plus] reaches 44 px on phone at ${width} (${plusReach.w}×${plusReach.h})`);
         }
         // ×, and move, beside your own tag: each its own finger-sized target
         await expandAll();
         for (const sel of ['[data-htag-del]', '[data-htag-move]']) {
           const bb = await page.locator(`#htags ${sel}`).first().evaluate((e) => e.getBoundingClientRect());
-          assert.ok(bb.height >= 40 && bb.width >= 40, `${sel} is 40 px to touch at ${width} (${bb.width}×${bb.height})`);
+          assert.ok(bb.height >= tagMin && bb.width >= tagMin, `${sel} is ${tagMin} px to touch at ${width} (${bb.width}×${bb.height})`);
         }
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 0, `no sideways scroll at ${width}`);
@@ -368,14 +383,16 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       assert.match(await page.locator('#htags').innerText(), /on this TIDAL link only/);
       await shot('album-link-only');
 
-      // ---- H: a listener sees the tags and their people, never an add or a remove ----
+      // ---- H: a listener sees the tags and their people, and adds their own; no remove on others' ----
       me = { role: 'listener', key: P[3], zones: null };
       pub = { [CANON]: { tags: [['frenchcore', 7]], taggers: 7, faces: { frenchcore: [P[1]] } }, [LINK]: { tags: [], taggers: 0 }, 'album:7': { tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } }, 'album:137': 422 };
       await go('/song/tidal-a'); await chip('song', 'frenchcore').waitFor();
-      assert.equal(await page.locator('#htags [data-htag-plus], #htags [data-htag-del]').count(), 0);
+      assert.equal(await page.locator('#htags [data-htag-del]').count(), 0);
+      assert.ok(await page.locator('#htags [data-htag-plus]').count() > 0, 'a listener adds tags of their own');
       // On a library album: Pubky says which URI (matched: its tags, read-only; not matched: the note, no button)
       await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
       assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
+      own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
       await go('/album/lib-137'); await page.locator('#htags .hnote').waitFor();
       assert.equal(await group('song').count(), 0);
       assert.match(await page.locator('#htags').innerText(), /Not matched to MusicBrainz yet/);
@@ -406,7 +423,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       own = { [CANON]: [{ label: 'frenchcore', synced: true }] };
       await page.goto(BASE + '/genres'); await page.locator('[data-mytag]').first().waitFor();
       assert.equal(await bgOf(page.locator('[data-mytag]').first()), tagRgba(tagColour('frenchcore'), 0.3));
-      if (width < 1100) assert.ok((await page.locator('[data-mytag]').first().boundingBox()).height >= 40);
+      if (width < 1100) assert.ok((await page.locator('[data-mytag]').first().boundingBox()).height >= (width < 600 ? 44 : 40));
 
       assert.deepEqual(errors, []);
       await ctx.close();

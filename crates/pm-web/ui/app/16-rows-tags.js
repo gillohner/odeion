@@ -239,7 +239,21 @@
       // (the album, in its column or the artist line, is a real link, inline in the line so a long name
       // ends in "…": Ctrl or middle click opens a new tab)
       if (act === 'album') { if (btn.tagName === 'A') { if (opensElsewhere(e)) return; e.preventDefault(); } if (phoneMode() && !offers('library')) { setView('item', { kind: 'album', id: 'lib-' + btn.dataset.album }); return; } setView('album', Number(btn.dataset.album)); return; }
-      if (act === 'identify') { const t = tracks[i]; if (!t) return; const done = await whichSong(t); if (done) { tracks[i] = done; btn.remove(); toast(`Identified: ${songTitle(done)}`); } return; }
+      if (act === 'identify') {
+        const t = tracks[i]; if (!t) return;
+        const done = await whichSong(t);
+        if (done) {
+          tracks[i] = done;
+          const songLink = row && $('[data-act="song"]', row);
+          if (songLink) songLink.href = pathFor('item', { kind: 'song', id: trackPageId(done) });
+          btn.remove();
+          if (keyedLast && lostFocus() && songLink && songLink.isConnected) songLink.focus({ preventScroll: true });
+          toast(`Identified: ${songTitle(done)}`);
+        } else if (keyedLast && lostFocus() && btn.isConnected) {
+          btn.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (act === 'song') {
         // A real link (Tab reaches it, Enter opens it); Ctrl or middle click opens the page in a new tab
         if (opensElsewhere(e)) return;
@@ -273,7 +287,7 @@
     if (want.length) { try { (await api('GET', `/profiles?ids=${want.join(',')}`)).forEach((c) => profileCache.set(c.id, c)); } catch { /* names wait */ } }
     return [...new Set(ids)].map((x) => profileCache.get(x)).filter(Boolean);
   };
-  const face = (c, size = 'sm') => (c.avatar ? `<img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="hide">` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
+  const face = (c, size = 'sm') => (c.avatar ? `<span class="facewrap ${size}"><span class="face-bg ${size} mono" aria-hidden="true" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span><img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="remove"></span>` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
   const peopleMenu = (anchor, title, cards, more = 0) => showMenu(anchor, [{ title }, ...cards.map((c) => ({ label: c.you ? `${c.name} (you)` : c.name, note: c.following ? 'you follow' : (c.known ? null : 'not on Pubky search yet'), face: c, run: () => setView('person', c.id) })), ...(more > 0 ? [{ title: `and ${more} more on Pubky` }] : [])]);
   // Tag colours as pubky.app draws them, so a label looks the same there and here: its
   // generateRandomColor and hexToRgba (pubky/pubky-app @7cb809a, src/libs/utils/utils.ts) ported as
@@ -289,10 +303,10 @@
     return `#${[`FF00${hex}`, `FF${hex}00`, `${hex}FF00`, `${hex}00FF`, `00${hex}FF`, `00FF${hex}`][n]}`;
   };
   // A listener connects their own homeserver (personal.rs): one approval in Pubky Ring for their
-  // bookmarks and collections folders, nothing else. Resolves true once the node holds it.
+  // bookmarks, collections and public tags folders, nothing else. Resolves true once the node holds it.
   const homeserverDialog = (lost) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks there.' : 'Your bookmarks are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for your bookmarks and collections folders only.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="toolbar"><button class="btn ghost" data-hsclose>Not now</button></div>`;
+    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections and tags there.' : 'Your bookmarks, collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="toolbar"><button class="btn ghost" data-hsclose>Not now</button></div>`;
     document.body.appendChild(d);
     let timer = null; let ended = false;
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
@@ -311,7 +325,7 @@
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch { timer = setTimeout(poll, 3000); return; }
           if (ended) return;
           if (p.state === 'pending') { timer = setTimeout(poll, 2000); return; }
-          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks are kept there'); done(false, true); return; }
+          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { body.innerHTML = `<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn" data-hsagain>Try again</button>`; $('[data-hsagain]', d).onclick = start; return; }
           start(); // the approval expired: a fresh one
         };
@@ -505,29 +519,46 @@
     const done = (pick) => {
       clear();
       if (!active() || !lostFocus() || !heroNow || heroNow.page !== page) return;
-      const nb = $('#htags'); const to = nb && pick && pick(nb);
+      // (the page itself failed to read this time: its own Try again)
+      const nb = $('#htags'); const to = nb ? pick && pick(nb) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
       if (to) to.focus({ preventScroll: true });
     };
-    return { active, clear, done };
+    return { gen, active, clear, done };
   };
+  // (the newest draw, looked at again every 100 ms: one that started later and is done first ends
+  // the wait, while the older one's read is still on its way; another page opened ends it too)
+  const latestDraw = (gen) => new Promise((res) => {
+    const seen = new Set(); const over = new Set(); let t = 0;
+    const look = () => {
+      clearTimeout(t); const d = lastDrawing;
+      if (gen !== navGen || !d || over.has(d)) { res(); return; }
+      if (!seen.has(d)) { seen.add(d); d.done.then(() => { over.add(d); look(); }); }
+      t = setTimeout(look, 100);
+    };
+    look();
+  });
   const openHeroAdd = async (box, ht, b, focus = true) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
-    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">Public on your homeserver</span>`);
-    const inp = b.nextElementSibling; const hint = inp.nextElementSibling;
+    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
+    const inp = b.nextElementSibling; const hint = inp.nextElementSibling; const suggEl = hint.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
-    const close = () => { heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); b.hidden = false; };
+    let pickingSugg = false;
+    suggEl.onpointerdown = () => { pickingSugg = true; };
+    suggEl.onmousedown = () => { pickingSugg = true; };
+    const close = () => { pickingSugg = false; heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
-    inp.onkeydown = async (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return; // (held down, it would send a refused tag again and again)
-      const label = inp.value.trim(); const tr = trackHeroFocus(inp, ht.page);
-      inp.disabled = true; heroDrafts.set(dk, inp.value); heroSending.add(dk);
+    const submitLabel = async (label) => {
+      pickingSugg = false;
+      const at = document.activeElement; const tr = trackHeroFocus(suggEl.contains(at) ? at : inp, ht.page);
+      inp.disabled = true; heroDrafts.set(dk, label); heroSending.add(dk);
       try {
         await api('PUT', '/tags', { ...g.ref, label });
+        markTagNoticeSeen(); invalidateTagCaches();
         heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label.toLowerCase()}`);
-        await render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+        render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+        await latestDraw(tr.gen);
         tr.done((nb) => $(`[data-htag-plus="${g.scope}"]`, nb) || $(`[data-htag-more="${g.scope}"]`, nb) || $(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
       } catch (er) {
         heroSending.delete(dk); toast(er.message, 'error');
@@ -537,11 +568,23 @@
         else { if (tr.active() && lostFocus()) heroDraftFocus.add(dk); tr.clear(); if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); if (!$('#htags')) heroDraftFocus.delete(dk); heldDrawn(ht); }
       }
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && document.activeElement !== inp) close(); }, 150);
+    inp.onkeydown = async (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
+      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return; // (held down, it would send a refused tag again and again)
+      await submitLabel(inp.value.trim());
+    };
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
     const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; fill(); } catch { /* this page's labels will do */ } }
+    if (suggEl.isConnected && canTag()) {
+      const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
+      if (suggEl.isConnected && sug) {
+        suggEl.innerHTML = tagSuggestionsHtml(sug);
+        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl));
+      }
+    }
   };
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
@@ -550,35 +593,38 @@
     $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
     $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
     const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
-    $$('[data-htag-del]', box).forEach((b) => b.onclick = async () => {
+    const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+    $$('[data-htag-del]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
       const g = groupOf(b.dataset.htagDel); if (!g || b.disabled) return;
       const idx = Math.max(0, $$(`[data-htag-del="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await del(g.ref, b.dataset.label); await render();
+        await del(g.ref, b.dataset.label); render().catch(() => {});
+        await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-del="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb); });
       } catch (er) {
         if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
         else tr.done((nb) => firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(b.dataset.label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
         toast(er.message, 'error');
       }
-    });
+    }; });
     // A move writes the other URI first: when that fails, the tag stays where it was
-    $$('[data-htag-move]', box).forEach((b) => b.onclick = async () => {
+    $$('[data-htag-move]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
       const g = groupOf(b.dataset.htagMove); const to = ht.groups.find((x) => x !== g); const label = b.dataset.label; if (!g || !to || b.disabled) return;
       const idx = Math.max(0, $$(`[data-htag-move="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); await render();
+        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render().catch(() => {});
+        await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });
       } catch (er) {
         if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
         else tr.done((nb) => firstShown(`[data-htag-move="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
         toast(er.message, 'error');
       }
-    });
+    }; });
     // Opening the input is at once: the suggestions it reads after aren't the button's to wait for
-    $$('[data-htag-plus]', box).forEach((b) => b.onclick = () => { openHeroAdd(box, ht, b); });
+    $$('[data-htag-plus]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = () => { openHeroAdd(box, ht, b); }; });
     // Try again on your tags draws the page again. It spins until the page's latest draw is done (a
     // second redraw meanwhile, a rating saved, ends the first one early). A Try again drawn while it
     // waits (Pubky's late answer draws the group again), or the other group's (the same read brings
@@ -590,10 +636,11 @@
       const scope = b.dataset.htagRetry; const page = ht.page; const rk = page;
       const waiting = () => { const fl = heroRetrying.get(rk); return fl && fl.gen === navGen ? fl : null; };
       const was = waiting(); if (was) busy(b, () => was.p);
+      b.onkeydown = noRepeat;
       b.onclick = () => {
         const fl = waiting(); if (fl) return fl.p;
         const had = document.activeElement === b; const gen = navGen; const sig = navCtl.signal;
-        let acted = false; const mine = () => { acted = true; };
+        let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
         for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: sig });
         const mark = { gen };
         const place = () => {
@@ -605,19 +652,7 @@
           if (to) to.focus({ preventScroll: true });
         };
         render();
-        // (the newest draw, looked at again every 100 ms: one that started later and is done first ends
-        // the wait, while the older one's read is still on its way; another page opened ends it too)
-        const latest = () => new Promise((res) => {
-          const seen = new Set(); const over = new Set(); let t = 0;
-          const look = () => {
-            clearTimeout(t); const d = lastDrawing;
-            if (gen !== navGen || over.has(d)) { res(); return; }
-            if (!seen.has(d)) { seen.add(d); d.done.then(() => { over.add(d); look(); }); }
-            t = setTimeout(look, 100);
-          };
-          look();
-        });
-        mark.p = latest().then(place, place);
+        mark.p = latestDraw(gen).then(place, place);
         heroRetrying.set(rk, mark);
         // (the other group's Try again on screen waits with it, its Pubky one too: the read asks Pubky again)
         $$('[data-htag-retry], [data-htag-pubretry]', box).forEach((x) => { if (x !== b) busy(x, () => mark.p); });
@@ -631,6 +666,7 @@
       const g = groupOf(b.dataset.htagPubretry); if (!g) return;
       const pageRead = () => { const fl = heroRetrying.get(ht.page); return fl && fl.gen === navGen ? fl.p : null; };
       const on = g.pubAsking || pageRead(); if (on) busy(b, () => on);
+      b.onkeydown = noRepeat;
       b.onclick = () => g.pubAsking || pageRead() || (ht.askPub ? ht.askPub(g) : undefined);
     });
     const m = $('[data-htag-match]', box); if (m) m.onclick = () => setView('identify', { tracks: ht.match.tracks });
@@ -655,7 +691,7 @@
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
     if (typing.some((t) => t.disabled)) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
-    const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t }]));
+    const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t || !!document.activeElement?.closest?.(`[data-htag-sugg="${t.dataset.htagAdd}"]`) }]));
     // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
     // a Try again gone meanwhile (your tags read, Pubky's answer in) hands it to the group's +, or, with
     // no + (a listener), to its first tag

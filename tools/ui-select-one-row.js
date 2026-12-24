@@ -163,6 +163,62 @@ async function run(browser, width) {
     l = await look(page, '#plsongs');
     check(l.select && l.pressed === 'true' && l.selecting && l.bar, `${at} selecting, then filtered to one row: Select stays shown and pressed, so it can be ended (Select ${l.select} ${l.pressed}, bar ${l.bar})`);
     await page.evaluate(() => document.querySelector('.selbar [data-sel="cancel"]').click());
+    if (width === 1280) {
+      // Links in a collection can't be tagged: Tag… says so, and leaves them out of the count with songs
+      const sum4 = { ...fx.summary, id: 'c4', name: 'Mixed', items: 3 };
+      const u1 = 'https://example.com/liner-notes'; const u2 = 'https://example.com/review'; const u3 = 'track:local-only';
+      const tagged = [];
+      await context.route('**/v1/tags', (r) => {
+        if (r.request().method() === 'PUT') { tagged.push(JSON.parse(r.request().postData() || '{}')); return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); }
+        return r.fallback();
+      });
+      await context.route('**/v1/playlists/c4/play-from', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: u1, plays_from: null, sources: [] }, { index: 1, uri: u2, plays_from: null, sources: [] }, { index: 2, uri: u3, title: 'Local Only', artist: 'Sefa', track_id: null, plays_from: null, sources: [] }] }) }));
+      await context.route('**/v1/playlists/c4', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: sum4, playlist: { ...sum4, items: [{ uri: u1 }, { uri: u2 }, { uri: u3 }] }, tracks: [null, null, null], entries: [{ kind: 'link', uri: u1 }, { kind: 'link', uri: u2 }, { kind: 'track', uri: u3 }], local_tracks: [] }) }));
+      state.collections = [summary, sum3, sum4];
+      await fx.go(page, '/playlist/c4');
+      await page.waitForSelector('#plsongs [data-selstart]', { timeout: 5000 });
+      await page.click('#plsongs [data-selstart]');
+      await page.click('#plsongs [data-srow="0"] .selbox input');
+      await page.click('#plsongs [data-srow="1"] .selbox input');
+      await page.click('.selbar [data-sel="tag"]');
+      await page.waitForFunction(() => /links and posts can’t be tagged/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
+      const cardsOnly = await page.evaluate(() => ({ dlg: !!document.querySelector('dialog[open]'), bar: !!document.querySelector('.selbar'), toast: document.querySelector('#toast')?.textContent?.trim() || '' }));
+      check(!cardsOnly.dlg && cardsOnly.bar && tagged.length === 0, `${at} link-only Tag… refuses without calling /tags (${cardsOnly.toast})`);
+      await page.click('#plsongs [data-srow="2"] .selbox input');
+      await page.click('.selbar [data-sel="tag"]');
+      await page.waitForSelector('#tdinput', { timeout: 3000 });
+      const withSong = (await page.textContent('dialog[open] h2')).trim();
+      check(withSong === 'Tag 1 song', `${at} two links and a song: Tag… is for the song (${withSong})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
+      await page.click('.selbar [data-sel="cancel"]');
+
+      tagged.length = 0;
+      await context.route('**/v1/item/album/tidal-99', (r) => r.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          kind: 'album', id: 'tidal-99', source: 'TIDAL', source_id: 'tidal', target: { uri: 'https://tidal.com/album/99' },
+          title: 'Partial Album', artist: { name: 'Sefa', id: null }, year: 2024, plays_from: { service: 'tidal', label: 'TIDAL' },
+          songs: [
+            { no: 1, title: 'With Link', artist: 'Sefa', duration_ms: 180000, uri: 'tidal:track:1', page: 'https://tidal.com/track/1', id: 'tidal-1', track_id: null, versions: [] },
+            { no: 2, title: 'No Ref Yet', artist: 'Sefa', duration_ms: 180000, uri: null, page: null, id: 'local-only', track_id: null, versions: [] },
+          ],
+          versions: [], also_on: [], open_on: [], connect: [], albums: [], about: [],
+        }),
+      }));
+      await fx.go(page, '/album/tidal-99');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.click('.selbar [data-sel="all"]');
+      await page.click('.selbar [data-sel="tag"]');
+      await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+      const mixedTitle = (await page.textContent('dialog[open] h2')).trim();
+      await page.fill('dialog[open] input', 'notes');
+      await page.click('dialog[open] .btn.primary');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+      const mixedToast = (await page.textContent('#toast')).trim();
+      check(mixedTitle === 'Tag 2 songs' && /Tagged 1 song #notes \(1 not matched yet\)/.test(mixedToast) && tagged.length === 1, `${at} a song without a link is counted apart (${mixedTitle} / ${mixedToast})`);
+    }
     check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
   } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
 }

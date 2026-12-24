@@ -541,12 +541,17 @@ impl PubkySync {
         }
         let pending = self.lib(library)?.unsynced_tags()?;
         let total = pending.len();
+        let mut not_written: HashSet<String> = HashSet::new();
         for (done, row) in pending.into_iter().enumerate() {
             if spent(&report) {
                 report.pending += total - done;
                 break;
             }
             self.current()?;
+            // (an item keeps its old tag until its new one is there)
+            if row.deleted && not_written.contains(&row.uri) {
+                continue;
+            }
             if row.deleted {
                 // Also the older folders, for a tag written there and never moved
                 for old in [
@@ -572,6 +577,7 @@ impl PubkySync {
                         report
                             .errors
                             .push(format!("tag {} on {}: {e}", row.label, row.uri));
+                        not_written.insert(row.uri.clone());
                         continue;
                     }
                 };
@@ -580,10 +586,12 @@ impl PubkySync {
                         "tag {} on {}: id {} is not {id}",
                         row.label, row.uri, row.id
                     ));
+                    not_written.insert(row.uri.clone());
                     continue;
                 }
                 if let Err(e) = self.write_object(&path, &tag).await {
                     report.errors.push(tag_write_hint(format!("write {path}: {e}")));
+                    not_written.insert(row.uri.clone());
                     continue;
                 }
                 report.pushed += 1;

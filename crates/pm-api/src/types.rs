@@ -365,6 +365,35 @@ pub struct TagRef {
     pub artist_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_flag"
+    )]
+    pub include_pending: Option<bool>,
+}
+
+fn de_opt_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Bool(bool),
+        Str(String),
+    }
+    Ok(match Option::<Flag>::deserialize(d)? {
+        None => None,
+        Some(Flag::Bool(b)) => Some(b),
+        Some(Flag::Str(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "" => None,
+            "1" | "true" | "yes" => Some(true),
+            "0" | "false" | "no" => Some(false),
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "expected bool or 0/1, got {other}"
+                )))
+            }
+        },
+    })
 }
 
 /// `POST /v1/tags/bulk`: one label on every track in scope.
@@ -386,6 +415,20 @@ pub struct BulkTagged {
     pub already: u64,
     /// Tracks without a publishable identity (no MusicBrainz id or ISRC); Pinakes cannot match them.
     pub skipped_no_identity: u64,
+    /// A listener's: how many of `tagged` their homeserver doesn't have yet (the node goes on by
+    /// itself).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub waiting: u64,
+    /// The owner's: songs not matched yet; their tag waits and is published once they are.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub waiting_match: u64,
+    /// A listener's: songs whose tag their homeserver refused.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub refused: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -411,6 +454,9 @@ pub struct Tags {
     /// take tags until it is matched. An unmatched song still takes tags that wait for a match.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_match: bool,
+    /// A listener's: where their own homeserver stands (personal_tags.rs). The owner's has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homeserver: Option<PersonalState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +464,62 @@ pub struct TagChanged {
     pub uri: String,
     pub label: String,
     pub tagged: bool,
+}
+
+/// `POST /v1/tags/tracks`: one label on the songs picked.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TrackTag {
+    pub label: String,
+    pub track_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TagRename {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TagMerge {
+    pub sources: Vec<String>,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TagEditReport {
+    pub to: String,
+    pub updated: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// A listener's: old tags still on their homeserver until it has the new ones (the node goes
+    /// on by itself).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub waiting: usize,
+    /// A listener's: old tags that stay, because their homeserver refused the new ones.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub kept: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct TagSuggestion {
+    pub label: String,
+    /// `"mine"`, `"following"`, or `"genre"`.
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<String>,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TagSuggestions {
+    pub mine: Vec<TagSuggestion>,
+    pub following: Vec<TagSuggestion>,
+    pub genres: Vec<TagSuggestion>,
 }
 
 /// A review target (one of the id fields) with the rating and/or text to store.
@@ -1431,6 +1533,8 @@ pub struct DiscoverItem {
     /// How many services carry the same thing (the Pinakes group).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     /// Queue URI when the node can stream the card's own page (TIDAL, Deezer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable: Option<String>,
