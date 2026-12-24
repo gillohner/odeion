@@ -48,24 +48,27 @@
   };
   // Play a list of item songs from index k: library tracks, streamed items, or Spotify Connect.
   // (library songs: true once in, false when it failed and said so, as playTracks)
+  const isSpotifyUri = (u) => /^spotify:/i.test(String(u || ''));
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
     // (Spotify Connect plays on Spotify's own device: in no zone's turn, with the number of its own press
     // even when the zone in use has changed since, and not waited for: its device list may take long.
     // false: nothing went into a queue)
     const slice = songs.slice(k);
-    const spOnly = pf && pf.mode === 'connect' ? slice.filter((t) => t.track_id == null && t.uri).length : 0;
-    if (pf && pf.mode === 'connect') {
-      // (added to a queue: the library's own files go in as always, a song only Spotify has can't)
-      const add = how === 'next' || how === 'end';
-      if (add && spOnly) {
-        const lib = slice.filter((t) => t.track_id != null);
-        if (!lib.length) return spotifyNoQueue();
-        const ok = await playSongs(lib, 0, how, null, anchorEl, fallback, o);
-        if (ok) toast(`${lib.length === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(lib.length, 'songs')} added`} (${countOf(spOnly, 'songs')} only on Spotify left out)`);
-        return ok;
+    const connect = !!(pf && pf.mode === 'connect');
+    const spOnly = connect ? slice.filter((t) => t.track_id == null && isSpotifyUri(t.uri)).length : 0;
+    const skipped = slice.filter((t) => t.track_id == null && (!t.uri || (connect && !isSpotifyUri(t.uri)))).length;
+    const add = how === 'next' || how === 'end';
+    const first = songs[k];
+    // (a page's Play or Shuffle starts from the songs that play; discovery when none does)
+    const playsDirectly = (t) => !!(t && (t.track_id != null || (t.uri && (!connect || isSpotifyUri(t.uri)))));
+    const rowDiscover = !!(first && first.track_id == null && !first.uri && first.page && (o.row || !slice.some(playsDirectly)));
+    if (connect) {
+      const on = slice.filter((t) => isSpotifyUri(t.uri));
+      const head = slice.find(playsDirectly);
+      if (!add && !rowDiscover && on.length && head && isSpotifyUri(head.uri)) {
+        spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false));
+        return false;
       }
-      const on = slice.filter((t) => t.uri);
-      if (!add && on.length && (songs[k].uri || (songs[k].track_id == null && (!o.row || !songs[k].page)))) { spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false)); return false; }
     }
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
@@ -73,17 +76,25 @@
     // (a node zone's turn first: the library read and the finding wait inside it, and it goes to the
     // zone it was asked on)
     if (!onBrowser(o) && !o.turn) return withTurn(state.zone, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-    const first = songs[k];
-    // (a page's Play or Shuffle starts from the songs that play; discovery when none does)
-    const playsDirectly = (t) => t.track_id != null || t.uri;
-    if (first && first.track_id == null && !first.uri && first.page && (o.row || !slice.some(playsDirectly))) {
+    if (rowDiscover) {
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       return discoverPlay({ uri: first.page, page: first.page, title: first.title, artist: first.artist, image: first.image }, null, anchorEl, { ...o, how });
     }
-    const list = slice.filter((t) => t.track_id != null || (t.uri && !(pf && pf.mode === 'connect')));
-    if (!list.length) { toast('Nothing here plays on your services', 'error'); return false; }
+    const list = slice.filter((t) => t.track_id != null || (t.uri && !connect));
+    if (!list.length) {
+      if (add && spOnly) return spotifyNoQueue();
+      toast('Nothing here plays on your services', 'error');
+      return false;
+    }
+    const leftParts = [
+      ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
+      ...(skipped ? [`${countOf(skipped, 'songs')} without a playable source`] : []),
+    ];
+    let addedCount = list.length;
+    let ok = false;
     if (list.every((t) => t.track_id != null)) {
+      const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
       const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
@@ -94,15 +105,25 @@
       try {
         const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null);
         if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
-        const ok = await (how === 'replace' ? playTracks(tr, true, 'end', o) : playTracks(tr, false, how, o));
-        if (ok && spOnly) toast(`${countOf(spOnly, 'songs')} only on Spotify left out`);
-        return ok;
+        ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
       } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+    } else {
+      // In a mixed queue a library row has track_id, not a provider URI.
+      // Keep every playable row (and duplicates) in its original position.
+      let items = list.map((t) => qOf(t, fallback));
+      const yt = ytLeftOut(items, o);
+      const ytAll = yt > 0 && yt === items.length;
+      if (yt > 0 && !ytAll) {
+        items = items.filter((q) => !ytOf(q.uri));
+        leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
+        addedCount = items.length;
+      }
+      const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
+      ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
     }
-    // In a mixed queue a library row has track_id, not a provider URI.
-    // Keep every playable row (and duplicates) in its original position.
-    const items = list.map((t) => qOf(t, fallback));
-    return how === 'replace' ? playSourceItems(items, true, 'end', o) : playSourceItems(items, false, how, o);
+    const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
+    if (ok && leftMsg) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    return ok;
   };
   const copyLink = async (path) => { const u = location.origin + path; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { toast(u); } };
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
@@ -739,7 +760,7 @@
       const vs = [...t.versions].sort((x, y) => Number(y.best) - Number(x.best));
       // Every listener may play any copy: { all } keeps the homeserver's copies in the list for them too
       showMenu(b, [{ title: `${t.title}: versions` }, ...vs.map((v) => ({ label: versionLabel(v) + (v.best ? ' · plays by default' : ''), icon: v.best ? 'check' : 'play',
-        run: () => playSongs(songs.map((x) => (x === t ? { ...x, track_id: v.track_id } : x)), at(k), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }) }))], { all: true });
+        run: () => playSongs(songs.map((x) => (x === t ? { ...x, track_id: v.track_id, uri: null } : x)), at(k), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }) }))], { all: true });
     });
     // The row's heart: saves and turns over in place, so a long list never redraws under you.
     // Its press goes through busy() like every other (the spinner, one save per press, and the

@@ -483,7 +483,7 @@
       if (replace) browserLoad(items, o.shuffle);
       else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); clearPreload(); maybePreloadNext(); }
       else browserAppend(items);
-      if (!replace) toast(items.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(items.length, 'songs')} added`);
+      if (!replace && !o.quiet) toast(items.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(items.length, 'songs')} added`);
       if (state.view === 'queue') render();
       return true;
     }
@@ -492,7 +492,7 @@
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
       if (replace) startSent(wait);
-      if (!replace) toast(tracks.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`);
+      if (!replace && !o.quiet) toast(tracks.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`);
       refreshQueue(); return true;
     } catch (e) { if (replace) startFail(e.message, false, wait); else toast(e.message, 'error'); return false; }
   };

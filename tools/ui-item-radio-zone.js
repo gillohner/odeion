@@ -152,15 +152,29 @@ async function connectCase(page, state, context, width) {
     const told = await page.waitForFunction(() => /can’t join this queue|Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
     check(/can’t join this queue/.test(told) && !state.hits.slice(m).some((h) => /spotify/.test(h.v) || (h.m !== 'GET' && /\/queue$/.test(h.v))), `${tag}: ${add} of a song only Spotify has says it can't be queued and starts nothing (${told})`);
   }
-  // Mixed library + Spotify-only page (album ⋯ > Play next / Add to queue): adds library songs and says how many Spotify-only songs were left out
+  // Mixed library + Spotify-only page (album ⋯ > Play next / Add to queue): adds library songs and says how many Spotify-only songs were left out, in one toast only
   for (const add of ['Play next', 'Add to queue']) {
-    const m = state.hits.length; await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    const m = state.hits.length;
+    await page.evaluate(() => {
+      const t = document.querySelector('#toast'); t.textContent = '';
+      window.__toasts1362 = [];
+      if (!window.__toastObs1362) {
+        window.__toastObs1362 = new MutationObserver(() => {
+          const on = t.classList.contains('show');
+          const s = (t.firstChild && t.firstChild.nodeType === 3 ? t.firstChild.data : t.textContent).trim();
+          if (s && on && window.__toasts1362[window.__toasts1362.length - 1] !== s) window.__toasts1362.push(s);
+        });
+        window.__toastObs1362.observe(t, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      }
+    });
     await page.click('#imore', { force: true });
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: add }).click();
     const told = await page.waitForFunction(() => /left out|can’t join this queue/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+    await page.waitForTimeout(150);
+    const toastsList = await page.evaluate(() => window.__toasts1362);
     const sentMix = state.hits.slice(m).filter((h) => h.m !== 'GET' || /spotify/.test(h.v));
     const queued = sentMix.find((h) => h.m === 'POST' && h.v === '/zones/z1/queue');
-    check(!!queued && JSON.parse(queued.body).track_ids.join(',') === '1' && !sentMix.some((h) => /spotify/.test(h.v)) && /1 song only on Spotify left out/.test(told), `${tag}: ${add} on mixed page queues library song and says 1 Spotify song left out (${told}; ${sentMix.map((h) => h.v).join(', ')})`);
+    check(!!queued && JSON.parse(queued.body).track_ids.join(',') === '1' && !sentMix.some((h) => /spotify/.test(h.v)) && /1 song only on Spotify left out/.test(told) && toastsList.length === 1, `${tag}: ${add} on mixed page queues library song and emits one toast (${JSON.stringify(toastsList)}; ${sentMix.map((h) => h.v).join(', ')})`);
   }
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();
@@ -177,6 +191,7 @@ async function connectEdges(browser, width) {
   ].map(([artist, id], i) => ({ ...song, no: i + 1, title: `Track ${i + 1}`, artist, track_id: null, id, page: null, uri: `spotify:track:${id}` }));
   const edgeFixtures = {
     ...connectFixtures,
+    '/library/tracks/2': { body: fx.track2 },
     '/zones/z1/load': { body: z1 },
     '/item/album/lib-8': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-8', songs: [{ no: 1, title: 'No address', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-1', page: null, uri: null }] } },
     '/item/album/lib-8/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
@@ -188,10 +203,22 @@ async function connectEdges(browser, width) {
     '/item/album/lib-11/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
     '/item/album/lib-12': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-12', songs: [{ ...song, no: 1, title: 'Library only', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] } },
     '/item/album/lib-12/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-13': { body: { ...albumPage, id: 'lib-13', songs: [{ no: 1, title: 'Page only', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-2', page: 'https://example.com/t1', uri: null }, { ...song, no: 2, title: 'Library 2', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }] } },
+    '/item/album/lib-13/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-14': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-14', songs: [{ no: 1, title: 'No address', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-1', page: null, uri: null }, { ...song, no: 2, title: 'Library 2', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }, { ...song, no: 3, title: 'Spotify 3', track_id: null, id: 'sp-3', page: null, uri: 'spotify:track:sp3' }] } },
+    '/item/album/lib-14/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/song/tidal-9': { body: { ...connectFixtures['/item/album/lib-7'].body, kind: 'song', id: 'tidal-9', title: 'Tidal Track', plays_from: { service: 'spotify', kind: 'track', id: 'track:sp1', label: 'Spotify · plays on a Connect device', mode: 'connect' }, songs: [{ no: 1, title: 'Tidal Track', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'tidal-9', page: 'https://tidal.com/track/9', uri: 'tidal:track:9' }] } },
+    '/item/song/tidal-9/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-15': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-15', songs: [{ ...song, uri: 'spotify:track:sp1', versions: [{ source: 'library', format: 'FLAC', track_id: 1, best: true }, { source: 'library', format: 'MP3', track_id: 2, best: false }] }] } },
+    '/item/album/lib-15/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-16': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-16', songs: [{ no: 1, title: 'Tidal Track', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'tidal-1', page: 'https://tidal.com/track/1', uri: 'tidal:track:1' }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] } },
+    '/item/album/lib-16/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-17': { body: { ...albumPage, id: 'lib-17', plays_from: { service: 'tidal', label: 'TIDAL', mode: 'full' }, songs: [{ no: 1, title: 'YT Track', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'yt-1', page: null, uri: 'youtube:video:dQw4w9WgXcQ' }, { no: 2, title: 'Tidal 2', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'tidal-2', page: null, uri: 'tidal:track:2' }, { no: 3, title: 'Page only', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-2', page: 'https://example.com/t1', uri: null }] } },
+    '/item/album/lib-17/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
     '/item/artist/lib-77': { body: { kind: 'artist', id: 'lib-77', uri: null, target: {}, title: 'Sefa', artist: null, album: null, year: null, image: null, source: 'library', source_id: '11', plays_from: null, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [{ id: 'lib-11', title: 'Page-only mixed', year: 2020, image: null, page: '' }], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' } },
     '/item/artist/lib-77/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
   };
-  const { context, page, state } = await fx.create(browser, width, { fixtures: edgeFixtures, zone: 'z1' });
+  const { context, page, state } = await fx.create(browser, width, { fixtures: edgeFixtures, zone: 'z1', tracks: [fx.track, fx.track2] });
   await context.routeWebSocket(/\/v1\/events/, (w) => { w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1, z2] })); });
 
   // 1. Baseline coverage: pressed song without an address (only song on page) -> refuses cleanly, sends nothing
@@ -275,6 +302,98 @@ async function connectEdges(browser, width) {
   for (let i = 0; i < 100 && !state.hits.slice(m).some((h) => /discover\/play|spotify\/play/.test(h.v)); i++) await page.waitForTimeout(50);
   const sent7 = state.hits.slice(m).filter((h) => /discover\/play|spotify\/play/.test(h.v));
   check(sent7.length === 1 && /discover\/play/.test(sent7[0].v), `${tag}: row Play on a page-only song looks that song up (${sent7.map((h) => h.v).join(', ') || 'none'})`);
+
+  // 8. Non-Connect page-only + library album (lib-13): Add to queue, Play next, and Select Play/Queue note the page-only song left out in a single toast
+  await fx.go(page, '/album/lib-13');
+  await page.waitForSelector('#isongs [data-srow="0"]');
+  for (const add of ['Play next', 'Add to queue']) {
+    m = state.hits.length;
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.click('#imore', { force: true });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: add }).click();
+    const told8 = await page.waitForFunction(() => /without a playable source left out/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+    const q8 = state.hits.slice(m).find((h) => h.m === 'POST' && h.v === '/zones/z1/queue');
+    check(!!q8 && JSON.parse(q8.body).track_ids.join(',') === '1' && told8.startsWith(add === 'Play next' ? 'Playing next' : 'Added to queue') && /1 song without a playable source left out/.test(told8), `${tag}: non-Connect ${add} with page-only first row queues track 1 and notes left out (${told8})`);
+  }
+  for (const act of ['play', 'queue']) {
+    await page.click('#isongs [data-selstart]');
+    await page.click('.selbar [data-sel="all"]');
+    m = state.hits.length;
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.click(`.selbar [data-sel="${act}"]`);
+    const toldSel = await page.waitForFunction(() => /without a playable source left out/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+    await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 }).catch(() => {});
+    const sentSel = state.hits.slice(m).find((h) => h.m === 'POST' && /^\/zones\/z1\/(queue|load)$/.test(h.v));
+    check(!!sentSel && /1 song without a playable source left out/.test(toldSel) && (act === 'play' || /Added to queue/.test(toldSel)), `${tag}: non-Connect Select ${act} with page-only first row queues track 1 and notes left out (${toldSel})`);
+  }
+
+  // 9. Spotify Connect with unplayable first row before library row before Spotify row (lib-14): decides by library row, does not skip it for Spotify
+  await fx.go(page, '/album/lib-14');
+  await page.waitForSelector('#iplay');
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#iplay');
+  const told9 = await page.waitForFunction(() => /only on Spotify.*left out/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  const sent9 = state.hits.slice(m).filter((h) => h.m === 'POST' || /spotify/.test(h.v));
+  const q9 = sent9.find((h) => h.m === 'POST' && /^\/zones\/z1\/(queue|load)$/.test(h.v));
+  check(!!q9 && !sent9.some((h) => /spotify/.test(h.v)) && /1 song only on Spotify, 1 song without a playable source left out/.test(told9), `${tag}: Connect Play with unplayable then library then Spotify queues library track instead of skipping to Spotify (${told9}; ${sent9.map((h) => h.v).join(', ')})`);
+
+  // 10. TIDAL song page with TIDAL disconnected and Spotify Connect fallback (tidal-9): Play does not send tidal: URI to Spotify
+  await fx.go(page, '/song/tidal-9');
+  await page.waitForSelector('#iplay');
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#iplay');
+  const told10 = await page.waitForFunction(() => /Nothing here plays/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  check(/Nothing here plays/.test(told10) && !state.hits.slice(m).some((h) => /spotify/.test(h.v)), `${tag}: TIDAL song with Spotify fallback never sends tidal: URI to Spotify (${told10})`);
+
+  // 11. Song row versions menu on Spotify Connect row (lib-15): picking a library version clears uri so it plays the library track in the zone
+  await fx.go(page, '/album/lib-15');
+  await page.waitForSelector('#isongs [data-sver="0"]');
+  m = state.hits.length;
+  await page.click('#isongs [data-sver="0"]');
+  await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: /MP3/ }).click();
+  for (let i = 0; i < 60 && !state.hits.slice(m).some((h) => h.m === 'POST' && /^\/zones\/z1\/(queue|load)$/.test(h.v)); i++) await page.waitForTimeout(50);
+  await page.waitForTimeout(100); // (let the menu's popTransient history.back() settle before navigating)
+  const sent11 = state.hits.slice(m).filter((h) => h.m === 'POST' || /spotify/.test(h.v));
+  const q11 = sent11.find((h) => h.m === 'POST' && /^\/zones\/z1\/(queue|load)$/.test(h.v));
+  const b11 = q11 ? JSON.parse(q11.body) : {};
+  const played2 = q11 && (q11.v.endsWith('/load') ? Array.isArray(b11.items) && b11.items[0]?.uri === 'track:2' : Array.isArray(b11.track_ids) && b11.track_ids[0] === 2);
+  check(!!played2 && !sent11.some((h) => /spotify/.test(h.v)), `${tag}: picking library version on Connect row clears uri and plays track 2 in zone (${sent11.map((h) => `${h.v} ${h.body || ''}`).join(', ')})`);
+
+  // 12. Connect album with non-Spotify URI before Spotify URI (lib-16): skips non-Spotify row and plays Spotify row on Spotify Connect
+  await fx.go(page, '/album/lib-16');
+  await page.waitForSelector('#iplay');
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#iplay');
+  await page.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
+  const sent12 = state.hits.slice(m).filter((h) => h.m === 'POST');
+  const sp12 = sent12.find((h) => h.v === '/sources/spotify/play');
+  check(!!sp12 && JSON.parse(sp12.body).uris.join(',') === 'spotify:track:sp2', `${tag}: Connect Play with non-Spotify URI before Spotify URI plays Spotify URI (${sent12.map((h) => h.v).join(', ')})`);
+
+  // 13. Mixed YouTube + streaming + page-only album Add to queue on node zone (lib-17): strips YouTube item and emits one toast with both left-out counts
+  await fx.go(page, '/album/lib-17');
+  await page.waitForSelector('#imore');
+  m = state.hits.length;
+  await page.evaluate(() => {
+    const t = document.querySelector('#toast'); t.textContent = '';
+    window.__toasts17 = [];
+    const obs = new MutationObserver(() => {
+      const on = t.classList.contains('show');
+      const s = (t.firstChild && t.firstChild.nodeType === 3 ? t.firstChild.data : t.textContent).trim();
+      if (s && on && window.__toasts17[window.__toasts17.length - 1] !== s) window.__toasts17.push(s);
+    });
+    obs.observe(t, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  });
+  await page.click('#imore', { force: true });
+  await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+  const told13 = await page.waitForFunction(() => /YouTube.*left out/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  await page.waitForTimeout(150);
+  const toasts13 = await page.evaluate(() => window.__toasts17);
+  const q13 = state.hits.slice(m).find((h) => h.m === 'POST' && h.v === '/zones/z1/queue');
+  const b13 = q13 ? JSON.parse(q13.body) : {};
+  check(Array.isArray(b13.items) && b13.items.map((x) => x.uri).join(',') === 'tidal:track:2' && toasts13.length === 1 && /^Added to queue \(/.test(told13) && /1 song without a playable source/.test(told13) && /1 YouTube item only/.test(told13), `${tag}: Add to queue on YouTube + stream + page-only album sends only stream and emits one toast (${JSON.stringify(toasts13)})`);
 
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();
