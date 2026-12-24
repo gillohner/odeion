@@ -462,7 +462,7 @@ pub fn share_text(
     window
         .with_webview(move |wv| {
             wv.jni_handle().exec(move |env, activity, _webview| {
-                let r = crate::crash::guarded("opening the share sheet", || {
+                let r = crate::crash::guarded("opening the share sheet", || -> jni021::errors::Result<()> {
                     let target = load_class(env, activity, "CrashReport")?;
                     let jtext = env.new_string(&text)?;
                     let jsubject = env.new_string(subject)?;
