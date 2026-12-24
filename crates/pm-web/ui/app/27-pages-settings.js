@@ -10,12 +10,22 @@
           const askedSource = viewArgObj && viewArgObj.source && state.askedSourceGen !== navGen ? viewArgObj.source : null;
           const askedAdv = !!(viewArgObj && viewArgObj.adv) && state.askedAdvGen !== navGen;
           const argJump = viewArgObj && viewArgObj.jump && state.argJumpGen !== navGen ? viewArgObj.jump : null;
-          const markConsumed = () => {
+          // (what an address asks of Music services is done once its list is on screen, which is read after the page)
+          const markConsumed = (listDrawn) => {
+            if (!listDrawn && viewArgObj && viewArgObj.tab === 'services') return;
             if (askedSource) state.askedSourceGen = navGen;
             if (askedAdv) state.askedAdvGen = navGen;
             if (argJump) state.argJumpGen = navGen;
           };
           const sameSettings = state.drawnPage === 'settings';
+          // Drawn again in place: Music services stays on screen until it is read again, and the scroll and the
+          // focus stay (keepPlace), so a press in a list further down doesn't end at the top of the page
+          const put = (html) => {
+            const old = sameSettings ? $('#servicesbox', main) : null; const place = sameSettings ? keepPlace() : null;
+            main.innerHTML = html; const box = $('#servicesbox', main); if (old && box) box.replaceWith(old);
+            return place || (() => {});
+          };
+          const onTab = (k) => { state.settingsTab = k; if (k === 'services' && state.openSvc) svcOpened(state.openSvc); };
           const openAdvs = new Set(sameSettings ? $$('details.set-adv[data-adv]', main).filter((d) => d.open).map((d) => d.dataset.adv) : []);
           const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
           const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -108,15 +118,14 @@
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
             const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
-            main.innerHTML = tabs.page(`${panel('accounts', phoneAcc)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`);
-            tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
-            markConsumed();
-            if (argJump === 'privacy') { const u = $('#usageme', main); if (u) u.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
+            const placed = put(tabs.page(`${panel('accounts', phoneAcc)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            tabs.wire(main, onTab);
+            markConsumed(); placed();
             state.drawnPage = 'settings';
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
             loadOrder();
-            if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource, sameSettings });
+            if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource, sameSettings, onDrawn: () => markConsumed(true) });
             bindDac(phoneOut);
             wireAppDiag(main);
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
@@ -133,13 +142,11 @@
           }
           if (isListener()) {
             const me = state.me; state.info = state.info || await api('GET', '/info');
-            await loadOutputs().catch(() => []);
             const [who] = await loadProfiles([me.key]);
             const ms = await api('GET', '/me/sources').catch(() => null);
             const hs = await api('GET', '/me/homeserver').catch(() => null);
             if (state.view !== 'settings') return;
             if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
-            const { myOut: listenerOut, html: listenerDac } = renderDac();
             const noZones = Array.isArray(me.zones) && (!me.zones.length || noZoneList(me.zones));
             const zonesText = me.zones && me.zones.length ? `Use ${me.zones.length === 1 ? 'this zone' : 'these zones'}: ${listWords(me.zones.map((z) => (state.zones[z] ? state.zones[z].name : z)))}` : 'Use every zone of this node';
             const canDo = canLists({ has: (cap) => (cap === 'zone_use' && noZones ? false : cap === 'own_sign_in' && !Array.isArray(me.can) && ms ? ms.policy !== 'node' : can(cap)), their: 'your', owners: 'the owner’s', zones: zonesText, noZone: 'Play on a zone: none is open to you right now, ask the node’s owner', canTitle: 'You can', cantTitle: 'You can’t' });
@@ -158,10 +165,10 @@
               + group('Privacy', '<div id="usageme"></div>')
               + '</details>';
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + listenerDac + diagGroup();
-            main.innerHTML = tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`);
-            tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
-            markConsumed();
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + diagGroup();
+            const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
+            tabs.wire(main, onTab);
+            markConsumed(); placed();
             let autoTop = null;
             const jumpPrivacy = () => {
               if (argJump !== 'privacy' || sDraw !== settingsDraw) return;
@@ -178,8 +185,7 @@
             wireLogOut($('#lsignout'));
             wireAppDiag(main);
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
-            mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource, sameSettings });
-            bindDac(listenerOut);
+            mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource, sameSettings, onDrawn: () => markConsumed(true) });
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
             const hoff = $('#hsoff'); if (hoff) hoff.onclick = async () => { hoff.disabled = true; try { await api('DELETE', '/me/homeserver'); toast('Disconnected: your homeserver keeps your bookmarks'); clearFavourites(); render(); } catch (e) { hoff.disabled = false; toast(e.message, 'error'); } };
             break;
@@ -255,7 +261,7 @@
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
-          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read Discover' : ns.discovery ? 'Discover on' : (ns.contact || '').trim() ? 'Discover off: Save tries again' : 'Discover off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
+          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read this' : ns.discovery ? 'Music from Pubky is on' : (ns.contact || '').trim() ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
             + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
           const backup = `<div id="backupcard">${group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
@@ -287,10 +293,10 @@
             + group('', '<div id="usagenode"></div>')
             + backup
             + '</details>';
-          main.innerHTML = tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`);
+          const placed = put(tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`));
           if (typedContact != null) $('#contact').value = typedContact;
-          const showTab = tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
-          markConsumed();
+          const showTab = tabs.wire(main, onTab);
+          markConsumed(); placed();
           let autoTop = null;
           const jumpEl = (el, block = 'nearest') => {
             if (!el || !el.isConnected || sDraw !== settingsDraw) return false;
@@ -301,7 +307,7 @@
           };
           const jumpOwner = () => {
             if (argJump) {
-              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode' }[argJump];
+              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault' }[argJump];
               if (jSel) jumpEl($(jSel, main));
             }
           };
@@ -327,12 +333,12 @@
             sameSettings,
             openAdv: (active === 'services' && askedAdv) || openAdvs.has('services'),
             jumpApps: argJump === 'apps',
+            onDrawn: () => markConsumed(true),
             onSetTab: (k) => { showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); },
           });
           bindDac(myOut);
           wireAppDiag(main);
-          $$('[data-goto-sources]', main).forEach((b) => b.onclick = () => showTab('services'));
-          $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
+          $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo, b.dataset.viewArg || null));
           const he = $('#sethomeedit'); if (he) he.onclick = () => { state.homeEdit = true; setView('home'); };
           const hd = $('#sethomedefault'); if (hd) hd.onclick = async () => { hd.disabled = true; try { await api('PUT', '/home/layout', { order: mine.order || [], hidden: mine.hidden || [] }); toast('Your Home is the default for everyone now'); render(); } catch (e) { hd.disabled = false; toast(e.message, 'error'); } };
           const hr = $('#sethomereset'); if (hr) hr.onclick = async () => { try { await api('PUT', '/me/prefs', { home_layout: null }); state.homeLayout = null; state.homeSaved = null; toast('Home follows the node’s default'); render(); } catch (e) { toast(e.message, 'error'); } };
@@ -341,7 +347,7 @@
           const fst = $('#firststeps'); if (fst) fst.onchange = async () => { try { await api('PUT', '/node/settings', { first_steps_hidden: !fst.checked }); toast(fst.checked ? 'First steps show on Home again' : 'First steps are hidden for everyone'); render(); } catch (e) { toast(e.message, 'error'); fst.checked = !fst.checked; } };
           const dvo = $('#devouts'); if (dvo) dvo.onchange = async () => { try { await api('PUT', '/node/settings', { dev_outputs: dvo.checked }); state.devOutputs = dvo.checked; toast(dvo.checked ? 'Developer outputs are shown' : 'Developer outputs are hidden'); renderZoneName(); } catch (e) { toast(e.message, 'error'); dvo.checked = !dvo.checked; } };
           // The first sync after a sign-in runs in the background: follow it here
-          if (pk && pk.sync && pk.sync.running) { clearTimeout(state.syncPoll); state.syncPoll = setTimeout(() => { if (state.view === 'settings' && state.settingsTab === 'accounts') render(); }, 2000); }
+          if (pk && pk.sync && pk.sync.running) { clearTimeout(state.syncPoll); state.syncPoll = setTimeout(() => { if (state.view === 'settings' && state.settingsTab === 'accounts') renderAfterTyping(); }, 2000); }
           $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/zones/${encodeURIComponent(b.dataset.zoneDel)}`); toast('Group removed'); if (state.zone === b.dataset.zoneDel) state.zone = BROWSER; render(); } catch (e) { toast(e.message, 'error'); } });
           // What the outputs picked become, and which can't join them (no sample rate in common)
           const groupBox = $('#groupouts');
@@ -368,7 +374,7 @@
           $('#contactsave').onclick = () => saveContact($('#contact')); { const rb = $('#contactreload'); if (rb) {
             // (it returns its read: Try again shows its loader and a second press reads nothing more; a
             // newer redraw drew the page, so the focus still goes to the field but the message is left out)
-            rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); if (mine !== settingsDraw) return; const why = $('#contactwhy'); if (why) toast(`Still couldn’t read Discover: ${why.textContent}`, 'error'); }, () => {}); return p; };
+            rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); if (mine !== settingsDraw) return; const why = $('#contactwhy'); if (why) toast(`Still couldn’t read this: ${why.textContent}`, 'error'); }, () => {}); return p; };
           } } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
           const locLine = (l) => (l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set');
           let locDirty = false;
@@ -447,18 +453,19 @@
           // ---- backup and restore (steward next-4, item 1)
           const authH = () => (state.token ? { authorization: 'Bearer ' + state.token } : {});
           const saveBlob = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
-          $('#bkpass').oninput = () => { $('#bkpass2').hidden = !$('#bkpass').value; };
+          $('#bkpass').oninput = () => { const again = $('#bkpass2'); again.hidden = !$('#bkpass').value; if (again.hidden) again.value = ''; };
           $('#bkform').onsubmit = async (e) => {
             e.preventDefault();
-            const p = $('#bkpass').value; if (p && p !== $('#bkpass2').value) { toast('The two passphrases differ', 'error'); return; }
+            const f1 = $('#bkpass'); const f2 = $('#bkpass2'); let toB = false; // (the page can be left before the answer)
+            const p = f1.value; if (p && p !== f2.value) { toast('The two passphrases differ', 'error'); return; }
             const b = $('#bkdown'); b.disabled = true;
             try {
               const res = await fetch('/v1/backup', { method: 'POST', headers: { ...authH(), ...(p ? { 'x-backup-passphrase': p } : {}) } });
               if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
               const name = (/filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '') || [])[1] || 'pubky-music.pmbackup';
-              saveBlob(await res.blob(), name); toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
+              saveBlob(await res.blob(), name); toB = document.activeElement === f2; f1.value = ''; f2.value = ''; f2.hidden = true; toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
             } catch (er) { toast(er.message, 'error'); }
-            b.disabled = false;
+            b.disabled = false; if (toB) b.focus(); // (Enter in the field that is hidden now)
           };
           const when = (t) => (t ? new Date(t * 1000).toLocaleString() : 'never');
           const nOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;

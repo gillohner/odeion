@@ -96,7 +96,7 @@ What this repository does with each item of the steward's note:
   like an OSM place, so any Pinakes and any client join on it without knowing this node.
 - **`maybe_same` on event cards:** `Card::maybe_same` / `Details::maybe_same` (parsed, not yet shown: the
   node has no events view).
-- **Matching the owner's own library:** `POST /v1/tags/bulk` (Settings → Pubky → "Tag my whole library on
+- **Matching the owner's own library:** `POST /v1/tags/bulk` (Settings › Account → "Tag my whole library on
   Pubky") writes one tag per identified track on its canonical MusicBrainz URL; Pinakes then joins each to
   its group. What the node writes is pubky-social-specs v1 (ADR 0014): social v1
   tags in `/pub/social/v1/tags/`, bookmarks, `collection` posts for playlists, and `pubky-music-specs`

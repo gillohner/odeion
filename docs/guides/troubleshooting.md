@@ -31,18 +31,18 @@ its first start and keeps it in the `api-token` file in its data folder. Where i
 | Linux without Docker | `token` in `/etc/pubky-music/node.toml` |
 
 - The Log in screen says the node isn't linked to a Pubky identity yet: use the token the first
-  time, then sign the node in under **Settings › My accounts**. After that, **Open in Pubky Ring**
+  time, then sign the node in under **Settings › Account**. After that, **Open in Pubky Ring**
   (or the QR code) logs you in.
 - It says "This node belongs to … You approved as …": Pubky Ring (or Pubky Passport) approved with
   another of your identities. Pick the node's owner there and press **Try again**.
 - You set `PM_TOKEN` after the first start and it has no effect: the config is written only once.
   Add `PM_REWRITE_CONFIG: "1"`, run `docker compose up -d`, then remove the line again.
-- **Log out** (the account button, top right, or **Settings › People & access › Browsers and apps
+- **Log out** (the account button, top right, or **Settings › Account › Browsers and apps
   signed in as you**) ends this browser's session and shows the Log in screen; the node's token
   stays as it is. The same list signs out any other browser or app of yours, one at a time or all
   of them.
 - To give the node a new token (the screen calls it the password for apps): with a token the node
-  made, **Settings › People & access › Password for apps (API token) › Make a new password**
+  made, **Settings › This node › Password for apps (API token) › Make a new password**
   (shown once; the old one stops working at once). With `PM_TOKEN` or on
   Linux, change the token there and restart (Docker also needs `PM_REWRITE_CONFIG`, as above).
   Every app then needs the new one, and every browser of yours is logged out (log in again with
@@ -89,7 +89,7 @@ The data folder must be writable by user id 1000. With a folder instead of a Doc
 
 - **Docker:** the container must use the host network (`network_mode: host`). On Docker Desktop
   for Mac or Windows that isn't possible; run the node on a Linux machine or NAS.
-- In **Settings › Zones and outputs**, press **Explain what is on the network**. "No UPnP device
+- In **Settings › Playback**, press **Explain what is on the network**. "No UPnP device
   answered at all" means multicast doesn't reach the node.
 - **Other network segments** (guest Wi-Fi, "IoT" VLANs, mesh systems in router mode): search
   doesn't cross them. Put the speakers and the node on the same network, or:
@@ -135,9 +135,9 @@ The data folder must be writable by user id 1000. With a folder instead of a Doc
 None of these needs to be open to the internet. Away from home, use
 [Remote access](remote-access.md).
 
-## Discover is empty
+## Home shows nothing from people on Pubky
 
-Discover needs a contact: enter an email or website in **Settings › Discover**. MusicBrainz,
+Their music needs a contact: enter an email or website in **Settings › This node**. MusicBrainz,
 Wikipedia and the Pubky music index ask every app for one.
 
 ## A song or album has the wrong match
@@ -154,5 +154,5 @@ Security › Open Anyway**. Windows: **More info › Run anyway**.
 ## Still stuck
 
 Open an issue on [GitHub](https://github.com/gillohner/pubky-music-node/issues) with how you
-installed it, the version (**Settings › About and updates**) and the last part of the log. Remove
+installed it, the version (**Settings › This node**) and the last part of the log. Remove
 your token from anything you paste.

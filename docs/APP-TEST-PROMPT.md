@@ -18,7 +18,7 @@ pass/fail with a screenshot or log line for each check, and the exact OS version
    "Try again" and "Connect to another node"; start the node, Try again reconnects.
 4. Sign in with Pubky Ring (after "Connect to another node"): desktop shows a QR to scan with Ring
    on the phone; Android's "Open Pubky Ring" hands over to Ring on the same phone. After approval
-   the node's UI opens. This needs a node signed in once on its own web page (Settings → Pubky).
+   the node's UI opens. This needs a node signed in once on its own web page (Settings › Account).
 5. Links: an "Open on …" link (Discover, an album's Versions) opens in the system browser; the app
    stays on the node.
 6. Desktops only, the built-in player: Zones lists "<this computer> · <DAC>". Play an album to it;

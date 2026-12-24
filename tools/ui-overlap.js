@@ -91,6 +91,7 @@ const inspect = () => {
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); HTMLMediaElement.prototype.play = async function () {}; }, TOKEN);
       const p = await ctx.newPage();
       const check = async (label) => {
+        await p.evaluate(() => { document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; }); }); // (Settings' Advanced parts too)
         const r = await p.evaluate(inspect); const at = `${label} ${w} ${scheme}`;
         if (r.scroll > 1) problems.push(`${at}: the page scrolls sideways by ${r.scroll} px`);
         for (const x of r.spill) problems.push(`${at}: ${x}`);

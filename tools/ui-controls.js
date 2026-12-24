@@ -58,7 +58,7 @@ const api = async (path) => (await fetch(BASE + '/v1' + path, { headers: { Autho
   let inflight = 0; let lastDone = 0;
   p.on('request', () => { inflight++; });
   for (const ev of ['requestfinished', 'requestfailed']) p.on(ev, () => { inflight = Math.max(0, inflight - 1); lastDone = Date.now(); });
-  const settle = async () => { await p.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); await searchFixture.settle(p); await sleep(400); };
+  const settle = async () => { await p.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); await searchFixture.settle(p); await sleep(400); await p.evaluate(() => { document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; }); }); };
   // Visible, enabled buttons, one per kind: class, data attributes and wording (digits dropped).
   const kinds = () => p.$$eval('button', (els) => {
     const seen = new Set(); const out = [];

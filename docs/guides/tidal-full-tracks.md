@@ -1,6 +1,6 @@
 # TIDAL full tracks
 
-TIDAL has several sign-ins on this node, in **Sources › TIDAL › Sign in**. Each person signs in to
+TIDAL has several sign-ins on this node, in **Settings › Music services › TIDAL**. Each person signs in to
 their own TIDAL account; one person's sign-in never plays for another.
 
 - **Sign in with TIDAL** (the main one; full tracks, unofficial): you sign in at TIDAL in your
@@ -65,7 +65,7 @@ forget it. A client set there replaces the built-in one for everyone on the node
 later refuses it (the node never switches clients by itself).
 
 An app from TIDAL's developer site is **not** a device client: TIDAL refuses it for the code sign-in.
-That one goes in **Settings › This node › Service apps** and becomes your official app.
+That one goes in **Settings › Music services › Advanced › Service apps** and becomes your official app.
 
 You can paste a whole `client_id=… client_secret=…` block or JSON into either field: it is split.
 **Check** asks TIDAL, without saving anything and without your account:

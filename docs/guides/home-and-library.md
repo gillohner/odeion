@@ -1,8 +1,8 @@
 # Home, Library, radio and downloads
 
 What Odeion shows and plays from your own TIDAL and Qobuz accounts, on a node and in the app without
-a node (phone mode). Everything here uses your own sign-in for each service (Sources › TIDAL,
-Sources › Qobuz; in the app: Settings › Streaming services). Nothing is shown for a service you
+a node (phone mode). Everything here uses your own sign-in for each service (Settings › Music
+services). Nothing is shown for a service you
 haven't signed in to (after a sign-out, "New from artists you like" can stay for up to 30 minutes:
 it is kept that long).
 
@@ -15,7 +15,7 @@ at once; nothing is imported.
 - In the app without a node: under **My songs**, above the songs you added to the phone. "No songs
   on this phone yet" shows only when there is nothing there and nothing on your services.
 - On a node: under **Your library › My music**, for the node's owner. Import into the node's
-  Bookmarks stays on Sources › TIDAL.
+  Bookmarks stays on Settings › Music services › TIDAL.
 - A collection opens its own page with its songs; Play on a tile plays it.
 - What was shown last time shows at once while the services answer; a page opened again asks them
   afresh.

@@ -184,14 +184,15 @@ const boxNow = (page) => page.evaluate(() => {
     } catch (e) { check(false, `${at} Disconnect during an import: ${String(e.message).split('\n')[0]}`); }
 
     // Connect or Disconnect held while Settings is drawn again in place (the first Pubky sync's 2 s
-    // follow), the new drawing's read answering the old state first; then the press answers
+    // follow; with a token typed that waits, so a switch on another page of Settings is pressed), the new drawing's read answering the old state first; then the press answers
     const acrossRedraw = async (connected, press) => {
-      lb.syncing = true; await open(connected); lb.syncing = false; // (one follow: the next drawing hears the sync is done)
+      lb.syncing = connected; await open(connected); lb.syncing = false; // (one follow: the next drawing hears the sync is done)
       let release = () => {}; lb.gate = new Promise((r) => { release = r; });
       try {
         await page.evaluate(() => { document.getElementById('lbbody').dataset.old = ''; });
         const g0 = lb.gets;
         await press();
+        if (!connected) await page.evaluate(() => document.getElementById('firststeps').click());
         const redrawn = await until(async () => lb.gets > g0 && page.evaluate(() => { const x = document.getElementById('lbbody'); return !!x && !('old' in x.dataset) && !x.querySelector('.skeleton'); }), 6000);
         const between = await boxNow(page);
         return { redrawn: !!redrawn, between };

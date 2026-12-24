@@ -33,10 +33,15 @@ const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/p
   const browser = await chromium.launch();
   for (const width of [1280, 390]) {
     const at = `${width}px`; const found = [];
-    const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, tracks, collections: [fx.summary], favs: [fx.SONG] });
+    const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, tracks, collections: [fx.summary], favs: [fx.SONG],
+      fixtures: { '/node/apps': { body: [{ id: 'spotify', name: 'Spotify', configured: true, from: 'settings', builtin: false, set: 'PUT /v1/node/apps/spotify', limits: '25 people. More on its site.', note: 'Your own app.', fields: [{ name: 'client_id', label: 'Client ID', secret: false, optional: false }], redirects: [] }] } } });
     for (const p of PAGES) { await fx.go(page, p); await sleep(450); await read(page, `${at} ${p}`, found); }
     // every Settings page
-    for (const t of SETTINGS) { await fx.go(page, `/settings/${t}`); await sleep(350); await read(page, `${at} /settings/${t}`, found); }
+    for (const t of SETTINGS) { await fx.go(page, `/settings/${t}`); if (t !== 'device') await page.waitForSelector(`#set-${t} details.set-adv`, { state: 'attached' }); await sleep(350);
+      // (its Advanced part too: Home's rows, privacy, service apps, outputs for developers, backup)
+      const adv = await page.evaluate(() => { const l = [...document.querySelectorAll('.set-panel:not([hidden]) details.set-adv')]; l.forEach((d) => { d.open = true; }); document.querySelectorAll('.set-panel:not([hidden]) details:not([data-svc])').forEach((d) => { d.open = true; }); return l.length; });
+      check(adv > 0 || t === 'device', `${at}: /settings/${t} is read with its Advanced part open (${adv})`);
+      await read(page, `${at} /settings/${t}`, found); }
     check(await page.evaluate(() => /This node/.test(document.querySelector('#main').innerText)), `${at}: the Settings pages were drawn`);
     // a song's ⋯ menu and the picker it opens
     await fx.go(page, '/tracks'); await page.waitForSelector('#main .track');

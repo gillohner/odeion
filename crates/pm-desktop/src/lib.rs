@@ -1169,7 +1169,7 @@ async fn find_and_connect(
         Ok(None) => {
             end_homeserver_session(session);
             return Err(
-                "This account has no node yet: sign the node in once on its web page (Settings → Pubky)"
+                "This account has no node yet: sign the node in once on its web page (Settings › Account)"
                     .into(),
             );
         }

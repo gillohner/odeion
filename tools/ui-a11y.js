@@ -67,6 +67,7 @@ const inspect = () => {
       const p = await ctx.newPage();
       for (const [name, path] of screens) {
         await p.goto(BASE + path); await p.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); await sleep(900);
+        await p.evaluate(() => { document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; }); }); // (Settings' Advanced parts too)
         const r = await p.evaluate(inspect);
         const at = `${name} ${width} ${scheme}`;
         for (const u of new Set(r.unnamed)) add(at, `control without a name: ${u}`);

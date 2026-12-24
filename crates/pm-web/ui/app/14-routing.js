@@ -122,7 +122,7 @@
     node: { tab: 'node' },
     about: { tab: 'node' },
     people: { tab: 'node' },
-    nodehome: { tab: 'node' },
+    nodehome: { tab: 'node', adv: true, jump: 'nodehome' },
     remote: { tab: 'node' },
     discover: { tab: 'node' },
     homeserver: { tab: 'node' },

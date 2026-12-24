@@ -1,15 +1,14 @@
-  // Save the email or website Discover needs (Home's Get started card and Settings › Discover, one
+  // Save the email or website that music from Pubky needs (Home's Get started card and Settings › This node, one
   // way for both). An empty field says what to enter instead of doing nothing; the toast says what
   // the node answered (an older node's answer without `discovery`: on, as before).
   let settingsDraw = 0; // (Settings' newest read: an older, slower one doesn't draw over it)
-  let sourcesDraw = 0; // (Sources' newest read: an older, slower one doesn't draw over a toggle)
   const saveContact = async (input) => {
     const c = input.value.trim();
     if (!c) { toast('Enter an email or website', 'error'); input.focus(); return; }
     try {
       const r = await api('PUT', '/node/settings', { contact: c });
       const on = !(r && r.discovery === false);
-      homeCache.clear(); toast(on ? 'Contact saved; Discover is on' : 'Contact saved, but Discover didn’t start: Save tries again', on ? '' : 'error'); render();
+      homeCache.clear(); toast(on ? 'Contact saved; music from Pubky is on' : 'Contact saved, but music from Pubky didn’t start: Save tries again', on ? '' : 'error'); render();
     } catch (e) { toast(e.message, 'error'); }
   };
   // ---- first run (steward next-3, item 2) ------------------------------------
@@ -35,22 +34,28 @@
     if (owner && setupHiddenHere() && !fs.hidden) { try { localStorage.removeItem('pm.setupHidden'); } catch { /* no storage */ } api('PUT', '/node/settings', { first_steps_hidden: true }).catch(() => {}); fs.show = false; }
     state.setupShown = fs.show && (owner || !setupHiddenHere());
     if (!state.setupShown) { box.innerHTML = ''; return; }
+    // (only the card's Play from line needs them, not drawn while a scan runs: the card drawn again
+    // every 1.5 s then doesn't ask; a failed read leaves them unread, so Search asks again)
+    if (!state.sources && !info.scanning) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
+    if (state.view !== 'home' || !box.isConnected) return;
+    // A service someone signed in to, or a server of their own (the node's own rule: streams_from_an_account)
+    const svcSigned = (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
     // A folder added from the card makes its step needless; it stays, ticked, until the page reloads
+    // (ticked too once a service is signed in to, here or in another tab, and once the folder was read, songs or
+    // none: left open, it hid every later step; never before a new password for apps, which comes first)
     if (fs.steps.some((x) => x.id === 'music')) state.setupMusic = true;
-    else if (state.setupMusic && owner) fs.steps.unshift({ id: 'music', done: info.library.tracks > 0, optional: false });
+    else if (state.setupMusic && owner) fs.steps.splice(fs.steps.filter((x) => /^token/.test(x.id)).length, 0, { id: 'music', done: !info.scanning || info.library.tracks > 0 || svcSigned, optional: false });
     const hsHere = !!(bundled && bundled.configured && bundled.reachable);
     const tracks = info.library.tracks > 0;
     const has = Object.fromEntries(fs.steps.map((x) => [x.id, x.done]));
     const musicTodo = fs.steps.some((x) => x.id === 'music' && !x.done);
     let suggestions = [];
-    // (only the card's Play from line needs them, not drawn while a scan runs: the card drawn again
-    // every 1.5 s then doesn't ask; a failed read leaves them unread, so Search asks again)
-    if (!state.sources && !info.scanning) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
     if (musicTodo && !info.scanning) suggestions = await api('GET', '/library/folders/suggest').catch(() => []);
     if (state.view !== 'home' || !box.isConnected) return;
     const n = (x) => Number(x).toLocaleString();
+    const reading = info.scanning ? `Reading your files… ${countOf(n(info.library.tracks), 'songs')} so far.` : '';
     const musicBody = info.scanning
-      ? `<p class="small" role="status">Reading your files… ${countOf(n(info.library.tracks), 'songs')} so far.</p>`
+      ? '<p class="small" role="status"></p>'
       : `${suggestions.length ? `<div class="setup-suggest">${suggestions.map((f) => `<button class="btn sm" data-addfolder="${esc(f.path)}">${icon('plus')} ${esc(f.path)} <span class="muted">${f.more ? 'over ' : ''}${n(f.audio_files)} audio files</span></button>`).join('')}</div>` : ''}
         <div class="toolbar"><input class="input" id="setupfolder" placeholder="${suggestions.length ? 'Or another folder' : 'The folder with your music, e.g. /home/you/Music'}" aria-label="Music folder on this computer"><button class="btn primary" id="setupadd">Add folder</button></div>
         <p class="muted small">No music files on this computer? <a class="lnk" href="/sources" data-setup-sources>Play from ${(state.sources || []).some((x) => x.id === 'jamendo' && x.status === 'ready') ? 'Internet Archive, Audius or Jamendo' : 'Internet Archive or Audius'}</a> (no account needed).</p>`;
@@ -65,24 +70,32 @@
         ? ['Create your Pubky account here (optional)', 'This node has its own Pubky homeserver. Create your account on it with the Pubky Ring app: your collections, bookmarks, tags and files stay on this machine. Or sign in to a homeserver you already use.', '<div class="toolbar"><button class="btn sm primary" id="setupcreate">Create account here</button><button class="btn sm" id="setupsignin">Use an existing homeserver</button></div>']
         : ['Keep your collections on Pubky (optional)', has.pubky || user ? 'Signed in: collections, bookmarks and tags are kept on your homeserver.' : 'Sign in with the Pubky Ring app: your collections, bookmarks and tags are kept in your own Pubky storage and follow you to another node.', '<button class="btn sm" id="setupsignin">Sign in</button>']),
     };
-    const svcSigned = (state.sources || []).some((x) => (x.id === 'tidal' || x.id === 'qobuz' || x.id === 'spotify') && srcHealthy(x));
     const urgentToken = fs.steps[0] && (fs.steps[0].id === 'token' || fs.steps[0].id === 'token_config');
-    const noMusicYet = owner && !urgentToken && !tracks && !svcSigned && (musicTodo || (fs.steps[0] && fs.steps[0].id === 'music' && !fs.steps[0].done));
+    // (the node says whether music is still missing: what the services' states say only ticks a step it left out)
+    const noMusicYet = owner && !urgentToken && !tracks && (musicTodo || (fs.steps[0] && fs.steps[0].id === 'music' && !fs.steps[0].done));
     const step = (x, no) => { const [title, sub, body] = text[x.id](); return `<li class="setup-step ${x.done ? 'done' : ''}" data-step="${x.id}"><span class="stepmark" aria-hidden="true">${x.done ? icon('check') : no}</span><div class="grow"><div class="name">${title}${x.done ? '<span class="sr-only"> (done)</span>' : ''}</div><div class="sub">${sub}</div>${x.done ? '' : body}</div></li>`; };
     const done = fs.steps.filter((x) => x.done).length;
-    const nextStep = fs.steps.find((x) => !x.done && text[x.id]);
-    const nextIdx = nextStep ? fs.steps.indexOf(nextStep) : -1;
+    // Only the next step, one at a time. The card goes with the last step that isn't optional, so that
+    // one brings the optional ones left (speakers, Pubky) along: they would never show otherwise
+    const open = fs.steps.filter((x) => !x.done && text[x.id]); const needed = open.filter((x) => !x.optional);
+    const nextSteps = needed.length > 1 ? needed.slice(0, 1) : open;
+    let html = '';
     if (noMusicYet) {
-      box.innerHTML = `<section class="section fadein" aria-labelledby="setuph"><div class="card setup-card connect-music-card"><div class="section-head"><h3 id="setuph">Connect your music</h3><button class="link" id="setuphide">Hide</button></div><p class="muted small">Sign in to a streaming service or add a folder from this node.</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button></div><div class="setup-step" data-step="music"><div class="grow"><div class="name">Add a folder</div><div class="sub">${info.scanning ? '' : 'Or index music files kept on this node.'}</div>${musicBody}</div></div>${musicTodo ? '<p class="muted small">Moving from another node? <a class="lnk" href="/settings/backup" id="setuprestore">Restore it from a backup</a> instead.</p>' : ''}</div></section>`;
-    } else if (nextStep) {
-      box.innerHTML = `<section class="section fadein" aria-labelledby="setuph"><div class="card setup-card"><div class="section-head"><h3 id="setuph">Get started</h3><span class="muted small">${done} of ${fs.steps.length} done</span><button class="link" id="setuphide">Hide these steps</button></div><ol class="setup-steps">`
-        + step(nextStep, nextIdx + 1)
+      html = `<section class="section fadein" aria-labelledby="setuph"><div class="card setup-card connect-music-card"><div class="section-head"><h3 id="setuph">Connect your music</h3><button class="link" id="setuphide">Hide</button></div><p class="muted small">Sign in to a streaming service or add a folder from this node.</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button></div><div class="setup-step" data-step="music"><div class="grow"><div class="name">Add a folder</div><div class="sub">${info.scanning ? '' : 'Or index music files kept on this node.'}</div>${musicBody}</div></div>${musicTodo ? '<p class="muted small">Moving from another node? <a class="lnk" href="/settings/backup" id="setuprestore">Restore it from a backup</a> instead.</p>' : ''}</div></section>`;
+    } else if (nextSteps.length) {
+      html = `<section class="section fadein" aria-labelledby="setuph"><div class="card setup-card"><div class="section-head"><h3 id="setuph">Get started</h3><span class="muted small">${done} of ${fs.steps.length} done</span><button class="link" id="setuphide">Hide these steps</button></div>${info.scanning && !nextSteps.some((x) => x.id === 'music') ? '<p class="small" role="status"></p>' : ''}<ol class="setup-steps">`
+        + nextSteps.map((x) => step(x, fs.steps.indexOf(x) + 1)).join('')
         + '</ol></div></section>';
     } else {
       box.innerHTML = '';
       return;
     }
-    const again = () => setTimeout(() => { if (state.view === 'home') renderSetup(); }, 1500);
+    const again = () => { clearTimeout(state.setupTimer); state.setupTimer = setTimeout(() => { if (state.view === 'home') renderSetup(); }, 1500); };
+    // While the files are read only the count changes: the card stays, with the focus and what is typed in it
+    const count = () => { const c = $('[role="status"]', box); if (c) wordsIn(c, reading); };
+    if (info.scanning && box.firstElementChild && box.setupHtml === html) { count(); state.setupScanning = true; again(); return; }
+    box.innerHTML = html; box.setupHtml = html; count();
+    { const nc = $('#h-needcontact'); if (nc && nextSteps.some((x) => x.id === 'contact')) nc.hidden = true; } // (Home's own line asks for it too: once is enough)
     const addFolder = async (path) => {
       if (!path) return;
       try { const r = await api('POST', '/library/folders', { path }); toast(r.scan_started ? 'Folder added: reading your files' : 'Folder added'); watchScan({ scanning: true }); renderSetup(); } catch (e) { toast(e.message, 'error'); }
@@ -292,6 +305,8 @@
   // Shared Music services helpers used inside Settings › Music services (owner, listener, phoneMode)
   const fillServiceDetails = async (bodyEl, cur, api) => {
     if (!bodyEl || !bodyEl.isConnected || !cur) return;
+    // (a service closed, opened again or drawn again: an older read, however late, draws nothing)
+    const mine = bodyEl.fillNo = (bodyEl.fillNo || 0) + 1; const live = () => bodyEl.isConnected && bodyEl.fillNo === mine;
     const phone = phoneMode();
     const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
     const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -301,22 +316,22 @@
     const srcThumb = (title, img) => `<span class="thumbwrap">${rowMono(title)}${img ? `<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
     const srcSwitch = (x, where) => `<input type="checkbox" class="switch" role="switch" data-src-on="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="${esc(x.name)}${where}">`;
     const active = cur.id;
-    let tidal = null; let tidalSi = null; if (active === 'tidal') { try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (!bodyEl.isConnected) return; }
-    let sub = null; let subPls = []; if (!phone && active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (!bodyEl.isConnected) return; }
+    let tidal = null; let tidalSi = null; if (active === 'tidal') { try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (!live()) return; }
+    let sub = null; let subPls = []; if (!phone && active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (!live()) return; }
     const subAccount = phone || active !== 'subsonic' ? '' : sub && sub.connected
       ? row(`Signed in as ${esc(sub.user || '')}`, `${esc(sub.name || 'Your server')}${sub.version ? ' ' + esc(sub.version) : ''} · ${esc(sub.url || '')} · its music in search, its playlists below`, '<button class="btn ghost sm" id="subforget">Forget this server</button>', 'sg-in')
         + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz id or ISRC on the server)</span></div>${subPls.length ? `<div class="list">${subPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-subpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No playlists on the server.</p>'}</section>`
       : `<form class="card subform" id="subform"><p class="sg-lead" data-sg="lead">Play your own music server here: Navidrome, Airsonic, Gonic, Ampache, LMS or another Odeion server. Needs its address, a user and password.</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://music.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label><div class="toolbar"><button class="btn primary" id="subconnect" type="submit">${icon('zone')} Connect</button></div></form>`;
-    let jf = null; let jfPls = []; if (!phone && active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (!bodyEl.isConnected) return; }
+    let jf = null; let jfPls = []; if (!phone && active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (!live()) return; }
     const jfAccount = phone || active !== 'jellyfin' ? '' : jf && jf.connected
       ? row(`Signed in as ${esc(jf.user || '')}`, `${esc(jf.server_name || 'Jellyfin')}${jf.version ? ' ' + esc(jf.version) : ''} · its music in search, its playlists below`, '<button class="btn ghost sm" id="jfout">Sign out</button>', 'sg-in')
         + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz recording id in Jellyfin)</span></div>${jfPls.length ? `<div class="list">${jfPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-jfpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No music playlists.</p>'}</section>`
       : `<form class="card subform" id="jfform"><p class="sg-lead" data-sg="lead">Play your Jellyfin or Emby music here and import its playlists. Needs its address, a user and password (used once; only Jellyfin’s token is kept).</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://jellyfin.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password"></label><div class="toolbar"><button class="btn primary" id="jfin" type="submit">${icon('zone')} Sign in</button></div></form>`;
-    let jam = null; if (!phone && active === 'jamendo') { try { jam = await api('GET', '/sources/jamendo/status'); } catch { jam = null; } if (!bodyEl.isConnected) return; }
+    let jam = null; if (!phone && active === 'jamendo') { try { jam = await api('GET', '/sources/jamendo/status'); } catch { jam = null; } if (!live()) return; }
     const jamAccount = phone || active !== 'jamendo' || !jam || !jam.configured || (!jam.signed_in && !jam.can_sign_in) ? ''
       : jam.signed_in ? row(`Signed in${jam.name ? ' as ' + esc(jam.name) : ''}`, 'Your Jamendo likes can come to Bookmarks here.', `<button class="btn sm" id="jamimport">${icon('heart')} Add my likes to Bookmarks</button><button class="btn ghost sm" id="jamout">Sign out</button>`, 'sg-in')
       : `<p class="sg-lead" data-sg="lead">Optional: brings your Jamendo likes to Bookmarks here. Search and full tracks need no account.</p><div class="toolbar"><button class="btn" id="jamin">${icon('zone')} Sign in to Jamendo</button></div>`;
-    let spot = null; if (!phone && active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (!bodyEl.isConnected) return; }
+    let spot = null; if (!phone && active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (!live()) return; }
     const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : '';
     const stInfo = cur.id === 'tidal' || cur.id === 'qobuz' ? null : srcState({ ...cur, enabled: true });
     const statusAndSwitch = phone ? '' : group('',
@@ -325,6 +340,7 @@
       + (cur.features ? row('What it does', (cur.features.length ? cur.features.map((f) => FEATURE_WORDS[f] || esc(f)).join(' · ') : 'Nothing yet') + (cur.stage === 'unofficial' ? '. Unofficial: it can stop working at any time.' : cur.stage === 'beta' ? '. New here; tell us what breaks.' : '.'), cur.stage && cur.stage !== 'stable' ? `<span class="pill ${cur.stage === 'unofficial' ? 'warn' : ''}">${esc(cur.stage === 'unofficial' ? 'Unofficial' : 'Beta')}</span>` : '') : ''));
     if (state.signinFailed && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
     const failed = state.signinFailed && state.signinFailed.svc === cur.id ? `<p class="notice warn src-failed">Last sign-in failed: ${esc(state.signinFailed.why)}</p>` : '';
+    const place = bodyEl.firstElementChild ? keepPlace() : null; // (drawn again: what was there stood until now)
     bodyEl.innerHTML = failed + statusAndSwitch
       + (account ? group('Sign in', /^<div class="set-row/.test(account) ? account : block('', '', account)) : '')
       + (cur.id === 'tidal' ? '<div id="tidalsignin"></div>' : '')
@@ -337,6 +353,7 @@
       + (!phone && cur.id === 'spotify' ? '<div id="spotplay" hidden><h3 class="set-h sg-play-h">Other ways to play</h3><div id="splibrespot"></div><div id="spotsoloist"></div></div>' : '')
       + (!phone && cur.id === 'soundcloud' ? '<div id="scmode"></div>' : '')
       + '<div id="srcmine"></div>';
+    if (place) place();
     if (failed) bodyEl.addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', bodyEl).forEach((n) => n.remove()); }, true);
     if ($('#tidalsignin', bodyEl)) signinChooser(tidalSigninCfg($('#tidalsignin', bodyEl)), tidalSi);
     if ($('#signin-qobuz', bodyEl)) qobuzSetup($('#signin-qobuz', bodyEl));
@@ -609,6 +626,7 @@
         $$('[data-tpl]', el).forEach((b) => b.onclick = async () => {
           const pid = b.dataset.tpl;
           const keep = await importPlaylist(b, 'tidal', pid);
+          if (askingImport) return; // (another playlist's Import took over: its button keeps showing its progress, and draws this list when it ends)
           drawPls();
           if (keep && box.isConnected && el.isConnected && lostFocus()) {
             const nb = $$('[data-tpl]', el).find((x) => x.dataset.tpl === pid);
@@ -627,11 +645,52 @@
         .catch((e) => { view.plsErr = e.message; view.fresh.pls = true; drawPls(); settled(); });
     }
   };
-  const mountMusicServices = async (host, { api, listener = false, phoneOnly = false, apps = null, askedSource = null, openAdv = false, jumpApps = false, onSetTab = null, sameSettings = state.drawnPage === 'settings' } = {}) => {
+  // The service open in Music services: in the address too, so Back, Reload and a copied link open it again.
+  // Another one opened: its sign-in starts at its usual way, not at one picked earlier (Change)
+  const svcPick = (id) => {
+    if (id && id !== state.lastSvc) { Object.values(state.signin || {}).forEach((m) => { m.way = null; m.change = false; }); state.lastSvc = id; }
+    state.openSvc = id;
+  };
+  const svcOpened = (id) => {
+    svcPick(id);
+    if (state.view !== 'settings' || state.settingsTab !== 'services') return;
+    const arg = id ? { tab: 'services', source: id } : 'services';
+    if (id) state.askedSourceGen = navGen;
+    if (JSON.stringify(state.viewArg ?? null) === JSON.stringify(arg)) return;
+    state.viewArg = arg;
+    try { history.replaceState({ ...(history.state || {}), arg }, '', pathFor('settings', arg)); } catch { /* sandboxed */ }
+  };
+  // Opening one service closes the one open before (what is still being read for it draws nothing)
+  const wireSvcDetails = (host, draw) => {
+    const all = $$('details[data-svc]', host);
+    all.forEach((d) => d.addEventListener('toggle', () => {
+      if (!d.isConnected) return; // (a list drawn anew since)
+      if (d.open) {
+        svcOpened(d.dataset.svc);
+        all.forEach((o) => { if (o === d || !o.open) return; o.open = false; const ob = $('.svc-body', o); if (ob) { ob.fillNo = (ob.fillNo || 0) + 1; ob.dataset.drawn = ''; ob.innerHTML = ''; } });
+        draw(d);
+      } else if (state.openSvc === d.dataset.svc) svcOpened(null);
+    }));
+  };
+  // Drawn again in place (a switch, a sign-in, a scan's end), the list on screen stays until the new one
+  // is read, the open service with it, then the scroll and the focus are put back (keepPlace).
+  // `onDrawn`: the list asked for by an address is on screen (until then a redraw still opens it)
+  const mountMusicServices = async (host, opts = {}) => {
+    const { api, listener = false, phoneOnly = false, apps = null, openAdv = false, jumpApps = false, onSetTab = null, onDrawn = null, sameSettings = state.drawnPage === 'settings' } = opts;
+    let { askedSource = null } = opts;
     if (!host || !host.isConnected) return;
-    if (askedSource) state.openSvc = askedSource;
+    const mine = host.mountNo = (host.mountNo || 0) + 1; const live = () => host.isConnected && host.mountNo === mine;
+    if (state.askedSourceGen === navGen) askedSource = null; // (done by an earlier draw of this visit: what was opened since stays)
+    if (askedSource) svcPick(askedSource);
     else if (!sameSettings) state.openSvc = null;
-    const openSvc = askedSource || (sameSettings ? state.openSvc : null);
+    const again = () => sameSettings && !!$('details', host);
+    // An address that asks for a service not listed here: the plain list, in the address too
+    const dropAsked = () => {
+      askedSource = null; state.openSvc = null;
+      if (state.view !== 'settings' || state.settingsTab !== 'services') return;
+      state.viewArg = openAdv ? { tab: 'services', adv: true } : 'services';
+      try { history.replaceState({ ...(history.state || {}), arg: state.viewArg }, '', '/settings/services'); } catch { /* sandboxed */ }
+    };
     const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
     const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
     const block = (label, h, body) => `<div class="set-row set-block">${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
@@ -639,56 +698,53 @@
     const mark = (x) => `<span class="src-mark" style="background:hsl(${hue(x.id || x.source || '')} 45% 34%)" aria-hidden="true">${esc((x.name || x.id || '').slice(0, 1).toUpperCase())}</span>`;
     if (listener) {
       const [ms, svcs] = await Promise.all([api('GET', '/me/sources').catch(() => null), api('GET', '/me/services').catch(() => null)]);
-      if (!host.isConnected) return;
+      if (!live()) return;
+      if (askedSource && svcs && !svcs.some((v) => v.source === askedSource)) dropAsked();
       const srcNote = !ms ? '' : ms.plays_with === 'node' ? 'TIDAL, Qobuz and Spotify play through this node’s sign-ins.' : 'TIDAL, Qobuz and Spotify play with your own sign-ins.';
       const srcCtl = ms && ms.may_choose ? `<div class="chips" role="radiogroup" aria-label="Whose sign-ins">${[['node', 'This node’s'], ['own', 'My own']].map(([v, l]) => `<button class="chip scope ${ms.use === v ? 'on' : ''}" role="radio" aria-checked="${ms.use === v}" data-mysrc="${v}">${l}</button>`).join('')}</div>` : '';
       const policy = ms ? group('', row('Whose sign-ins', srcNote + (ms.may_choose ? ' You choose; your own sign-ins stay kept either way.' : ''), srcCtl)) : '';
-      const list = svcs ? svcs.map((v) => `<details class="set-row svc-own" data-svc="${esc(v.source)}" ${openSvc === v.source ? 'open' : ''}><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${v.connected ? `Signed in${v.user ? ' as ' + esc(v.user) : ''}.` : v.available ? 'Not signed in. Sign in with your own account to play from it here.' : esc(v.reason || 'Not set up on this node yet.')}</span></summary><div class="svc-body"></div></details>`).join('') : row('Music services', 'The node can’t say right now.', '');
+      const list = svcs ? svcs.map((v) => `<details class="set-row svc-own" id="src-${esc(v.source)}" data-svc="${esc(v.source)}" ${state.openSvc === v.source ? 'open' : ''}><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${v.connected ? `Signed in${v.user ? ' as ' + esc(v.user) : ''}.` : v.available ? 'Not signed in. Sign in with your own account to play from it here.' : esc(v.reason || 'Not set up on this node yet.')}</span></summary><div class="svc-body"></div></details>`).join('') : row('Music services', 'The node can’t say right now.', '');
+      const place = again() ? keepPlace() : null;
       host.innerHTML = policy + group('My streaming accounts', list);
-      $$('[data-mysrc]', host).forEach((b) => b.onclick = async () => { try { await api('PUT', '/me/sources', { use: b.dataset.mysrc }); toast(b.dataset.mysrc === 'own' ? 'You play with your own sign-ins' : 'You play through this node’s sign-ins'); render(); } catch (e) { toast(e.message, 'error'); } });
+      let saving = false; // (one choice at a time: the slower of two would win)
+      $$('[data-mysrc]', host).forEach((b) => b.onclick = async () => { if (saving) return; saving = true; try { await api('PUT', '/me/sources', { use: b.dataset.mysrc }); toast(b.dataset.mysrc === 'own' ? 'You play with your own sign-ins' : 'You play through this node’s sign-ins'); render(); } catch (e) { toast(e.message, 'error'); } finally { saving = false; } });
       const drawSvc = (d) => {
         const body = $('.svc-body', d); if (!body || body.dataset.drawn) return; body.dataset.drawn = '1';
+        // (a box of its own per opening: a read for an earlier one finds its box gone and draws nothing)
+        const el = document.createElement('div'); body.replaceChildren(el);
         const src = d.dataset.svc;
-        if (src === 'qobuz') qobuzSetup(body);
-        else signinChooser(src === 'tidal' ? tidalSigninCfg(body) : spotifySigninCfg(body));
+        if (src === 'qobuz') qobuzSetup(el); else if (src === 'tidal') signinChooser(tidalSigninCfg(el)); else if (src === 'spotify') signinChooser(spotifySigninCfg(el));
       };
-      $$('details[data-svc]', host).forEach((d) => {
-        if (d.open) drawSvc(d);
-        d.addEventListener('toggle', () => {
-          if (d.open) {
-            state.openSvc = d.dataset.svc;
-            $$('details[data-svc]', host).forEach((o) => { if (o !== d && o.open) { o.open = false; const ob = $('.svc-body', o); if (ob) { ob.dataset.drawn = ''; ob.innerHTML = ''; } } });
-            drawSvc(d);
-          } else if (state.openSvc === d.dataset.svc) {
-            state.openSvc = null;
-          }
-        });
-      });
+      $$('details[data-svc][open]', host).forEach(drawSvc);
+      wireSvcDetails(host, drawSvc);
+      if (place) place();
+      if (onDrawn) onDrawn();
       if (askedSource) { const t = $(`details[data-svc="${CSS.escape(askedSource)}"]`, host); if (t) t.scrollIntoView({ block: 'start', behavior: 'instant' }); }
       return;
     }
     let listFailed = null;
-    try { state.sources = await api('GET', '/sources'); applySourcesOff(); } catch (e) { listFailed = e; }
-    if (!host.isConnected) return;
-    const srcs = state.sources || [];
+    // (kept for the rest of the app only when no switch or sign-in was saved since it was asked for: a slow
+    // answer from before that would show the old state there)
+    let read = null; const gen = state.svcRankGen || 0;
+    try { read = await api('GET', '/sources'); } catch (e) { listFailed = e; }
+    if (!live()) return;
+    if (read && gen === (state.svcRankGen || 0)) { state.sources = read; applySourcesOff(); }
+    const srcs = state.sources || read || [];
     const rk = await loadSvcRank().catch(() => null);
-    if (!host.isConnected) return;
+    if (!live()) return;
     const listNote = listFailed && !srcs.length ? failedHtml({ message: `Couldn’t read the services: ${listFailed.message}` }) : '';
-    const ordered = phoneOnly
+    // (drawn again in place each service stays where it is, also one just switched off or signed in to: it
+    // would go from under the finger to another part of the list. Opened anew, the list is in order again)
+    const was = again() ? $$('details[data-svc]', host).map((d) => d.dataset.svc) : []; const at = (x) => { const i = was.indexOf(x.id); return i < 0 ? was.length : i; };
+    const ordered = (phoneOnly
       ? srcs.filter((x) => x.enabled !== false)
-      : [...rankSvc(srcs.filter((x) => x.enabled), (x) => x.id, rk || undefined), ...srcs.filter((x) => !x.enabled)];
-    if (!listFailed && askedSource && !srcs.some((x) => x.id === askedSource)) {
-      askedSource = null;
-      if (state.view === 'settings') {
-        state.viewArg = openAdv ? { tab: 'services', adv: true } : 'services';
-        try { history.replaceState({ ...(history.state || {}), arg: state.viewArg }, '', '/settings/services'); } catch { /* sandboxed */ }
-      }
-    }
+      : [...rankSvc(srcs.filter((x) => x.enabled), (x) => x.id, rk || undefined), ...srcs.filter((x) => !x.enabled)]).sort((x, y) => at(x) - at(y));
+    if (!listFailed && askedSource && !ordered.some((x) => x.id === askedSource)) dropAsked();
     const svcRow = (x) => {
       const st = srcState(x);
       const sub = x.sign_in || x.description || '';
       const badge = phoneOnly ? (srcHealthy(x) ? '<span class="pill ok">Signed in</span>' : '') : `<span class="pill ${x.enabled ? (st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'bad' : '') : ''}">${esc(x.enabled ? st.label : 'Off')}</span>`;
-      return `<details class="set-row svc-own ${x.enabled === false ? 'off' : ''}" data-svc="${esc(x.id)}" id="src-${esc(x.id)}" ${openSvc === x.id ? 'open' : ''}><summary class="set-label"><div class="toolbar">${mark(x)}<span class="set-name">${esc(x.name)}</span>${badge}</div>${sub ? `<span class="set-help">${esc(sub)}</span>` : ''}</summary><div class="svc-body"></div></details>`;
+      return `<details class="set-row svc-own ${x.enabled === false ? 'off' : ''}" data-svc="${esc(x.id)}" id="src-${esc(x.id)}" ${state.openSvc === x.id ? 'open' : ''}><summary class="set-label"><div class="toolbar">${mark(x)}<span class="set-name">${esc(x.name)}</span>${badge}</div>${sub ? `<span class="set-help">${esc(sub)}</span>` : ''}</summary><div class="svc-body"></div></details>`;
     };
     const NO_OWN_APP = new Set(['qobuz', 'tidal-full']);
     const ownAppForm = (a) => !!a.set && !NO_OWN_APP.has(a.id);
@@ -697,13 +753,16 @@
     const appAdvanced = (a) => !ownAppForm(a) ? '' : `<details class="small app-adv"><summary>Use your own app</summary><form class="toolbar" data-appform="${esc(a.id)}">${(a.fields || []).map((f) => `<label class="sr-only" for="app-${esc(a.id)}-${esc(f.name)}">${esc(a.name)} ${esc(f.label)}</label><input id="app-${esc(a.id)}-${esc(f.name)}" name="${esc(f.name)}" class="input" type="${f.secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false" placeholder="${esc(f.label)}${f.optional ? ' (if your app has one)' : ''}" ${f.optional ? '' : 'required'}>`).join('')}<button class="btn primary">Save</button></form>${(a.redirects || []).length ? `<p class="muted small">Your app lists ${a.redirects.length > 1 ? 'one of these redirect addresses (the second only with a secret)' : 'this redirect address'}:</p><ul class="app-redirects">${a.redirects.map((r) => `<li><code class="path">${esc(r)}</code></li>`).join('')}</ul>` : ''}${webUrl(a.get_one) ? `<p class="muted small"><a href="${esc(webUrl(a.get_one))}" target="_blank" rel="noopener">${icon('external')} Where to make one</a></p>` : ''}</details>`;
     const appGo = (a) => a.page === 'library:node' ? ' <button class="btn ghost" data-applib="node" data-view-go="library" data-view-arg="node">Open Node library</button>' : '';
     const appRow = (a) => `<div class="set-row"><div class="set-label"><div class="set-name">${esc(a.name)}</div>${help([appFrom(a), a.note ? esc(a.note) : ''].filter(Boolean).join(' · '))}${a.limits ? (() => { const [x, y] = splitNote(a.limits); return help(esc(x)) + (y ? `<details class="small morenote"><summary>More</summary><p class="set-help">${esc(y)}</p></details>` : ''); })() : ''}${appAdvanced(a)}</div><div class="set-ctl">${a.configured ? `<span class="pill ok">${a.from === 'builtin' ? 'Built in' : 'Set'}</span>` : '<span class="pill">Not set up</span>'}${a.from === 'settings' && a.set && (a.fields || []).length ? ` <button class="btn ghost sm" data-appreset="${esc(a.id)}">${a.builtin ? 'Use built-in' : 'Remove'}</button>` : ''}${appGo(a)}</div></div>`;
-    const advHtml = phoneOnly || listener ? '' : `<details class="set-adv" data-adv="services" ${openAdv ? 'open' : ''}><summary>Advanced</summary>`
+    const oldAdv = again() ? $('details.set-adv[data-adv="services"]', host) : null; const advOpen = openAdv || !!(oldAdv && oldAdv.open);
+    const advHtml = phoneOnly || listener ? '' : `<details class="set-adv" id="svcadv" data-adv="services" ${advOpen ? 'open' : ''}><summary>Advanced</summary>`
       + group('Service apps', row('Whose music services listeners play with', 'This node’s TIDAL, Qobuz and Spotify sign-ins or their own.', '<button class="btn ghost" data-settab="node">Open This node</button>')
         + (apps && apps.length ? apps.filter(appShown).map(appRow).join('') : block('', 'No list from this node.', '')))
       + group('Your music files', row('Node library', 'Music folders, scans and matches.', '<button class="btn ghost" data-view-go="library" data-view-arg="node">Open Node library</button>'))
       + '</details>';
+    const kept = again() ? $('details[data-svc][open]', host) : null; const keptBody = kept && $('.svc-body', kept);
+    const place = again() ? keepPlace() : null;
     host.innerHTML = listNote + (ordered.length ? `<div class="set-group"><div class="set-rows" id="svc-list">${ordered.map(svcRow).join('')}</div></div>` : listNote ? '' : '<p class="muted small">No music services listed.</p>') + advHtml;
-    const fr = $('[data-failed] [data-retry]', host); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(() => mountMusicServices(host, { api, listener, phoneOnly, apps, askedSource, openAdv, onSetTab })), ev);
+    const fr = $('[data-failed] [data-retry]', host); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(() => mountMusicServices(host, { ...opts, askedSource })), ev);
     const openPromises = new Map();
     const openDetail = (d) => {
       const id = d.dataset.svc;
@@ -711,24 +770,21 @@
       const body = $('.svc-body', d);
       if (!cur || !body || body.dataset.drawn) return;
       body.dataset.drawn = '1';
-      openPromises.set(d, fillServiceDetails(body, cur, api));
+      openPromises.set(d, fillServiceDetails(body, cur, api).catch((e) => { body.dataset.drawn = ''; throw e; }));
     };
-    $$('details[data-svc]', host).forEach((d) => {
-      if (d.open) openDetail(d);
-      d.addEventListener('toggle', () => {
-        if (d.open) {
-          state.openSvc = d.dataset.svc;
-          $$('details[data-svc]', host).forEach((o) => { if (o !== d && o.open) { o.open = false; const ob = $('.svc-body', o); if (ob) { ob.dataset.drawn = ''; ob.innerHTML = ''; } } });
-          openDetail(d);
-        } else if (state.openSvc === d.dataset.svc) {
-          state.openSvc = null;
-        }
-      });
-    });
+    // (still open: what it showed stays until it is read again)
+    const stay = keptBody ? $(`details[data-svc="${CSS.escape(kept.dataset.svc)}"][open]`, host) : null;
+    if (stay) { keptBody.dataset.drawn = ''; $('.svc-body', stay).replaceWith(keptBody); }
+    if (place) place(); // (before the service is read: a read that needs no answer draws, and keeps the place, at once)
+    $$('details[data-svc][open]', host).forEach(openDetail);
+    wireSvcDetails(host, openDetail);
+    if (onDrawn && !listFailed) onDrawn();
     if (askedSource) {
       const target = $(`details[data-svc="${CSS.escape(askedSource)}"]`, host);
       if (target) {
-        const snap = () => { if (target.isConnected && target.open) target.scrollIntoView({ block: 'start', behavior: 'instant' }); };
+        // (again once its details are in, unless they scrolled on meanwhile)
+        let at = null;
+        const snap = () => { if (!target.isConnected || !target.open || (at !== null && Math.abs(main.scrollTop - at) > 4)) return; target.scrollIntoView({ block: 'start', behavior: 'instant' }); at = main.scrollTop; };
         snap();
         const p = openPromises.get(target);
         if (p) p.then(snap, () => {});

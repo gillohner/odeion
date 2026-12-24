@@ -3599,7 +3599,7 @@ async fn controller_login_start(
     let no_owner = || {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "the node has no Pubky session loaded: sign it in (Settings → Pubky, or `odeiond login`), or restart it once its homeserver answers",
+            "the node has no Pubky session loaded: sign it in (Settings › Account, or `odeiond login`), or restart it once its homeserver answers",
         )
     };
     let Some(identity) = s.sync_handle().map(|h| h.z32().to_string()) else {

@@ -93,7 +93,7 @@ sudo ./start-at-boot.sh                     # once, on a machine with systemd: s
   1. In Cloudflare Zero Trust → Networks → Tunnels, create a tunnel. Under its public hostnames,
      send one hostname to `http://localhost:6286` (the homeserver) and another to
      `http://localhost:7788` (the node).
-  2. In the node's Settings › Remote access (`PUT /v1/remote/tunnel`), paste the tunnel's token and
+  2. In the node's Settings › This node (`PUT /v1/remote/tunnel`), paste the tunnel's token and
      the two hostnames. The node saves them in the folder it shares with cloudflared and the
      homeserver's config wrapper.
   3. Start cloudflared once with `docker compose --profile tunnel up -d`. It then picks up the token
@@ -117,7 +117,7 @@ sudo ./start-at-boot.sh                     # once, on a machine with systemd: s
   the operator is you; tell anyone you invite.
 - `GET /v1/homeserver/bundled` shows the homeserver as the node sees it: version, key, users,
   disk used, unused invites.
-- **People:** Settings › People & access (`/v1/people`) adds someone and picks what they get:
+- **People:** Settings › This node (`/v1/people`) adds someone and picks what they get:
   - **Homeserver account only:** a Pubky account here, with a storage limit if you set one.
   - **Homeserver account and music:** the same, plus this node's music.
   - **Music only:** someone whose account is elsewhere, added by their public key; the page then
@@ -207,9 +207,9 @@ repository); `ARCH` is `x86_64` or `arm64` (a 64-bit Pi).
    echo "Web UI: http://$LAN_IP:7788  token: $TOKEN"   # keep the token; the passwords are in the two config files
    ```
 
-   Open the web UI, enter the token, and in Settings › Accounts choose **Create account here**:
+   Open the web UI, enter the token, and in Settings › Account choose **Create account here**:
    Pubky Ring creates your account on this homeserver and signs the node in. Add others in
-   Settings › People & access.
+   Settings › This node.
 
 - **What listens where:** the node on 7788 and Pubky TLS on 6287 on the network; the homeserver's
   plain HTTP (6286) and admin API (6288) on 127.0.0.1 only. The homeserver stops on SIGINT (the
@@ -225,7 +225,7 @@ repository); `ARCH` is `x86_64` or `arm64` (a 64-bit Pi).
   then `sudo install -m 644 cloudflared-pubky.service
   /etc/systemd/system/ && sudo systemctl enable --now cloudflared-pubky`. In Cloudflare, send the
   homeserver's hostname to `http://localhost:6286` and the music one to `http://localhost:7788`;
-  paste the token and hostnames in Settings › Remote access. The unit picks up the token by itself
+  paste the token and hostnames in Settings › This node. The unit picks up the token by itself
   (it retries until one is saved). Then `sudo systemctl restart pubky-homeserver`: before it
   starts, `apply-tunnel-domain.sh` publishes the hostname on 443. Removing the tunnel in Settings
   deletes the token, but a running cloudflared keeps the tunnel up until it restarts: run
@@ -254,7 +254,7 @@ as uid 1000, so the data dataset must be writable by that user; the music datase
 Using the form instead: Repository `ghcr.io/gillohner/odeion`, Tag `edge` (no tag in
 the repository field), the `PM_*` variables, and the two storage mounts. Turn **Host Network** on:
 A renderer on another subnet or VLAN (common with UniFi "IoT" networks) never answers multicast: add it in
-Settings → Outputs → "Add renderer" with its IP (the node sends a unicast M-SEARCH to UDP 1900, so that port
+Settings › Playback › Advanced › Add a renderer by address with its IP (the node sends a unicast M-SEARCH to UDP 1900, so that port
 must be allowed between the networks) or its description URL; the address is remembered across restarts.
 UPnP/OpenHome renderers (Linn, Naim, …), Chromecast and endpoints are found by multicast and
 fetch audio from the node, neither of which crosses Docker's bridge network; with host networking
@@ -286,14 +286,14 @@ Nothing for most services. A release build carries the project's own TIDAL, Jame
 no secrets ship), and the TIDAL sign-in goes through the project's static return page, so it works on a LAN address.
 That page returns only to a node on a local address (a LAN or loopback address, a `.local` name); a node on an
 internet address uses TIDAL's code sign-in, or an app of its own with its secret.
-Open Sources › TIDAL › Sign in. Settings › This node › Service apps lists every service: whether this build's app is
+Open Settings › Music services › TIDAL. Settings › Music services › Advanced › Service apps lists every service: whether this build's app is
 in use or yours, and what the service limits.
 
 - **Spotify:** playing through Spotify Connect needs no app (librespot, below). Search, your library and playlist
   import need an app of your own, because Spotify allows no shared one (an app in development mode lets in 25 people).
-  Sources › Spotify walks you through it; see [Advanced: use your own app](STREAMING-PROVIDERS.md#advanced-use-your-own-app).
+  Settings › Music services › Spotify walks you through it; see [Advanced: use your own app](STREAMING-PROVIDERS.md#advanced-use-your-own-app).
 - **Spotify on this machine (Soloist):** Spotify's official headless player, run by the node (Linux, macOS). It needs a
-  Soloist API key of your own (see Advanced). Then under Sources › Spotify › Other ways to play press Download
+  Soloist API key of your own (see Advanced). Then under Settings › Music services › Spotify › Other ways to play press Download
   Soloist (from Spotify's own servers; Spotify forbids us to ship it), switch it on, and pick the device in a Spotify
   app. It plays on the machine's PipeWire or PulseAudio output, not on the node's zones. `[spotify] soloist` (or
   `PM_SOLOIST`) names an install of your own. In Docker it needs the host's audio socket, which the image doesn't set up;
@@ -301,25 +301,25 @@ in use or yours, and what the service limits.
   `PIPEWIRE_REMOTE`, `$PIPEWIRE_RUNTIME_DIR`, the sockets in `$XDG_RUNTIME_DIR`, or `/run/pulse/native`). Remote
   PulseAudio addresses are conservatively excluded from this setup check; a reachable socket is not a playback test.
 - **Spotify through librespot (unofficial):** install librespot yourself (`cargo install librespot` or your
-  distribution's package; it has no ready-made builds), then switch it on under Sources › Spotify › Other ways to play
+  distribution's package; it has no ready-made builds), then switch it on under Settings › Music services › Spotify › Other ways to play
   (it shows there once installed). It can
   play on the machine's sound or into one of the node's zones.
-- **TIDAL full tracks (unofficial):** Sources › TIDAL › Sign in › **Sign in with TIDAL**: sign in at TIDAL
+- **TIDAL full tracks (unofficial):** Settings › Music services › TIDAL › **Sign in with TIDAL**: sign in at TIDAL
   in a new tab and paste the address of the page you land on; lossless and hi-res. **Sign in with a code** is the
   fallback (TIDAL may send it AAC only). A release build carries both clients; a build from source without them has
   neither: neither sign-in is offered then, and the code sign-in needs a device client of your own in the config
   (`[tidal] unofficial_client_id/secret`; an app from TIDAL's developer site is not a device client). See [the guide](guides/tidal-full-tracks.md).
 - **SoundCloud (unofficial):** off by default. The node has no built-in client; you enter a SoundCloud web client ID
-  you are allowed to use under Sources › SoundCloud, and, for your likes and playlists, your own sign-in token.
+  you are allowed to use under Settings › Music services › SoundCloud, and, for your likes and playlists, your own sign-in token.
 - **Bandcamp (unofficial):** off by default. Search and streams need nothing; to download what you bought, paste the
-  value of your bandcamp.com `identity` cookie under Sources › Bandcamp. Purchases land in `<data_dir>/bandcamp`, a
+  value of your bandcamp.com `identity` cookie under Settings › Music services › Bandcamp. Purchases land in `<data_dir>/bandcamp`, a
   library folder.
-- **Last.fm:** optional, and for now it needs an app of your own (see Advanced): enter it under Settings › Accounts ›
+- **Last.fm:** optional, and for now it needs an app of your own (see Advanced): enter it under Settings › Account ›
   Last.fm, then Connect. Plays you make here are scrobbled; artist pages show similar artists.
-- **Google Drive and OneDrive:** Settings › Library › Cloud drives. OneDrive uses the project's app once a release
+- **Google Drive and OneDrive:** Library › Node library › Cloud drives. OneDrive uses the project's app once a release
   carries it; Google Drive needs an app of your own for now (see Advanced).
 - **node.toml and the environment:** `[tidal]`, `[jamendo]`, `[acoustid]` and `[drives]` in `node.toml` always win
-  over the built-in apps and over an app entered in Settings › Service apps (Spotify has none built in: `[spotify]` is
+  over the built-in apps and over an app entered in Settings › Music services › Advanced › Service apps (Spotify has none built in: `[spotify]` is
   your own app). The node also reads `PM_JAMENDO_CLIENT_ID` / `_SECRET`, `PM_ACOUSTID_KEY`,
   `PM_GOOGLE_DRIVE_CLIENT_ID` / `_SECRET` and `PM_ONEDRIVE_CLIENT_ID` itself, and these override node.toml; so
   does `PM_MUSICBRAINZ_URL` (a MusicBrainz mirror, the top-level `musicbrainz_base_url` key in node.toml).
@@ -330,7 +330,7 @@ in use or yours, and what the service limits.
   `PM_PROJECT_AUDIODB_KEY`, public project keys) for portraits and biographies Wikipedia lacks; without them,
   fanart.tv is skipped and TheAudioDB's public test key is used (a few requests a minute).
 - A build from source without `PM_PROJECT_*_CLIENT_ID` / `PM_PROJECT_ACOUSTID_KEY` set has no built-in apps; add your
-  own in Settings › This node › Service apps.
+  own in Settings › Music services › Advanced › Service apps.
 - TIDAL's full-track clients are build inputs too, but secrets: `PM_TIDAL_PKCE_CLIENT_ID` / `_SECRET` (Sign in with
   TIDAL) and `PM_TIDAL_DEVICE_CLIENT_ID` / `_SECRET` (the code sign-in), each pair compiled in masked only when both
   values are set (`crates/pm-api/build.rs`; masked is not encrypted). The release workflow passes them only to the steps
@@ -359,7 +359,7 @@ squeezelite -n "Kitchen" -s <node-ip> -o hw:0,0      # `squeezelite -l` lists th
 
 Network speakers play in their own protocols: UPnP/OpenHome renderers (Sonos and HEOS players too,
 with their own grouping), Chromecast, AirPlay, BluOS, MPD and Snapcast (`[outputs]` and Settings ›
-Speakers and outputs).
+Playback).
 
 The computer the Odeion app runs on is a zone through the app's **built-in player** (ADR 0007).
 It answers only its own node: each time the app starts it makes a random key and registers the
@@ -412,7 +412,7 @@ only in it.
 
 ## Backups
 
-Settings → **Backup and restore** makes one file (`pubky-music-<date>-<time>.pmbackup`) with
+Settings › This node › Advanced › **Download a backup** makes one file (`pubky-music-<date>-<time>.pmbackup`) with
 everything needed to rebuild the node, never the audio:
 
 - the library database: matches and corrections, collections, reviews, bookmarks, tags, play
@@ -429,7 +429,7 @@ ever removed: another node's in the same folder, and backups downloaded from Set
 there, stay. A new file is synced to disk and read back before any older one is removed. A passphrase saved there
 stays on this node and is never put in a backup. `GET /v1/backup` serves a backup without sign-ins for a cron job.
 
-**Restore** on a new node: Home's Get started card links to it, or Settings → Backup and restore →
+**Restore** on a new node: Home's Connect your music card links to it, or Settings › This node › Advanced ›
 Choose a backup file. The node checks the file and shows what it holds first, then swaps the
 library in while it runs, puts the sign-ins back, reconnects Pubky and rescans. Unchanged files
 are skipped, so every match stays. If the music lives somewhere else now, the restore lists the

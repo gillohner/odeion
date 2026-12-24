@@ -12,7 +12,7 @@ database, its key and your Pubky account's files. `backup.sh` below does all of 
 
 ## A backup file from Settings
 
-**Settings › Backup › Download a backup** makes one file, `pubky-music-<date>-<time>.pmbackup`.
+**Settings › This node › Advanced › Download a backup** makes one file, `pubky-music-<date>-<time>.pmbackup`.
 
 - Without a passphrase it holds everything except your sign-ins (TIDAL, Spotify, ListenBrainz,
   Pubky and so on). After a restore the node lists which services to sign in to again.
@@ -146,8 +146,8 @@ half-restored install (only this one; the backup folder is never changed), then 
 
 ## Restore a backup file
 
-On a new or reinstalled node: Home's **Get started** card links to it, or **Settings › Backup ›
-Choose a backup file**. The node shows what the file holds first, then puts the library back and
+On a new or reinstalled node: Home's **Connect your music** card links to it, or **Settings › This node ›
+Advanced › Choose a backup file**. The node shows what the file holds first, then puts the library back and
 rescans. If your music now lives at another path, it asks for each folder's new place, and the
 tracks keep their collections and history.
 
@@ -207,7 +207,7 @@ project, or redeploy it.
 **The desktop app** asks when a new version is out (macOS, Windows, AppImage). Install a new
 `.deb` or Android `.apk` over the old one.
 
-The version a node runs is in **Settings › About and updates**. What changed:
+The version a node runs is in **Settings › This node**. What changed:
 [docs/CHANGELOG.md](../CHANGELOG.md).
 
 ### Going back to the previous version
@@ -224,7 +224,7 @@ failed partway keeps it as it is). It holds everything the library held
 then, sign-ins included, so it can go back in place of the backup's `library.db`, and the
 `.pmbackup` step below is not needed. Anything changed since the upgrade is lost, and sign-ins
 ended since (a browser, a listener, an API token replaced) work again: end them again in
-**Settings › People & access**. A node that could not make the copy at an upgrade removes an older
+**Settings › This node**. A node that could not make the copy at an upgrade removes an older
 one, so the file is always from the latest upgrade. When `odeiond restore` of the newer version
 was the first thing to open the library after the update, the copy is the library from before
 that restore. With the bundle:
@@ -250,7 +250,7 @@ docker run --rm -i -v pubky-music_music-node:/v alpine:3.22 sh -c \
 docker compose start music
 ```
 
-Then restore that backup's `node/library.pmbackup` in **Settings › Backup › Choose a backup file**
+Then restore that backup's `node/library.pmbackup` in **Settings › This node › Advanced › Choose a backup file**
 with the passphrase from `node/passphrase`: it puts the sign-ins back. Everyone logs in to the
 node again afterwards (the library file holds no log-ins). Anything you changed after
 that backup is gone (the newer library stays next to it as `library.db.newer`). A homeserver that won't start after `git pull`: go back to the bundle you had

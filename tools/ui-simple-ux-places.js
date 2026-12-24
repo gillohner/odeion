@@ -37,7 +37,7 @@ const PHONE_FIXTURES = {
   '/me': { body: { role: 'owner', zones: [], pubky: { key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } } },
   '/zones': { body: [] },
   '/sources': { body: PHONE_SOURCES },
-  '/sources/tidal/signin': { body: { chosen: 'device', ways: [{ id: 'device', label: 'Code sign-in', note: 'Enter a code', available: true }, { id: 'paste', label: 'Paste token', note: 'Paste a token', available: true, advanced: true }], details: { unofficial: {} } } },
+  '/sources/tidal/signin': { body: { chosen: 'device', ways: [{ id: 'device', label: 'Code sign-in', note: 'Enter a code', available: true }, { id: 'paste', label: 'Paste token', note: 'Paste a token', action: 'import', available: true, advanced: true }], details: { unofficial: {} }, imports: [], places: ['tidal.json: not found'] } },
   '/sources/qobuz/unofficial': { body: { signed_in: false, enabled: false, quality: 'max', hires: true } },
   '/play-order': { body: { order: ['tidal', 'qobuz'], services: [{ id: 'tidal', name: 'TIDAL', connected: false }, { id: 'qobuz', name: 'Qobuz', connected: false }] } },
   '/home': { body: { empty_why: null, sections: [] } },
@@ -136,6 +136,7 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             ['/settings/playfrom', 'playback', false, null],
             ['/settings/appearance', 'device', false, null],
             ['/settings/backup', 'node', true, null],
+            ['/settings/nodehome', 'node', true, null],
             ['/sources', 'services', false, null],
             ['/sources/tidal', 'services', false, 'tidal'],
             ['/source/qobuz', 'services', false, 'qobuz'],
@@ -143,6 +144,7 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             await fx.go(page, oldUrl);
             await page.waitForSelector(`#set-${wantTab}:not([hidden])`, { timeout: 5000 });
             if (wantAdv) {
+              await page.waitForSelector(`#set-${wantTab} details.set-adv`, { state: 'attached', timeout: 5000 });
               const advOpen = await page.$eval(`#set-${wantTab} details.set-adv`, (d) => d.open);
               check(advOpen, `${at} old route ${oldUrl} opens ${wantTab} with Advanced open`);
             }
@@ -156,20 +158,80 @@ const visibleNav = (page, width) => page.evaluate((w) => {
         } finally { await context.close(); }
       }
 
-      // 2. Node owner WITH music + pending Get started steps -> only NEXT undone step shown (1 row)
+      // 2. Node owner WITH music + pending Get started steps -> only the next step (1 row); the last one that is
+      //    needed brings the optional ones along, since the node ends the card with it
       {
-        const { context, page, state } = await fx.create(browser, width, {
-          mobile,
-          fixtures: {
-            '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'music', done: true, optional: false }, { id: 'speakers', done: false, optional: true }, { id: 'pubky', done: false, optional: true }] } },
-          },
-        });
+        const steps = (contact, play) => ({ body: { show: true, hidden: false, steps: [{ id: 'play', done: play, optional: false }, { id: 'contact', done: contact, optional: false }, { id: 'speakers', done: false, optional: true }, { id: 'pubky', done: false, optional: true }] } });
+        const { context, page, state } = await fx.create(browser, width, { mobile, fixtures: { '/me/first-steps': steps(false, false) } });
+        const rows = () => page.$$eval('#h-setup .setup-step', (rs) => rs.map((r) => r.dataset.step).join());
         try {
           await fx.go(page, '/');
           await page.waitForSelector('#h-setup .setup-step', { timeout: 6000 });
-          const rows = await page.$$eval('#h-setup .setup-step', (rs) => rs.map((r) => r.textContent.trim()));
-          check(rows.length === 1 && /Play on your speakers/.test(rows[0]) && !/Pubky/.test(rows[0]), `${at} Get started shows only the next step (${rows.length}: ${rows[0].slice(0, 60)})`);
-          check(!state.errors.length, `${at} setup next-step no page errors`);
+          check(await rows() === 'play', `${at} Get started shows only the next step (${await rows()})`);
+          state.fixtures['/me/first-steps'] = steps(false, true);
+          await fx.go(page, '/');
+          await page.waitForSelector('#h-setup [data-step="contact"]', { timeout: 6000 });
+          check(await rows() === 'contact,speakers,pubky', `${at} the last needed step brings the optional ones (${await rows()})`);
+          // The files being read: the card counts them, what is typed in it and the focus stay
+          const scan = (tracks) => ({ body: { name: 'Fixture node', offline: false, scanning: true, library: { tracks, albums: 1, artists: 1, files: tracks, missing_files: 0 } } });
+          state.fixtures['/info'] = scan(3);
+          await fx.go(page, '/'); await page.waitForSelector('#setupcontact');
+          await page.fill('#setupcontact', 'me@exam');
+          const asks = () => state.hits.filter((h) => h.v === '/me/first-steps').length; const a0 = asks();
+          await page.waitForTimeout(100); for (let i = 0; i < 60 && asks() < a0 + 2; i++) await sleep(100);
+          await sleep(200);
+          const said = () => page.evaluate(() => document.querySelector('#h-setup [role="status"]')?.textContent || '');
+          const first = await said(); state.fixtures['/info'] = scan(8);
+          const on = await page.waitForFunction(() => /8 songs/.test(document.querySelector('#h-setup [role="status"]')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
+          check(/3 songs/.test(first) && on, `${at} the card counts the files while they are read (${first} → ${await said()})`);
+          const typed = await page.evaluate(() => [document.querySelector('#setupcontact')?.value, document.activeElement?.id].join());
+          check(asks() >= a0 + 2 && typed === 'me@exam,setupcontact', `${at} the contact typed while the files are read stays, with the focus (${typed})`);
+          check(!state.errors.length, `${at} setup next-step no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+
+      // 2b. Connect your music, then a sign-in on the same page: Home goes on with the next step
+      {
+        const fresh = JSON.parse(JSON.stringify(NODE_EMPTY_FIXTURES));
+        fresh['/sources/qobuz/unofficial'] = { body: { signed_in: false, enabled: false, quality: 'max', hires: true } };
+        fresh['/me/first-steps'].body.steps = [{ id: 'music', done: false, optional: false }, { id: 'play', done: false, optional: false }, { id: 'contact', done: false, optional: false }];
+        const { context, page, state } = await fx.create(browser, width, { mobile, tracks: [], albums: [], fixtures: fresh });
+        try {
+          await fx.go(page, '/');
+          await page.click('.connect-music-card [data-connect-svc="qobuz"]');
+          await page.locator('#qbin [name="email"]').fill('me@example.org'); await page.locator('#qbin [name="password"]').fill('pw');
+          // (the node now plays from an account: it no longer lists the music step)
+          await page.route('**/v1/sources/qobuz/unofficial/login', (r) => {
+            state.fixtures['/sources'] = { body: PHONE_SOURCES.map((x) => (x.id === 'qobuz' ? { ...x, status: 'signed in', healthy: true } : x)) };
+            state.fixtures['/sources/qobuz/unofficial'] = { body: { signed_in: true, user: 'me', enabled: true, quality: 'max', hires: true, health: { ok: true, detail: 'ok' } } };
+            state.fixtures['/me/first-steps'].body.steps.shift();
+            return r.fulfill({ contentType: 'application/json', body: '{"signed_in":true}' });
+          });
+          await page.locator('#qbin button[type="submit"]').click();
+          await page.waitForSelector('#qbout', { timeout: 6000 });
+          await page.click(mobile ? '#bottomnav [data-bnav="home"]' : '.sidebar [data-view="home"]');
+          const next = await page.waitForFunction(() => { const x = [...document.querySelectorAll('#h-setup .setup-step')].map((e) => e.dataset.step); return x.length && x.join(); }, null, { timeout: 6000 }).then((h) => h.jsonValue(), () => 'none');
+          check(next === 'play' && await page.locator('.connect-music-card').count() === 0, `${at} after a sign-in Home goes on with Play something (${next})`);
+          check(!state.errors.length, `${at} sign-in no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+
+      // 2c. A folder added elsewhere, no song read yet: the password for apps to be made anew still comes first
+      //     (`token`: made here; `token_config`: changed in the node's config)
+      for (const tok of ['token', 'token_config']) {
+        const fresh = JSON.parse(JSON.stringify(NODE_EMPTY_FIXTURES)); const undone = (id) => ({ id, done: false, optional: false });
+        fresh['/me/first-steps'].body.steps = ['music', 'play', 'contact'].map(undone);
+        const { context, page, state } = await fx.create(browser, width, { mobile, tracks: [], albums: [], fixtures: fresh });
+        try {
+          await fx.go(page, '/'); await page.waitForSelector('.connect-music-card');
+          state.fixtures['/me/first-steps'].body.steps = [tok, 'play', 'contact'].map(undone);
+          state.fixtures['/info'] = { body: { name: 'Fixture node', offline: false, scanning: true, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } };
+          // (the same page all along: it remembers that it showed the music step)
+          await page.evaluate(() => document.querySelector('[data-view="playlists"]').click()); await page.waitForFunction(() => location.pathname === '/playlists' && !document.querySelector('#h-setup')); // (drawn, not only the address)
+          await page.click(mobile ? '#bottomnav [data-bnav="home"]' : '.sidebar [data-view="home"]');
+          const first = await page.waitForFunction(() => { const c = document.querySelector('#h-setup .setup-card'); return c && [...c.querySelectorAll('.setup-step')].map((e) => e.dataset.step).join() + (c.classList.contains('connect-music-card') ? 'connect' : ''); }, null, { timeout: 6000 }).then((h) => h.jsonValue(), () => 'none');
+          check(first === tok, `${at} ${tok}: a new password for apps comes before the music step while files are read (${first})`);
+          check(!state.errors.length, `${at} ${tok} first: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
 
@@ -241,13 +303,22 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           const nodeWordMatches = [];
           for (const url of ['/', '/search', '/library', '/downloads', '/settings/accounts', '/settings/services', '/settings/services?source=tidal', '/settings/services?source=qobuz', '/settings/playback']) {
             await fx.go(page, url);
-            await sleep(300);
+            // (the page itself, not its skeleton; every way to sign in is read too)
+            const want = { '/': '#h-none:not([hidden])', '/search': '#main .empty', '/library': '#main h2', '/downloads': '#main h2', '/settings/accounts': '#set-accounts .set-row', '/settings/services': '#servicesbox details[data-svc]', '/settings/services?source=tidal': '#servicesbox [data-sg="other"]', '/settings/services?source=qobuz': '#qbin', '/settings/playback': '#gorder .porder-row' }[url];
+            await page.waitForSelector(want, { timeout: 6000 });
+            await sleep(100);
+            await page.evaluate(() => document.querySelectorAll('#main details:not([data-svc])').forEach((d) => { d.open = true; }));
+            if (/source=tidal/.test(url)) {
+              await page.click('#servicesbox [data-sg-way="paste"]'); await page.waitForSelector('#servicesbox [data-sg="file"]');
+              await page.evaluate(() => document.querySelectorAll('#main details:not([data-svc])').forEach((d) => { d.open = true; }));
+              check(/this phone looked/.test(await page.locator('#servicesbox').innerText()), `${at} phone: the other way to sign in is read too`);
+            }
             if (url === '/library') {
               const pPath = await page.evaluate(() => location.pathname);
               check(pPath === '/downloads', `${at} phone /library redirects to /downloads (${pPath})`);
             }
             const hits = await page.evaluate(() => {
-              const txt = (document.querySelector('#main')?.innerText || '');
+              const m = document.querySelector('#main'); const txt = [m?.innerText || '', ...[...(m ? m.querySelectorAll('[title], [aria-label], [placeholder]') : [])].flatMap((e) => ['title', 'aria-label', 'placeholder'].map((a) => e.getAttribute(a) || ''))].join('\n');
               return txt.match(/\bnodes?\b/gi) || [];
             });
             if (hits.length) nodeWordMatches.push(`${url}: ${hits.join(',')}`);
@@ -279,6 +350,35 @@ const visibleNav = (page, width) => page.evaluate((w) => {
         } finally { await context.close(); }
       }
 
+      // 4b. Phone mode: a Home row shows as soon as it answers, however slow another one is; and a song both services
+      //     have plays from the one that is first in Settings › Playback
+      {
+        const signed = PHONE_SOURCES.map((x) => ({ ...x, status: 'signed in', healthy: true }));
+        const { context, page, state } = await fx.create(browser, width, { mobile, tracks: [], albums: [], fixtures: { ...PHONE_FIXTURES, '/sources': { body: signed },
+          '/home/trending-songs': { body: { section: 'trending-songs', items: [{ uri: 'https://tidal.com/track/42', page: 'https://tidal.com/track/42', title: 'Says', artist: 'Nils', kind: 'track', playable: 'tidal:track:42', also_on: [] }], tags: [] } } } });
+        let free; const slow = new Promise((r) => { free = r; });
+        await page.route('**/v1/home/new?**', async (r) => { await slow; await r.fulfill({ contentType: 'application/json', body: '{"section":"new","items":[],"tags":[]}' }).catch(() => {}); });
+        let order = ['qobuz', 'tidal'];
+        await page.route('**/v1/play-order', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order, services: order.map((id) => ({ id, name: id, connected: true })) }) }));
+        const hit = (id, uri) => ({ source: id, status: 'ok', ms: 1, hits: [{ kind: 'song', title: 'Says', subtitle: 'Nils', id: uri, page: uri, uri, keys: ['isrc:DEH742201234'] }], counts: [] });
+        await page.route('**/v1/search?**', (r) => r.fulfill({ contentType: 'application/x-ndjson', body: `${JSON.stringify(hit('tidal', 'https://tidal.com/track/42'))}\n${JSON.stringify(hit('qobuz', 'https://open.qobuz.com/track/7'))}\n` }));
+        try {
+          await fx.go(page, '/');
+          const shown = await page.waitForFunction(() => { const e = document.querySelector('#h-trending-songs'); return e && !e.hidden && /Says/.test(e.textContent); }, null, { timeout: 5000 }).then(() => true, () => false);
+          free();
+          check(shown, `${at} phone Home shows a row that answered while another is still read`);
+          for (const [first, id] of [['qobuz', '7'], ['tidal', '42']]) {
+            order = first === 'qobuz' ? ['qobuz', 'tidal'] : ['tidal', 'qobuz'];
+            await fx.go(page, '/search?q=says');
+            const html = await page.waitForFunction((f) => { const e = document.querySelector('#sresults'); return e && /Says/.test(e.textContent) && new RegExp(f).test(e.innerHTML) ? e.innerHTML : null; }, id === '7' ? 'qobuz.com/track/7|qobuz-7' : 'tidal.com/track/42|tidal-42', { timeout: 5000 }).then((h) => h.jsonValue(), () => page.evaluate(() => document.querySelector('#sresults')?.innerHTML || ''));
+            const mine = first === 'qobuz' ? /qobuz\.com\/track\/7|qobuz-7/ : /tidal\.com\/track\/42|tidal-42/;
+            const other = first === 'qobuz' ? /tidal\.com\/track\/42|tidal-42/ : /qobuz\.com\/track\/7|qobuz-7/;
+            check(mine.test(html) && !other.test(html), `${at} phone Search: a song on both plays from ${first} when it is first (${html.match(/(data-[a-z]+|href)="[^"]*(track|tidal-|qobuz-|u-)[^"]*"/g)?.slice(0, 3).join(' ')})`);
+          }
+          check(!state.errors.length, `${at} phone order no page errors (${state.errors.join('; ')})`);
+        } finally { free(); await context.close(); }
+      }
+
       // 5. Phone mode once phone offers collections -> Home, Discover, Collections, Library (no Zones)
       {
         const colFixtures = {
@@ -293,6 +393,39 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           const expectedColNav = width >= 600 ? ['Home', 'Discover', 'Collections', 'My songs'] : ['Home', 'Discover', 'Collections', 'Library'];
           check(JSON.stringify(cnav) === JSON.stringify(expectedColNav), `${at} phone with collections capability shows exact order: ${cnav.join(', ')}`);
           check(!state.errors.length, `${at} phone+collections no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+
+      // 6. The Android app's playback log is on This device for everyone who has the app: the owner, a person the owner
+      //    added, the app without a node, and the app whose node is out of reach
+      for (const [who, opts] of [
+        ['owner', {}],
+        ['listener', { role: 'listener', token: 'pml_fixture-listener' }],
+        ['app without a node', { tracks: [], albums: [], fixtures: PHONE_FIXTURES }],
+        ['node out of reach', { offline: true }],
+      ]) {
+        const { context, page, state } = await fx.create(browser, width, { mobile, ...opts });
+        await context.addInitScript(() => {
+          window.__copied = [];
+          window.pmDesktop = { version: '0.2.4', platform: 'android', playbackLog: true };
+          window.__TAURI_INTERNALS__ = { invoke: async (c) => (c === 'playback_log' ? 'Odeion playback log' : null) };
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } });
+        });
+        try {
+          // (the app opens on Downloads while its node is out of reach, whatever the address: Settings is a press from there)
+          if (opts.offline) { await fx.go(page, '/'); await page.waitForFunction(() => location.pathname === '/downloads'); await page.$eval('.nav-item[data-view="settings"]', (b) => b.click()); }
+          else await fx.go(page, '/settings/device');
+          await page.waitForSelector('#main .themeswitch', { timeout: 8000 });
+          const log = await page.$$eval('#pmdlogcopy', (bs) => bs.map((b) => { const p = b.closest('[id^="set-"]'); return { page: p ? p.id : 'only page', shown: b.getClientRects().length > 0, share: !!b.parentElement.querySelector('#pmdlogshare') }; }));
+          check(log.length === 1 && log[0].shown && log[0].share && log[0].page === (who === 'node out of reach' ? 'only page' : 'set-device'), `${at} ${who}: the playback log is on This device (${JSON.stringify(log)})`);
+          if (log.length === 1) {
+            await page.focus('#pmdlogcopy'); await page.keyboard.press('Enter');
+            const got = await page.waitForFunction(() => window.__copied[0] === 'Odeion playback log' && document.activeElement && document.activeElement.id === 'pmdlogcopy', null, { timeout: 5000 }).then(() => true, () => false);
+            check(got, `${at} ${who}: Copy takes the log and keeps the focus`);
+            const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            check(over <= 0, `${at} ${who}: This device fits the screen (${over})`);
+          }
+          check(!state.errors.length, `${at} ${who}: playback log no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
     }

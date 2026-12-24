@@ -275,20 +275,12 @@
     let svcDone = false;
     let pubkyDone = false;
     let songsChecked = infoTracks || !offers('songs');
-    let emptyDecided = null;
     const evaluateHome = () => {
       const n = $('#h-none', main);
       if (!n || state.view !== 'home' || !svcDone || !pubkyDone || !songsChecked) return;
       const hasSrc = (state.sources || []).some((x) => (x.id === 'tidal' || x.id === 'qobuz' || x.id === 'spotify') && srcHealthy(x));
       const hasPubky = PHONE_HOME_PUBKY.some((k) => { const el = document.getElementById('h-' + k); return el && el.dataset.pubkyReady === '1'; });
-      emptyDecided = !hasPhoneSongs && !hasSrc && !anySvcShown() && !hasPubky;
-      n.hidden = !emptyDecided;
-      PHONE_HOME_PUBKY.forEach((k) => {
-        const el = document.getElementById('h-' + k);
-        if (!el) return;
-        if (emptyDecided) el.hidden = true;
-        else if (el.dataset.pubkyReady === '1') el.hidden = false;
-      });
+      n.hidden = hasPhoneSongs || hasSrc || anySvcShown() || hasPubky;
     };
     const svcReady = new Promise((resolve) => loadSvcHome(main, 'home', undefined, resolve));
     songsDone.then((has) => { hasPhoneSongs = has; songsChecked = true; evaluateHome(); });
@@ -305,9 +297,9 @@
         homeCount('h:' + name, $('.hbody', el).offsetHeight);
         bindHome(el, sc);
         el.dataset.pubkyReady = '1';
-        el.hidden = !(svcDone && pubkyDone && songsChecked) || emptyDecided === true;
+        el.hidden = false;
       }));
-    Promise.all(rows).then(() => { pubkyDone = true; evaluateHome(); });
+    Promise.allSettled(rows).then(() => { pubkyDone = true; evaluateHome(); });
   };
   // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
   const playItemPage = async (it, anchor, o = {}) => {

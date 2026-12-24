@@ -18,7 +18,7 @@ shown often enough, to enough browsers.
 ## Turning it on
 
 Usage insights are **off** on a new node and stay off until the owner turns them on, in
-**Settings › This node › Usage insights**. The switch is kept across restarts.
+**Settings › This node › Advanced › Usage insights**. The switch is kept across restarts.
 
 Once it is on, every signed-in browser takes part automatically, both the owner's and listeners'.
 Each person sees a short notice that says what is recorded and how to stop. Turning it off ends
@@ -28,7 +28,7 @@ Party guests are not covered yet. The summary says `guests: not instrumented` un
 
 ## Each person's own controls
 
-In **Settings › You › Privacy › Usage insights**, and from the help menu:
+In **Settings › Account › Advanced › Privacy**, and from the help menu:
 
 - **Stop for me** applies at once, on every browser you are signed in with, even if the node can't
   save it right then: it says so, and saves it as soon as it can (a restart before that would
@@ -87,7 +87,7 @@ Stop or the default.
 ## Where it is kept, and for how long
 
 In `usage.sqlite` in the node's data folder, readable only by the node's user (0600). The file is made when the owner first turns usage insights on, or when someone first records a choice (Stop, or that they read the notice); until the switch is on it holds only those choices. It is never in
-a backup or a restore (Settings › Backup, and the bundle's `backup.sh` and `restore.sh`, which also
+a backup or a restore (Settings › This node › Advanced, and the bundle's `backup.sh` and `restore.sh`, which also
 leaves out a copy in a backup made before), and never copied to a homeserver. Copying the whole data
 folder by hand copies it too: leave `usage.sqlite` out ([backup guide](backup-and-update.md)).
 

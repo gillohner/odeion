@@ -112,7 +112,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       assert.doesNotMatch(txt, /later version/, 'the old promise is gone');
       assert.match(txt, /My homeserver/); assert.match(txt, /Connected: your bookmarks are kept there/);
       assert.doesNotMatch(txt, /Service apps|Device client ID|App ID and secret/, 'never the node’s own apps');
-      await go('/settings/services');
+      await go('/settings/services'); await page.locator('#servicesbox details[data-svc]').first().waitFor();
       const svcTxt = await page.locator('#main').innerText();
       assert.match(svcTxt, /My streaming accounts/i); assert.match(svcTxt, /Signed in as ann-spot/); assert.match(svcTxt, /Qobuz[\s\S]*Not signed in/);
       assert.doesNotMatch(svcTxt, /Service apps|Device client ID|App ID and secret/, 'never the node’s own apps');
@@ -159,7 +159,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       listener = false;
       await go('/settings');
       assert.doesNotMatch(await page.locator("#main").innerText(), /My homeserver|My streaming accounts/i);
-      await go('/settings/services');
+      await go('/settings/services'); await page.locator('#servicesbox #svc-list, #servicesbox p.muted').first().waitFor();
       assert.doesNotMatch(await page.locator("#main").innerText(), /My homeserver|My streaming accounts/i);
       await go('/favourites');
       assert.equal(await page.locator('#hsnote').count(), 0);

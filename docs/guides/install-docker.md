@@ -96,7 +96,7 @@ These go under `environment`. They are written into `/data/node.toml` on the fir
 | `PM_PUBLIC_URL` | the address speakers fetch music from (`http://<ip>:7788`); by default this machine's address on your network |
 | `PM_TOKEN` | your own access token instead of the generated one |
 | `PM_NAME` | the name the apps show for this node |
-| `PM_CONTACT` | an email or website for MusicBrainz and Discover (also in Settings › Discover) |
+| `PM_CONTACT` | an email or website for MusicBrainz and the Pubky music index (also in Settings › This node) |
 | `PM_FOLDERS` | music folders inside the container, separated by `:` (default `/music`) |
 | `PM_LISTEN` | address and port of the web page and API (default `0.0.0.0:7788`) |
 | `PM_BEHIND_PROXY` | `true` when a reverse proxy in this container's network forwards to the node (`[api] behind_proxy`, see [remote access](remote-access.md)) |

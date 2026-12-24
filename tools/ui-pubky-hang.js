@@ -35,7 +35,7 @@ const albumPage = { kind: 'album', id: 'lib-7', uri: null, target: { album_id: 7
 // (a matched song: only those can be copied to a homeserver)
 const matched = { ...fx.track, canonical: [{ kind: 'recording', mbid: fx.track.mbid }] };
 const fixtures = { '/item/album/lib-7': { body: albumPage }, '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
-  // (Home's Get started: Play and the Pubky sign-in left, no homeserver on this node)
+  // (Home's Get started: Play, the last step needed, brings the Pubky sign-in along; no homeserver on this node)
   '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'play', done: false, optional: false }, { id: 'pubky', done: false, optional: true }] } }, '/homeserver/bundled': { body: { configured: false, reachable: false } } };
 // A playlist of two library songs, its order as the server has it when asked (`lists`)
 const SONGS = { J: matched, B: { ...fx.track, id: 2, title: 'Bravo', canonical_uri: 'https://musicbrainz.org/recording/00000002-0000-4000-8000-000000000000', mbid: null } };

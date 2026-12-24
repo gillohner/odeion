@@ -1,10 +1,10 @@
 // Saving the email or website Discover needs (Settings › Discover and Home's Get started card).
 // Before: Save with an empty field did nothing at all (no message, no request); Save always said
-// "Discover is on", even when the node answered that Discover stays off; and when the node's
-// settings couldn't be read, Settings › Discover's mark said "Discover off" (with an empty field)
+// "music from Pubky is on", even when the node answered that Discover stays off; and when the node's
+// settings couldn't be read, Settings › Discover's mark said "Music from Pubky is off" (with an empty field)
 // though Discover might be running. Now an empty Save says "Enter an email or website" and keeps the
-// field focused, the saved message follows the node's answer ("Discover is on", or "Discover didn’t
-// start" if it says so), and an unread settings answer marks "Couldn’t read Discover" with a Try
+// field focused, the saved message follows the node's answer ("music from Pubky is on", or "Discover didn’t
+// start" if it says so), and an unread settings answer marks "Couldn’t read this" with a Try
 // again that reads them again (the field then has the focus). Both places save the same way.
 // The unread mark also shows why (in words, not only a tooltip a touch screen never shows), and its
 // Try again: is a full-size tap on a phone (.again); keeps what was typed in the field; says so when
@@ -43,7 +43,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
   const browser = await chromium.launch();
   try {
     for (const width of [1280, 1024, 768, 412, 360]) {
-      // The node's settings couldn't be read: the mark doesn't claim Discover is off
+      // The node's settings couldn't be read: the mark doesn't claim music from Pubky is off
       {
         const T = `${width} Settings › Discover, settings unread:`;
         const { page, context, state } = await fx.create(browser, width, { fixtures: { '/node/settings': { body: { error: 'the node didn’t answer in time' }, status: 503 } } });
@@ -51,7 +51,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await fx.go(page, '/settings/discover');
           await page.waitForSelector('#contact ~ .pill');
           const p = await pill(page);
-          check(p === 'Couldn’t read Discover', `${T} the mark says "Couldn’t read Discover" (${p})`);
+          check(p === 'Couldn’t read this', `${T} the mark says "Couldn’t read this" (${p})`);
           const again = page.locator('#contactreload');
           check((await again.count()) === 1 && (await again.textContent()).trim() === 'Try again', `${T} a Try again beside it`);
           const why = ((await page.locator('#contactwhy').textContent().catch(() => '')) || '').trim();
@@ -64,8 +64,8 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           state.fixtures['/node/settings'] = settings('me@example.com', true);
           if (await again.count()) {
             await again.click();
-            const read = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on' && !document.getElementById('contactreload'); }, null, { timeout: 5000 }).then(() => true, () => false);
-            check(read, `${T} Try again reads the settings again: "Discover on", no Try again left (${await pill(page)})`);
+            const read = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Music from Pubky is on' && !document.getElementById('contactreload'); }, null, { timeout: 5000 }).then(() => true, () => false);
+            check(read, `${T} Try again reads the settings again: "Music from Pubky is on", no Try again left (${await pill(page)})`);
             check((await page.locator('#contact').inputValue()) === 'me@example.com', `${T} the field then holds what the node keeps`);
             check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'contact'), `${T} the field then has the focus (${await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName))})`);
           }
@@ -82,7 +82,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           fixtures['/node/settings'] = settings('me@example.com', true);
           await page.fill('#contact', 'me@example.com');
           await page.click('#contactsave');
-          check(await toastSays(page, 'Contact saved; Discover is on'), `${T} it saves: "Contact saved; Discover is on" (${await toastText(page)})`);
+          check(await toastSays(page, 'Contact saved; music from Pubky is on'), `${T} it saves: "Contact saved; music from Pubky is on" (${await toastText(page)})`);
           check(puts(state) === 1, `${T} one PUT (${puts(state)})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
@@ -108,10 +108,10 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           const v = await page.locator('#contact').inputValue();
           check(v === 'typed@example.org', `${T} the field keeps what was typed (${v})`);
           if (after === 'unread') {
-            check(await toastSays(page, 'Still couldn’t read Discover: the node didn’t answer in time'), `${T} it says it still couldn’t read them (${await toastText(page)})`);
+            check(await toastSays(page, 'Still couldn’t read this: the node didn’t answer in time'), `${T} it says it still couldn’t read them (${await toastText(page)})`);
             await page.screenshot({ path: path.join(shots, `settings-unread-again-${width}.png`) });
           } else {
-            check(await pill(page) === 'Discover off: Save tries again', `${T} the mark follows the node (${await pill(page)})`);
+            check(await pill(page) === 'Music from Pubky is off: Save tries again', `${T} the mark follows the node (${await pill(page)})`);
             check(!(await toastText(page)).includes('Still couldn’t'), `${T} no "still couldn’t read" message`);
           }
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
@@ -147,18 +147,18 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           fixtures['/node/settings'] = settings('me@example.com', true);
           await page.fill('#contact', 'me@example.com');
           await page.click('#contactsave');
-          check(await toastSays(page, 'Contact saved; Discover is on'), `${T} Save says "Contact saved; Discover is on" (${await toastText(page)})`);
-          if (when === 'after') await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).catch(() => {});
+          check(await toastSays(page, 'Contact saved; music from Pubky is on'), `${T} Save says "Contact saved; music from Pubky is on" (${await toastText(page)})`);
+          if (when === 'after') await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Music from Pubky is on'; }, null, { timeout: 5000 }).catch(() => {});
           savedShown();
           const answered = await Promise.race([held.then(() => true), sleep(5000).then(() => false)]);
           check(answered, `${T} the slow read has answered`);
-          await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).catch(() => {});
+          await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Music from Pubky is on'; }, null, { timeout: 5000 }).catch(() => {});
           await page.waitForTimeout(600); // (whatever the slow read would draw is in)
-          check(await pill(page) === 'Discover on', `${T} the mark stays "Discover on" (${await pill(page)})`);
+          check(await pill(page) === 'Music from Pubky is on', `${T} the mark stays "Music from Pubky is on" (${await pill(page)})`);
           check(await page.locator('#contactreload').count() === 0, `${T} no Try again comes back`);
-          check((await toastText(page)).includes('Contact saved; Discover is on'), `${T} the message is still "Contact saved; Discover is on" (${await toastText(page)})`);
+          check((await toastText(page)).includes('Contact saved; music from Pubky is on'), `${T} the message is still "Contact saved; music from Pubky is on" (${await toastText(page)})`);
           const at = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
-          check(at === 'contact', `${T} the focus isn't left on the page: it is in the field (${at})`);
+          check(at === 'contactsave', `${T} the focus isn't left on the page: it is still on Save, pressed last (${at})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
@@ -183,7 +183,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await page.waitForTimeout(400);
           check(asked === before && reads === 1, `${T} a second press asks nothing more (${asked - before} requests, ${reads} reads of the settings)`);
           release();
-          check(await toastSays(page, 'Still couldn’t read Discover: the node didn’t answer in time'), `${T} then it says it still couldn’t read them (${await toastText(page)})`);
+          check(await toastSays(page, 'Still couldn’t read this: the node didn’t answer in time'), `${T} then it says it still couldn’t read them (${await toastText(page)})`);
           check(reads === 1, `${T} one read in all (${reads})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
@@ -208,13 +208,13 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           fixtures['/node/settings'] = settings('me@example.com', true);
           await page.fill('#contact', 'me@example.com');
           await page.click('#contactsave');
-          check(await toastSays(page, 'Contact saved; Discover is on'), `${T} Save says "Contact saved; Discover is on" (${await toastText(page)})`);
-          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).then(() => true, () => false);
-          check(drawn, `${T} Save's redraw marks "Discover on"`);
+          check(await toastSays(page, 'Contact saved; music from Pubky is on'), `${T} Save says "Contact saved; music from Pubky is on" (${await toastText(page)})`);
+          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Music from Pubky is on'; }, null, { timeout: 5000 }).then(() => true, () => false);
+          check(drawn, `${T} Save's redraw marks "Music from Pubky is on"`);
           release(); check(await Promise.race([sent.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} the slow read of the node has failed`); await page.waitForTimeout(600);
           const p = await page.evaluate(() => { const x = document.querySelector('#contact ~ .pill'); return x ? x.textContent.trim() : null; });
           const failedPage = await page.locator('#main [data-failed]').count();
-          check(p === 'Discover on' && failedPage === 0, `${T} Settings stay drawn: no error page over them (mark ${p}, error pages ${failedPage})`);
+          check(p === 'Music from Pubky is on' && failedPage === 0, `${T} Settings stay drawn: no error page over them (mark ${p}, error pages ${failedPage})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
@@ -253,13 +253,13 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           const mark = await page.evaluate(() => { const b = document.getElementById('contactreload'); return b ? `${b.getAttribute('aria-busy')} ${b.classList.contains('is-spinning')}` : 'gone'; });
           check(mark === 'true true', `${T} Try again still shows its loader while the page isn't drawn (aria-busy, spinning: ${mark})`);
           letRead();
-          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Discover on'; }, null, { timeout: 5000 }).then(() => true, () => false);
-          check(drawn, `${T} Save's redraw then marks "Discover on"`);
+          const drawn = await page.waitForFunction(() => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === 'Music from Pubky is on'; }, null, { timeout: 5000 }).then(() => true, () => false);
+          check(drawn, `${T} Save's redraw then marks "Music from Pubky is on"`);
           await page.waitForTimeout(300);
           const failedPage = await page.locator('#main [data-failed]').count();
           check(failedPage === 0 && await page.locator('#contactreload').count() === 0, `${T} no error page, no Try again (error pages ${failedPage})`);
           const at = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
-          check(at === 'contact', `${T} the focus is in the field (${at})`);
+          check(at === 'contactsave', `${T} the focus is still on Save, pressed last (${at})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
@@ -299,7 +299,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
         try {
           await fx.go(page, '/settings/discover');
           await page.waitForSelector('#contact');
-          check(await pill(page) === 'Discover off: Save tries again', `${T} the read settings still mark "Discover off: Save tries again" (${await pill(page)})`);
+          check(await pill(page) === 'Music from Pubky is off: Save tries again', `${T} the read settings still mark "Music from Pubky is off: Save tries again" (${await pill(page)})`);
           await page.fill('#contact', '   ');
           await page.click('#contactsave');
           check(await toastSays(page, 'Enter an email or website'), `${T} it says "Enter an email or website" (${await toastText(page)})`);
@@ -309,7 +309,7 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
-      // Save, and the node answers Discover on / didn’t start: the message says which
+      // Save, and the node answers Music from Pubky is on / didn’t start: the message says which
       for (const on of [true, false]) {
         const T = `${width} Settings › Discover, Save answered Discover ${on ? 'on' : 'off'}:`;
         const fixtures = { '/node/settings': settings('', false) };
@@ -320,17 +320,17 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           fixtures['/node/settings'] = settings('me@example.com', on);
           await page.fill('#contact', 'me@example.com');
           await page.press('#contact', 'Enter');
-          const want = on ? 'Contact saved; Discover is on' : 'Contact saved, but Discover didn’t start: Save tries again';
+          const want = on ? 'Contact saved; music from Pubky is on' : 'Contact saved, but music from Pubky didn’t start: Save tries again';
           check(await toastSays(page, want), `${T} it says "${want}" (${await toastText(page)})`);
-          if (!on) check(!(await toastText(page)).includes('Discover is on'), `${T} not "Discover is on"`);
+          if (!on) check(!(await toastText(page)).includes('music from Pubky is on'), `${T} not "music from Pubky is on"`);
           check(puts(state) === 1, `${T} one PUT (${puts(state)})`);
-          await page.waitForFunction((w) => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === w; }, on ? 'Discover on' : 'Discover off: Save tries again', { timeout: 5000 }).then(() => check(true, `${T} the redrawn mark follows the node`), async () => check(false, `${T} the redrawn mark follows the node (${await pill(page)})`));
+          await page.waitForFunction((w) => { const p = document.querySelector('#contact ~ .pill'); return p && p.textContent.trim() === w; }, on ? 'Music from Pubky is on' : 'Music from Pubky is off: Save tries again', { timeout: 5000 }).then(() => check(true, `${T} the redrawn mark follows the node`), async () => check(false, `${T} the redrawn mark follows the node (${await pill(page)})`));
           await page.screenshot({ path: path.join(shots, `settings-saved-${on ? 'on' : 'off'}-${width}.png`) });
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
       // Home's Get started: the same Save, the same messages
-      for (const c of [{ name: 'empty', type: '', want: 'Enter an email or website', sent: 0 }, { name: 'off', type: 'me@example.com', on: false, want: 'Contact saved, but Discover didn’t start: Save tries again', sent: 1 }, { name: 'on', type: 'me@example.com', on: true, want: 'Contact saved; Discover is on', sent: 1 }]) {
+      for (const c of [{ name: 'empty', type: '', want: 'Enter an email or website', sent: 0 }, { name: 'off', type: 'me@example.com', on: false, want: 'Contact saved, but music from Pubky didn’t start: Save tries again', sent: 1 }, { name: 'on', type: 'me@example.com', on: true, want: 'Contact saved; music from Pubky is on', sent: 1 }]) {
         const T = `${width} Home Get started, ${c.name} Save:`;
         const fixtures = homeFixtures(settings('', false));
         const { page, context, state } = await fx.create(browser, width, { fixtures });

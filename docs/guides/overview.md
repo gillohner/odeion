@@ -40,10 +40,10 @@ you hold and your data lives on a homeserver you choose. For Odeion you need:
   - **The node's own homeserver.** The USB-stick installer sets one up by default, and with Docker
     the bundle in [`deploy/bundle/`](../../deploy/bundle/) runs one next to the node. Your
     account, your collections and any music files you copy there stay on your own machine. On the
-    first start, **Settings › My accounts** offers **Create your Pubky account on this node’s
+    first start, **Settings › Account** offers **Create your Pubky account on this node’s
     homeserver**.
   - **An existing homeserver**, the one your Pubky account already uses. Sign the node in with
-    **Settings › My accounts › Sign in with Pubky** and approve in Pubky Ring.
+    **Settings › Account › Sign in** and approve in Pubky Ring.
 
 With Pubky you get: logging in with Pubky Ring instead of a token, inviting other people to your
 node (each with their own sign-in), collections, bookmarks, tags and history kept in your account,
@@ -73,8 +73,8 @@ These parts come from Pinakes:
 
 Pinakes, MusicBrainz and Wikipedia each ask every app for a way to reach whoever runs it. So the
 node asks for nothing from them until it has one: an email address or a website you add on Home's
-**Get started** card or in **Settings › Discover**, or, when you sign the node in to Pubky and
-gave none, your Pubky profile link. That also turns on Discover. It goes only to those services.
+**Get started** card or in **Settings › This node**, or, when you sign the node in to Pubky and
+gave none, your Pubky profile link. That also turns on what people on Pubky play. It goes only to those services.
 
 If Pinakes doesn't answer, everything else works; the app lists it under **External resources**
 below the node's status. To use another Pinakes instance, add this to the node's config file
@@ -111,19 +111,19 @@ then connect them to it. Umbrel isn't supported right now.
      one; with the bundle, `PM_TOKEN` in `.env`).
    - Linux without Docker: the token the install printed, also in `/etc/pubky-music/node.toml`.
 
-   Home's **Get started** card then lists what is left to do on this node, and only that.
+   Home's **Connect your music** card is first; **Get started** then shows the next step.
 3. **Add your music.** With Docker the node reads the music folder (`/music`) by itself.
-   Otherwise go to **Your library › Node library** (or the Get started card), type the folder's
+   Otherwise go to **Your library › Node library** (or Home's Connect your music card), type the folder's
    path and press **Add folder**. New files show up about 15 seconds after they land.
 4. **Pick a speaker.** The zone button at the right of the player bar says **This browser** at
    first. Press it and choose a speaker, then press play. All speakers the node found are in
-   **Settings › Zones and outputs**. If one is missing, see [Speakers](speakers.md).
+   **Settings › Playback**. If one is missing, see [Speakers](speakers.md).
 5. **Optional:**
    - Sign the node in to Pubky (see [Pubky](#pubky) above).
-   - Add an email address or website in **Settings › Discover** to turn on Discover.
-   - Connect streaming services under **Sources**, and internet radio under **Radio**.
+   - Add an email address or website in **Settings › This node** to see what people on Pubky play.
+   - Connect streaming services in **Settings › Music services**, and add internet radio in **Library › Radio**.
    - Add people, choose what they can do, or start a party link for guests, in
-     **Settings › People & access**.
+     **Settings › This node**.
 
 ## Away from home
 
@@ -138,7 +138,7 @@ use Tailscale or a Cloudflare Tunnel. Don't forward port 7788 to the internet. S
   stick installs Debian's security updates by itself; Odeion is updated with a few commands on its
   console ([guide](install-iso.md#updating-odeion)). The desktop and Android app ask when a new
   version is out.
-- **Back up:** **Settings › Backup** makes one file with your library data, collections, bookmarks,
+- **Back up:** **Settings › This node › Advanced** makes one file with your library data, collections, bookmarks,
   history and settings (never your music files), and can do it every day or week. With the node's
   own homeserver, `deploy/bundle/backup.sh` backs up the node and the homeserver together.
 

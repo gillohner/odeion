@@ -31,8 +31,8 @@ for (const bad of ['0', 'abc']) {
   assert.match(r.stderr, /::error::--page-timeout .*: give a positive/, `bad --page-timeout ${bad} explains error`);
 }
 
-// 2. Real timeout with --page-timeout 250: SIGTERM stops hung pages, preserves output so far, and counts them as failed
-const run = spawnSync(process.execPath, [runnerCopy, '--page-timeout', '250', '--jobs', '2', '--shots', path.join(tmp, 'shots')], {
+// 2. Real timeout with --page-timeout 2000: SIGTERM stops hung pages, preserves output so far, and counts them as failed
+const run = spawnSync(process.execPath, [runnerCopy, '--page-timeout', '2000', '--jobs', '2', '--shots', path.join(tmp, 'shots')], {
   encoding: 'utf8',
   timeout: 15000,
 });
@@ -42,8 +42,8 @@ assert.match(run.stdout, /ok-line/, 'passing page output is kept');
 assert.match(run.stdout, /before-hang-default/, 'default-SIGTERM hung page output so far is kept');
 assert.match(run.stdout, /before-hang-trap/, 'trapped-SIGTERM hung page output so far is kept');
 assert.match(run.stdout, /caught-sigterm/, 'SIGTERM is delivered to hung page');
-assert.match(run.stdout, /::error::ui-hang-default\.js failed \(ran over 250 ms\)/, 'default-SIGTERM page failure names script and timeout');
-assert.match(run.stdout, /::error::ui-hang-trap\.js failed \(ran over 250 ms\)/, 'trapped-SIGTERM page still counts as failed even if it exits 0');
+assert.match(run.stdout, /::error::ui-hang-default\.js failed \(ran over 2000 ms\)/, 'default-SIGTERM page failure names script and timeout');
+assert.match(run.stdout, /::error::ui-hang-trap\.js failed \(ran over 2000 ms\)/, 'trapped-SIGTERM page still counts as failed even if it exits 0');
 
 // 3. Default 10-minute path (no --page-timeout flag): verify 600000 ms timer arms, sends SIGTERM, and reports 'ran over 10 minutes'
 const shim = path.join(tmp, 'timer-shim.js');

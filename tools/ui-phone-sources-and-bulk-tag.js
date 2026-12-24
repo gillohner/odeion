@@ -63,6 +63,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
       let holdPlayOrder = null;
       let releasePlayOrder = null;
       let playOrderCalls = 0;
+      let nameless = false;
       let imports = [];
       let importFail = false;
       let bulkFail = false;
@@ -144,6 +145,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
           body: JSON.stringify([
             { id: 'tp1', name: 'Hardstyle Mix', items: 14, description: 'High energy favorites' },
             { id: 'tp2', name: 'Chill Drive', items: 8, description: '' },
+            ...(nameless ? [{ id: 'tp3', name: '', items: 1, description: '' }] : []),
           ]),
         });
       });
@@ -508,10 +510,26 @@ const PK1 = 'pk' + 'a'.repeat(50);
       const tp2CancelFocus = await until(() => page.evaluate(() => document.activeElement?.dataset?.tpl === 'tp2'));
       check(!!tp2CancelFocus, `${cfg.label} TIDAL: cancelling Import after background drawPls() restores focus to replacement [data-tpl="tp2"]`);
 
-      // TIDAL: a second press on a redrawn Import button (or another playlist's Import) while /play-order is in flight does not open two dialogs
+      // One question at a time, and for the playlist pressed last: Import pressed again (on a redrawn button too) while
+      // /play-order is read asks nothing more, and Import of another playlist takes over, then the first one again
+      // (through: the held answers, n of them, are in the page, and the page has drawn since)
+      const through = async (n = 1) => {
+        const got = []; let all; const every = new Promise((res) => { all = res; });
+        const see = (r) => { if (/\/v1\/play-order$/.test(new URL(r.url()).pathname)) { got.push(r.finished()); if (got.length === n) all(true); } };
+        page.on('response', see);
+        releasePlayOrder(); holdPlayOrder = null;
+        const came = await Promise.race([every, sleep(15000)]); page.off('response', see);
+        if (!came) throw new Error(`only ${got.length} of ${n} held /play-order answers came`);
+        await Promise.all(got);
+        await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(res, 50)), 0))));
+      };
+      const asked = () => page.evaluate(() => [...document.querySelectorAll('dialog[open] h2')].map((h) => h.textContent));
+      // (patient: the app's 3 s limit on that read waits here, so a busy machine's slow presses don't run into it)
+      await context.addInitScript(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 3000 && window.__patient ? 600000 : ms, ...a); });
+      const patient = (on) => page.evaluate((x) => { window.__patient = x; }, on);
       holdPls = new Promise((res) => { releasePls = res; });
       await fx.go(page, '/sources/tidal');
-      await page.waitForSelector('[data-tpl="tp1"]');
+      await page.waitForSelector('[data-tpl="tp1"]'); await patient(true);
       playOrderCalls = 0;
       holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
       await page.focus('[data-tpl="tp1"]');
@@ -522,32 +540,80 @@ const PK1 = 'pk' + 'a'.repeat(50);
       holdPls = null;
       await redrawn(page, '[data-tpl="tp1"]');
       await page.click('[data-tpl="tp1"]');
+      await sleep(100);
+      const again = playOrderCalls;
       await page.click('[data-tpl="tp2"]');
-      releasePlayOrder();
-      holdPlayOrder = null;
-      await page.waitForSelector('dialog[open]');
-      await sleep(80);
-      const openDialogs = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
-      check(playOrderCalls === 1 && openDialogs === 1, `${cfg.label} TIDAL: second press while /play-order loads opens one dialog (calls=${playOrderCalls}, dialogs=${openDialogs})`);
-      await page.keyboard.press('Escape');
-      await page.waitForSelector('dialog[open]', { state: 'detached' });
-      await sleep(80);
+      await until(() => playOrderCalls === 2);
+      await page.click('[data-tpl="tp1"]');
+      await until(() => playOrderCalls === 3);
+      await through(3);
+      const q = await asked();
+      check(again === 1 && playOrderCalls === 3 && q.length === 1 && q[0] === 'Import “Hardstyle Mix”', `${cfg.label} TIDAL: Import pressed twice, then another playlist's, then the first one's, while /play-order loads: one question, for the one pressed last (${again} then ${playOrderCalls} reads, ${JSON.stringify(q)})`);
+      if (q.length) { await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' }); }
+      await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => setTimeout(res, 0))));
       check(!(await page.$('dialog[open]')), `${cfg.label} TIDAL: no second dialog appears after closing`);
 
-      // Spotify: leaving the page while /play-order is in flight does not open the dialog on the new page
-      await fx.go(page, '/sources/spotify');
-      await page.waitForSelector('[data-spl="sp1"]');
+      // The same on a list nothing draws anew meanwhile: the button pressed last shows its progress, and the first one can
+      // be pressed again at once, though the play order it asked for hasn't come. And a playlist without a name
+      nameless = true;
+      await fx.go(page, '/sources/tidal');
+      await page.waitForSelector('[data-tpl="tp3"]'); await patient(true);
+      await until(() => page.evaluate(() => !document.querySelector('details[data-svc="tidal"] .spin')));
+      const busyNow = () => page.evaluate(() => [...document.querySelectorAll('[data-tpl]')].filter((b) => b.getAttribute('aria-busy') === 'true').map((b) => b.dataset.tpl).join());
       playOrderCalls = 0;
       holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
-      await page.focus('[data-spl="sp1"]');
-      await page.keyboard.press('Enter');
+      await page.click('[data-tpl="tp1"]');
       await until(() => playOrderCalls === 1);
-      await page.click(cfg.mobile ? '#bottomnav [data-bnav="library"]' : '.nav-item[data-view="playlists"]');
-      await until(() => page.evaluate(() => !/\/sources/.test(location.pathname)));
-      releasePlayOrder();
-      holdPlayOrder = null;
-      await sleep(100);
-      check(!(await page.$('dialog[open]')), `${cfg.label} Spotify: leaving page while /play-order loads never opens dialog on new page`);
+      await page.click('[data-tpl="tp3"]');
+      await until(() => playOrderCalls === 2);
+      const b3 = !!(await until(async () => (await busyNow()) === 'tp3', 1500));
+      const at3 = await busyNow();
+      await page.click('[data-tpl="tp1"]');
+      await until(() => playOrderCalls === 3, 1500);
+      const b1 = !!(await until(async () => (await busyNow()) === 'tp1', 1500));
+      await through(playOrderCalls);
+      const q2 = await asked();
+      check(b3 && b1 && playOrderCalls === 3 && q2.length === 1 && q2[0] === 'Import “Hardstyle Mix”', `${cfg.label} TIDAL: Import of one playlist, another and the first again: the one pressed last is busy and asked about (${at3}, ${b1}, ${playOrderCalls} reads, ${JSON.stringify(q2)})`);
+      if (q2.length) { await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' }); }
+      await page.click('[data-tpl="tp3"]');
+      const q3 = await until(async () => { const x = await asked(); return x.length ? x : null; });
+      check(!!q3 && q3.join() === 'Import this playlist', `${cfg.label} TIDAL: a playlist without a name is asked about without one (${JSON.stringify(q3)})`);
+      await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' });
+      nameless = false;
+
+      // A node that doesn't answer the play order (it is only words in the question): asked all the same
+      await patient(false);
+      playOrderCalls = 0;
+      holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
+      await page.click('[data-tpl="tp1"]');
+      const late = await page.waitForSelector('dialog[open]', { timeout: 12000 }).then(() => true, () => false);
+      const slow = await page.evaluate(() => document.querySelector('dialog[open]')?.innerText || '');
+      check(late && playOrderCalls === 1 && /Import “Hardstyle Mix”/.test(slow) && /\(your play order\)/.test(slow), `${cfg.label} TIDAL: the question comes though /play-order doesn't answer (${late}, ${JSON.stringify(slow.slice(0, 60))})`);
+      if (late) { await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' }); }
+      await through();
+      check(!(await page.$('dialog[open]')), `${cfg.label} TIDAL: its late answer asks nothing more`);
+
+      // Spotify: gone from the button before the answer, no question comes: another page, another page of Settings,
+      // and the service closed by hand
+      const goneBefore = async (what, leave, there, answers = 1) => {
+        await fx.go(page, '/sources/spotify');
+        await page.waitForSelector('[data-spl="sp1"]'); await patient(true);
+        playOrderCalls = 0;
+        holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
+        await page.focus('[data-spl="sp1"]');
+        await page.keyboard.press('Enter');
+        const pressed = await until(() => playOrderCalls === 1);
+        await leave();
+        const left = await until(there);
+        await through(answers);
+        const n = (await asked()).length;
+        check(!!pressed && !!left && n === 0, `${cfg.label} Spotify: ${what} while /play-order loads: no question comes (pressed ${!!pressed}, left ${!!left}, ${n} dialogs)`);
+      };
+      await goneBefore('another page', () => page.click(cfg.mobile ? '#bottomnav [data-bnav="library"]' : '.nav-item[data-view="playlists"]'), () => page.evaluate(() => !/\/(sources|settings)/.test(location.pathname) && !document.querySelector('[data-spl]')));
+      // (Settings, opened again, reads the play order itself too: two answers)
+      await goneBefore('another page and back', async () => { await page.click(cfg.mobile ? '#bottomnav [data-bnav="library"]' : '.nav-item[data-view="playlists"]'); await until(() => page.evaluate(() => !document.querySelector('[data-spl]'))); playOrderCalls = 0; await page.goBack(); }, async () => playOrderCalls > 0 && page.evaluate(() => !!document.querySelector('[data-spl="sp1"]') && !document.querySelector('[data-spl="sp1"]').closest('[hidden], [inert], details:not([open])')), 2);
+      if (!cfg.mobile) await goneBefore('another page of Settings', () => page.click('#settab-playback'), () => page.evaluate(() => !!document.querySelector('#set-playback:not([hidden])') && !!document.querySelector('[hidden] [data-spl="sp1"]')));
+      await goneBefore('its service closed', () => page.click('details[data-svc="spotify"] > summary'), () => page.evaluate(() => !!document.querySelector('details[data-svc="spotify"]:not([open]) [data-spl="sp1"]')));
 
       check(!state.errors.length, `${cfg.label}: zero page errors (${state.errors.join(' | ') || 'none'})`);
       await context.close();

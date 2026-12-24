@@ -13,7 +13,7 @@ tunnel with HTTPS in front of it.
 
 ## The Odeion app (nothing to open)
 
-1. On the node, sign in to Pubky: **Settings › My accounts › Sign in with Pubky**, and approve
+1. On the node, sign in to Pubky: **Settings › Account › Sign in**, and approve
    with the Pubky Ring app.
 2. In the Odeion app, choose **Sign in with Pubky Ring** on the connect page, with the same
    Pubky account.
@@ -56,7 +56,7 @@ managed by Cloudflare.
    Under the tunnel's public hostnames, add two:
    - one for the music, for example `music.example.com`, to `http://localhost:7788`;
    - one for the homeserver, for example `pubky.example.com`, to `http://localhost:6286`.
-2. In the node: **Settings › Domain and tunnel** (under **This homeserver · admin**), paste the
+2. In the node: **Settings › This node**, under the tunnel, paste the
    token and the two hostnames, and save.
 3. Restart once, as Settings tells you: run these in the `deploy/bundle` folder:
 

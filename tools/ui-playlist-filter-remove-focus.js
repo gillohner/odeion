@@ -70,6 +70,14 @@ async function run(browser, width, android) {
     await page.click(`#plsongs [data-pfilter="${chip}"]`);
     return until(async () => (await page.getAttribute(`#plsongs [data-pfilter="${chip}"]`, 'aria-pressed')) === 'true', 3000);
   };
+  // This collection's own rows are on screen (the one before it can have the same songs)
+  const drawn = (id, want) => until(async () => (await page.evaluate(() => (document.querySelector('#main .hero h1') || {}).textContent || '')).trim() === NAMES[id] && (await all()) === want, 5000);
+  // A held answer let go, once it is in the page and the page has drawn since
+  const through = async (o, id, sub, status) => {
+    const got = page.waitForResponse((x) => new URL(x.url()).pathname === `/v1/playlists/${id}${sub}` && x.status() === status);
+    o.release(); await (await got).finished();
+    await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(res, 50)), 0))));
+  };
   const menuOpen = () => page.locator('.popover.menu:not([hidden]) .pop-item').first().isVisible().catch(() => false);
   // From the keyboard: phones Enter on the song's ⋯, the arrows down to Remove from playlist, Enter;
   // a desktop Enter on its ×
@@ -233,29 +241,27 @@ async function run(browser, width, android) {
     // Hold an older 404 read of f8 until a newer live draw has begun: drawStale() prevents the stale 404 from clobbering it
     gone.delete('f8');
     await page.evaluate((x) => { const st = { v: 'playlist', arg: x }; history.pushState(st, '', `/playlist/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, 'f8');
-    await until(async () => (await all()) === 'Alpha,Bravo', 4000);
+    check(await drawn('f8', 'Alpha,Bravo'), `${tag}: f8 itself is on screen`);
     const det = holdNextDetail();
     gone.add('f8');
     sock.send(JSON.stringify({ type: 'library_changed' }));
     await det.seen;
     gone.delete('f8');
-    await page.evaluate(() => { const r = document.querySelector('#plsongs .srow'); if (r) r.dataset.before = ''; });
+    await page.evaluate(() => { document.querySelectorAll('#plsongs .srow').forEach((r) => { r.dataset.before = ''; }); });
     sock.send(JSON.stringify({ type: 'library_changed' }));
     await page.waitForSelector('#plsongs .srow:not([data-before])', { state: 'attached', timeout: 5000 });
-    det.release();
-    await sleep(100);
+    await through(det, 'f8', '', 404);
     check(!(await page.$('[data-gone]')) && (await all()) === 'Alpha,Bravo', `${tag}: f8 older 404 after newer draw began leaves live collection (${await all()})`);
 
     // 9. Slow failing play-from after a newer one answered keeps the good answer instead of caching failure for 30s
     const pf1 = holdNextPf(true);
     await page.evaluate((x) => { const st = { v: 'playlist', arg: x }; history.pushState(st, '', `/playlist/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, 'f9');
     await pf1.seen;
-    await until(async () => (await all()) === 'Alpha,Bravo', 4000);
+    check(await drawn('f9', 'Alpha,Loading…'), `${tag}: f9 itself is on screen, where Bravo plays still held back (${await all()})`);
     sock.send(JSON.stringify({ type: 'library_changed' }));
     check(await until(async () => !!(await page.$('#plsongs [data-pfilter="tidal"]')), 4000), `${tag}: f9 newer play-from draws TIDAL chip`);
-    pf1.release();
-    await sleep(100);
-    await page.evaluate(() => { const r = document.querySelector('#plsongs .srow'); if (r) r.dataset.before = ''; });
+    await through(pf1, 'f9', '/play-from', 500);
+    await page.evaluate(() => { document.querySelectorAll('#plsongs .srow').forEach((r) => { r.dataset.before = ''; }); });
     sock.send(JSON.stringify({ type: 'library_changed' }));
     await page.waitForSelector('#plsongs .srow:not([data-before])', { state: 'attached', timeout: 5000 });
     check(!(await retry()) && !!(await page.$('#plsongs [data-pfilter="tidal"]')), `${tag}: f9 stale failed play-from does not overwrite good answer with Try again`);
@@ -265,14 +271,19 @@ async function run(browser, width, android) {
     const pfOld = holdNextPf(true);
     await page.evaluate((x) => { const st = { v: 'playlist', arg: x }; history.pushState(st, '', `/playlist/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, 'f8');
     await pfOld.seen;
-    await until(async () => (await all()) === 'Alpha,Bravo', 4000);
+    check(await drawn('f8', 'Alpha,Loading…'), `${tag}: f8 itself is on screen, where Bravo plays still held back (${await all()})`);
     const detMid = holdNextDetail();
     const pfNew = holdNextPf(false);
     sock.send(JSON.stringify({ type: 'library_changed' }));
     await pfNew.seen;
     await detMid.seen;
-    pfOld.release();
-    await sleep(80);
+    await through(pfOld, 'f8', '/play-from', 500);
+    check(!(await retry()), `${tag}: f8 the older failure alone shows no Try again`);
+    // (nor is it kept for the next draw)
+    await page.evaluate(() => { document.querySelectorAll('#plsongs .srow').forEach((r) => { r.dataset.before = ''; }); });
+    sock.send(JSON.stringify({ type: 'library_changed' }));
+    await page.waitForSelector('#plsongs .srow:not([data-before])', { state: 'attached', timeout: 5000 });
+    check(!(await retry()), `${tag}: f8 the older failure isn't kept for the next draw`);
     detMid.release();
     pfNew.release();
     check(await until(async () => (await all()) === 'Alpha,Bravo' && !!(await page.$('#plsongs [data-pfilter="tidal"]')), 5000), `${tag}: f8 older failure while newer askPf is pending does not show Try again`);
@@ -280,12 +291,11 @@ async function run(browser, width, android) {
     const pfPreRm = holdNextPf(true);
     await page.evaluate((x) => { const st = { v: 'playlist', arg: x }; history.pushState(st, '', `/playlist/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, 'f9');
     await pfPreRm.seen;
-    await until(async () => (await all()) === 'Alpha,Bravo', 4000);
+    check(await drawn('f9', 'Alpha,Loading…'), `${tag}: f9 itself is on screen, where Bravo plays still held back (${await all()})`);
     const detAfterRm = holdNextDetail();
     await keyRemove('Alpha');
     await detAfterRm.seen;
-    pfPreRm.release();
-    await sleep(80);
+    await through(pfPreRm, 'f9', '/play-from', 500);
     detAfterRm.release();
     check(await until(async () => (await all()) === 'Bravo' && !!(await page.$('#plsongs [data-pfilter="tidal"]')) && !(await retry()), 5000), `${tag}: f9 clearPlPf on in-page remove prevents earlier failure from caching Try again`);
 

@@ -1,10 +1,10 @@
 // Comments the node couldn't read on an item page. A failed read of /comments showed only the bare
 // error under "Comments", with nothing to press; a thread Nexus didn't give (indexed: false, also
-// every time on a node whose Discover is off: no email or website) said "No comments yet." Now: a failed
+// every time on a node whose music from Pubky is off: no email or website) said "No comments yet." Now: a failed
 // read says "Couldn’t read the comments: <reason>" with Try again; an unread thread says the
-// comments from people on Pubky couldn't be read just now, with Try again, or, with Discover off:
+// comments from people on Pubky couldn't be read just now, with Try again, or, with Music from Pubky is off:
 // with no email or website on the node, that they show up once it has one, with Add it; with one it
-// keeps (Discover couldn't start from it), that they can't be read while Discover is off, with Open
+// keeps (Discover couldn't start from it), that they can't be read while music from Pubky is off, with Open
 // Settings › Discover (not "once the node has your email or website": it has). Both open Settings ›
 // Discover, the field focused, holding what the node keeps; with one kept, Discover's mark there says
 // Save tries again. Try again reads them again and the focus goes to the new Try again or to the
@@ -40,10 +40,10 @@ const CASES = [
     says: 'Comments from people on Pubky couldn’t be read just now.', button: 'Try again', form: true, list: 1 },
   { name: 'no-contact', comments: thread([], false), contact: '',
     says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
-  // a contact the node keeps but Discover is off all the same (its Pinakes/Nexus clients didn't
+  // a contact the node keeps but music from Pubky is off all the same (its Pinakes/Nexus clients didn't
   // start): it doesn't ask for an email or website it has; Settings › This node (Save) is where to fix it
   { name: 'discover-off', comments: thread([], false), contact: 'me@example.com', discovery: false,
-    says: 'Comments from people on Pubky can’t be read while Discover is off.', button: 'Open Settings › This node', form: true, contactOpens: true,
+    says: 'Comments from people on Pubky can’t be read while music from Pubky is off.', button: 'Open Settings › This node', form: true, contactOpens: true,
     not: 'once the node has your email or website' },
   // the node's settings didn't answer: it can't tell, so Try again
   { name: 'settings-unread', comments: thread([], false), settings: { body: { error: 'busy' }, status: 503 },
@@ -115,7 +115,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
             check(opened, `${at}: ${c.button} opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
             if (opened) {
               check((await page.locator('#contact').inputValue()) === c.contact, `${at}: the field holds what the node keeps ("${c.contact}")`);
-              const pill = (await page.locator('#contact ~ .pill').textContent()).trim(); const want = c.contact ? 'Discover off: Save tries again' : 'Discover off';
+              const pill = (await page.locator('#contact ~ .pill').textContent()).trim(); const want = c.contact ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off';
               check(pill === want, `${at}: Discover's mark says "${want}" (${pill})`);
               const ow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
               check(ow <= 0, `${at}: Settings › Discover is no wider than the screen (${ow})`);

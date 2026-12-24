@@ -1,10 +1,10 @@
 // A line's one way on is a full 44 px target on a phone, as its Try again is (.again, .notice.retry):
 // Comments' "show up here once the node has your email or website. Add it" and "can’t be read while
-// Discover is off. Open Settings › Discover", and Home's "Trending music, tags and picks … Add it"
+// music from Pubky is off. Open Settings › Discover", and Home's "Trending music, tags and picks … Add it"
 // were 40 px (.btn.sm) on a phone. And the copy dialog's totals line: "Counting…" failing put a
 // 44 px Try again in a 2.6em line, so Copy (and Cancel) moved down; on a phone the line is now as
 // tall as its Try again from the start.
-//   * Comments on a song page, Discover off, with no email or website, and with one;
+//   * Comments on a song page, Music from Pubky is off, with no email or website, and with one;
 //   * Home, every Pubky row saying the node needs an email or website (no Get started step for it);
 //   * a song's ⋯ › Copy to my homeserver, the dry run held ("Counting…") and then failing;
 //   * Home signed out: a row that needs a Pubky sign-in ("Sign in with Pubky Ring to see …") ends in
@@ -51,7 +51,7 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
       };
       try {
-        // Comments, Discover off: no email or website (Add it), then one the node keeps (Open Settings › This node)
+        // Comments, Music from Pubky is off: no email or website (Add it), then one the node keeps (Open Settings › This node)
         for (const [contact, label] of [['', 'Add it'], ['me@example.com', 'Open Settings › This node']]) {
           await page.unroute('**/v1/node/settings').catch(() => {});
           await page.route('**/v1/node/settings', (r) => r.fulfill({ contentType: 'application/json', body: settings(contact) }));
@@ -60,7 +60,7 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
           await page.locator(sel).waitFor({ timeout: 8000 }).catch(() => {});
           await page.locator(sel).scrollIntoViewIfNeeded().catch(() => {});
           const m = await h(sel);
-          check(!!m && m.text === label, `${at}: Comments with Discover off${contact ? ' and an email' : ''} say ${label} (${m && JSON.stringify(m.text)})`);
+          check(!!m && m.text === label, `${at}: Comments with Music from Pubky is off${contact ? ' and an email' : ''} say ${label} (${m && JSON.stringify(m.text)})`);
           target(m, `Comments' ${label}`);
           await page.locator('#icomments').screenshot({ path: path.join(SHOTS, `comments-${contact ? 'discover' : 'add'}-${width}.png`) }).catch(() => {});
         }

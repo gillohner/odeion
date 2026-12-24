@@ -626,8 +626,8 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const ap = await r.page.evaluate(() => window.__audioPlays);
       check(c.length === 0 && ap.length === 1 && /\/v1\/library\/tracks\/1\/file/.test(ap[0]), `${at}: ${what} plays in <audio> and calls nothing (${c.length} calls, ${JSON.stringify(ap)})`);
       if (!app) {
-        await fx.go(r.page, '/settings');
-        await r.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+        await fx.go(r.page, '/settings/device');
+        await r.page.waitForFunction(() => !!document.querySelector('#set-device:not([hidden]) .themeswitch'));
         check(!await r.page.$('#pmdlogcopy') && !await r.page.$('#pmdlogshare'), `${at}: plain browser Settings hides Playback log`);
       }
       check(!r.state.errors.length, `${at}: ${what}: no page errors (${r.state.errors.join(' | ')})`);
@@ -645,7 +645,7 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
           if (navigator.clipboard) navigator.clipboard.writeText = async (t) => { window.__copied.push(t); };
         }
       });
-      await fx.go(r.page, '/settings/about');
+      await fx.go(r.page, '/settings/device');
       await r.page.waitForSelector('#pmdlogcopy');
       await r.page.focus('#pmdlogcopy');
       await r.page.click('#pmdlogcopy');
@@ -670,16 +670,16 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
 
       // Desktop hides the Playback log row altogether (no native playback log on desktop)
       const rDesk = await open(browser, w, { nativePlayer: false, len: 60000, platform: 'linux' });
-      await fx.go(rDesk.page, '/settings/about');
-      await rDesk.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      await fx.go(rDesk.page, '/settings/device');
+      await rDesk.page.waitForFunction(() => !!document.querySelector('#set-device:not([hidden]) .themeswitch'));
       check(!await rDesk.page.$('#pmdlogcopy') && !await rDesk.page.$('#pmdlogshare'), `${at}: Desktop Settings hides Playback log`);
       check(!rDesk.state.errors.length, `${at}: Desktop Settings Playback log: no page errors (${rDesk.state.errors.join(' | ')})`);
       await rDesk.context.close();
 
       // Older Android app without playbackLog flag hides Playback log instead of failing with raw error
       const rOld = await open(browser, w, { nativePlayer: true, len: 60000, noPlaybackLog: true });
-      await fx.go(rOld.page, '/settings/about');
-      await rOld.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      await fx.go(rOld.page, '/settings/device');
+      await rOld.page.waitForFunction(() => !!document.querySelector('#set-device:not([hidden]) .themeswitch'));
       check(!await rOld.page.$('#pmdlogcopy') && !await rOld.page.$('#pmdlogshare'), `${at}: older Android app without playbackLog hides Playback log`);
       check(!rOld.state.errors.length, `${at}: older Android app Settings: no page errors (${rOld.state.errors.join(' | ')})`);
       await rOld.context.close();

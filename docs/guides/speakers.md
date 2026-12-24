@@ -1,7 +1,7 @@
 # Speakers
 
 The node plays to the speakers and streamers you already have, using each device's own protocol.
-Most are found by themselves: open **Settings › Zones and outputs** to see them, and pick one with
+Most are found by themselves: open **Settings › Playback** to see them, and pick one with
 the zone button in the player bar. Each speaker is a "zone" with its own queue.
 
 For speakers to be found, the node must be on the same network as them (in Docker: host
@@ -27,8 +27,8 @@ several networks.
 | The Odeion app | your computer or Android phone | the app adds the device while it is connected at home, for its own node only ([guide](desktop-app.md)) |
 | A browser | the web page itself | **This browser**, always there |
 
-To play the same music in several rooms in sync, pick speakers of one kind in **Settings › Zones
-and outputs › Group outputs** and press **Create group**:
+To play the same music in several rooms in sync, pick speakers of one kind in **Settings › Playback
+› Group outputs** and press **Create group**:
 
 - **Sonos with Sonos, HEOS with HEOS, BluOS with BluOS:** that system groups them itself. For
   HEOS, the speakers' HEOS control (TCP 1255) must answer; otherwise they play loosely synced.
@@ -96,7 +96,7 @@ mpd = ["192.168.1.40", "password@study.local:6600"]
 
 ## A speaker is missing
 
-1. In **Settings › Zones and outputs**, press **Look for speakers again**.
+1. In **Settings › Playback**, press **Look for speakers again**.
 2. Press **Explain what is on the network**: it lists what answered and why something isn't a
    speaker.
 3. A speaker on another network segment (a guest or "IoT" Wi-Fi, a VLAN) can't be found by

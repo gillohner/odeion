@@ -23,7 +23,7 @@ const STEPS = ['play', 'contact', 'speakers', 'pubky'];
 const fixturesFor = (hs, nextStep = 'play') => {
   const cut = STEPS.indexOf(nextStep);
   return {
-    '/me/first-steps': { body: { show: true, hidden: false, steps: STEPS.map((id, i) => ({ id, done: i < cut, optional: id !== 'play' })) } },
+    '/me/first-steps': { body: { show: true, hidden: false, steps: STEPS.map((id, i) => ({ id, done: i < cut, optional: id === 'speakers' || id === 'pubky' })) } },
     '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
     '/library/folders/suggest': { body: [] },
     '/homeserver/bundled': { body: { configured: hs, reachable: hs } },
@@ -47,20 +47,22 @@ const measure = () => {
         const at = `${width}px, ${hs ? 'the node has its own homeserver' : 'no homeserver on the node'}`;
         const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs) });
         try {
-          for (const step of ['play', 'speakers']) {
-            const r1 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, step) });
+          for (const [step, next] of [['play', 'play'], ['contact', 'contact'], ['speakers', 'contact']]) {
+            const r1 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, next) });
             try {
               await fx.go(r1.page, '/');
               await r1.page.locator(`.setup-step[data-step="${step}"] .btn`).first().waitFor({ timeout: 8000 });
               const sm = await r1.page.evaluate(measure);
-              check(sm.btns.some((b) => b.step === step && b.sm), `${at}: the ${step} step has its small button`);
+              if (step !== 'contact') check(sm.btns.some((b) => b.step === step && b.sm), `${at}: the ${step} step has its small button`);
+              const shown = [...new Set(sm.btns.map((b) => b.step))].join();
+              check(shown === (next === 'play' ? 'play' : 'contact,speakers,pubky'), `${at}: ${next} next: Get started shows ${shown}`);
               for (const b of sm.btns) {
                 if (phone) check(b.h >= 44, `${at}: ${b.step}'s "${b.text}" is a 44 px target on a phone (${b.h} px, shell ${sm.shell})`);
                 else check(b.h < 44, `${at}: ${b.step}'s "${b.text}" keeps its desktop size (${b.h} px)`);
               }
             } finally { await r1.context.close(); }
           }
-          const r2 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, 'pubky') });
+          const r2 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, 'contact') });
           const { context: ctx2, page: p2, state: st2 } = r2;
           try {
             await fx.go(p2, '/');

@@ -37,7 +37,7 @@ there, or from the device maker's system update, and open the app again.
 
 The app opens on a connect page. Use one of these:
 
-- **Sign in with Pubky Ring:** once the node is signed in to Pubky (**Settings › My accounts**
+- **Sign in with Pubky Ring:** once the node is signed in to Pubky (**Settings › Account**
   on the node), the app finds it through your Pubky account, at home or away. You approve twice: once
   for your account, once for the node.
 - **Connect to a node by address:** open it to see the nodes on your home network. Click yours and
@@ -55,7 +55,7 @@ choose **Use on this phone**. This is phone mode. The app plays on the phone fro
 own TIDAL and Qobuz accounts and from songs you add to the phone. It keeps what you do on your Pubky
 homeserver, so a node you add later has it too.
 
-- **Settings › My streaming accounts:** sign in to TIDAL (Sign in with TIDAL, or a code on
+- **Settings › Music services:** sign in to TIDAL (Sign in with TIDAL, or a code on
   link.tidal.com) and to Qobuz (email and password). TIDAL plays full tracks. Your sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
@@ -70,12 +70,12 @@ homeserver, so a node you add later has it too.
   **Add songs** opens the phone's file picker. The files are copied into the app's own storage, and
   nothing else on the phone sees them. A song you added can be bookmarked, and its plays kept as listens,
   when its tags carry a MusicBrainz recording id or an ISRC (as on a node).
-- **Settings › This phone › Keep added songs on my homeserver** copies the songs you add to your
+- **Settings › Account › Keep added songs on my homeserver** copies the songs you add to your
   homeserver (`/priv/pubky.music/files/`, private), where your node finds them. It is on by default only
   when your homeserver is the one installed with your Odeion node. Songs over 300 MB, and songs your
   homeserver refuses (too big for it), stay on the phone only; the setting says how many. A song you
   remove from your homeserver isn't copied again.
-- **Settings › This phone › Connect to a node** goes back to the connect page. Your sign-ins and songs
+- **Settings › This device › Connect to a node** goes back to the connect page. Your sign-ins and songs
   stay on the phone for the next time you use it without a node.
 
 Not in phone mode: your node's library and zones, collections, reviews, tags, lyrics and other
@@ -90,7 +90,7 @@ While connected at home, the app adds this device as a speaker on the node: "<co
 <sound output>" on a computer, "<phone model> · Speaker or headphones" on Android. Pick it with the
 zone button in the player bar, like any other speaker. On Linux it plays bit-perfect to a DAC; on
 macOS and Windows it goes through the system's sound output. Computers that play to a DAC this way
-can be grouped in sync, like squeezelite players (Settings › Zones and outputs › Group outputs).
+can be grouped in sync, like squeezelite players (Settings › Playback › Group outputs).
 
 Only the node the app is connected to can play to this device: each time the app starts it makes
 a new key and gives it to that node, with nothing for you to set up. With the node on the same
@@ -105,7 +105,7 @@ a speaker then.
 On Android, **This phone** in the zone button plays the music in the app itself: the app opens the
 song from your node (at home, or through remote access away from home) and plays it through the
 phone's output the same way the phone's own zone does. With a USB DAC that means Auto, bit-perfect
-or Exclusive USB as chosen in Settings › This phone, and the DAC gets the song's own rate (a
+or Exclusive USB as chosen in Settings › This device, and the DAC gets the song's own rate (a
 44.1 kHz FLAC arrives at 44.1 kHz, not at Android's 48 kHz). Now playing › Details › Output says
 what the DAC gets, as for any zone. It keeps playing with the screen off and goes on to the next
 song by itself.

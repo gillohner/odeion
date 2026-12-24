@@ -342,13 +342,17 @@
   const commentWriting = () => !!$('.comment-form button[aria-busy="true"]') || $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   // (the notes box, open, too)
   const commentTyping = () => !!$('#notesedit:not([hidden])') || commentWriting();
-  // Draws the page again, or, with a comment or a tag being typed on it, once that is done (one redraw, however
-  // often it was asked for; none when another page is opened)
+  // (Settings: a field being typed in, or typed in and not saved: a sign-in, a password, a token, a chosen
+  // file. A save that draws nothing leaves its fields as saved: their `defaultValue`, or empty)
+  const settingTyped = () => state.view === 'settings' && $$('input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea', main).some((t) => (t.value !== t.defaultValue || t === document.activeElement)); // (also on a page of Settings not on screen now: it is drawn again with the others)
+  // Draws the page again, or, with a comment, a tag or a setting being typed on it, once that is done (one
+  // redraw, however often it was asked for; none when another page is opened)
   let typingDraw = -1; // (navGen of the page whose redraw waits)
   const renderAfterTyping = () => {
-    if (!commentWriting()) { render(); return; }
+    const typing = () => commentWriting() || settingTyped();
+    if (!typing()) { render(); return; }
     const gen = navGen; if (typingDraw === gen) return; typingDraw = gen;
-    const look = () => setTimeout(() => { if (gen !== navGen) return; if (commentWriting()) { look(); return; } typingDraw = -1; render(); }, 250);
+    const look = () => setTimeout(() => { if (gen !== navGen) return; if (typing()) { look(); return; } typingDraw = -1; render(); }, 250);
     look();
   };
   const mountComments = (sec) => {
@@ -380,7 +384,7 @@
     const unread = async () => {
       const ns = await api('GET', '/node/settings').catch(() => null);
       if (ns && ns.discovery === false && !(ns.contact || '').trim()) return '<p class="muted small" data-cunread>Comments from people on Pubky show up here once the node has your email or website. <button class="btn sm lineact" type="button" data-ccontact>Add it</button></p>';
-      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while Discover is off. <button class="btn sm lineact" type="button" data-ccontact>Open Settings › This node</button></p>';
+      if (ns && ns.discovery === false) return '<p class="muted small" data-cunread>Comments from people on Pubky can’t be read while music from Pubky is off. <button class="btn sm lineact" type="button" data-ccontact>Open Settings › This node</button></p>';
       return `<p class="muted small" data-cunread>Comments from people on Pubky couldn’t be read just now. ${again}</p>`;
     };
     // (only the newest read draws: a slow Try again read that comes back after a post's redraw
@@ -605,25 +609,32 @@
   // Importing a provider playlist asks once: keep that provider as each song's source, or Auto.
   // Imports in flight, by service and playlist: a redrawn list keeps their buttons off (no second import)
   const importing = new Set();
+  // The playlist it asks about: the one pressed last (a press on another one while the play order is
+  // still read takes over, and the press before it ends at once, so its button can be pressed again)
   let askingImport = null;
   const importPlaylist = async (b, service, id) => {
-    const key = `${service}:${id}`; if (importing.has(key) || askingImport === navGen) return false;
+    const key = `${service}:${id}`; if (importing.has(key) || (askingImport && askingImport.key === key && askingImport.gen === navGen)) return false;
     const had = document.activeElement === b; const gen = navGen;
     const attr = { spotify: 'data-spl', soundcloud: 'data-scpl', tidal: 'data-tpl' }[service];
     const matches = () => (attr ? $$(`[${attr}]`).filter((x) => x.getAttribute(attr) === String(id)) : []);
     const curBtn = () => (b.isConnected ? b : matches()[0] || null);
     const name = SERVICE_NAMES[service] || service;
-    askingImport = gen;
-    let how = null;
+    if (askingImport) askingImport.over();
+    const ask = askingImport = { key, gen }; const over = new Promise((res) => { ask.over = res; });
+    const called = (b.getAttribute('aria-label') || '').replace(/^Import (playlist$)?/, ''); // (one without a name: "Import playlist")
+    let how = null; let wait = null;
     try {
-      let order = 'your play order'; try { const o = await api('GET', '/play-order'); order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
+      let order = 'your play order';
+      // (it is only words in the question: a node slow to answer holds it back 3 s at most)
+      try { const o = await Promise.race([api('GET', '/play-order'), over, new Promise((res) => { wait = setTimeout(res, 3000); })]); if (o) order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
       const cur = curBtn();
-      if (navGen !== gen || !cur || cur.closest('[hidden], [inert]')) return false;
-      how = await choiceDialog({ title: 'Import this playlist', text: 'Where should its songs play from?', choices: [
+      // (not over another page, another page of Settings, or a service closed meanwhile)
+      if (askingImport !== ask || navGen !== gen || !cur || cur.closest('[hidden], [inert], details:not([open])')) return false;
+      how = await choiceDialog({ title: called ? `Import “${called}”` : 'Import this playlist', text: 'Where should its songs play from?', choices: [
         { label: `Keep ${name}`, note: `Each song is pinned to its ${name} track.`, value: 'keep', primary: true },
         { label: 'Auto', note: `Each song plays from the first source that has it (${order}).`, value: 'auto' },
       ] });
-    } finally { if (askingImport === gen) askingImport = null; }
+    } finally { clearTimeout(wait); if (askingImport === ask) askingImport = null; }
     if (!how || importing.has(key)) {
       const cur = curBtn();
       const keep = had && gen === navGen && (!cur || document.activeElement === cur || lostFocus());

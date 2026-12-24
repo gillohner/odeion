@@ -351,8 +351,8 @@ async function testPhoneSeqRowplaySpinner(browser, cfg) {
     // Entering Select mode while .rowplay is .starting must not apply padding-left: 48px over .selecting .track.seq
     await page.locator('#favsongs [data-selstart]').click();
     await page.waitForSelector('.selbar');
-    const selPad = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#favsongs .track.seq')).paddingLeft));
-    check(selPad <= 12, `${cfg.name}: .selecting .track.seq keeps compact left padding while .rowplay is .starting (${selPad} px)`);
+    const [selPad, still] = await page.evaluate(() => { const t = document.querySelector('#favsongs .track.seq'); return [parseFloat(getComputedStyle(t).paddingLeft), !!t.querySelector('.rowplay.starting')]; });
+    check(still && selPad <= 12, `${cfg.name}: .selecting .track.seq keeps compact left padding while .rowplay is .starting (${selPad} px, starting ${still})`);
     check(!state.errors.length, `${cfg.name}: rowplay spinner no page errors (${state.errors.join('; ')})`);
   } finally {
     await context.close();

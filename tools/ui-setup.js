@@ -160,7 +160,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     await p.waitForSelector('#logout');
     check((await p.textContent('#logout')).trim() === 'Log out', 'this browser has Log out on Account');
     await p.goto(BASE + '/settings/node');
-    await p.waitForSelector('#peoplebox');
+    await p.waitForSelector('#peoplebox [data-settab="accounts"]');
     check(await p.locator('#peoplebox #logout, #set-node #logout').count() === 0 && await p.locator('#peoplebox [data-settab="accounts"]').count() >= 1, 'This node points to Account for Log out');
     check(!(await p.$('#tokennew')) && /Set in the node’s config/.test(await p.textContent('#peoplebox')) && await p.locator('#main a[href*="troubleshooting.md"]').count() === 1, 'a config token: changed in the config, with the guide');
     // (the node here keeps its own token: what the page asks with the made-up new one goes on with the

@@ -391,6 +391,7 @@
       }
     } else if (was && (!a || a === document.body || a === main)) { ({ sel, i, alt, nav } = was); inside = true; }
     return () => {
+      if (state.placeHold) state.placeHold(); // (one hold at a time: a redraw within this one kept its own)
       // The parts drawn after the page (Similar, concerts, comments) come back a moment later: until
       // they do (6 s at most, 20 s across redraws; opening a page ends it) the page keeps its
       // height below, so a place down there isn't cut short, and focus that was in one of them goes

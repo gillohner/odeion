@@ -11,7 +11,7 @@ route that names no capability is the owner's alone, and the tests fail until it
 | The owner's browser | logged in with Pubky Ring as the node's own identity | owner |
 | The owner's app (desktop, Android) | the same, as a separate sign-in: Log out in a browser does not end it | owner |
 | Anything with the API token | `PM_TOKEN`, `[api] token` or the token the node made (`<data>/api-token`): scripts, and apps not yet given a password of their own | owner |
-| An app with an app password | one the owner made for it in Settings › People & access › Apps: Home Assistant, a Subsonic app (as its password), a script | app |
+| An app with an app password | one the owner made for it in Settings › This node › Apps: Home Assistant, a Subsonic app (as its password), a script | app |
 | A node without an API token (it then listens on its own machine only) | only requests from the node's own machine, addressed to `127.0.0.1` or `localhost` | owner |
 | A person you gave music access | logged in with Pubky Ring as someone in People with music on | listener |
 | A party guest | joined with a party's link | guest |
@@ -60,12 +60,12 @@ proxy that marks what it forwards (a forwarding header).
 with. `owner_music` also covers browsing a streaming service with the node's
 sign-ins.
 
-The owner opens zones to the people they added in Settings › People & access: every zone (so it is
+The owner opens zones to the people they added in Settings › This node: every zone (so it is
 until a choice is made), only some, or none (they then play in their own browser or app only). The
 choice is the same for everyone. While the stored choice can't be read, no zone is open to them.
 
 A song plays with the sign-in of whoever queued it. A listener's songs use their own TIDAL, Qobuz
-or Spotify sign-in, or the node's where the owner chose that in Settings › People & access; never
+or Spotify sign-in, or the node's where the owner chose that in Settings › This node; never
 another listener's. What they read of the library shows file names, not the owner's folders.
 
 ## Sign-ins
@@ -76,7 +76,7 @@ another listener's. What they read of the library shows file names, not the owne
   apps for the owner and 10 sign-ins for each person; one more ends the oldest.
 - `GET /v1/me/sign-ins` lists the caller's own; `DELETE /v1/me/sign-ins/{id}` ends one and
   `DELETE /v1/me/sign-ins` all but the one asking. The owner ends a person's with
-  `DELETE /v1/people/{key}/sign-ins[/{id}]` (Settings › People & access).
+  `DELETE /v1/people/{key}/sign-ins[/{id}]` (Settings › This node).
 - Switching a person's music off pauses them: their sign-ins are refused until it is switched back on
   (a browser then goes back to Log in), and the node forgets their devices and what those keep for
   offline. Removing a person ends their sign-ins and deletes what the node keeps for them; someone
@@ -89,7 +89,7 @@ another listener's. What they read of the library shows file names, not the owne
 ## App passwords
 
 An app password is for one app (Home Assistant, a Subsonic app, a script) instead of the API token.
-The owner makes one in Settings › People & access › Apps (`POST /v1/node/app-passwords {name}`); the
+The owner makes one in Settings › This node › Apps (`POST /v1/node/app-passwords {name}`); the
 node shows it once. With it the app plays, controls and groups zones, browses and searches the
 library and the owner's collections, all as the owner's (`app` in the table above); it can't change
 settings, people, the library, the API token or anyone's sign-ins, and its answers never show the

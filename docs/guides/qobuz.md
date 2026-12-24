@@ -6,7 +6,7 @@ plan (Studio or Sublime; download-only plans do not stream).
 
 ## Sign in
 
-Open **Sources › Qobuz**. Under **Sign in with your Qobuz account**, enter your Qobuz email and
+Open **Settings › Music services › Qobuz**. Under **Sign in with your Qobuz account**, enter your Qobuz email and
 password and choose **Sign in**. That is the whole setup: no app ID, app secret, API application or
 config import is needed.
 

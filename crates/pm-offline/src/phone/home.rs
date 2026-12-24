@@ -53,22 +53,24 @@ pub(crate) fn clear_cache() {
     kept().lock().expect("home kept").clear();
 }
 
-/// The service link of a card on a service this phone plays: prefers the earliest enabled service
-/// in `order` across the card's own URI and its "also on" links. `(service, kind, id, page URL)`.
+/// The link of a card, of the card's own kind (an album card never plays one song), on a service
+/// this phone plays: the earliest enabled service in `order` across the card's own URI and its
+/// "also on" links. `(service, id, page URL)`.
 fn service_link(
     c: &Card,
+    kind: &str,
     order: &[String],
     tidal_on: bool,
     qobuz_on: bool,
-) -> Option<(&'static str, &'static str, String, String)> {
+) -> Option<(&'static str, String, String)> {
     std::iter::once(c.uri.as_str())
         .chain(c.also_on.iter().map(|a| a.uri.as_str()))
         .filter_map(|u| {
-            let (svc, kind, id) = super::item::service_item_of_url(u)?;
+            let (svc, skind, id) = super::item::service_item_of_url(u)?;
             let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
-            on.then(|| (svc, kind, id, u.to_string()))
+            (on && skind == kind).then(|| (svc, id, u.to_string()))
         })
-        .min_by_key(|(svc, _, _, _)| order.iter().position(|o| o == svc).unwrap_or(usize::MAX))
+        .min_by_key(|(svc, _, _)| order.iter().position(|o| o == svc).unwrap_or(usize::MAX))
 }
 
 fn kind_of(c: &Card) -> Option<&'static str> {
@@ -83,11 +85,7 @@ fn kind_of(c: &Card) -> Option<&'static str> {
 /// A card as a Home item (the node's `DiscoverItem` fields the page reads).
 pub(crate) fn item_of(c: &Card, order: &[String], tidal_on: bool, qobuz_on: bool) -> Option<Value> {
     let kind = kind_of(c)?;
-    let (svc, skind, id, page) = service_link(c, order, tidal_on, qobuz_on)?;
-    // (the card's kind and its link's must agree: an album card never plays one song)
-    if skind != kind {
-        return None;
-    }
+    let (svc, id, page) = service_link(c, kind, order, tidal_on, qobuz_on)?;
     let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
     Some(json!({
         "uri": page,
@@ -215,6 +213,14 @@ mod tests {
             "name": "Spaces", "also_on": [{"uri": "https://tidal.com/browse/track/42"}]}),
         );
         assert!(item_of(&album, &order, true, true).is_none());
+        // ... and with an album link on the other service it is that one, whatever the order
+        let both = card(
+            json!({"id": "a2", "uri": "https://musicbrainz.org/release-group/z", "status": "ok", "type": "MusicAlbum",
+            "name": "Spaces", "also_on": [{"uri": "https://open.qobuz.com/track/7"}, {"uri": "https://tidal.com/browse/album/5"}]}),
+        );
+        let first_qobuz = ["qobuz".into(), "tidal".into()];
+        let it = item_of(&both, &first_qobuz, true, true).unwrap();
+        assert_eq!(it["page"], "https://tidal.com/browse/album/5");
         // Not music: never
         let other = card(
             json!({"id": "o", "uri": "https://tidal.com/browse/track/1", "status": "ok", "type": "Movie"}),

@@ -397,7 +397,7 @@
       const ls = info.last_scan; const n = info.library.tracks;
       toast(`Library up to date: ${countOf(n.toLocaleString(), 'songs')}${ls && ls.error_count ? `. ${countOf(ls.error_count, 'files')} could not be read (Your library › Node library)` : ''}`, ls && ls.error_count ? 'error' : '');
       forgetAlbums();
-      if (state.view === 'settings' || state.view === 'albums' || state.view === 'tracks') render();
+      if (state.view === 'settings') renderAfterTyping(); else if (state.view === 'albums' || state.view === 'tracks') render();
     }
     if (info && info.scanning) scanTimer = setTimeout(async () => { try { const i = await api('GET', '/info'); state.info = i; setConn(true, `${i.name} · ${countOf(i.library.tracks, 'songs')}`); watchScan(i); songsChanged(); } catch { showScanning(false); } }, 2000);
   };

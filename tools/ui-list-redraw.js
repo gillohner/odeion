@@ -114,8 +114,8 @@ async function run(browser, width, kind) {
     fixtures['/library/albums'].body = albums; fixtures['/library/artists'].body = artists;
 
     // 4. Going to another page while the new list comes: that page stays
-    // (the sidebar, or the Library chips where there is none)
-    const open = async (v) => { const side = page.locator(`.nav-item[data-view="${v}"]`); await (await side.isVisible() ? side : page.locator(`[data-libnav="${v}"]`)).click(); };
+    // (the Library chips)
+    const open = (v) => page.locator(`[data-libnav="${v}"]`).click();
     const g2 = hold(); changed(); await g2.in;
     await open(k.nav);
     await page.waitForFunction((v) => location.pathname === `/${v}` && document.querySelector('.page-head h2')?.textContent.toLowerCase().startsWith(v), k.nav);
@@ -226,8 +226,7 @@ async function lateFavourites(browser, width) {
     fix['/favourites'] = favs(['album:1', 'album:2']);
     state.delay = (v, m) => (v === '/favourites' && m === 'GET' ? 6000 : 0);
     await page.locator('#tracklist [data-act="fav"]').first().click();
-    const open = page.locator('.nav-item[data-view="albums"]');
-    await (await open.isVisible() ? open : page.locator('[data-libnav="albums"]')).click();
+    await page.locator('[data-libnav="albums"]').click();
     await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length >= 1, null, { timeout: 6000 });
     assert.deepEqual(await tiles(), ['1'], `late bookmarks ${width}: the bookmarks listed already show first (the case this checks)`);
     await page.locator('#albumgrid .tile').first().focus();

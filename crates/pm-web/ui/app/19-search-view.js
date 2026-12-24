@@ -77,7 +77,11 @@
   const mergeSearch = (run) => {
     const byKind = Object.fromEntries(SEARCH_KINDS.map(([k]) => [k, []]));
     const index = new Map();
-    const answers = Object.values(run.answers).filter((x) => x.status === 'ok').sort((x, y) => SOURCE_RANK.indexOf(x.source) - SOURCE_RANK.indexOf(y.source));
+    // (a merged row plays from its first source: in the app without a node, the one that is first in
+    // Settings › Playback; the phone's own songs before both)
+    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz']).filter((x) => x !== 'library')];
+    const at = (src) => own.indexOf(src);
+    const answers = Object.values(run.answers).filter((x) => x.status === 'ok').sort((x, y) => at(x.source) - at(y.source));
     for (const ans of answers) for (const h of ans.hits) {
       if (!byKind[h.kind]) continue;
       // Artists without a shared id: the same name is one row across services, and a service's
@@ -299,6 +303,7 @@
     shownSearch = run;
     const scope = run.scope;
     if (!state.sources && !state.sourcesLoading) { state.sourcesLoading = true; api('GET', '/sources').then((l) => { state.sources = l; state.sourcesLoading = false; applySourcesOff(); renderSearchBody(displayedSearch()); }).catch(() => { state.sourcesLoading = false; }); }
+    if (phoneMode() && (!state.svcRank || Date.now() - state.svcRank.at > 60000) && !state.svcRankLoading) loadSvcRank().then(() => { if (state.svcRank) renderSearchBody(displayedSearch()); }).catch(() => {});
     const allKinds = mergeSearch(run);
     run.facets = run.facets || {};
     const facetCounts = facetsOf(allKinds);
