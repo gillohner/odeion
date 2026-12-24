@@ -306,7 +306,7 @@
   // bookmarks, collections and public tags folders, nothing else. Resolves true once the node holds it.
   const homeserverDialog = (lost) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections and tags there.' : 'Your bookmarks, collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="toolbar"><button class="btn ghost" data-hsclose>Not now</button></div>`;
+    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections and tags there.' : 'Your bookmarks, collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="dialog-actions"><button class="btn ghost" data-hsclose>Not now</button></div>`;
     document.body.appendChild(d);
     let timer = null; let ended = false;
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
@@ -314,26 +314,33 @@
     transients.push(tr); pushTransient();
     $('[data-hsclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
+    d.addEventListener('keydown', heldKey);
     const body = $('#hsbody', d);
+    const setBody = (html) => {
+      const had = keyedLast && body.contains(document.activeElement);
+      body.innerHTML = html;
+      const againBtn = $('[data-hsagain]', body);
+      if (againBtn) againBtn.onclick = start;
+      if (had && lostFocus()) { const to = $('.qrbox .btn', body) || againBtn; if (to) to.focus({ preventScroll: true }); }
+    };
     const start = async () => {
       try {
         const f = await api('POST', '/me/homeserver/connect');
         if (ended) return;
-        body.innerHTML = `<div class="notice qrbox">${f.qr_svg ? `<div class="qr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve.</p><a class="btn primary" href="${esc(f.url)}">Open in Pubky Ring</a></div></div>`;
+        setBody(`<div class="notice qrbox">${f.qr_svg ? `<div class="qr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve.</p><a class="btn primary lineact" href="${esc(ringOpenUrl(f.url))}">Open in Pubky Ring</a></div></div>`);
         const poll = async () => {
           if (ended) return;
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch { timer = setTimeout(poll, 3000); return; }
           if (ended) return;
           if (p.state === 'pending') { timer = setTimeout(poll, 2000); return; }
           if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
-          if (p.state === 'denied') { body.innerHTML = `<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn" data-hsagain>Try again</button>`; $('[data-hsagain]', d).onclick = start; return; }
+          if (p.state === 'denied') { setBody(`<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
           start(); // the approval expired: a fresh one
         };
         timer = setTimeout(poll, 2000);
       } catch (e) {
         if (ended) return;
-        body.innerHTML = `<p class="muted">Can’t start it: ${esc(e.message)}</p><button class="btn" data-hsagain>Try again</button>`;
-        $('[data-hsagain]', d).onclick = start;
+        setBody(`<p class="muted">Can’t start it: ${esc(e.message)}</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`);
       }
     };
     nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
@@ -355,13 +362,14 @@
   // Your library › Node library › Cloud drives › Add a folder: browse the drive's folders, pick one.
   const driveFolderDialog = (provider, name) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>A folder on ${esc(name)}</h2><p class="muted">Its songs join the library and play from the drive; nothing is copied.</p><div id="dfpath" class="muted small"></div><div id="dfbox" class="list compact picker"></div><p class="muted small" id="dfmsg"></p><div class="toolbar"><button class="btn primary" id="dfadd" disabled>Add this folder</button><button class="btn ghost" data-dfclose>Cancel</button></div>`;
+    d.innerHTML = `<h2>A folder on ${esc(name)}</h2><p class="muted">Its songs join the library and play from the drive; nothing is copied.</p><div id="dfpath" class="muted small"></div><div id="dfbox" class="list compact picker"></div><p class="muted small" id="dfmsg"></p><div class="dialog-actions"><button class="btn primary" id="dfadd" disabled>Add this folder</button><button class="btn ghost" data-dfclose>Cancel</button></div>`;
     document.body.appendChild(d);
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
     const done = (fromBack, added) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(added || null); };
     transients.push(tr); pushTransient();
     $('[data-dfclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
+    d.addEventListener('keydown', heldKey);
     const trail = [{ id: 'root', name }];
     // The list is drawn as Add to playlist's (.picker). A folder row opens that folder in place, so
     // it ends in the right arrow of rows that go somewhere. The focus goes with you (it was lost
@@ -419,7 +427,7 @@
       <label class="field"><span>User name</span><input class="input" id="wduser" autocomplete="username"></label>
       <label class="field"><span>Password or app password</span><input class="input" id="wdpass" type="password" autocomplete="current-password"></label>
       <label class="field"><span>Name (optional)</span><input class="input" id="wdname" placeholder="NAS"></label>
-      <p class="muted small" id="wdmsg"></p><div class="toolbar"><button class="btn primary" id="wdadd">Add share</button><button class="btn ghost" data-wdclose>Cancel</button></div>`;
+      <p class="muted small" id="wdmsg"></p><div class="dialog-actions"><button class="btn primary" id="wdadd">Add share</button><button class="btn ghost" data-wdclose>Cancel</button></div>`;
     document.body.appendChild(d);
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
     const done = (fromBack, added) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(added || null); };

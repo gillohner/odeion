@@ -643,8 +643,9 @@ html[data-shell="phone"] .btn.sm.again { min-height: 44px; }
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }
 /* A line's one way on that is not a Try again (.lineact: Comments', Home's and Search's Add it, Comments' Open
-   Settings › Discover): the same full target on a phone as the Try again beside it */
-html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; }
+   Settings › Discover, homeserver's Open in Pubky Ring): the same full target on a phone as the Try again beside it */
+html[data-shell="phone"] .btn.lineact,
+html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; max-width: 100%; white-space: normal; text-align: center; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
@@ -1223,6 +1224,7 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .qrbox { display: flex; gap: var(--sp-4); align-items: flex-start; flex-wrap: wrap; }
 .qrbox .qr { flex: 0 0 180px; width: 180px; height: 180px; border-radius: var(--r-md); overflow: hidden; background: #fff; padding: var(--sp-1h); box-sizing: border-box; }
 .qrbox .qr svg { width: 100%; height: 100%; display: block; }
+.qrbox > div { min-width: 0; max-width: 100%; }
 .qrbox p { margin: 0 0 var(--sp-2h); }
 
 /* TIDAL's embedded player, docked above the transport bar (and above the selection bar while selecting). */

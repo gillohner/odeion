@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Phone dialogs for connecting your homeserver, picking a cloud drive folder, and adding a WebDAV share now have 44 px buttons and keep focus on retries.** *Not now*, *Open in Pubky Ring*, *Try again*, *Cancel*, *Add this folder*, and *Add share* match the rest of the app's phone dialog buttons, and retrying a failed homeserver connection from the keyboard keeps focus on *Try again* (or moves to *Open in Pubky Ring* once ready). Test: `tools/ui-phone-dialog-actions.js`.
 - **Deleting a collection no longer takes you away from the page you opened meanwhile.** If the delete fails, the button asks again from the start. The deleted collection isn't offered in *Add to collection* any more. Test: `tools/ui-playlist-held-enter.js`.
 - **Try again keeps the keyboard's place in more cases.** In *Copy to your homeserver*, the focus is on the first album as soon as the first ones show, not after the whole list. In a collection it goes to the first song on this node when no other is left, to the new Try again when the collection can't be read, and to Back when it was deleted. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-playlist-filter-remove-focus.js`.
 - **In Sources, a cover that doesn't load shows the title's initials,** for TIDAL, Spotify, SoundCloud and Bandcamp. After you import a playlist, the focus is on its Import button again, which a screen reader reads with the playlist's name. Test: `tools/ui-phone-sources-and-bulk-tag.js`.
