@@ -485,7 +485,7 @@
     if (ytLeftOut(qitems, o)) {
       const rest = qitems.filter((q) => !ytOf(q.uri));
       if (!rest.length) {
-        showMenu(document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#zonebtn'), [{ title: `YouTube plays only ${hereOnly()}` }, { label: `Play ${hereOnly()}`, icon: 'zone', run: () => { state.zone = BROWSER; try { localStorage.setItem('pm.zone', BROWSER); } catch { /* */ } renderZoneName(); playSourceItems(qitems, replace, at, { ...o, turn: undefined, mode: undefined, ask: undefined }); } }]);
+        showMenu(document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#zonebtn'), [{ title: `YouTube plays only ${hereOnly()}` }, { label: `Play ${hereOnly()}`, icon: 'zone', run: () => { state.zone = BROWSER; try { localStorage.setItem('pm.zone', BROWSER); } catch { /* */ } renderZoneName(); playSourceItems(qitems, replace, at, { ...o, turn: undefined, mode: undefined, ask: undefined, quiet: undefined }); } }]);
         return false;
       }
       toast(`${countOf(qitems.length - rest.length, 'YouTube items')} left out: YouTube plays only ${hereOnly()}`);
@@ -499,7 +499,7 @@
       if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, 0, true); return true; }
       if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
       // (as on a zone and for library songs: one song played next says so; one played now says nothing, it plays)
-      if (!replace && at !== 'now') toast(bitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(bitems.length, 'songs')} added`);
+      if (!replace && at !== 'now' && !o.quiet) toast(bitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(bitems.length, 'songs')} added`);
       return true;
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
@@ -507,5 +507,5 @@
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;
-    try { await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at, replace, play: replace }, { signal: t.signal }); }, o.turn); if (replace) startSent(wait); if (!replace) toast(qitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(qitems.length, 'songs')} added`); refreshQueue(); return true; } catch (e) { if (replace) startFail(e.message, false, wait); else toast(e.message, 'error'); return false; }
+    try { await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at, replace, play: replace }, { signal: t.signal }); }, o.turn); if (replace) startSent(wait); if (!replace && !o.quiet) toast(qitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(qitems.length, 'songs')} added`); refreshQueue(); return true; } catch (e) { if (replace) startFail(e.message, false, wait); else toast(e.message, 'error'); return false; }
   };
