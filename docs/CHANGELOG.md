@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Unmatched song pages offer a Match button in the hero.** Opening a library song that isn’t matched to MusicBrainz yet now shows Match under Play, opens “Which song is this?”, and moves focus to the tag button once matched. On a phone, the tag box on an item page asks the keyboard for a Done key, and adding a tag when your tags fail to reload focuses Try again instead of a hidden or `+N more` button. Test: `tools/ui-phone-song-match-and-tag-focus.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

@@ -484,6 +484,8 @@
   const heroDrafts = new Map(); const heroDraftFocus = new Set(); const heroSending = new Set(); let heroNow = null;
   // A tags Try again whose page read is still on its way, per page (both groups: one read): { gen, p }
   const heroRetrying = new Map();
+  // An in-flight hero song Match ("Which song is this?"), per page: { gen, p }
+  const heroMatching = new Map();
   // Pubky's last tags answers for the item page on screen, per group: the page drawn again (a rating
   // saved, a bookmark) shows them while it asks again, so the stars under them don't jump for a round
   // trip. A tag edit forgets them (an earlier answer would show a removed tag again).
@@ -513,7 +515,7 @@
   const openHeroAdd = async (box, ht, b, focus = true) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
-    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">Public on your homeserver</span>`);
+    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">Public on your homeserver</span>`);
     const inp = b.nextElementSibling; const hint = inp.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
     const close = () => { heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); b.hidden = false; };
@@ -528,7 +530,7 @@
         await api('PUT', '/tags', { ...g.ref, label });
         heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label.toLowerCase()}`);
         await render().then(() => heldDrawn(ht), () => heldDrawn(ht));
-        tr.done((nb) => $(`[data-htag-plus="${g.scope}"]`, nb) || $(`[data-htag-more="${g.scope}"]`, nb) || $(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
+        tr.done((nb) => [`[data-htag-plus="${g.scope}"]`, `[data-htag-retry="${g.scope}"]`, `[data-htag-pubretry="${g.scope}"]`, `[data-htag-more="${g.scope}"]`, `.tgroup[data-tag-scope="${g.scope}"] button`].flatMap((s) => $$(s, nb)).find(shown) || null);
       } catch (er) {
         heroSending.delete(dk); toast(er.message, 'error');
         if (inp.isConnected) { inp.disabled = false; if (tr.active() && lostFocus()) inp.focus(); tr.clear(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
@@ -633,7 +635,64 @@
       const on = g.pubAsking || pageRead(); if (on) busy(b, () => on);
       b.onclick = () => g.pubAsking || pageRead() || (ht.askPub ? ht.askPub(g) : undefined);
     });
-    const m = $('[data-htag-match]', box); if (m) m.onclick = () => setView('identify', { tracks: ht.match.tracks });
+    const m = $('[data-htag-match]', box); if (m) { const cur = heroMatching.get(ht.page); if (cur && cur.gen === navGen) busy(m, () => cur.p); m.onclick = () => runHeroMatch(ht, m); }
+  };
+  const runHeroMatch = (ht, btn) => {
+    if (!ht.match) return undefined;
+    if (ht.match.trackId == null) return setView('identify', { tracks: ht.match.tracks });
+    const page = ht.page;
+    const prev = heroMatching.get(page);
+    if (prev && prev.gen === navGen) return prev.p;
+    const tid = ht.match.trackId;
+    const had = document.activeElement === btn; const gen = navGen;
+    let acted = false;
+    const mine = (e) => { if (!e.repeat && !(e.target && e.target.closest && e.target.closest('dialog[open]'))) acted = true; };
+    if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal });
+    const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+    const mark = { gen, p: null };
+    const job = (async () => {
+      try {
+        const cached = state.trackCache.get('track:' + tid);
+        const t = cached || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => ht.match.track);
+        const done = await whichSong(t);
+        if (gen !== navGen) return;
+        if (!done) {
+          if (had && !acted && lostFocus()) {
+            const to = $('[data-htag-match]', main);
+            if (to) to.focus({ preventScroll: true });
+          }
+          return;
+        }
+        toast(`Identified: ${songTitle(done)}`);
+        render().catch(() => {});
+        let d = lastDrawing;
+        while (gen === navGen && d) {
+          const cur = d;
+          await cur.done.catch(() => {});
+          if (lastDrawing === cur) break;
+          d = lastDrawing;
+        }
+        if (had && !acted && gen === navGen && lostFocus() && state.view === 'item' && `${state.viewArg.kind}:${state.viewArg.id}` === page) {
+          const to = [
+            ...$$('#htags [data-htag-plus="song"]', main),
+            ...$$('#htags [data-htag-retry="song"]', main),
+            ...$$('#htags [data-htag-pubretry="song"]', main),
+            ...$$('#htags .tgroup button', main),
+            ...$$('#iplay', main),
+            ...$$('[data-failed] [data-retry]', main),
+            ...$$('[data-htag-match]', main),
+            ...($('[data-gone]', main) ? $$('[data-back]', main) : []),
+          ].find(shown);
+          if (to) to.focus({ preventScroll: true });
+        }
+      } finally {
+        clear();
+        if (heroMatching.get(page) === mark) heroMatching.delete(page);
+      }
+    })();
+    mark.p = job;
+    heroMatching.set(page, mark);
+    return job;
   };
   // The faces come with the people's names and pictures once their profiles are read
   const fillHeroFaces = async (box, ht) => {
@@ -681,7 +740,7 @@
     box.innerHTML = `${ht.groups.map((g) => heroTagGroup(g, ht)).join('')}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}<datalist id="htagsugg"></datalist>`;
     if (slot) {
       slot.innerHTML = matchRow ? `<p class="hmatch small"><span class="muted" title="${esc(ht.note)}">Not matched to MusicBrainz</span><span class="muted" aria-hidden="true">·</span><button class="lnk hmatch-btn" data-htag-match aria-label="${esc(ht.match.label)}" title="${esc(ht.note)}">Match</button></p>` : '';
-      const mb = $('[data-htag-match]', slot); if (mb) mb.onclick = () => setView('identify', { tracks: ht.match.tracks });
+      const mb = $('[data-htag-match]', slot); if (mb) { const cur = heroMatching.get(ht.page); if (cur && cur.gen === navGen) busy(mb, () => cur.p); mb.onclick = () => runHeroMatch(ht, mb); }
     }
     bindHeroTags(box, ht);
     drafts.forEach((d) => { const b = $(`[data-htag-plus="${d.scope}"]`, box); if (b) { openHeroAdd(box, ht, b, d.focus); const inp = $(`input[data-htag-add="${d.scope}"]`, box); if (inp) inp.value = d.value; } });
