@@ -56,9 +56,10 @@
           const ownTags = (ref) => (!ref || !canTag() ? Promise.resolve({ tags: null }) : api('GET', `/tags?${refQs(ref)}`).then((r) => ({ tags: r.needs_match ? null : r.tags || [], needsMatch: !!r.needs_match, uri: r.uri || null })).catch((e) => ({ tags: null, unread: !(e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) })));
           // (unread: the node couldn't read them just now, so asking again can help; a 4xx (a link the node
           // can't keep tags on) takes none, and the group says nothing of yours)
+          const reviewRead = isListener() || !offers('reviews') ? 0 : nextReviewRead();
           const [songOwn, linkOwn, myReview] = await Promise.all([
             ownTags(songRef), ownTags(linkRef),
-            isListener() || !offers('reviews') ? Promise.resolve(undefined) : api('GET', `/reviews?${qs}`).then((r) => (r.needs_match ? undefined : (r.reviews || [])[0] || null)).catch(() => undefined),
+            !reviewRead ? Promise.resolve(undefined) : api('GET', `/reviews?${qs}`).then((r) => (r.needs_match ? undefined : (r.reviews || [])[0] || null)).catch(() => undefined),
           ]);
           if (!live()) return;
           // The hero's tag groups. Public tags and people come from Pubky for each group's own URI: for a
@@ -281,9 +282,11 @@
             // item, from Pinakes; the count, the first few (yours first, marked), each opening the
             // collection. No row while Pinakes doesn't list them, or nothing holds it. Bookmarks stay
             // private: the heart above is only your own, never a count of other people's
-            const replaceExtra = (el, secId, html, bindFn) => {
+            const replaceExtra = (el, secId, html, bindFn, focusMatch = null) => {
               if (!el) return;
-              const had = el.contains(document.activeElement);
+              const active = document.activeElement;
+              const had = el.contains(active);
+              const pick = had && focusMatch ? focusMatch(active) : null;
               if (!html) {
                 el.remove();
                 if (had && lostFocus()) {
@@ -293,13 +296,13 @@
                 }
                 return;
               }
-              const back = had ? keepPlace() : null;
+              const back = had ? keepPlace(true) : null;
               el.outerHTML = html;
               if (bindFn) bindFn();
               if (back) back();
               if (had && lostFocus()) {
                 const sec = $(`#${secId}`, main);
-                const to = (sec && $('button, a[href], [tabindex]:not([tabindex="-1"])', sec)) || $('#imore', main) || $('[data-back]', main);
+                const to = (sec && pick && pick(sec)) || (sec && $('button, a[href], [tabindex]:not([tabindex="-1"])', sec)) || $('#imore', main) || $('[data-back]', main);
                 if (to) to.focus({ preventScroll: true });
                 else focusPage();
               }
@@ -308,20 +311,30 @@
             if (cl) {
               const ic = ex.collections;
               const nameOf = (c) => c.name || `Collection by ${shortKey(c.author)}`;
+              const collKey = (c) => `${c.author || ''}/${c.id || ''}`;
               const html = ic && ic.count && ic.items.length
-                ? `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${ic.count - ic.items.length} more</p>` : ''}</section>`
+                ? `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" data-icoll-key="${esc(collKey(c))}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${ic.count - ic.items.length} more</p>` : ''}</section>`
                 : '';
               replaceExtra(cl, 'icollections', html, () => {
                 $$('[data-icoll]', main).forEach((r) => r.onclick = () => { const c = ic.items[Number(r.dataset.icoll)]; setView('shared', { user: c.author, id: c.id }); });
+              }, (a) => {
+                const r = a.closest('[data-icoll]'); if (!r) return null;
+                const key = r.dataset.icollKey; const idx = Number(r.dataset.icoll);
+                return (sec) => { const rows = $$('[data-icoll]', sec); return rows.find((x) => x.dataset.icollKey === key) || rows[Math.min(idx, rows.length - 1)] || null; };
               });
             }
             const cs = $('#iconcerts-slot, #iconcerts', main);
             if (cs) {
+              const concertKey = (c) => c.page || c.uri || `${itemName(c)}|${c.description || ''}|${c.site || ''}`;
               const html = pg.concerts && pg.concerts.length
-                ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>`
+                ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}" data-iconcert-key="${esc(concertKey(c))}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>`
                 : '';
               replaceExtra(cs, 'iconcerts', html, () => {
                 $$('[data-iconcert]', main).forEach((r) => r.onclick = () => { const c = pg.concerts[Number(r.dataset.iconcert)]; openWeb(c.page || c.uri); });
+              }, (a) => {
+                const r = a.closest('[data-iconcert]'); if (!r) return null;
+                const key = r.dataset.iconcertKey; const idx = Number(r.dataset.iconcert);
+                return (sec) => { const rows = $$('[data-iconcert]', sec); return rows.find((x) => x.dataset.iconcertKey === key) || rows[Math.min(idx, rows.length - 1)] || null; };
               });
             }
           }).catch(() => { /* extras are a bonus */ });
@@ -359,7 +372,7 @@
           ht.askPub = askPub;
           for (const g of tagGroups) if (g.pub.state === 'loading' || g.pub.kept) askPub(g);
           if (myReview !== undefined) {
-            bindReviewRow(target, myReview);
+            bindReviewRow(target, myReview, reviewRead);
             if (wasNotesOpen) {
               const nb = $('#notes', main); const nm = $('#notesmore', main);
               // (under an open notes box, which hides them, they come back open too)

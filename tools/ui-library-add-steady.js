@@ -318,7 +318,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await fx.go(page, '/song/lib-1');
           await page.waitForSelector('[data-htag-plus="song"]');
           await page.click('[data-htag-plus="song"]');
-          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'oldtag'), null, { timeout: 4000 });
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'oldtag'), null, { timeout: 4000 });
           const tagGetsBeforeBulk = tagGets;
           await page.evaluate(() => { window.__noReload = true; });
 
@@ -390,8 +390,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           await page.waitForSelector('[data-htag-plus="song"]');
           await page.click('[data-htag-plus="song"]');
-          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'late-night'), null, { timeout: 4000 });
-          const afterInApp = await page.evaluate(() => ({ noReload: !!window.__noReload, path: location.pathname, hasBulkSugg: [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'late-night') }));
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'late-night'), null, { timeout: 4000 });
+          const afterInApp = await page.evaluate(() => ({ noReload: !!window.__noReload, path: location.pathname, hasBulkSugg: [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'late-night') }));
           check(afterInApp.noReload && afterInApp.path === '/song/lib-1' && tagGets > tagGetsBeforeBulk && afterInApp.hasBulkSugg, `${at} bulk tag invalidates tagLabels.mine in-app for item tag suggestions (${tagGets} > ${tagGetsBeforeBulk}, ${JSON.stringify(afterInApp)})`);
           check(state.errors.length === 0, `${at} Tag my library flow has no page errors`);
           await fx.cleanCopy(page);

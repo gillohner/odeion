@@ -106,9 +106,9 @@ async function runCase(browser, cfg) {
   // 1. Suggestion chips & datalist exclude already-applied tags ("ambient", "melodic")
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg]');
-  await until(() => page.evaluate(() => document.querySelectorAll('#htagsugg option').length > 0), 8000);
+  await until(() => page.evaluate(() => document.querySelectorAll('#htagsugg-song option').length > 0), 8000);
   const suggs = await page.$$eval('[data-htag-sugg="song"] [data-tsugg]', (els) => els.map((e) => e.dataset.tsugg));
-  const dlOpts = await page.$$eval('#htagsugg option', (els) => els.map((e) => e.value));
+  const dlOpts = await page.$$eval('#htagsugg-song option', (els) => els.map((e) => e.value));
   check(!suggs.includes('ambient') && !suggs.includes('melodic') && !suggs.includes('Ambient'), `${cfg.label}: hero suggestion chips hide already-applied tags (${suggs.join(', ')})`);
   check(suggs.includes('late-night') && suggs.includes('chill') && suggs.includes('electronic'), `${cfg.label}: hero suggestion chips keep remaining tags (${suggs.join(', ')})`);
   check(!dlOpts.includes('ambient') && !dlOpts.includes('melodic') && dlOpts.includes('late-night'), `${cfg.label}: datalist excludes already-applied tags (${dlOpts.join(', ')})`);
@@ -213,7 +213,8 @@ async function runCase(browser, cfg) {
     await page.keyboard.press('Escape');
   }
 
-  // 5b. A collection's Play on… is the same menu: the zone in use is marked, and the button is busy until it plays
+  // 5b. A collection's Play on… is the same menu: the zone in use is marked, and the button is busy until it plays.
+  // Pressing Back while its work is in flight leaves the page rather than burning the closed menu's history step.
   await fx.go(page, '/playlist/c1');
   await page.waitForSelector('#plzone');
   await page.click('#plzone');
@@ -225,8 +226,103 @@ async function runCase(browser, cfg) {
   await page.click('.popover.menu .pop-item:has-text("Study")');
   const plBusy = await until(() => page.evaluate(() => { const b = document.querySelector('#plzone'); return !!b && b.classList.contains('is-spinning') && b.getAttribute('aria-busy') === 'true'; }));
   check(!!plBusy && await until(() => playedOn === 'z-study'), `${cfg.label}: it plays on the zone picked and the button is busy meanwhile (${playedOn})`);
+  await page.goBack();
+  const leftPlay = await until(() => page.evaluate(() => new URL(location.href).pathname === '/artist/lib-11'), 3000);
+  check(!!leftPlay, `${cfg.label}: Back while Play on… is in flight leaves the page (${new URL(page.url()).pathname})`);
   releasePl();
+  await fx.go(page, '/playlist/c1');
+  await page.waitForSelector('#plzone');
+  let releasePl2; const holdPl2 = new Promise((res) => { releasePl2 = res; });
+  await page.unroute('**/v1/playlists/c1/play');
+  await context.route('**/v1/playlists/c1/play', async (r) => { playedOn = r.request().postDataJSON().zone; await holdPl2; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queued: 1, missing: [] }) }); });
+  await page.click('#plzone');
+  await page.waitForSelector('.popover.menu:not([hidden])');
+  await page.click('.popover.menu .pop-item:has-text("Living Room")');
+  await until(() => page.evaluate(() => document.querySelector('#plzone')?.getAttribute('aria-busy') === 'true'));
+  releasePl2();
   check(!!(await until(() => page.evaluate(() => !document.querySelector('#plzone').hasAttribute('aria-busy')))), `${cfg.label}: and is free again once it plays`);
+  await context.unroute('**/v1/playlists/c1/play');
+
+  // 5c. Song + link tag boxes on the same page each keep their own typing datalist
+  const dualId = 'u-' + Buffer.from('https://tidal.com/track/999').toString('base64url');
+  await context.route(`**/v1/item/song/${dualId}`, (r) => r.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({
+      kind: 'song', id: dualId, source: 'TIDAL', source_id: 'tidal',
+      uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111',
+      link: 'https://tidal.com/track/999',
+      title: 'Dual Scope', artist: { name: 'Alice' },
+      target: { uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111' },
+      plays_from: { service: 'tidal' }, connect: [], reading: false, pending: false,
+      songs: [], albums: [], versions: [], also_on: [], open_on: [], related: [], concerts: [], about: [], section: 'home',
+    }),
+  }));
+  await context.route(`**/v1/item/song/${dualId}/extras`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ related: [], concerts: [], similar: [], collections: { count: 0, items: [] } }) }));
+  const dualTagsRoute = async (r) => {
+    const u = new URL(r.request().url());
+    if (r.request().method() === 'GET' && u.searchParams.has('uri')) {
+      const targetUri = u.searchParams.get('uri');
+      const scopeTags = targetUri.includes('musicbrainz.org') ? [{ label: 'ambient', uri: targetUri }] : [{ label: 'late-night', uri: targetUri }];
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: targetUri, tags: scopeTags }) });
+    }
+    return r.fallback();
+  };
+  await context.route(/\/v1\/tags(\?.*)?$/, dualTagsRoute);
+  await fx.go(page, `/song/${dualId}`);
+  await page.waitForSelector('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-plus="link"]');
+  await page.click('[data-htag-plus="song"]');
+  await page.click('[data-htag-plus="link"]');
+  const listsOk = await until(() => page.evaluate(() => {
+    const sInp = document.querySelector('input[data-htag-add="song"]');
+    const lInp = document.querySelector('input[data-htag-add="link"]');
+    const sList = sInp && sInp.getAttribute('list') && [...document.querySelectorAll(`#${sInp.getAttribute('list')} option`)].map((o) => o.value);
+    const lList = lInp && lInp.getAttribute('list') && [...document.querySelectorAll(`#${lInp.getAttribute('list')} option`)].map((o) => o.value);
+    return sList && lList && sList.length && lList.length ? { sId: sInp.getAttribute('list'), lId: lInp.getAttribute('list'), sList, lList } : null;
+  }));
+  check(listsOk && listsOk.sId !== listsOk.lId && !listsOk.sList.includes('ambient') && listsOk.sList.includes('late-night') && listsOk.lList.includes('ambient') && !listsOk.lList.includes('late-night'), `${cfg.label}: song and link tag boxes keep separate typing datalists (${JSON.stringify(listsOk)})`);
+  await page.unroute(/\/v1\/tags(\?.*)?$/, dualTagsRoute);
+
+  // Back while uriMenu (Add to collection… on a source-item page) is fetching playlists leaves the page without opening the picker
+  let relUriPl; const holdUriPl = new Promise((res) => { relUriPl = res; });
+  const uriPlRoute = async (r) => { if (r.request().method() === 'GET') await holdUriPl; return r.fallback(); };
+  await page.route('**/v1/sources/tidal/signin', (r) => r.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ ways: [], details: { status: { signed_in: true } } }),
+  }));
+  await page.route('**/v1/sources/tidal/collection', (r) => r.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ albums: [{ id: 'playlist:pl1', title: 'Tidal Mix' }], tracks: [] }),
+  }));
+  await page.route('**/v1/sources/tidal/playlists', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
+  await page.route('**/v1/sources/tidal/items/playlist%3Apl1', (r) => r.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ title: 'Tidal Mix', url: 'https://tidal.com/playlist/pl1', tracks: [{ title: 'One', artist: 'Alice', url: 'https://tidal.com/track/1', format: 'FLAC', duration_ms: 180000 }] }),
+  }));
+  await page.route('**/v1/sources', (r) => r.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 'tidal', name: 'TIDAL', enabled: true, status: 'ready', features: ['search', 'play', 'collection'] }]),
+  }));
+  await fx.go(page, '/sources/tidal');
+  await page.waitForSelector('[data-sitem="playlist:pl1"]');
+  await page.click('[data-sitem="playlist:pl1"]');
+  await page.waitForSelector('#amenu');
+  await page.route('**/v1/playlists', uriPlRoute);
+  await page.click('#amenu');
+  await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+  await page.locator('.popover.menu .pop-item').filter({ hasText: /^Add to (playlist|collection)/ }).click();
+  await page.goBack();
+  const leftSrcItem = await until(() => page.evaluate(() => location.pathname === '/sources/tidal'), 3000);
+  relUriPl();
+  await sleep(250);
+  const uriDlg = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
+  check(!!leftSrcItem && uriDlg === 0, `${cfg.label}: Back while uriMenu loads leaves source-item without opening picker (${new URL(page.url()).pathname}, dialogs=${uriDlg})`);
+  await page.unroute('**/v1/playlists', uriPlRoute);
+  await page.unroute('**/v1/sources');
+  await page.unroute('**/v1/sources/tidal/items/playlist%3Apl1');
+  await page.unroute('**/v1/sources/tidal/playlists');
+  await page.unroute('**/v1/sources/tidal/collection');
+  await page.unroute('**/v1/sources/tidal/signin');
 
   // 6. Unavailable item: #izone switches zone cleanly without calling playAll or showing error toast
   await fx.go(page, `/album/${UNAVAIL_ID}`);

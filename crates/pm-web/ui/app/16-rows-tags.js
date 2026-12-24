@@ -359,7 +359,9 @@
         setBody(`<p class="muted">Can’t start it: ${esc(e.message)}</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`);
       }
     };
+    const h = $('h2', d); if (h) h.tabIndex = -1;
     nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    if (h) h.focus();
     start();
   });
   const tagRgba = (hex, a) => { const [r, g, b] = hex.match(/\w\w/g).map((x) => parseInt(x, 16)); return `rgba(${r}, ${g}, ${b}, ${a})`; };
@@ -431,7 +433,9 @@
       const here = trail[trail.length - 1];
       try { done(false, await api('POST', '/library/drives', { provider, folder_id: here.id, name: here.name })); } catch (e) { $('#dfmsg', d).textContent = e.message; }
     };
+    const h = $('h2', d); if (h) h.tabIndex = -1;
     nameDialog(d); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    if (h) h.focus();
     show();
   });
   // Your library › Node library › Add a WebDAV share: the folder's address, user and password; the node
@@ -581,7 +585,7 @@
   const openHeroAdd = async (box, ht, b, focus = true) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
-    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
+    b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg-${g.scope}" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
     const inp = b.nextElementSibling; const hint = inp.nextElementSibling; const suggEl = hint.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
     let pickingSugg = false;
@@ -618,7 +622,7 @@
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
     const own = (g.own || []).map((t) => t.label);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
-    const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
+    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
@@ -798,7 +802,7 @@
     // button above Play was "placed weirdly and very large"); other notes stay with the tags
     const slot = $('#hmatch');
     const matchRow = ht.note && ht.match && slot;
-    box.innerHTML = `${ht.groups.map((g) => heroTagGroup(g, ht)).join('')}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}<datalist id="htagsugg"></datalist>`;
+    box.innerHTML = `${ht.groups.map((g) => heroTagGroup(g, ht)).join('')}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}${ht.groups.map((g) => `<datalist id="htagsugg-${g.scope}"></datalist>`).join('')}`;
     if (slot) {
       slot.innerHTML = matchRow ? `<p class="hmatch small"><span class="muted" title="${esc(ht.note)}">Not matched to MusicBrainz</span><span class="muted" aria-hidden="true">·</span><button class="lnk hmatch-btn" data-htag-match aria-label="${esc(ht.match.label)}" title="${esc(ht.note)}">Match</button></p>` : '';
       const mb = $('[data-htag-match]', slot); if (mb) bindHeroMatch(mb, ht);
@@ -831,16 +835,18 @@
   const reviewRow = (r) => { const v = r ? r.rating : null; return `<div class="reviewrow"><span class="eyebrow">My rating</span><span class="stars" id="stars" role="group" aria-label="My rating, in half stars">${[1, 2, 3, 4, 5].map((n) => `<span class="star f${starFill(v, n)}"><span class="glyph" aria-hidden="true">★</span><button class="half l" data-rate="${2 * n - 1}" aria-pressed="${v === 2 * n - 1}" aria-label="${n - 1 ? `${n - 1} and a half stars` : 'Half a star'}" title="${starsText(2 * n - 1)}"></button><button class="half r" data-rate="${2 * n}" aria-pressed="${v === 2 * n}" aria-label="${n} star${n === 1 ? '' : 's'}" title="${n}"></button></span>`).join('')}</span><span class="ratingval" id="ratingval">${v ? `${starsText(v)} of 5` : ''}</span><button class="btn sm ghost" id="notesbtn">${r && r.text ? 'Edit notes' : 'Add notes'}</button>${r && r.text ? `<div class="notes clamp" id="notes">${esc(r.text)}</div><button type="button" class="lnk small notes-more" id="notesmore" aria-controls="notes" aria-expanded="false" hidden>More</button>` : ''}<div class="notes-edit" id="notesedit" hidden><textarea class="input" id="notestext" rows="3" placeholder="Notes, kept privately on your homeserver">${esc(r ? r.text : '')}</textarea><div class="actions" style="margin-top:8px"><button class="btn primary sm" id="notessave">Save</button><button class="btn sm ghost" id="notescancel">Cancel</button></div></div></div>`; }; // lint-allow-glyph: the stars are the rating component's own styled glyphs
   // (an item's rating and notes are saved one after the other, each from what the one before came to: two
   // at once would each send the other's old value. They also go on when the page is left meanwhile)
-  const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last, by: the page's draw at the last save }
+  const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last, savedSeq: reviewSeq at the last save }
+  let reviewSeq = 0; // monotonic sequence across GET /reviews reads and completed saves
+  const nextReviewRead = () => ++reviewSeq;
   let reviewKey = null; // (the item whose stars are on the page)
   let reviewShow = () => {}; // (shows another rating on them, without a redraw)
   const notesDrafts = new Map(); // item -> { ta, was, gen, mark }: its open notes box, what it held when opened, and that opening (the same over redraws)
   let starBack = null; // { star, gen }: the star the focus comes back to with a save's redraw (it shows what is saved, not that star's value)
-  const bindReviewRow = (ref, r) => {
+  const bindReviewRow = (ref, r, readSeq = 0) => {
     const stars = $('#stars'); if (!stars) return;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
-    // (drawn anew: the page has it, unless this draw began before the save, so it may have read the older one)
-    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && !kept.n && kept.by === lastDrawing; if (kept && !kept.n && !older) reviewSaving.delete(key);
+    // (drawn anew: drop only when its /reviews read began after the last save landed)
+    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && !kept.n && readSeq < kept.savedSeq; if (kept && !kept.n && !older) reviewSaving.delete(key);
     // (no notes while a star is saved: the redraw would take them)
     const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
     notesOff();
@@ -848,7 +854,7 @@
       const at = document.activeElement; const rate = kind === 'rate';
       const star = rate && stars.contains(at) ? at.dataset.rate : null; const had = rate ? !!star : at === $('#notessave');
       const gen = navGen; const { kind: k0, id: id0 } = state.viewArg || {}; const act = watchAct(had);
-      const s = reviewSaving.get(key) || { n: 0, rates: 0, rating: r ? r.rating : null, text: (r && r.text) || '', last: Promise.resolve() };
+      const s = reviewSaving.get(key) || { n: 0, rates: 0, rating: r ? r.rating : null, text: (r && r.text) || '', last: Promise.resolve(), savedSeq: 0 };
       // (the star that is shown as set, and is what is saved, pressed again clears the rating)
       const next = rate && !s.rates && cur === val && s.rating === val ? null : val;
       reviewSaving.set(key, s); s.n++; if (rate) { s.rates++; notesOff(); }
@@ -856,7 +862,7 @@
       const sent = s.last.then(async () => {
         const rating = rate ? next : s.rating; const text = rate ? s.text : val;
         if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString()); else await api('PUT', '/reviews', { ...ref, rating, text });
-        Object.assign(s, { rating, text, by: lastDrawing });
+        Object.assign(s, { rating, text, savedSeq: ++reviewSeq });
       }).finally(() => { s.n--; if (rate) s.rates--; });
       s.last = sent.catch(() => {});
       try { await sent; } catch (e) { act.stop(); notesOff(); toast(e.message, 'error'); return; }
@@ -879,7 +885,7 @@
       // (outside the queue: a redraw of a page left meanwhile never ends)
       const back = { star, gen }; starBack = back; await Promise.resolve(render()).catch(() => {}); notesOff();
       if (had && !act.acted() && gen === navGen && lostFocus()) {
-        const to = $(rate ? `#stars [data-rate="${star}"]` : '#notesbtn', main) || $('[data-failed] [data-retry]', main);
+        const to = $(rate ? `#stars [data-rate="${star}"]` : '#notesbtn', main) || heroFallbackFocus();
         if (to) to.focus({ preventScroll: true });
       }
       if (starBack === back) starBack = null; act.stop();
@@ -916,6 +922,6 @@
     if (typed) nt.value = dr.ta.value;
     if (typed || (dr && dr.gen === navGen)) { nt.setSelectionRange(dr.ta.selectionStart, dr.ta.selectionEnd); openNotes(typed ? dr.was : nt.value, dr.mark); } else notesDrafts.delete(key);
     $('#notesbtn').onclick = () => { openNotes(nt.value, {}); nt.focus(); };
-    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
+    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } const nb = $('#notesbtn'); const to = (!nb.disabled && nb) || $(`#stars [data-rate="${cur || 1}"]`, main) || $('[data-rate]', stars); if (to) to.focus(); };
     $('#notessave').onclick = () => save('notes', nt.value.trim());
   };
