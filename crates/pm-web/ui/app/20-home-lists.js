@@ -8,12 +8,30 @@
   // A Home row that didn't answer has Try again: it asks for that row again in place, under a
   // placeholder of the row's own height (nothing below moves). A keyboard that pressed it stays
   // with the row: on its new Try again if it fails again, else on the row itself.
-  const retryOn = (el, again) => { const b = $('[data-hretry]', el); if (b) b.onclick = () => again(document.activeElement === b); };
+  const retryWaits = new Map();
+  const retryScope = (el) => (el && el.closest('#h-played, #h-added, #h-forgotten') ? 'lib' : 'pubky');
+  const retryOn = (el, again) => {
+    const b = $('[data-hretry]', el); if (!b) return;
+    b.onclick = () => {
+      const kept = document.activeElement === b;
+      const scope = retryScope(el);
+      const prev = retryWaits.get(scope); if (prev) { prev.clear(); retryWaits.delete(scope); }
+      if (!kept) return again(false);
+      let acted = false; const gen = navGen;
+      const mine = (e) => { if (!e.repeat) acted = true; };
+      for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal });
+      const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+      retryWaits.set(scope, { gen, acted: () => acted, clear });
+      return again(true);
+    };
+  };
   const holdRow = (el) => { el.innerHTML = `<div class="skeleton" style="height:${Math.round(el.offsetHeight)}px"></div>`; };
   const focusRetry = (el, kept) => {
-    if (!kept || !el || !el.isConnected) return;
+    const scope = retryScope(el);
+    const mark = retryWaits.get(scope); if (mark) { retryWaits.delete(scope); mark.clear(); }
+    if (!kept || !el || !el.isConnected || !lostFocus() || (mark && (mark.gen !== navGen || mark.acted()))) return;
     const b = $('[data-hretry]', el); if (b) { b.focus(); return; }
-    const row = el.closest('.section') || el; row.tabIndex = -1; row.focus({ preventScroll: true });
+    const row = el.closest('.section') || el; focusPage(row);
   };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on

@@ -229,16 +229,16 @@
           $('[data-back]', main).onclick = () => goBack('home');
           $$('[data-win]', main).forEach((b) => b.onclick = () => setView('home-section', { section, window: b.dataset.win }, 'replace'));
           // (an answer for a window since left, or a page since left, draws nothing)
-          const shown = state.viewArg;
-          const fill = async (kept) => {
+          const shown = state.viewArg; let hsGen = 0;
+          const fill = async () => {
+            const fg = ++hsGen;
             const sc = await loadHomeSection(section, section.startsWith('trending') ? window || '7d' : null, 60);
-            const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el) return;
+            const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el || fg !== hsGen) return;
             saveCityDraft(el);
             el.innerHTML = homeBody(sc, section, true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { holdRow(el); fill(k); });
-            focusRetry(el, kept);
+            retryOn(el, () => retryBox(el, () => { holdRow(el); return fill(); }, '[data-hretry]'));
           };
-          await fill(false);
+          await fill();
           break;
         }
         case 'tag': {
@@ -256,14 +256,19 @@
           // last), or on the heading once one tag is left and the row is gone
           const redraw = (b, rest) => {
             const focused = document.activeElement === b; const i = labels.indexOf(b.dataset.tagRm);
-            return setView('tag', rest.join(','), 'replace').then(() => {
-              if (!focused || document.activeElement !== document.body || state.view !== 'tag') return;
+            const targetArg = rest.join(',');
+            let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
+            if (focused) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true });
+            const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+            return setView('tag', targetArg, 'replace').then(() => {
+              clear();
+              if (!focused || acted || !lostFocus() || state.view !== 'tag' || state.viewArg !== targetArg) return;
               const next = rest.length > 1 && i >= 0 ? rest[Math.min(i, rest.length - 1)] : null;
               const to = (next != null && $$('[data-tag-rm]', main).find((x) => x.dataset.tagRm === next)) || $('.page-head h2', main);
               if (!to) return;
-              if (to.tagName === 'H2') to.tabIndex = -1;
-              to.focus({ preventScroll: true });
-            });
+              if (to.tagName === 'H2') focusPage(to);
+              else to.focus({ preventScroll: true });
+            }, clear);
           };
           $$('[data-tag-rm]', main).forEach((b) => b.onclick = () => redraw(b, labels.filter((l) => l !== b.dataset.tagRm)));
           $$('[data-tag-solo]', main).forEach((b) => b.onclick = () => redraw(b, [b.dataset.tagSolo]));
@@ -272,19 +277,20 @@
           // A read that didn't answer has Try again, as Home's rows: it asks again in place (the
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
-          const fill = async (kept) => {
+          let fillGen = 0;
+          const fill = async () => {
+            const fg = ++fillGen;
             const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (state.view !== 'tag' || !el.isConnected) return;
+            if (state.view !== 'tag' || !el.isConnected || fg !== fillGen) return;
             sc.items = sc.items || []; sc.tags = sc.tags || [];
             // Narrowing further only while another label fits
             const co = labels.length < MATCH_ALL_MAX ? sc.tags.filter(([l]) => !labels.includes(l)).slice(0, 24) : [];
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { holdRow(el); fill(k); });
-            focusRetry(el, kept);
+            retryOn(el, () => retryBox(el, () => { holdRow(el); return fill(); }, '[data-hretry]'));
           };
-          await fill(false);
+          await fill();
           break;
         }
         case 'favourites': {

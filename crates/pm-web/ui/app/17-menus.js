@@ -182,9 +182,28 @@
   };
   // The toast names the playlist picked (as a new one's "Created “…”" does), so with many of them
   // you can tell which row the tap hit
+  const syncPlaylistSummary = (plId, d) => {
+    if (signedOut() || accountForgotten) return;
+    if (d && d.summary) {
+      const i = state.playlists.findIndex((x) => x.id === plId);
+      if (i >= 0) state.playlists[i] = d.summary; else state.playlists.push(d.summary);
+      state.playlistsFailed = false;
+      return;
+    }
+    return api('GET', '/playlists').then((l) => { if (!signedOut() && !accountForgotten && Array.isArray(l)) { state.playlists = l; state.playlistsFailed = false; } }, () => {});
+  };
+  const postPlaylistItems = async (plId, body) => {
+    const d = await api('POST', `/playlists/${encodeURIComponent(plId)}/items`, body);
+    await syncPlaylistSummary(plId, d);
+    return d;
+  };
   const addToPlaylist = async (pl, tracks, uris) => {
     const to = pl.name ? `“${pl.name}”` : 'collection';
-    try { await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, uris ? { uris } : { track_ids: tracks.map((t) => t.id) }); const n = uris ? uris.length : tracks.length; toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + (uris ? '' : stayNote(tracks))); }
+    try {
+      await postPlaylistItems(pl.id, uris ? { uris } : { track_ids: tracks.map((t) => t.id) });
+      const n = uris ? uris.length : tracks.length;
+      toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + (uris ? '' : stayNote(tracks)));
+    }
     catch (e) { toast(e.message, 'error'); }
   };
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.

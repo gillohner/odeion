@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Add to collection updates item counts and recent order right away.** Adding songs or links to an existing collection from a menu or with Select updates its count and moves it up in the picker without leaving the page. On Home, a tag page and Home sections, Try again and picked-tag buttons no longer steal keyboard focus if you moved elsewhere. Tests: `tools/ui-tag-retry-focus.js`, `tools/ui-collection-picker-first.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

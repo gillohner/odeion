@@ -480,7 +480,7 @@
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
             const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
-            const add = async (pl) => { try { if (ids.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { track_ids: ids }); if (uris.length) await api('POST', `/playlists/${encodeURIComponent(pl.id)}/items`, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
+            const add = async (pl) => { try { if (ids.length) await postPlaylistItems(pl.id, { track_ids: ids }); if (uris.length) await postPlaylistItems(pl.id, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
         }
