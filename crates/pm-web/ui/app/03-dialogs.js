@@ -357,9 +357,9 @@
       else if (typing) {
         // (typing deeper in a thread that collapsed or went: keep the draft and move focus to the nearest button still there)
         const near = typing.chain.map((p) => $$('li.comment', box).find((x) => x.dataset.cpost === p)).find(Boolean) || box.closest('li.comment');
-        const to = (near && ($(':scope > .toolbar [data-creplies]', near) || $(':scope > .toolbar [data-creply]', near))) || $(':scope > form.comment-form textarea', body);
+        const to = near && ($(':scope > .toolbar [data-creplies]', near) || $(':scope > .toolbar [data-creply]', near)); // (none left: not the comment box, the rest of the reply would be typed there)
         if (to) to.focus({ preventScroll: true });
-        else { const h = $('h3', sec); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
+        else { const h = $('h3', sec); if (h) focusPage(h); }
       }
     };
     const show = async () => {
@@ -422,7 +422,7 @@
     });
     sec.addEventListener('keydown', (e) => {
       if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) { e.preventDefault(); return; }
-      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (!escKey(e)) return;
       const f = e.target.closest('form.comment-form');
       if (!f || !f.dataset.replyTo) return;
       e.preventDefault(); e.stopPropagation();
@@ -457,9 +457,12 @@
         // (the list may have been drawn again meanwhile)
         const at = li.isConnected ? li : rowOf(replyTo); if (!at) { if (had && !act.acted() && sec.isConnected && lostFocus()) focusTop(typing); return; }
         const none = $(':scope > .comment-sub > .comment-replies > p:not([data-runread])', at); if (none) none.remove(); // ("No replies yet.")
-        const posted = created && created.post ? { post: created.post, was: hadReplies } : true;
+        // (`was`: the count without this reply, or as a redraw meanwhile has it)
+        const posted = created && created.post ? { post: created.post, was: at === li ? hadReplies : repliesNow(at) } : true;
         const listed = !!(created && created.post) && $$(':scope > .comment-sub > .comment-replies > ul > li.comment', at).some((x) => x.dataset.cpost === created.post);
-        if (!listed && !(at !== li && repliesNow(at) > hadReplies)) {
+        // (counted already: listed by a read that overtook the answer, but not in a thread longer than a read lists; or by a redraw)
+        const more = repliesNow(at) > hadReplies;
+        if (!(listed ? hadReplies < 20 || more : at !== li && more)) {
           setReplies(at, repliesNow(at) + 1); shownReplies(at); // (counted also when the replies can't be read now)
         }
         // The empty reply box goes, and the keyboard with it on to the replies, or Reply

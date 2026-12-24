@@ -5,7 +5,7 @@
 //     to Save;
 //   * Pressing Escape anywhere inside #notesedit (not during IME composition) cancels editing,
 //     resets unsaved draft changes back to the saved note, and returns focus to #notesbtn;
-//   * Pressing Escape in library #filter boxes (Bookmarks, Albums, etc.) and hero tag input
+//   * Pressing Escape in the #filter boxes (Bookmarks, Albums, Collections, Your tags) and hero tag input
 //     ignores IME composition events while normal Escape clears/closes cleanly.
 // Real candidate assets, isolated responses: node tools/ui-phone-notes-edit-and-bookmarks-filter.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -19,6 +19,7 @@ let passed = 0;
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
 
 const EXTRA_TRACKS = Array.from({ length: 13 }, (_, i) => ({
   ...fx.track,
@@ -34,6 +35,9 @@ const EXTRA_ALBUMS = Array.from({ length: 13 }, (_, i) => ({
   year: 2024,
   track_count: 1,
 }));
+const EXTRA_COLLECTIONS = Array.from({ length: 13 }, (_, i) => ({ ...fx.summary, id: `c${i + 1}`, name: `Collection ${i + 1} ${i === 0 ? 'Rare' : 'Usual'}`, covers: [] }));
+const EXTRA_TAGS = Array.from({ length: 13 }, (_, i) => ({ id: `t${i}`, uri: fx.SONG, label: i === 0 ? 'rare' : `usual-${i}`, created_at: i, synced_at: i }));
+const OTHER_ID = `mb-${fx.SONG.split('/').pop()}`; // (the same song under its match's id)
 
 async function runCase(browser, label, width, { mobile = false, android = false } = {}) {
   const stateSim = {
@@ -57,10 +61,10 @@ async function runCase(browser, label, width, { mobile = false, android = false 
     const u = new URL(req.url());
     const v = decodeURIComponent(u.pathname.slice(3));
     const json = (b, s = 200) => route.fulfill({ status: s, contentType: 'application/json', body: JSON.stringify(b) });
-    if (v === '/item/song/lib-1') {
-      stateSim.itemReads++;
+    if (v === '/item/song/lib-1' || v === `/item/song/${OTHER_ID}`) {
+      stateSim.itemReads++; if (stateSim.gate) await stateSim.gate;
       return json({
-        kind: 'song', id: 'lib-1', source: 'Your library', source_id: 'library',
+        kind: 'song', id: v.split('/').pop(), source: 'Your library', source_id: 'library',
         target: { track_id: 1 }, uri: fx.SONG, song_uri: fx.SONG,
         title: fx.track.title, artist: { name: 'Sefa, Dr. Peacock', id: 'lib-11' },
         album: { name: 'Journey', id: 'lib-7' }, year: 2024,
@@ -74,11 +78,13 @@ async function runCase(browser, label, width, { mobile = false, android = false 
     if (v === '/reviews' && req.method() === 'GET') return json({ reviews: stateSim.review ? [stateSim.review] : [] });
     if (v === '/reviews' && req.method() === 'PUT') {
       const b = req.postDataJSON();
-      stateSim.puts.push(b);
+      stateSim.puts.push(b); if (stateSim.putGate) await stateSim.putGate;
       stateSim.review = { kind: 'song', target: 1, rating: b.rating, text: b.text };
       return json({});
     }
+    if (v === '/tags' && u.searchParams.get('include_pending')) return json({ homeserver: { connected: true, lost: false, stale: false, pending: 0 }, tags: EXTRA_TAGS });
     if (v === '/tags') return json({ uri: fx.SONG, tags: [] });
+    if (v === '/playlists' && req.method() === 'GET') return json(EXTRA_COLLECTIONS);
     if (v === '/discover/uri') return json({ tags: [], faces: {} });
     if (v === '/comments') return json({ parent: fx.SONG, indexed: true, comments: [] });
     if (v === '/favourites') {
@@ -122,6 +128,12 @@ async function runCase(browser, label, width, { mobile = false, android = false 
       `${label}: pending item redraw waits even when note cleared and focus on Save (${JSON.stringify(heldCleared)}, reads ${readsBeforeEdit} -> ${stateSim.itemReads})`);
     check(heldCleared.ov <= 0, `${label}: no horizontal overflow with notes editor open (${heldCleared.ov})`);
 
+    // Closed again, the page that waited is drawn
+    await page.click('#notescancel');
+    check(await until(() => stateSim.itemReads > readsBeforeEdit, 8000), `${label}: once the notes box is closed, the page is read again (${readsBeforeEdit} -> ${stateSim.itemReads})`);
+    stateSim.pending = false; await fx.go(page, '/song/lib-1');
+    await page.waitForSelector('#notesbtn'); await page.click('#notesbtn');
+
     // Type draft, verify IME Escape keeps editor open, then Escape from #notessave cancels + resets draft + focuses #notesbtn
     await page.fill('#notestext', 'Unsaved draft note');
     await page.evaluate(() => {
@@ -159,19 +171,95 @@ async function runCase(browser, label, width, { mobile = false, android = false 
     await page.fill('#notestext', 'Note during about_pending');
     stateSim.aboutPending = false;
     stateSim.alsoOn = [{ source: 'tidal', label: 'TIDAL', url: 'https://tidal.com/track/42', page: 'tidal-track-42' }];
-    await sleep(3400);
+    const readsAbout = stateSim.itemReads; const polled = await until(() => stateSim.itemReads > readsAbout, 15000);
+    await sleep(300); // (the answer has come: a redraw would start now)
     const heldAbout = await page.evaluate(() => ({
       open: !document.getElementById('notesedit').hidden,
       val: document.getElementById('notestext').value,
-      hasTidal: document.body.innerText.includes('TIDAL'),
+      hasTidal: !!document.querySelector('#main [data-also]'),
     }));
-    check(heldAbout.open && heldAbout.val === 'Note during about_pending' && !heldAbout.hasTidal,
+    check(polled && heldAbout.open && heldAbout.val === 'Note during about_pending' && !heldAbout.hasTidal,
       `${label}: about_pending source-change redraw waits while editing notes (${JSON.stringify(heldAbout)})`);
 
+    await page.click('#notescancel');
+    check(await page.waitForFunction(() => !!document.querySelector('#main [data-also]'), null, { timeout: 8000 }).then(() => true, () => false), `${label}: once the notes box is closed, the new source shows`);
+
+    // A redraw that was on its way when the box was opened, and one by a star: the box, the words, the cursor and the focus stay
+    const box = () => page.evaluate(() => { const t = document.getElementById('notestext'); return { open: !document.getElementById('notesedit').hidden, val: t.value, at: t.selectionStart, on: document.activeElement === t, before: !!t.dataset.before }; });
+    const redrawnBox = () => page.waitForFunction(() => { const t = document.getElementById('notestext'); return !!t && !t.dataset.before; }, null, { timeout: 8000 }).then(() => true, () => false);
+    stateSim.pending = true; await fx.go(page, '/song/lib-1');
+    await page.waitForSelector('#notesbtn');
+    let letGo; const readsHeld = stateSim.itemReads; stateSim.gate = new Promise((r) => { letGo = r; });
+    check(await until(() => stateSim.itemReads > readsHeld, 10000), `${label}: the loading page is read again`);
+    await page.click('#notesbtn'); await page.fill('#notestext', 'Typed while it loads');
+    await page.evaluate(() => { const t = document.getElementById('notestext'); t.setSelectionRange(5, 5); t.dataset.before = '1'; });
+    stateSim.pending = false; stateSim.gate = null; letGo();
+    const cameDrawn = await redrawnBox(); const kept = await box();
+    check(cameDrawn && kept.open && kept.val === 'Typed while it loads' && kept.at === 5 && kept.on, `${label}: a redraw on its way keeps the open notes box (${JSON.stringify(kept)})`);
+    await page.evaluate(() => { document.getElementById('notestext').dataset.before = '1'; });
+    await page.click('#stars [data-rate="6"]');
+    const starDrawn = await redrawnBox(); const kept2 = await box();
+    check(starDrawn && kept2.open && kept2.val === 'Typed while it loads' && stateSim.puts.at(-1).rating === 6 && stateSim.puts.at(-1).text === 'Saved liner note', `${label}: a star saved keeps the open notes box, and doesn't send its words (${JSON.stringify(kept2)})`);
+    // Left with words in it and opened again: they are there; cancelled, they are gone for good
+    await page.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
+    await page.waitForSelector('#albumgrid'); await page.goBack(); await page.waitForSelector('#notestext');
+    const kept3 = await box();
+    check(kept3.open && kept3.val === 'Typed while it loads', `${label}: left and opened again, the unsaved words are there (${JSON.stringify(kept3)})`);
+    const awayAndBack = async () => {
+      await page.evaluate(() => { document.getElementById('notestext').dataset.before = '1'; history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.waitForSelector('#albumgrid'); await page.goBack(); return redrawnBox();
+    };
+    await page.click('#notescancel'); const backAgain = await awayAndBack(); const gone = await box();
+    check(backAgain && !gone.open && gone.val === 'Saved liner note', `${label}: cancelled words are gone, also when the page is opened again (${JSON.stringify(gone)})`);
+
+    // Typed on after Save, while the page is read again with the saved note: the box stays with the new words and the focus
+    const saveWith = async (words) => { await page.click('#notesbtn'); await page.fill('#notestext', words); await page.evaluate(() => { document.getElementById('notestext').dataset.before = '1'; }); await page.click('#notessave'); };
+    let letRead; const readsSave = stateSim.itemReads; stateSim.gate = new Promise((r) => { letRead = r; });
+    await saveWith('First words');
+    const reading = await until(() => stateSim.itemReads > readsSave, 8000);
+    await page.focus('#notestext'); await page.keyboard.press('End'); await page.keyboard.type(' and more');
+    stateSim.gate = null; letRead();
+    const onDrawn = await redrawnBox(); const on = await box();
+    check(reading && onDrawn && on.open && on.val === 'First words and more' && on.on && stateSim.review.text === 'First words', `${label}: words typed after Save stay when the saved note is drawn (${JSON.stringify(on)})`);
+    await page.click('#notescancel');
+
+    // Cancel and Edit while a save is on its way: the box shows the saved note after it, not the older one as if typed
+    let letPut; const putsBefore = stateSim.puts.length; stateSim.putGate = new Promise((r) => { letPut = r; });
+    await saveWith('Second words');
+    const putting = await until(() => stateSim.puts.length > putsBefore, 8000);
+    await page.click('#notescancel'); await page.click('#notesbtn');
+    stateSim.putGate = null; letPut();
+    const newDrawn = await redrawnBox(); const fresh = await box();
+    check(putting && newDrawn && fresh.open && fresh.val === 'Second words', `${label}: the notes box opened during a save gets the saved note (${JSON.stringify(fresh)})`);
+    await page.click('#notescancel');
+
+    // Put back to what it held when opened, while the save of other words is on its way: that is a change too
+    let letPut2; const putsBefore2 = stateSim.puts.length; stateSim.putGate = new Promise((r) => { letPut2 = r; });
+    await saveWith('Third words');
+    const putting2 = await until(() => stateSim.puts.length > putsBefore2, 8000);
+    await page.fill('#notestext', 'Second words');
+    stateSim.putGate = null; letPut2();
+    const undoDrawn = await redrawnBox(); const undone = await box();
+    check(putting2 && undoDrawn && undone.open && undone.val === 'Second words', `${label}: words put back during a save stay (${JSON.stringify(undone)})`);
+    await page.reload(); await page.waitForSelector('#notesbtn:not([hidden])');
+
+    // A star saved while you go to the same song under its other id: that page shows it
+    let letStar; const putsStar = stateSim.puts.length; stateSim.putGate = new Promise((r) => { letStar = r; });
+    await page.click('#stars [data-rate="4"]');
+    const starring = await until(() => stateSim.puts.length > putsStar, 8000);
+    const heldReview = { ...stateSim.review }; stateSim.review = { ...heldReview, rating: 6 }; // (not saved yet)
+    await page.evaluate((id) => { document.querySelector('#stars').dataset.before = '1'; history.pushState(null, '', `/song/${id}`); dispatchEvent(new PopStateEvent('popstate')); }, OTHER_ID);
+    const oldStar = await page.waitForFunction(() => { const s = document.querySelector('#stars'); return !!s && !s.dataset.before && document.querySelector('#stars [data-rate="6"]').getAttribute('aria-pressed') === 'true'; }, null, { timeout: 8000 }).then(() => true, () => false);
+    stateSim.review = heldReview; stateSim.putGate = null; letStar();
+    const newStar = await page.waitForFunction(() => document.querySelector('#stars [data-rate="4"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 8000 }).then(() => true, () => false);
+    check(starring && oldStar && newStar, `${label}: a star saved after going to the song's other page shows there (${JSON.stringify({ starring, oldStar, newStar })})`);
+    await fx.go(page, '/song/lib-1'); await page.waitForSelector('#notesbtn:not([hidden])');
+
+    await page.click('#notesbtn');
     await page.fill('#notestext', 'Updated note');
     if (width === 360) await page.screenshot({ path: path.join(SHOTS, `after-notes-edit-${label}.png`) });
     await page.click('#notessave');
-    await page.waitForFunction(() => document.getElementById('notes')?.textContent === 'Updated note', null, { timeout: 4000 });
+    await page.waitForFunction(() => document.getElementById('notes')?.textContent === 'Updated note', null, { timeout: 8000 });
     check(stateSim.puts.some((p) => p.text === 'Updated note'), `${label}: Save persists updated note`);
 
     // 3. Hero tag input ignores IME Escape while normal Escape closes
@@ -186,8 +274,9 @@ async function runCase(browser, label, width, { mobile = false, android = false 
     await page.keyboard.press('Escape');
     check(await page.evaluate(() => !document.querySelector('#htags input[data-htag-add]')), `${label}: hero tag input normal Escape closes`);
 
-    // 4. Bookmarks #filter and Albums #filter ignore IME Escape while normal Escape clears
-    for (const [route, rowSel, term] of [['/favourites', '#favsongs .track:not(.filtered)', 'Special'], ['/albums', '#albumgrid .tile', 'Unique']]) {
+    // 4. The #filter of Bookmarks, Albums, Collections and Your tags ignores IME Escape while normal Escape clears
+    for (const [route, rowSel, term] of [['/favourites', '#favsongs .track:not(.filtered)', 'Special'], ['/albums', '#albumgrid .tile', 'Unique'],
+      ['/playlists', '#pllist [data-pl]:not([hidden])', 'Rare'], ['/tags', '#yourtags [data-ytrow]', 'rare']]) {
       await fx.go(page, route);
       await page.waitForSelector('#filter');
       await page.fill('#filter', term);

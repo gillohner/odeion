@@ -234,6 +234,12 @@
         exclude: cur.exclude || {},
       });
 
+      // (more tags than the node takes for these rules: it says so)
+      const overTags = (n = (cur.tags || []).length) => {
+        const all = cur.reach !== 'me' && cur.match === 'all'; const most = cur.reach === 'me' ? 20 : all ? 3 : 5;
+        if (n > most) toast(`Up to ${most} tags${all ? ' when matching all' : ''}`, 'error');
+        return n > most;
+      };
       const addTag = (raw) => {
         // (20 characters as the node counts them: an emoji is one; a comma from a phone's keyboard parts two)
         const some = String(raw || '').split(',').map((x) => [...cleanTag(x)].slice(0, 20).join('')).filter(Boolean);
@@ -241,11 +247,7 @@
         sync();
         const fresh = [...new Set(some)].filter((x) => !(cur.tags || []).includes(x));
         if (!fresh.length) { $('#smtagq').value = ''; return; }
-        const maxTags = cur.reach !== 'me' ? (cur.match === 'all' ? 3 : 5) : 20;
-        if (cur.tags.length + fresh.length > maxTags) {
-          toast(`Up to ${maxTags} tags${cur.reach !== 'me' && cur.match === 'all' ? ' when matching all' : ''}`, 'error');
-          return false;
-        }
+        if (overTags(cur.tags.length + fresh.length)) return false;
         cur.tags = [...cur.tags, ...fresh];
         const tb = $('#smtagq', main); if (tb) tb.value = '';
         draw('#smtagq');
@@ -277,30 +279,27 @@
             try {
               const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
               const live = $('#smtagq', main);
-              if (!$('#smtaghits') || !live || live.value.trim().replace(/^#+/, '') !== q) return;
+              const hits = $('#smtaghits', main); // (the page may have been drawn again meanwhile)
+              if (!hits || !live || live.value.trim().replace(/^#+/, '') !== q) return;
               const mine = (res.mine || []).map((t) => ({ label: t.label, note: `Your tag · ${t.count}`, own: true }));
               const others = (res.others || []).filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
               const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
-              tagHits.innerHTML = all.length
+              hits.innerHTML = all.length
                 ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
                 : '';
-              $$('[data-smtagpick]', tagHits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick));
+              $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick));
             } catch { if (tagHits) tagHits.innerHTML = ''; }
           }, 180);
         };
       }
-      const warnOverTags = () => {
-        const maxTags = cur.reach !== 'me' ? (cur.match === 'all' ? 3 : 5) : 20;
-        if ((cur.tags || []).length > maxTags) toast(`Up to ${maxTags} tags${cur.reach !== 'me' && cur.match === 'all' ? ' when matching all' : ''}`, 'error');
-      };
       $$('[data-smreach]', main).forEach((b, k, all) => {
-        b.onclick = () => { sync(); cur.reach = b.dataset.smreach; warnOverTags(); draw(`[data-smreach="${b.dataset.smreach}"]`); preview(); };
+        b.onclick = () => { sync(); cur.reach = b.dataset.smreach; overTags(); draw(`[data-smreach="${b.dataset.smreach}"]`); preview(); };
         b.onkeydown = (e) => {
           const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
           if (!step) return;
           e.preventDefault();
           const next = all[(k + step + all.length) % all.length];
-          sync(); cur.reach = next.dataset.smreach; warnOverTags(); draw(`[data-smreach="${cur.reach}"]`); preview();
+          sync(); cur.reach = next.dataset.smreach; overTags(); draw(`[data-smreach="${cur.reach}"]`); preview();
         };
       });
 
@@ -370,7 +369,7 @@
       main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
-        if (e.target.id === 'smtagmatch') { sync(); warnOverTags(); }
+        if (e.target.id === 'smtagmatch') { sync(); overTags(); }
         if (e.target.dataset && e.target.dataset.k === 'field') {
           sync();
           const i = Number(e.target.closest('[data-smrule]').dataset.smrule);
@@ -397,6 +396,7 @@
         }
         sync();
         if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
+        if (overTags()) { $('#smtagq').focus(); return; }
         const had = document.activeElement === $('#smsave');
         lockEdit(true);
         try {

@@ -40,7 +40,7 @@ const makePerson = (id, name, following) => ({
   following_count: 5,
   bio: 'Listener of synth and classical.',
   profile_url: id === PK3 ? 'javascript:alert(1)' : `https://pubky.app/profile/${id}`,
-  links: id === PK3 ? [{ title: 'Good', url: 'https://example.org/ok' }, { title: 'Bad', url: 'javascript:alert(1)' }, { title: 'Empty', url: '' }] : [],
+  links: id === PK3 ? [{ title: 'Good', url: 'https://example.org/ok' }, { title: 'Bad', url: 'javascript:alert(1)' }, { title: 'Empty', url: '' }, { title: 'No scheme', url: 'example.org/me' }] : [],
   tags: [['ambient', 4], ['techno', 2]],
   tagged: Array.from({ length: 12 }, (_, k) => ({ kind: 'song', id: 'lib-1', title: `Tagged song ${k + 1}`, subtitle: 'Sefa' })),
 });

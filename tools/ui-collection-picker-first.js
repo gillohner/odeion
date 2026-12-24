@@ -144,7 +144,7 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
-        // 7. Partial failure in Select -> Add to collection... (track_ids succeeds, uris fails) still updates summary
+        // 7. A mixed pick in Select -> Add to collection... is one request: refused, nothing of it is counted as added
         const mixedA = { ...fx.track, id: 1, title: 'Local Song', album: { id: 8, title: 'Mixed Album' }, mbid: null, canonical_uri: null };
         state.fixtures['/item/album/lib-8'] = {
           body: {
@@ -155,10 +155,9 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
             ],
           },
         };
-        let postsC1 = 0;
+        const sentC1 = [];
         await page.route('**/v1/playlists/c1/items', async (r) => {
-          postsC1++;
-          if (postsC1 === 1) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...cOlder, items: 4, updated_at: 500 } }) });
+          sentC1.push(r.request().postDataJSON());
           return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Failed uris' }) });
         });
         await fx.go(page, '/album/lib-8');
@@ -168,12 +167,14 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.locator('#isongs .selbox input').nth(1).check();
         await tap('.selbar [data-sel="playlist"]');
         await page.waitForSelector('dialog[open] [data-ppi]');
+        const beforeRefused = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
         const olderBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Older mix' }).first();
         await says(page, 'Failed uris', () => (phone ? olderBtn.tap() : olderBtn.click()));
         await tap('.selbar [data-sel="playlist"]');
         await page.waitForSelector('dialog[open] [data-ppi]');
         const partialRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
-        check(partialRefreshed.length === 2 && partialRefreshed[0].name === 'Older mix' && /4 items/.test(partialRefreshed[0].sub), `${at} partial Select add updates picker count and recent order (${JSON.stringify(partialRefreshed)})`);
+        check(JSON.stringify(sentC1) === JSON.stringify([{ track_ids: [1], uris: ['https://tidal.com/track/999'] }]), `${at} a mixed Select add is one request (${JSON.stringify(sentC1)})`);
+        check(beforeRefused.length === 2 && JSON.stringify(partialRefreshed) === JSON.stringify(beforeRefused), `${at} a refused mixed Select add changes no count or order (${JSON.stringify(partialRefreshed)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 

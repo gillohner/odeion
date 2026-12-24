@@ -235,7 +235,7 @@
   // over from a fresh page, so nothing of the old session lingers; it says why.
   const signedOut = () => document.body.classList.contains('signedout');
   const sessionEnded = async (sent = state.token) => {
-    if (sent !== state.token) return; // an answer to an older token: this one may be fine
+    if (accountForgotten || sent !== state.token) return; // the page is going already; or an answer to an older token: this one may be fine
     if (!state.token) { let why; try { why = sessionStorage.getItem('pm.loginWhy'); sessionStorage.removeItem('pm.loginWhy'); } catch { /* no reason */ } showLogin(why); return; }
     closeTransients();
     forgetAccount();

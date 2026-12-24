@@ -799,6 +799,7 @@ async function runClockCases(browser) {
     try {
       await fx.go(page, '/library');
       await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
+      const at = () => page.evaluate(() => navigation.currentEntry.index); const before = await at();
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden])', { timeout: 5000 });
       await page.click('#jobchip');
@@ -809,7 +810,8 @@ async function runClockCases(browser) {
       await page.click('#jobpop [data-jact="pause"]');
       await reloaded;
       await page.waitForSelector('#loginpage:not([hidden])', { timeout: 15000 });
-      check(await page.evaluate(() => !(history.state && history.state.transient)), 'sessionEnded reload: pops transient history state before reloading');
+      check(await at() === before, `sessionEnded reload: the panels' step is taken back before the reload, so the first Back works (${before} -> ${await at()})`);
+      check(/session ended/i.test(await page.textContent('#loginwhy')), `sessionEnded reload: Log in says why (${await page.textContent('#loginwhy')})`);
       check(state.errors.length === 0, `sessionEnded reload: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }

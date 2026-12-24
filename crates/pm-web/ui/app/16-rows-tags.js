@@ -534,9 +534,11 @@
   let heroPub = { page: null, by: new Map() };
   let heroPubAsk = 0;
   function forgetHeroPub() { heroPub.by = new Map(); }
+  // (the page itself couldn't be read: its Try again; or it is gone: Back)
+  const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
+  const heroFallbackFocus = () => firstShown('[data-failed] [data-retry]', main) || firstShown('[data-back]', main);
   // Tracks keyboard focus on an in-flight hero tag action (add/remove/move) so a redraw returns
   // focus unless the user acted elsewhere or left the page meanwhile.
-  const heroFallbackFocus = () => [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown) || [...main.querySelectorAll('[data-back]')].find(shown);
   const trackHeroFocus = (el, page) => {
     const had = document.activeElement === el; const gen = navGen; const sig = navCtl.signal;
     let acted = false; const mine = (e) => { if (!e.repeat) acted = true; }; // (a key still held is not a new press)
@@ -613,7 +615,6 @@
       }
     }
   };
-  const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
   // (after a tag was added, or the song matched: the group's +, else its Try again, else what it shows)
   const heroAddFocus = (nb, scope) => [`[data-htag-plus="${scope}"]`, `[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`, `[data-htag-more="${scope}"]`, `.tgroup[data-tag-scope="${scope}"] button`].map((s) => firstShown(s, nb)).find(Boolean) || null;
   // Where the focus goes in a group of tags drawn again: its Try again, its +, else (a tag being typed hides
@@ -732,7 +733,7 @@
         } finally { if (heroMatching.get(ht.page) === mark) heroMatching.delete(ht.page); act.stop(); }
         if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
         const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);
-        const to = (!m && nb && heroAddFocus(nb, 'song')) || m || firstShown('#iplay', main) || firstShown('[data-failed] [data-retry]', main) || firstShown('[data-back]', main);
+        const to = (!m && nb && heroAddFocus(nb, 'song')) || m || firstShown('#iplay', main) || heroFallbackFocus();
         if (to) to.focus({ preventScroll: true });
       })();
       heroMatching.set(ht.page, mark);
@@ -816,6 +817,7 @@
   // at once would each send the other's old value. They also go on when the page is left meanwhile)
   const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last }
   let reviewKey = null; // (the item whose stars are on the page)
+  const notesDrafts = new Map(); // item -> { ta, was, gen, mark }: its open notes box, what it held when opened, and that opening (the same over redraws)
   let starBack = null; // { star, gen }: the star the focus comes back to with a save's redraw (it shows what is saved, not that star's value)
   const bindReviewRow = (ref, r) => {
     const stars = $('#stars'); if (!stars) return;
@@ -832,6 +834,7 @@
       // (the star that is shown as set, and is what is saved, pressed again clears the rating)
       const next = rate && !s.rates && cur === val && s.rating === val ? null : val;
       reviewSaving.set(key, s); s.n++; if (rate) { s.rates++; notesOff(); }
+      const mark = rate ? null : (notesDrafts.get(key) || {}).mark;
       const sent = s.last.then(async () => {
         const rating = rate ? next : s.rating; const text = rate ? s.text : val;
         if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString()); else await api('PUT', '/reviews', { ...ref, rating, text });
@@ -839,12 +842,16 @@
       }).finally(() => { s.n--; if (rate) s.rates--; });
       s.last = sent.catch(() => {});
       try { await sent; } catch (e) { act.stop(); notesOff(); toast(e.message, 'error'); return; }
+      // (the redraw closes the box, unless it was changed since Save; a box closed and opened again meanwhile stays, with the saved note)
+      const dr = !rate && notesDrafts.get(key);
+      if (dr && dr.mark === mark) { if (dr.ta.value.trim() === val) { dr.was = dr.ta.value; dr.gen = -1; } else dr.was = val; }
       toast('Review saved');
       if (gen !== navGen) {
         // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
-        const same = () => state.view === 'item' && !!state.viewArg && state.viewArg.kind === k0 && state.viewArg.id === id0;
-        if (same() && lastDrawing && lastDrawing.on) await lastDrawing.done;
-        if (same()) { const box = $('#notesedit'); if (box && !box.hidden) notesOff(); else render(); }
+        // (also the same item under its other id, a library song's own and its match's)
+        const same = () => state.view === 'item' && !!state.viewArg && ((state.viewArg.kind === k0 && state.viewArg.id === id0) || (reviewKey === key && !!$('#stars', main)));
+        if (state.view === 'item' && lastDrawing && lastDrawing.on) await lastDrawing.done;
+        if (same()) render();
         return;
       }
       // (outside the queue: a redraw of a page left meanwhile never ends)
@@ -877,7 +884,14 @@
     }
     const ed = $('#notesedit');
     if (ed) ed.onkeydown = (e) => { if (escKey(e)) { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
-    $('#notesbtn').onclick = () => { $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } $('#notestext').focus(); };
-    $('#notescancel').onclick = () => { const nt = $('#notestext'); if (nt) nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
-    $('#notessave').onclick = () => save('notes', $('#notestext').value.trim());
+    // The box stays open with what is typed in it, and the cursor's place, when the page is drawn again: after
+    // a star, a tag, or an answer that was on its way when it was opened. Left and opened again: only if something was typed
+    const nt = $('#notestext');
+    const openNotes = (was, mark) => { notesDrafts.set(key, { ta: nt, was, gen: navGen, mark }); $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } };
+    const dr = notesDrafts.get(key); const typed = !!dr && dr.ta.value !== dr.was;
+    if (typed) nt.value = dr.ta.value;
+    if (typed || (dr && dr.gen === navGen)) { nt.setSelectionRange(dr.ta.selectionStart, dr.ta.selectionEnd); openNotes(typed ? dr.was : nt.value, dr.mark); } else notesDrafts.delete(key);
+    $('#notesbtn').onclick = () => { openNotes(nt.value, {}); nt.focus(); };
+    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
+    $('#notessave').onclick = () => save('notes', nt.value.trim());
   };

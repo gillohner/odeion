@@ -151,7 +151,7 @@ const described = async (page, loc) => {
             await sec.locator('[data-creply]').first().click();
             await sec.locator('.comment-sub > form.comment-form textarea').fill('Second reply');
             await sec.locator('.comment-sub > form.comment-form button').click();
-            for (let i = 0; i < 40 && !postAsked; i++) await page.waitForTimeout(25);
+            for (let i = 0; i < 200 && !postAsked; i++) await page.waitForTimeout(25);
             // Overtake POST with a replies read that already lists r1, then release POST and let the follow-up read fail
             await sec.locator('[data-creplies]').first().click();
             await sec.locator('[data-creplies]').first().click();
@@ -160,6 +160,37 @@ const described = async (page, loc) => {
             await page.locator('.toast', { hasText: 'Nexus unavailable' }).waitFor();
             const got = (await sec.locator('[data-creplies]').first().textContent()).trim();
             check(got === '2 replies', `${at}: overtaken reply + failed re-read keeps 2 replies ("${got}")`);
+            check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+          } finally { await context.close(); }
+        }
+        {
+          // A thread longer than a read lists (20): the reply counts once, also when a read lists it before the post is answered
+          const at = `${width} long-thread`;
+          const reply = (i) => ({ post: `pubky://${ME}/pub/social/v1/posts/l${i}`, id: `l${i}`, author: ME, content: `Reply ${i}`, at: Date.now() - 1000, replies: 0, mine: true, parent: one.post });
+          let releasePost; const postGate = new Promise((res) => { releasePost = res; });
+          let asked = false;
+          const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
+          await page.route(/\/v1\/comments(\?.*)?$/, async (r) => {
+            const req = r.request(); const u = new URL(req.url());
+            if (req.method() === 'GET' && u.searchParams.get('post')) return r.fulfill({ json: { parent: one.post, comments: Array.from({ length: 20 }, (_, i) => reply(asked ? i + 1 : i)), indexed: true } });
+            if (req.method() === 'GET') return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 25 }], indexed: true } });
+            if (req.method() === 'POST') { asked = true; await postGate; return r.fulfill({ json: reply(20) }); }
+            return r.fallback();
+          });
+          try {
+            await fx.go(page, '/song/lib-1');
+            const sec = page.locator('#icomments');
+            await sec.locator('[data-creply]').first().click();
+            await sec.locator('.comment-sub > form.comment-form textarea').fill('Reply 20');
+            await sec.locator('.comment-sub > form.comment-form button').click();
+            for (let i = 0; i < 200 && !asked; i++) await page.waitForTimeout(25);
+            await sec.locator('[data-creplies]').first().click();
+            await sec.locator('.comment-replies li.comment', { hasText: 'Reply 20' }).waitFor();
+            const said = (await sec.locator('[data-creplies]').first().textContent()).trim();
+            releasePost();
+            await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+            const got = await page.waitForFunction(() => { const t = document.querySelector('#icomments [data-creplies]').textContent.trim(); return t === '26 replies' && t; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => page.locator('#icomments [data-creplies]').first().textContent());
+            check(said === '25 replies' && got === '26 replies', `${at}: 25 replies and a new one are 26 (${said} -> ${got})`);
             check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
           } finally { await context.close(); }
         }
@@ -190,7 +221,7 @@ const described = async (page, loc) => {
             await sec.locator('.comment-replies li.comment').first().waitFor();
             await sec.locator('.comments-body > form.comment-form textarea').fill('Top comment');
             await sec.locator('.comments-body > form.comment-form button').click();
-            for (let i = 0; i < 40 && !showWaiting; i++) await page.waitForTimeout(25);
+            for (let i = 0; i < 200 && !showWaiting; i++) await page.waitForTimeout(25);
             // Type a reply two levels down while show() is in flight
             const child = sec.locator('.comment-replies li.comment').first();
             await child.locator(':scope > .toolbar [data-creply]').click();

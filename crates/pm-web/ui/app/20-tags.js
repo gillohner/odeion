@@ -102,7 +102,7 @@
     if (!canTag()) { resolve(false); return; }
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
-    const itemNoun = multi && items.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
+    const itemNoun = multi ? rowsNoun(items) : 'songs';
     const target = multi ? null : targetOrList;
     if (!multi && !target) { toast('Nothing to tag for this item'); resolve(false); return; }
 
@@ -164,7 +164,7 @@
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = async () => {
             // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy during the request)
-            const lbl = b.dataset.tdrm;
+            const lbl = b.dataset.tdrm; $('#tdmsg', d).textContent = '';
             const rmBtns = $$('[data-tdrm]', body);
             const idx = rmBtns.indexOf(b);
             const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
@@ -225,12 +225,14 @@
       }
       const all = $$('[data-tsugg]', d).map((b) => b.dataset.tsugg); const at = from ? all.indexOf(raw) : -1;
       const r = await api('PUT', '/tags', { ...target, label });
+      // (a suggestion pressed: on to the next one, unless you have gone to something else in the dialog)
+      const cur = document.activeElement; const onIt = !!from && (cur === from || !d.contains(cur) || (!from.isConnected && cur.dataset.tsugg === raw));
       dlgGen++; // (a read from before this hasn't got the tag)
       markTagNoticeSeen();
       if (applied && !applied.some((x) => x.label === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
       removeFromSug(label);
       say(`Tagged #${label}`);
-      paint(at < 0 ? null : all[at + 1] || all[at - 1] || '');
+      paint(at < 0 || !onIt ? null : all[at + 1] || all[at - 1] || '');
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
       landed();
     };
@@ -292,24 +294,14 @@
   });
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
-  let yourTagsGen = 0; let ytPendingFocus = null;
+  let yourTagsGen = 0; let ytBusy = false; let ytPendingFocus = null; let ytTicks = null; // { gen, set }: the ticked tags, kept while the page is drawn again
   const renderYourTagsPage = async (apiFn) => {
     const mine = ++yourTagsGen;
     const live = () => state.view === 'tags' && mine === yourTagsGen;
     const again = redrawing('tags');
-    const keep = again ? keepPlace(main) : null;
     const pendingFocus = ytPendingFocus && ytPendingFocus.gen === navGen ? ytPendingFocus.focus : null;
     ytPendingFocus = null;
     const act = watchAct(!!pendingFocus);
-    const prevFilter = again ? ($('#filter', main)?.value || '') : '';
-    const prevAct = again && main.contains(document.activeElement) ? document.activeElement : null;
-    const prevFocusKey = prevAct?.dataset?.ytrename ? ['rename', prevAct.dataset.ytrename]
-      : prevAct?.dataset?.ytdel ? ['del', prevAct.dataset.ytdel]
-        : prevAct?.dataset?.ytpick ? ['pick', prevAct.dataset.ytpick]
-          : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
-            : prevAct?.id === 'filter' ? ['filter', '']
-              : prevAct?.id === 'ytagain' ? ['again', '']
-                : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
     if (!again) loading();
     const hsNoteOf = (hs) => {
       if (!hs) return '';
@@ -329,9 +321,21 @@
       main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack('genres');
       retryOn(main, () => render());
+      const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
     }
     if (!live()) { act.stop(); return; }
+    // (read now, not before the answer: what you typed or moved to meanwhile stays)
+    const keep = again ? keepPlace(main) : null;
+    const prevFilter = again ? ($('#filter', main)?.value || '') : '';
+    const prevAct = again && main.contains(document.activeElement) ? document.activeElement : null;
+    const prevFocusKey = prevAct?.dataset?.ytrename ? ['rename', prevAct.dataset.ytrename]
+      : prevAct?.dataset?.ytdel ? ['del', prevAct.dataset.ytdel]
+        : prevAct?.dataset?.ytpick ? ['pick', prevAct.dataset.ytpick]
+          : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
+            : prevAct?.id === 'filter' ? ['filter', '']
+              : prevAct?.id === 'ytagain' ? ['again', '']
+                : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -341,20 +345,19 @@
       byLabel.set(row.label, cur);
     }
     const entries = [...byLabel.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-    const selected = new Set(); let ytBusy = false;
-    const trackDialogAct = (btn) => {
-      const had = document.activeElement === btn; const gen = navGen; let acted = false;
-      const ctl = new AbortController();
-      if (had) {
-        if (navCtl) navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });
-        const mark = (ev) => { if (!ev.repeat && !(ev.target && ev.target.closest && ev.target.closest('dialog[open]'))) acted = true; };
-        for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
-      }
+    const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => byLabel.has(l)) : []); ytTicks = { gen: navGen, set: selected };
+    const oneAtATime = () => { if (ytBusy) toast('The last change is still being saved'); return ytBusy; };
+    // (a change's end reads the tags again whichever draw it began in: the page may have been drawn, or left and opened, since)
+    const here = () => state.view === 'tags';
+    // (Rename, Merge and Remove: the focus comes back to what the press was on, unless you went on
+    // elsewhere meanwhile; what is done in the dialog belongs to the press)
+    const ytPress = (btn) => {
+      const had = document.activeElement === btn; const gen = navGen; const act = watchAct(had, 'dialog');
+      const mine = () => had && !act.acted() && gen === navGen && here();
       return {
-        canFocus: () => had && !acted && gen === navGen && live(),
-        restore: () => { ctl.abort(); if (had && !acted && gen === navGen && live() && lostFocus() && btn.isConnected && !btn.disabled) btn.focus({ preventScroll: true }); },
-        stop: () => ctl.abort(),
-        gen,
+        gen, mine, stop: act.stop, restore: () => { if (mine() && lostFocus() && btn.isConnected && !btn.disabled) btn.focus({ preventScroll: true }); },
+        // (refused, or no answer: some of it may be done, so the tags are read again; the ticks and the focus stay)
+        failed: (er, focus) => { toast(er.message, 'error'); invalidateTagCaches(); if (mine()) ytPendingFocus = { gen, focus }; if (here()) render(); },
       };
     };
     const partial = !!(data.homeserver && data.homeserver.stale);
@@ -394,9 +397,9 @@
       });
       $$('[data-ytopen]', list).forEach((b) => b.onclick = () => setView('tag', b.dataset.ytopen));
       $$('[data-ytrename]', list).forEach((b) => b.onclick = async () => {
-        if (ytBusy) return;
+        if (oneAtATime()) return;
         const from = b.dataset.ytrename;
-        const tr = trackDialogAct(b);
+        const tr = ytPress(b);
         try {
           const r = await choiceDialog({
             title: `Rename #${from}`,
@@ -417,23 +420,22 @@
           try {
             const rep = await apiFn('POST', '/tags/rename', { from, to });
             saidEdit(there ? `Merged #${from} into #${rep.to}` : `Renamed #${from} to #${rep.to}`, rep);
-            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
+            if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
-            if (live()) render();
+            if (here()) render();
           } catch (er) {
-            toast(er.message, 'error');
-            tr.restore();
+            tr.failed(er, ['rename', from]);
           } finally { ytBusy = false; }
         } finally { tr.stop(); }
       });
       $$('[data-ytdel]', list).forEach((b) => b.onclick = async () => {
-        if (ytBusy) return;
+        if (oneAtATime()) return;
         const lbl = b.dataset.ytdel;
         const item = entries.find((x) => x.label === lbl);
         const visLabels = $$('[data-ytdel]', list).map((x) => x.dataset.ytdel);
         const idx = visLabels.indexOf(lbl);
         const nextDel = (idx >= 0 && (visLabels[idx + 1] || visLabels[idx - 1])) || '';
-        const tr = trackDialogAct(b);
+        const tr = ytPress(b);
         try {
           const ok = await choiceDialog({
             title: `Remove #${lbl}?`,
@@ -445,12 +447,11 @@
           try {
             await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
             toast(`Removed #${lbl}`);
-            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
+            if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
             invalidateTagCaches();
-            if (live()) render();
+            if (here()) render();
           } catch (er) {
-            toast(er.message, 'error');
-            tr.restore();
+            tr.failed(er, ['del', lbl]);
           } finally { ytBusy = false; }
         } finally { tr.stop(); }
       });
@@ -466,15 +467,15 @@
     if (f) {
       if (prevFilter) f.value = prevFilter;
       f.oninput = drawList;
-      f.onkeydown = (e) => { if (e.key === 'Escape') { if (f.value) { f.value = ''; drawList(); } else f.blur(); } };
+      clearOnEsc(f, drawList);
     }
     const mb = $('#ytmerge', main);
     if (mb) {
       mb.onclick = async () => {
-        if (ytBusy) return;
+        if (oneAtATime()) return;
         const sources = [...selected];
         if (sources.length < 2 || sources.length > most) return;
-        const tr = trackDialogAct(mb);
+        const tr = ytPress(mb);
         try {
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
@@ -488,12 +489,12 @@
           try {
             const rep = await apiFn('POST', '/tags/merge', { sources, to });
             saidEdit(`Merged into #${rep.to}`, rep);
-            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
+            selected.clear(); if (ytTicks && ytTicks.gen === tr.gen) ytTicks.set.clear(); // (drawn again meanwhile: its own ticks)
+            if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
-            if (live()) render();
+            if (here()) render();
           } catch (er) {
-            toast(er.message, 'error');
-            tr.restore();
+            tr.failed(er, ['merge', '']);
           } finally { ytBusy = false; }
         } finally { tr.stop(); }
       };

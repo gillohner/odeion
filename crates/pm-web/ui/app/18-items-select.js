@@ -174,25 +174,26 @@
     };
     showFieldDialog(d, $('#ppq', d), { submit });
   }); };
-  // Split rows into library track ids and canonical/page URIs for Add to collection…
+  // (what a list of rows is called: an album or a link among them makes it items)
+  const rowsNoun = (rows) => (rows.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs');
+  // What Add to collection… sends for a list of rows. All library songs go by their ids. In a mixed list each
+  // row goes by its address, so the collection keeps the list's order; a library song without an address goes
+  // by its id and stays on this node (stayNote), and a row with neither is left out, which the toast says.
   const collectionItems = (rows, fallbackUri = null) => {
-    const list = rows || [];
-    const lib = list.filter((t) => t && t.track_id != null).map((t) => ({ id: t.track_id, local: typeof t.id === 'number' ? !trackHasId(t) : (!t.id || /^lib-\d+$/.test(String(t.id))) }));
-    const trackIds = lib.map((t) => t.id);
-    const uriRows = list.filter((t) => t && t.track_id == null);
-    const rowUris = uriRows.map((t) => t.page || (t.id && (uriOf('song', t.id) || null))).filter(Boolean);
-    const usedFallback = !lib.length && !rowUris.length && !!fallbackUri;
-    const uris = usedFallback ? [fallbackUri] : rowUris;
-    const added = trackIds.length + uris.length;
-    const skippedRows = usedFallback ? [] : uriRows.filter((t) => !(t.page || (t.id && uriOf('song', t.id))));
-    const skipped = skippedRows.length;
-    const itemNoun = (xs) => (xs.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs');
-    const noun = usedFallback ? 'items' : itemNoun(list.filter((t) => t && (t.track_id != null || t.page || (t.id && uriOf('song', t.id)))));
-    const localN = lib.filter((t) => t.local).length;
-    const stay = localN ? `${localN === added ? (added === 1 ? 'It stays' : 'They stay') : `${localN} ${localN === 1 ? 'stays' : 'stay'}`} on this node until you pick which song ${localN === 1 ? 'it is' : 'each is'} (the ?)` : '';
-    const skip = skipped ? `${countOf(skipped, itemNoun(skippedRows))} ${skipped === 1 ? 'has' : 'have'} no address yet and ${skipped === 1 ? 'was' : 'were'} left out` : '';
-    const extra = [stay, skip].filter(Boolean).join('. ');
-    return { lib, trackIds, uris, added, skipped, noun, note: extra ? `. ${extra}.` : '' };
+    const list = (rows || []).filter(Boolean); const inLib = (t) => t.track_id != null;
+    const pid = (t) => (typeof t.id === 'number' ? trackPageId(t) : String(t.id || '')); // (a row of the library itself has its number)
+    const at = (t) => (pid(t) && uriOf('song', pid(t))) || '';
+    // (a library song's address is its match, or in a collection what the collection has; not its `page`, which can be the node's own library:track:<n>)
+    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : t.page || at(t)) || null;
+    const allLib = list.every(inLib); const byId = (t) => inLib(t) && (allLib || !addr(t));
+    const trackIds = list.filter(byId).map((t) => t.track_id);
+    const rowUris = list.filter((t) => !byId(t)).map(addr).filter(Boolean);
+    const alone = !trackIds.length && !rowUris.length && !!fallbackUri; // (the page itself: an album whose songs have no address)
+    const uris = alone ? [fallbackUri] : rowUris;
+    const goes = list.filter((t) => byId(t) || addr(t)); const left = alone ? [] : list.filter((t) => !byId(t) && !addr(t));
+    const stay = stayNote(goes.map((t) => ({ local: byId(t) && !/^https?:/.test(at(t)) })));
+    const skip = left.length ? `${stay ? ' ' : '. '}${countOf(left.length, rowsNoun(left))} ${left.length === 1 ? 'has' : 'have'} no address yet and ${left.length === 1 ? 'was' : 'were'} left out.` : '';
+    return { trackIds, uris, added: trackIds.length + uris.length, skipped: left.length, noun: alone ? 'items' : rowsNoun(goes), note: stay + skip };
   };
   const postColBody = (col, extra = {}) => ({
     ...extra,
@@ -217,7 +218,7 @@
     if (offers('collections')) await readPlaylists();
     if (signedOut() || accountForgotten) return;
     const col = collectionItems(o.songs, o.uri);
-    const trackIds = col.trackIds;
+    const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;
     // What only a song's menu has (its Download, Bookmarks, Start radio, its page, Edit tags…, Remove from library):
     // an album, artist or collection page with one song keeps its own menu (o.kind), as with two;
@@ -584,7 +585,7 @@
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
-            if (!col.added) { toast(`Nothing here can be added to a collection: ${picked.length === 1 ? 'this song has' : 'these songs have'} no address yet`); return; }
+            if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
@@ -593,8 +594,7 @@
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const tagNoun = toTag.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
-            const didTag = await openTagDialog(toTag, countOf(toTag.length, tagNoun));
+            const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
             if (didTag) closeSame(job);
           }, false);
         }

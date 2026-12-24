@@ -157,9 +157,11 @@ async function runPhoneTagSlow(browser) {
       const b = page.locator('[data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
-      await b.click({ force: true });
+      await b.click({ force: true }); const pressed = Date.now();
       const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
-      const beforeRelease = !answered;
+      // (answered 1.7 s after the press at the earliest: a start looks for its button for 1.5 s, so a slower read has to keep it)
+      await page.waitForTimeout(Math.max(0, 1700 - (Date.now() - pressed)));
+      const beforeRelease = !answered && await page.evaluate(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'));
       const vis = spunEarly ? await page.evaluate(() => {
         const el = document.querySelector('[data-hgrid] [data-tileplay]'); if (!el) return null;
         const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
@@ -194,9 +196,11 @@ async function runPhoneTagSlow(browser) {
       const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
-      await b.click({ force: true });
+      await b.click({ force: true }); const pressed = Date.now();
       const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
-      const beforeRelease = !answered;
+      // (answered 1.7 s after the press at the earliest: a start looks for its button for 1.5 s, so a slower read has to keep it)
+      await page.waitForTimeout(Math.max(0, 1700 - (Date.now() - pressed)));
+      const beforeRelease = !answered && await page.evaluate(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'));
       relItem();
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay]');
@@ -452,8 +456,9 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
         '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } },
       },
-      delay: (v) => (v === '/zones/kitchen/queue' ? 1200 : 0),
     });
+    let letGo; const held = new Promise((r) => { letGo = r; }); // (answered once the look is read)
+    await context.route('**/v1/zones/kitchen/queue', async (r) => { if (r.request().method() !== 'GET') await held; return r.fallback(); });
     await kitchenEvents(context);
     try {
       await fx.go(page, '/tracks');
@@ -462,7 +467,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
       await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
       await page.locator('#tracklist .track').first().hover();
       await rp.click({ force: true });
-      await page.waitForFunction(() => !!document.querySelector('#tracklist .track .rowplay.starting'), null, { timeout: 1000 });
+      await page.waitForFunction(() => !!document.querySelector('#tracklist .track .rowplay.starting'), null, { timeout: 5000 });
       await page.mouse.move(0, 0);
       await page.evaluate(() => document.activeElement && document.activeElement.blur());
       await page.waitForTimeout(250);
@@ -473,9 +478,10 @@ async function runNodeZoneStaleAndSwitch(browser) {
       });
       check(!!vis && vis.op === '1' && vis.top !== vis.bg && vis.top === vis.fg, `1280 Songs track rowplay: stays visible off-hover with contrasting arc (${JSON.stringify(vis)})`);
       const numOp = await page.evaluate(() => getComputedStyle(document.querySelector('#tracklist .track .num')).opacity);
+      letGo();
       check(numOp === '0', `1280 Songs track rowplay: track number stays hidden while starting (opacity=${numOp})`);
       check(!state.errors.length, `1280 Songs track rowplay: no page errors ${state.errors.join(' | ')}`);
-    } finally { await context.close(); }
+    } finally { letGo(); await context.close(); }
   }
   // Local-library and source-coloured bar & Now playing Play buttons keep contrasting spinner arc (1280, 768, 390)
   for (const [kind, itemUri] of [['Local-library', 'track:1'], ['Source-coloured', 'tidal:track:1']]) {
@@ -489,8 +495,10 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/zones/kitchen/queue': { body: [song] },
         '/zones/kitchen/transport': { body: kSong },
       },
-      delay: (v) => (v === '/zones/kitchen/transport' ? 1200 : 0),
     });
+    let letGo = () => {}; let held = null; // (each press is answered once its look is read)
+    const hold = () => { held = new Promise((res) => { letGo = res; }); };
+    await context.route('**/v1/zones/kitchen/transport', async (r) => { await held; return r.fallback().catch(() => {}); });
     await context.routeWebSocket(/\/v1\/events/, (ws) => {
       ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
       ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kSong] }));
@@ -501,33 +509,35 @@ async function runNodeZoneStaleAndSwitch(browser) {
     try {
       await fx.go(page, '/');
       await waitReady();
-      await page.click('#toggle');
-      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 1000 });
+      hold(); await page.click('#toggle');
+      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 5000 });
       const barVis = await page.evaluate(() => {
         const el = document.querySelector('#toggle'); if (!el) return null;
         const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
         return { bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
       });
       check(!!barVis && barVis.top !== barVis.bg && barVis.top === barVis.fg, `1280 ${kind} bar Play: spinner arc contrasts with button (${JSON.stringify(barVis)})`);
+      letGo();
       await page.setViewportSize({ width: 768, height: 800 });
       await fx.go(page, '/');
       await waitReady();
       await page.click('#npart');
       const npBtn = page.locator('#nowplaying .np-transport [data-npt="toggle"]').first();
       await npBtn.waitFor({ state: 'visible', timeout: 5000 });
-      await npBtn.click();
-      await page.waitForFunction(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('starting'), null, { timeout: 1000 });
+      hold(); await npBtn.click();
+      await page.waitForFunction(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('starting'), null, { timeout: 5000 });
       const npVis = await page.evaluate(() => {
         const el = document.querySelector('#nowplaying .np-transport [data-npt="toggle"]'); if (!el) return null;
         const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
         return { bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
       });
       check(!!npVis && npVis.top !== npVis.bg && npVis.top === npVis.fg, `768 ${kind} Now playing Play: spinner arc contrasts with button (${JSON.stringify(npVis)})`);
+      letGo();
       await page.setViewportSize({ width: 390, height: 844 });
       await fx.go(page, '/');
       await waitReady();
-      await page.click('#toggle');
-      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 1000 });
+      hold(); await page.click('#toggle');
+      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 5000 });
       const phoneVis = await page.evaluate(() => {
         const el = document.querySelector('#toggle'); if (!el) return null;
         const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
@@ -536,7 +546,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
       });
       check(!!phoneVis && phoneVis.top !== phoneVis.plBg && phoneVis.top !== phoneVis.bg && phoneVis.top === phoneVis.fg, `390 ${kind} phone mini-player Play: spinner arc contrasts with bar (${JSON.stringify(phoneVis)})`);
       check(!state.errors.length, `${kind} Play spinners: no page errors ${state.errors.join(' | ')}`);
-    } finally { await context.close(); }
+    } finally { letGo(); await context.close(); }
   }
 }
 

@@ -166,15 +166,20 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
       await page.waitForSelector('.tagdialog [data-tsugg="late-night"]');
       const putsBeforeKey = writeLog.filter((w) => w.op === 'put').length;
+      // Enter pressed on the heading and still held when the box gets the focus: its repeats send nothing; pressed anew it sends
+      const puts = () => writeLog.filter((w) => w.op === 'put').length - putsBeforeKey;
       await page.fill('#tdinput', 'held-ime');
+      await page.evaluate(() => { const h = document.querySelector('.tagdialog h2'); h.tabIndex = -1; h.focus(); });
+      await page.keyboard.down('Enter');
       await page.focus('#tdinput');
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat: true });
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-      await cdp.detach();
-      await page.waitForTimeout(120);
-      check(writeLog.filter((w) => w.op === 'put').length === putsBeforeKey && await page.$eval('#tdinput', (el) => el.value) === 'held-ime', `${at}: trusted held Enter in tag dialog does not submit`);
-      await page.fill('#tdinput', '');
+      await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); // (trusted repeats)
+      const heldNow = await page.$eval('#tdinput', (el) => ({ val: el.value, ro: el.readOnly }));
+      await page.keyboard.up('Enter');
+      check(heldNow.val === 'held-ime' && !heldNow.ro && puts() === 0, `${at}: a held Enter in the tag dialog does not submit (${JSON.stringify(heldNow)})`);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.tagdialog [data-tdopen="held-ime"]');
+      check(puts() === 1, `${at}: Enter pressed anew sends the tag once (${puts()})`);
+      await page.waitForFunction(() => !document.querySelector('#tdinput').readOnly);
       // Focus stays on suggestion chip (aria-disabled, not disabled) while tag is being saved
       let releasePut; const holdPut = new Promise((r) => { releasePut = r; });
       const origRoute = async (route) => {

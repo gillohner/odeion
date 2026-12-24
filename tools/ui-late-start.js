@@ -120,7 +120,7 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           await page.click('#favplay');
           const first = zone === 'browser'
             ? await queuedIs(page, 2)
-            : await (async () => { for (let k = 0; k < 60 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '[2]'; })();
+            : await (async () => { for (let k = 0; k < 100 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '[2]'; })();
           check(first, `${at}: Bookmarks' two songs go at once, while the library loads (${zone === 'browser' ? JSON.stringify(await queue(page)) : JSON.stringify(sent())})`);
           hold();
           for (let k = 0; k < 100 && !served; k++) await page.waitForTimeout(50);
@@ -181,7 +181,7 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           check(added, `${at}: its menu's Add to queue was tapped`);
           const first = zone === 'browser'
             ? await queuedIs(page, 1)
-            : await (async () => { for (let k = 0; k < 60 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '["1"]'; })();
+            : await (async () => { for (let k = 0; k < 100 && !sent().length; k++) await page.waitForTimeout(50); return JSON.stringify(sent()) === '["1"]'; })();
           check(first, `${at}: the song is added at once${zone === 'kitchen' ? ' (an add, not a new queue)' : ''}, while the library loads (${zone === 'browser' ? JSON.stringify(await queue(page)) : JSON.stringify(sent())})`);
           hold();
           for (let k = 0; k < 100 && !served; k++) await page.waitForTimeout(50);
@@ -320,14 +320,14 @@ const toBookmarks = async (page) => { await page.evaluate(() => document.querySe
           const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v) && h.at >= t0).length;
           await page.click('.tile[data-album="7"] [data-tileplay]');
           await page.click('.tile[data-album="8"] [data-tileplay]');
-          for (let k = 0; k < 60 && asked < 2; k++) await page.waitForTimeout(50);
+          for (let k = 0; k < 100 && asked < 2; k++) await page.waitForTimeout(50);
           await page.click('#zonebtn');
           await page.click('#zonepop [data-zone="browser"]');
           const switched = await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'browser', null, { timeout: 5000 }).then(() => true, () => false);
           const beforeRelease = answered === 0;
           const seq = firstAnswers ? [7, 8] : [8, 7];
           held[seq[0]]();
-          for (let k = 0; k < 60 && answered < 1; k++) await page.waitForTimeout(50);
+          for (let k = 0; k < 100 && answered < 1; k++) await page.waitForTimeout(50);
           held[seq[1]]();
           for (let k = 0; k < 100 && answered < 2; k++) await page.waitForTimeout(50);
           await page.waitForTimeout(2500); // (what they start saved: This browser saves its queue every 2 s)

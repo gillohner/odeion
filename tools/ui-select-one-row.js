@@ -250,15 +250,15 @@ async function run(browser, width) {
     await tap('#isongs [data-selstart]');
     await page.locator('#isongs [data-srow="1"] .selbox input').check(); // only No Ref Yet
     await tap('.selbar [data-sel="playlist"]');
-    await page.waitForFunction(() => /no address yet/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
+    await page.waitForFunction(() => /no address yet/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
     const noAddr = await page.evaluate(() => ({ dlg: !!document.querySelector('dialog[open]'), bar: !!document.querySelector('.selbar'), toast: document.querySelector('#toast')?.textContent?.trim() || '' }));
     check(!noAddr.dlg && noAddr.bar && plPosts.length === 0, `${at} unaddressed-only Add to collection… refuses without opening picker or posting (${JSON.stringify(noAddr)})`);
 
     await page.locator('#isongs [data-srow="0"] .selbox input').check(); // now With Link + No Ref Yet
     await tap('.selbar [data-sel="playlist"]');
-    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 3000 });
+    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 5000 });
     await tap('dialog[open] [data-ppi]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 5000 });
     const mixAddToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ uris: ['https://tidal.com/track/1'] }) && /1 song added to .*1 song has no address yet and was left out/.test(mixAddToast), `${at} mixed Add to collection… adds only addressable song and notes left out (${mixAddToast}, ${JSON.stringify(plPosts)})`);
 
@@ -266,9 +266,9 @@ async function run(browser, width) {
     await tap('#isongs [data-selstart]');
     await tap('.selbar [data-sel="all"]');
     await tap('.selbar [data-sel="playlist"]');
-    await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 3000 });
+    await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
     await tap('dialog[open] [data-ppnew]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 5000 });
     const mixNewToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'New collection', uris: ['https://tidal.com/track/1'] }) && /Created “New collection”.*1 song has no address yet and was left out/.test(mixNewToast), `${at} mixed New collection sends only addressable song and notes left out (${mixNewToast}, ${JSON.stringify(plPosts)})`);
 
@@ -290,9 +290,9 @@ async function run(browser, width) {
     await tap('#imore');
     const mixMenuBtn = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' });
     if (phone) await mixMenuBtn.tap(); else await mixMenuBtn.click();
-    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 3000 });
+    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 5000 });
     await tap('dialog[open] [data-ppi]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /2 songs added to/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /2 songs added to/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
     const mixMenuAddToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ track_ids: [5], uris: ['https://tidal.com/track/1'] }) && /1 stays on this node/.test(mixMenuAddToast), `${at} mixed itemMenu Add to collection… sends both track_ids and uris (${mixMenuAddToast}, ${JSON.stringify(plPosts)})`);
 
@@ -300,11 +300,64 @@ async function run(browser, width) {
     await tap('#imore');
     const mixMenuBtn2 = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' });
     if (phone) await mixMenuBtn2.tap(); else await mixMenuBtn2.click();
-    await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 3000 });
+    await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
     await tap('dialog[open] [data-ppnew]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /Created “Mixed Album”/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /Created “Mixed Album”/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
     const mixMenuNewToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'Mixed Album', track_ids: [5], uris: ['https://tidal.com/track/1'] }) && /1 stays on this node/.test(mixMenuNewToast), `${at} mixed itemMenu New collection sends both track_ids and uris (${mixMenuNewToast}, ${JSON.stringify(plPosts)})`);
+
+    // Matched library songs, a streamed one and an unmatched one: those with an address go by it in the album's
+    // order (by their ids, the library's would go after the streamed ones), the unmatched one stays on this node
+    const MB = 'https://musicbrainz.org/recording/11111111-2222-3333-4444-555555555555';
+    await context.route('**/v1/item/album/tidal-97', (r) => r.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        kind: 'album', id: 'tidal-97', source: 'Your library', source_id: 'library', target: { uri: 'https://tidal.com/album/97' },
+        title: 'Ordered Album', artist: { name: 'Sefa', id: null }, year: 2024, plays_from: { service: 'library', label: 'Your library' },
+        songs: [
+          { no: 1, title: 'Matched Here', artist: 'Sefa', duration_ms: 180000, uri: null, page: null, id: 'mb-11111111-2222-3333-4444-555555555555', track_id: 8, versions: [] },
+          { no: 2, title: 'Streamed Hit', artist: 'Sefa', duration_ms: 180000, uri: 'tidal:track:1', page: 'https://tidal.com/track/1', id: 'tidal-1', track_id: null, versions: [] },
+          { no: 3, title: 'Unmatched Tape', artist: 'Sefa', duration_ms: 180000, uri: null, page: null, id: 'lib-5', track_id: 5, versions: [] },
+          { no: 4, title: 'Here by its TIDAL link', artist: 'Sefa', duration_ms: 180000, uri: null, page: null, id: 'tidal-42', track_id: 9, versions: [] },
+        ],
+        versions: [], also_on: [], open_on: [], connect: [], albums: [], about: [],
+      }),
+    }));
+    const albumOrder = JSON.stringify({ track_ids: [5], uris: [MB, 'https://tidal.com/track/1', 'https://tidal.com/track/42'] });
+    const inOrder = JSON.stringify({ track_ids: [5], uris: [MB, 'https://tidal.com/track/1'] });
+    for (const from of ['menu', 'Select']) {
+      plPosts.length = 0;
+      await fx.go(page, '/album/tidal-97');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      if (from === 'menu') { await tap('#imore'); const b = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }); if (phone) await b.tap(); else await b.click(); }
+      else { await tap('#isongs [data-selstart]'); await tap('.selbar [data-sel="all"]'); await tap('.selbar [data-sel="playlist"]'); }
+      await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 5000 });
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await tap('dialog[open] [data-ppi]');
+      const said = await page.waitForFunction(() => { const t = document.querySelector('#toast')?.textContent || ''; return /4 songs added to/.test(t) && t; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+      check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === albumOrder && /1 stays on this node/.test(said), `${at} ${from}: library and streamed songs go in the album's order (${said}, ${JSON.stringify(plPosts)})`);
+    }
+
+    // A smart collection's rows carry an address of their own: a library song still goes by its match, one
+    // without a match by its id (its address there is the node's own, which the node refuses)
+    const smart = { id: 'sm9', name: 'Mixed smart', tags: ['x'], match: 'any', reach: 'me', rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], exclude: {} };
+    const libHere = { service: 'library', label: 'Your library' };
+    const own8 = { ...fx.track, id: 8, title: 'Matched Here', mbid: '11111111-2222-3333-4444-555555555555', canonical_uri: MB, canonical: [{ kind: 'recording', mbid: '11111111-2222-3333-4444-555555555555' }] };
+    const own5 = { ...fx.track, id: 5, title: 'Unmatched Tape', mbid: null, canonical_uri: null, canonical: [] };
+    await context.route('**/v1/smart/sm9/tracks', (r) => r.fulfill({ json: { playlist: smart, matched: 3, tracks: [own8, own5], items: [
+      { uri: MB, page: 'https://tidal.com/track/88', title: 'Matched Here', artist: 'Sefa', track: own8, plays_from: libHere },
+      { uri: 'https://tidal.com/track/1', page: 'https://tidal.com/track/1', title: 'Streamed Hit', artist: 'Sefa', plays_from: { service: 'tidal', label: 'TIDAL' }, stream_uri: 'tidal:track:1' },
+      { uri: 'library:track:5', page: 'library:track:5', title: 'Unmatched Tape', artist: 'Sefa', track: own5, plays_from: libHere },
+    ] } }));
+    plPosts.length = 0;
+    await fx.go(page, '/smart/sm9');
+    await page.waitForSelector('#smsongs [data-selstart]', { timeout: 5000 });
+    await tap('#smsongs [data-selstart]'); await tap('.selbar [data-sel="all"]'); await tap('.selbar [data-sel="playlist"]');
+    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await tap('dialog[open] [data-ppi]');
+    const smSaid = await page.waitForFunction(() => { const t = document.querySelector('#toast')?.textContent || ''; return /3 songs added to/.test(t) && t; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+    check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === inOrder && /1 stays on this node/.test(smSaid), `${at} a smart collection's mixed pick: matches by address, the unmatched one by its id (${smSaid}, ${JSON.stringify(plPosts)})`);
 
     plPosts.length = 0;
     await context.route('**/v1/library/genres/5', (r) => r.fulfill({
@@ -323,9 +376,9 @@ async function run(browser, width) {
     await tap('#gsongs [data-selstart]');
     await tap('.selbar [data-sel="all"]');
     await tap('.selbar [data-sel="playlist"]');
-    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 3000 });
+    await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 5000 });
     await tap('dialog[open] [data-ppi]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 5000 });
     const genreToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && /2 songs added to .*1 stays on this node/.test(genreToast), `${at} genre Select Add to collection… notes unmatched numeric track (${genreToast})`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);

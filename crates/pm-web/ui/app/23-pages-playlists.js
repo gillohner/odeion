@@ -33,7 +33,7 @@
             const none = filterNone(listEl, 'collection', oldNone);
             const apply = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, text] of rows) { el.hidden = !text.includes(lq); if (!el.hidden) n++; } listEl.hidden = !n; none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #plhead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
             f.oninput = apply;
-            f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; apply(); f.blur(); } };
+            clearOnEsc(f, apply);
             if (f.value.trim()) apply(); else none('', 0);
           } }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
@@ -79,7 +79,7 @@
           const sh = await readShared();
           if (!live()) return;
           state.itemTitle = pg.name;
-          const links = (pg.links || []).map((l) => { const u = webUrl(l.url); return u ? `<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${icon('external')} ${esc(l.title || l.url.replace(/^https?:\/\//, ''))}</a>` : ''; }).join('');
+          const links = (pg.links || []).map((l) => { const u = /^https?:\/\//i.test(l.url || '') ? webUrl(l.url) : ''; return u ? `<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${icon('external')} ${esc(l.title || l.url.replace(/^https?:\/\//, ''))}</a>` : ''; }).join('');
           const profUrl = webUrl(pg.profile_url);
           const tagged = pg.tagged || [];
           const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-pshared="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></div>`).join('')}</div>` : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
