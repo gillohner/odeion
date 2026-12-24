@@ -175,7 +175,7 @@
             // replace the other zone's queue)
             const full = (async () => {
               const t = tid != null ? await api('GET', `/library/tracks/${tid}`).catch(() => null) : null;
-              if (t && !shown && tap === state.qMenuTap) await trackMenu(b, [t], { head, live, guard: forDrawn });
+              if (t && !shown && tap === state.qMenuTap) await trackMenu(b, [t], { head, live, guard: forDrawn, qkey: qkey(it) });
             })().catch(() => {}).then(plain);
             // (the ⋯ shows its progress until its menu opens, or another ⋯ is tapped. It waits at most
             // 1.5 s for the song's own items: then the menu opens without them, as on a node that
