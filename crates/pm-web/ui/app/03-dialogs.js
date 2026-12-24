@@ -65,10 +65,30 @@
     nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
     (h || field).focus(); if (select && !h) field.select();
   };
+  // Keep a field/action dialog open while validating or saving so errors and empty submits preserve typed text.
+  const holdDialog = (d, btn, fields, fn, onError) => {
+    const busyBtns = $$('button:not([data-close]):not([data-ci="-1"]):not([data-wdclose])', d);
+    fields.forEach((f) => { f.readOnly = true; });
+    busyBtns.forEach((b) => { if (b !== btn) b.setAttribute('aria-disabled', 'true'); });
+    return Promise.resolve().then(fn).then(
+      (ok) => ok !== false,
+      (e) => {
+        if (d.isConnected) {
+          toast((e && e.message) || 'That didn’t work; try again.', 'error');
+          if (onError) onError();
+        }
+        return false;
+      }
+    ).finally(() => {
+      if (!d.isConnected) return;
+      fields.forEach((f) => { f.readOnly = false; });
+      busyBtns.forEach((b) => { if (b !== btn) b.removeAttribute('aria-disabled'); });
+    });
+  };
   // Edit a song's tags on the node (the file is not touched)
   // `e`: GET /library/tracks/{id}/edit: the song's edit (in the fields) and what the file says
   // (shown as each field's placeholder); an empty field is the file's value
-  const editTagsDialog = (e) => new Promise((resolve) => {
+  const editTagsDialog = (e, onPick) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
     const f = e.file || {}; const ed = e.edit || {};
     const field = (k, label) => `<label class="field"><span>${label}</span><input class="input" data-k="${k}" value="${esc(ed[k] || '')}" placeholder="${esc(f[k] || '')}"></label>`;
@@ -79,19 +99,28 @@
     const tr = { open: () => d.open, close: (fromBack) => done(null, fromBack) };
     const done = (v, fromBack) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(v); };
     transients.push(tr); pushTransient();
+    let saving = false;
+    const fields = $$('[data-k]', d);
+    const pick = async (b, v) => {
+      if (!onPick) return done(v);
+      if (saving) return;
+      saving = true;
+      const ok = await holdDialog(d, b, fields, () => onPick(v), () => { if (lostFocus()) (fields[0] || b).focus({ preventScroll: true }); });
+      saving = false;
+      if (ok && d.isConnected) done(v);
+    };
     $('[data-close]', d).onclick = () => done(null);
-    $('[data-undo]', d).onclick = () => done({ undo: true });
-    $('[data-save]', d).onclick = () => done(Object.fromEntries($$('[data-k]', d).map((i) => [i.dataset.k, i.value.trim()])));
-    d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
+    $('[data-undo]', d).onclick = (ev) => pick(ev.currentTarget, { undo: true });
+    $('[data-save]', d).onclick = (ev) => pick(ev.currentTarget, Object.fromEntries(fields.map((i) => [i.dataset.k, i.value.trim()])));
+    d.addEventListener('cancel', (ev) => { ev.preventDefault(); done(null); });
     showFieldDialog(d, $('[data-k]', d), { submit: () => $('[data-save]', d).click() });
   });
   const editTrackTags = async (id) => {
     let cur; try { cur = await api('GET', `/library/tracks/${id}/edit`); } catch (e) { return toast(e.message, 'error'); }
-    const v = await editTagsDialog(cur); if (!v) return;
-    try {
-      if (v.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, v);
-      toast(v.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
-    } catch (e) { toast(e.message, 'error'); }
+    await editTagsDialog(cur, async (val) => {
+      if (val.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, val);
+      toast(val.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
+    });
   };
   // (anchor: the ⋯ it was chosen from; on a search result, the focus goes on to the next result's ⋯
   // once the song leaves the list, else to the search box, not to the page's top)
@@ -118,10 +147,25 @@
     } catch (e) { toast(e.message, 'error'); }
   };
   const editAlbumTags = async (albumId, title, artist) => {
-    const v = await choiceDialog({ title: 'Rename the album', text: 'Kept on this node; the files stay as they are.', field: { label: 'Album title', value: title || '' }, choices: [{ label: 'Save', value: 'save', primary: true }] });
-    if (!v) return;
-    if (!v.text) { toast('Give the album a name', 'error'); return; }
-    try { await api('PUT', `/library/albums/${albumId}/edit`, { title: v.text, ...(artist != null ? { album_artist: artist } : {}) }); toast('Album renamed on this node'); libraryChangedNow(); render(); } catch (e) { toast(e.message, 'error'); }
+    let saved = false; let keyed = false; let closed = false;
+    const onAlbum = () => state.view === 'item' && state.viewArg && state.viewArg.kind === 'album' && state.viewArg.id === `lib-${albumId}`;
+    await choiceDialog({
+      title: 'Rename the album',
+      text: 'Kept on this node; the files stay as they are.',
+      field: { label: 'Album title', value: title || '' },
+      choices: [{ label: 'Save', value: 'save', primary: true }],
+      onPick: async ({ text, focusField }) => {
+        if (!text) { toast('Give the album a name', 'error'); focusField(); return false; }
+        keyed = keyedLast;
+        await api('PUT', `/library/albums/${albumId}/edit`, { title: text, ...(artist != null ? { album_artist: artist } : {}) });
+        saved = true; toast('Album renamed on this node'); libraryChangedNow();
+        if (closed && onAlbum()) await render();
+      },
+    });
+    closed = true;
+    if (!saved || !onAlbum()) return;
+    await render();
+    if (keyed && onAlbum() && lostFocus()) { const m = $('#imore'); if (m) m.focus({ preventScroll: true }); }
   };
   // "Add music": one button, three ways in
   const addMusicDialog = async () => {
@@ -142,9 +186,18 @@
       { label: 'A cloud drive', note: 'Google Drive or OneDrive: sign in on Node library.', value: 'drive' },
     ] });
     if (how === 'folder') {
-      const v = await choiceDialog({ title: 'Add a folder', text: 'Its path on the node’s machine. The node checks it is there before saving it.', field: { label: 'Folder', value: '' }, choices: [{ label: 'Add folder', value: 'add', primary: true }] });
-      if (!v || !v.text) return;
-      try { const r = await api('POST', '/library/folders', { path: v.text }); toast(r.scan_started ? 'Folder added: reading your files' : 'Folder added'); watchScan({ scanning: true }); setView('library', 'node'); } catch (e) { toast(e.message, 'error'); }
+      const added = await choiceDialog({
+        title: 'Add a folder',
+        text: 'Its path on the node’s machine. The node checks it is there before saving it.',
+        field: { label: 'Folder', value: '' },
+        choices: [{ label: 'Add folder', value: 'add', primary: true }],
+        onPick: async ({ text, focusField }) => {
+          if (!text) { toast('Enter a folder path', 'error'); focusField(); return false; }
+          const r = await api('POST', '/library/folders', { path: text });
+          toast(r.scan_started ? 'Folder added: reading your files' : 'Folder added'); watchScan({ scanning: true });
+        },
+      });
+      if (added) setView('library', 'node');
     }
     if (how === 'webdav') { const sh = await webdavDialog(); if (sh) { toast(`${sh.name} added; scanning`); setView('library', 'node'); } }
     if (how === 'drive') setView('library', 'node');
@@ -190,19 +243,32 @@
   });
   // `layer`: opened over Now playing, it gets a history entry of its own, so Back closes it alone
   // `field.select`: what is typed takes the place of the value there now (a name, a number to change)
-  const choiceDialog = ({ title, text, choices, field, layer }) => new Promise((resolve) => {
+  const choiceDialog = ({ title, text, choices, field, layer, onPick }) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
     d.innerHTML = `<h2>${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}${field ? `<label class="dialog-field"><span class="muted small">${esc(field.label)}</span><input class="input" data-field value="${esc(field.value || '')}" aria-label="${esc(field.label)}"></label>` : ''}<div class="choices">${choices.map((c, i) => `<button class="btn choice ${c.primary ? 'primary' : ''}${c.danger ? ' danger' : ''}" data-ci="${i}"><span class="choice-label">${esc(c.label)}</span>${c.note ? `<span class="choice-note">${esc(c.note)}</span>` : ''}</button>`).join('')}</div><div class="dialog-actions"><button class="btn ghost" data-ci="-1">Cancel</button></div>`;
     document.body.appendChild(d);
     const tr = { layer: !!layer, open: () => d.open, close: (fromBack) => done(null, fromBack) };
     const done = (v, fromBack) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(!!layer && transients.some((t) => t.open())); resolve(v); };
     transients.push(tr); pushTransient(!!layer);
-    $$('[data-ci]', d).forEach((b) => b.onclick = () => { const i = Number(b.dataset.ci); if (i < 0) return done(null); const v = choices[i].value; done(field ? { value: v, text: $('[data-field]', d).value.trim() } : v); });
+    let saving = false;
+    const inp = field ? $('[data-field]', d) : null;
+    $$('[data-ci]', d).forEach((b) => b.onclick = async () => {
+      const i = Number(b.dataset.ci); if (i < 0) return done(null);
+      const v = choices[i].value;
+      const payload = inp ? { value: v, text: inp.value.trim() } : v;
+      if (!onPick) return done(payload);
+      if (saving) return;
+      saving = true;
+      const focusField = () => { if (inp && d.isConnected) inp.focus({ preventScroll: true }); };
+      const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
+      saving = false;
+      if (ok && d.isConnected) done(payload);
+    });
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
     // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
     d.addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); });
     if (field) {
-      showFieldDialog(d, $('[data-field]', d), { described: true, select: !!field.select, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
+      showFieldDialog(d, inp, { described: true, select: !!field.select, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
     } else {
       nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
     }
@@ -216,10 +282,17 @@
   // "Post about this" (B2): a public social v1 note with the item as its embed, so any Pubky app
   // (pubky.app among them) shows it with the item's card.
   const postAbout = async (uri, title) => {
-    const r = await choiceDialog({ title: 'Post about this', text: `A public post on your homeserver with ${title ? `“${title}”` : 'this'} attached; Pubky apps show it with its card.`, field: { label: 'What you want to say', value: '' }, choices: [{ label: 'Post', value: true, primary: true }] });
-    if (!r || !r.value) return;
-    if (!r.text) { toast('Write something to post', 'error'); return; }
-    try { await api('POST', '/posts', { uri, content: r.text }); toast('Posted'); } catch (e) { toast(e.message, 'error'); }
+    await choiceDialog({
+      title: 'Post about this',
+      text: `A public post on your homeserver with ${title ? `“${title}”` : 'this'} attached; Pubky apps show it with its card.`,
+      field: { label: 'What you want to say', value: '' },
+      choices: [{ label: 'Post', value: true, primary: true }],
+      onPick: async ({ text, focusField }) => {
+        if (!text) { toast('Write something to post', 'error'); focusField(); return false; }
+        await api('POST', '/posts', { uri, content: text });
+        toast('Posted');
+      },
+    });
   };
   // What someone is typing survives the page's re-renders (an item still being read renders
   // again every few seconds): kept per item, and per comment for a reply

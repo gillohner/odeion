@@ -469,13 +469,32 @@
           $('#plzone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; renderZoneName(); renderBar(); if (isBrowser()) playAll(false); else playPlaylist(d.summary.id); } }))]);
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
-            const r = await choiceDialog({ title: key === 'name' ? 'Rename collection' : 'Collection description', field: { label, value: value || '' }, choices: [{ label: 'Save', value: 'save', primary: true }] });
-            if (!r) return;
-            if (key === 'name' && !r.text) { toast('Give the collection a name', 'error'); return; }
-            try { await api('PUT', `/playlists/${d.summary.id}`, { [key]: r.text }); state.playlists = await api('GET', '/playlists'); toast(key === 'name' ? `Renamed to “${r.text}”` : 'Description saved'); await render();
-              // (a description emptied with its Edit takes its section away, and Edit with it: the
-              // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
-              const fa = document.activeElement; if (key === 'description' && (!fa || fa === document.body) && state.view === 'playlist' && state.viewArg === plId) { const to = $('#pldesc') || $('#plmore'); if (to) to.focus({ preventScroll: true }); } } catch (er) { toast(er.message, 'error'); }
+            let saved = false; let keyed = false; let closed = false;
+            const refresh = async () => {
+              state.playlists = await api('GET', '/playlists').catch(() => state.playlists);
+              if (state.view === 'playlist' && state.viewArg === plId) await render();
+            };
+            await choiceDialog({
+              title: key === 'name' ? 'Rename collection' : 'Collection description',
+              field: { label, value: value || '' },
+              choices: [{ label: 'Save', value: 'save', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (key === 'name' && !text) { toast('Give the collection a name', 'error'); focusField(); return false; }
+                keyed = keyedLast;
+                await api('PUT', `/playlists/${d.summary.id}`, { [key]: text });
+                saved = true; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
+                if (closed) await refresh();
+              },
+            });
+            closed = true;
+            if (!saved) return;
+            await refresh();
+            // (a description emptied with its Edit takes its section away, and Edit with it: the
+            // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
+            if (state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+              const to = key === 'description' ? ($('#pldesc') || $('#plmore')) : (keyed ? $('#plmore') : null);
+              if (to) to.focus({ preventScroll: true });
+            }
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
           $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [{ label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },

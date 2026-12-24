@@ -169,7 +169,7 @@
     },
     move(d) {
       const items = this.items(); if (!items.length) return;
-      this.at = Math.max(0, Math.min(items.length - 1, this.at + d));
+      this.at = this.at < 0 && d < 0 ? items.length - 1 : Math.max(0, Math.min(items.length - 1, this.at + d));
       this.key = this.keyOf(items[this.at]);
       this.show(true);
       const said = $('#sresults-said'); if (said) said.textContent = `${(items[this.at].innerText || '').split('\n').filter(Boolean).slice(0, 2).join(', ')} (${this.at + 1} of ${items.length})`;
@@ -182,10 +182,11 @@
     },
   };
   search.addEventListener('keydown', (e) => {
-    if (state.view !== 'search') return;
+    if (state.view !== 'search' || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); searchKeys.move(e.key === 'ArrowDown' ? 1 : -1); }
     else if (e.key === 'Enter' && searchKeys.at >= 0) { e.preventDefault(); e.stopImmediatePropagation(); clearTimeout(searchTimer); searchKeys.act(e.shiftKey); }
   }, true);
+  search.addEventListener('blur', (e) => { if (searchKeys.at >= 0 && (e.relatedTarget || document.hasFocus())) searchKeys.reset(); });
   const isLink = (q) => /^https?:\/\/\S+$/i.test(q);
   const linkKind = (u) => (/\/(artist|artists)\//.test(u) ? 'artist' : /\/(album|albums|release|release-group)\//.test(u) ? 'album' : 'song');
   // Leaving Search (Escape, or the box emptied): back to the page it was opened from, scrolled where it
@@ -246,7 +247,7 @@
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
   search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
-  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
+  search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
 
   // Whether the focused element got its focus from a click on it (not from the keyboard or the page)
   let pointerDown = { at: 0, target: null }, focusByPointer = false;

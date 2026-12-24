@@ -608,6 +608,8 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     await p.click('#libadd'); await choose('Add a folder or network share'); await choose('A folder on the node');
     await p.waitForSelector('dialog[open] [data-field]'); await p.fill('dialog[open] [data-field]', '/no/such/folder/ui-setup'); await choose('Add folder');
     check(await visible(p, '.toast.error'), 'a folder that isn’t there is refused before it is saved');
+    check(await p.locator('dialog[open] [data-field]').isVisible() && await p.inputValue('dialog[open] [data-field]') === '/no/such/folder/ui-setup', 'Add a folder keeps the dialog and path open after a refusal');
+    await p.click('dialog[open] [data-ci="-1"]'); await gone(p, 'dialog[open]');
     await p.click('#libadd'); await choose('Import collections');
     check(await p.locator('#libplimport').waitFor({ state: 'attached', timeout: 8000 }).then(() => true).catch(() => false) && new URL(p.url()).pathname === '/library/import' && /Move from Roon/.test(await p.textContent('#main')), 'Import collections opens Your library › Import (playlist files, Move from Roon)');
     await p.unroute(/\/v1\/pubky$/); await p.unroute(/\/v1\/storage$/); await p.unroute(/\/v1\/me\/music(\?.*)?$/); await p.unroute(/\/v1\/pubky\/files$/);
