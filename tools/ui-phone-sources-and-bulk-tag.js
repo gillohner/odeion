@@ -54,12 +54,14 @@ const PK1 = 'pk' + 'a'.repeat(50);
       let holdBulk = null;
       let releaseBulk = null;
       let savingState = { state: 'saved', pending: 0 };
+      let hsMode = 'remote';
       let holdPls = null;
       let releasePls = null;
 
       let holdImport = null;
       let releaseImport = null;
       let imports = [];
+      let importFail = false;
       let bulkFail = false;
 
       const fixtures = {
@@ -72,6 +74,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
             { id: 'soundcloud', name: 'SoundCloud', status: 'signed in', enabled: true },
             { id: 'bandcamp', name: 'Bandcamp', status: 'signed in', enabled: true },
             { id: 'subsonic', name: 'Subsonic', status: 'ready', enabled: true },
+            { id: 'jellyfin', name: 'Jellyfin', status: 'ready', enabled: true },
           ],
         },
         '/sources/tidal/signin': { body: { ways: [], in_use: { way: 'device' }, details: { status: { signed_in: true, configured: true } } } },
@@ -95,6 +98,8 @@ const PK1 = 'pk' + 'a'.repeat(50);
         '/sources/bandcamp/downloads': { body: [] },
         '/sources/subsonic/server': { body: { connected: true, user: 'alice', name: 'Navidrome', url: 'https://music.example.org' } },
         '/sources/subsonic/playlists': { body: [{ id: 'sub1', name: 'Subsonic Mix', songs: 6 }] },
+        '/sources/jellyfin/server': { body: { connected: true, user: 'alice', server_name: 'Home Jellyfin', version: '10.9.11' } },
+        '/sources/jellyfin/playlists': { body: [{ id: 'jf1', name: 'Late Night Synth', songs: 8 }, { id: 'jf2', name: 'One Song', songs: 1 }] },
         '/play-order': { body: { order: ['library', 'tidal'], services: [] } },
         '/playlists': { body: [] },
         '/me/music': { body: { files: [], count: 0, bytes: 0 } },
@@ -113,10 +118,11 @@ const PK1 = 'pk' + 'a'.repeat(50);
         });
       });
 
-      for (const [path1, name, n] of [['tidal/playlists/tp1', 'Hardstyle Mix', 14], ['subsonic/playlists/sub1', 'Subsonic Mix', 6]]) {
+      for (const [path1, name, n] of [['tidal/playlists/tp1', 'Hardstyle Mix', 14], ['subsonic/playlists/sub1', 'Subsonic Mix', 6], ['jellyfin/playlists/jf1', 'Late Night Synth', 8]]) {
         await page.route(`**/v1/sources/${path1}/import*`, async (r) => {
           imports.push(path1);
           if (holdImport) await holdImport;
+          if (importFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'import failed' }) });
           await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: { summary: { id: 'c1', name } }, imported: n, kept: 0, skipped: 0 }) });
         });
       }
@@ -137,7 +143,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
         await r.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ homeserver: { mode: 'remote', quota_mb: 1000, used_bytes: 1024 }, saving: savingState }),
+          body: JSON.stringify({ homeserver: { mode: hsMode, quota_mb: 1000, used_bytes: 1024 }, saving: savingState }),
         });
       });
 
@@ -369,6 +375,22 @@ const PK1 = 'pk' + 'a'.repeat(50);
       check(freshOut === '', `${cfg.label} Tag my library: opened anew, the last result is gone (${JSON.stringify(freshOut)})`);
       check(stayedBlurred && afterBlurId !== 'bulktag', `${cfg.label} Tag my library: clicking blank space mid-flight does not steal focus back to #bulktag (active=${afterBlurId})`);
 
+      // Tabbing off #bulktag while POST /tags/bulk is in flight counts as acting elsewhere, even when a savePoll redraw drops focus
+      holdBulk = new Promise((res) => { releaseBulk = res; });
+      await page.focus('#bulktag');
+      await page.keyboard.press('Enter');
+      await until(() => page.evaluate(() => document.querySelector('#bulktag')?.getAttribute('aria-disabled') === 'true'));
+      await page.keyboard.press('Tab');
+      hsMode = 'bundled';
+      await mark(page, '#bulktag');
+      await redrawn(page, '#bulktag');
+      hsMode = 'remote';
+      releaseBulk();
+      holdBulk = null;
+      await until(() => page.evaluate(() => document.querySelector('#bulktag')?.getAttribute('aria-disabled') !== 'true'));
+      const afterTabId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      check(afterTabId !== 'bulktag', `${cfg.label} Tag my library: Tab off #bulktag mid-flight keeps focus away after savePoll redraw (active=${afterTabId})`);
+
       const libOv = await page.evaluate(() => ({
         ov: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth),
         small: ['#bulklabel', '#bulktag'].filter((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; }).length,
@@ -427,6 +449,40 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await until(() => page.evaluate(() => !document.querySelector('[data-subpl="sub1"]').disabled));
       const subAway = await page.evaluate(() => document.activeElement?.dataset?.subpl || null);
       check(imports.length === 1 && subAway === null, `${cfg.label} subsonic: a click elsewhere meanwhile keeps the focus away from Import (${subAway})`);
+
+      // Jellyfin: Import button aria-labels, layout/reach, focus restore, click elsewhere, and error focus
+      await fx.go(page, '/sources/jellyfin');
+      await page.waitForSelector('[data-jfpl="jf1"]');
+      const jfStats = await page.evaluate(() => ({
+        labels: [...document.querySelectorAll('[data-jfpl]')].map((b) => b.getAttribute('aria-label')),
+        ov: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth),
+      }));
+      check(jfStats.labels.join('|') === 'Import Late Night Synth|Import One Song', `${cfg.label} jellyfin: Import buttons have playlist aria-labels (${jfStats.labels.join(', ')})`);
+      check(jfStats.ov <= 0, `${cfg.label} jellyfin: no horizontal overflow (${jfStats.ov})`);
+      if (cfg.mobile) {
+        const reaches = await reachOf(page, '[data-jfpl]');
+        check(reaches.length === 2 && reaches.every((r) => r.w >= 43.5 && r.h >= 43.5), `${cfg.label} jellyfin: Import buttons >= 44 px reach (${JSON.stringify(reaches)})`);
+      }
+      await page.focus('[data-jfpl="jf1"]');
+      await page.keyboard.press('Enter');
+      const jfKept = await until(() => page.evaluate(() => document.activeElement?.dataset?.jfpl === 'jf1' && !document.querySelector('[data-jfpl="jf1"]').disabled && /Imported “Late Night Synth”: 8 songs/.test(document.querySelector('#toast')?.textContent || '')));
+      check(!!jfKept, `${cfg.label} jellyfin: focus returns to [data-jfpl="jf1"] and toast shows after Import`);
+      imports = [];
+      holdImport = new Promise((res) => { releaseImport = res; });
+      await page.keyboard.press('Enter');
+      await until(() => imports.length === 1 && page.evaluate(() => document.activeElement === document.body));
+      await page.mouse.click(4, 200);
+      releaseImport();
+      holdImport = null;
+      await until(() => page.evaluate(() => !document.querySelector('[data-jfpl="jf1"]').disabled));
+      const jfAway = await page.evaluate(() => document.activeElement?.dataset?.jfpl || null);
+      check(imports.length === 1 && jfAway === null, `${cfg.label} jellyfin: a click elsewhere meanwhile keeps the focus away from Import (${jfAway})`);
+      importFail = true;
+      await page.focus('[data-jfpl="jf1"]');
+      await page.keyboard.press('Enter');
+      const jfErrKept = await until(() => page.evaluate(() => /import failed/.test(document.querySelector('#toast')?.textContent || '') && document.activeElement?.dataset?.jfpl === 'jf1' && !document.querySelector('[data-jfpl="jf1"]').disabled));
+      importFail = false;
+      check(!!jfErrKept, `${cfg.label} jellyfin: failed Import reports error and returns focus to [data-jfpl="jf1"]`);
 
       // TIDAL: Escape/Cancel on Import dialog after background drawPls() still returns focus to replacement [data-tpl]
       holdPls = new Promise((res) => { releasePls = res; });

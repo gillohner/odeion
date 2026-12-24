@@ -167,13 +167,15 @@
   // goes to the new Try again when the read failed again, else to the page's heading. (only when the
   // focus was in the page and nothing else took it meanwhile; not after another page opened, or after
   // a click or key of theirs meanwhile)
-  // (`self`: the control the press was on, pressing it again meanwhile is not something else; or a
-  // selector: what is done inside there, a menu and its dialog, belongs to the press)
+  // (`self`: the control the press was on, element or selector — pressing it again meanwhile is not
+  // something else; a `dialog` / `.menu` match treats everything inside it as part of the press)
   const watchAct = (on = true, self = null) => {
     let acted = false;
     const ctl = on ? new AbortController() : null;
     if (ctl) {
-      const again = (ev) => (typeof self === 'string' ? !!ev.target.closest && !!ev.target.closest(self) : !!self && self.contains(ev.target) && (ev.type === 'pointerdown' || ev.key === 'Enter' || ev.key === ' '));
+      const same = (ev) => ev.type === 'pointerdown' || ev.key === 'Enter' || ev.key === ' ';
+      const hit = (ev) => (typeof self === 'string' ? (ev.target.closest ? ev.target.closest(self) : null) : self && self.contains(ev.target) ? self : null);
+      const again = (ev) => { const h = hit(ev); return !!h && ((h.matches && h.matches('dialog, .menu')) || same(ev)); };
       const mark = (ev) => { if (!ev.repeat && !again(ev)) { acted = true; ctl.abort(); } };
       for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
       navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });

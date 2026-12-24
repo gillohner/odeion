@@ -89,7 +89,7 @@ const fixtures = {
             s: { left: s.left, right: s.right, top: s.top, bottom: s.bottom, cy: (s.top + s.bottom) / 2 },
             f: { left: f.left, right: f.right, top: f.top, bottom: f.bottom, w: f.width },
             innerW,
-            overflow: document.documentElement.scrollWidth > innerWidth,
+            overflow: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) > 0,
           };
         });
         check(!bm.overflow, `${at} Bookmarks: no sideways overflow`);
@@ -157,7 +157,7 @@ const fixtures = {
             return { name: el.textContent.trim(), rw: run(-1, 0) + run(1, 0), rh: run(0, -1) + run(0, 1) };
           });
           return {
-            overflow: document.documentElement.scrollWidth > innerWidth,
+            overflow: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) > 0,
             h1Fits: fitsIn(h1),
             eyFits: fitsIn(ey),
             stFits: fitsIn(st),
@@ -194,7 +194,7 @@ const fixtures = {
           const code = document.querySelector('.hero .eyebrow code');
           const cr = code ? code.getBoundingClientRect() : null;
           return {
-            overflow: document.documentElement.scrollWidth > innerWidth,
+            overflow: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) > 0,
             fits: r.right <= maxRight + 1 && h1.scrollWidth <= h1.clientWidth + 1,
             right: r.right,
             maxRight,
@@ -248,9 +248,10 @@ const fixtures = {
         await fx.go(page, '/favourites');
         await page.waitForSelector('#filter');
         const res = await page.evaluate(() => {
+          const m = document.querySelector('#main');
           const h = document.querySelector('#main .page-head h2').getBoundingClientRect();
           const f = document.querySelector('#filter').getBoundingClientRect();
-          return { beside: f.top < h.bottom, fits: document.documentElement.scrollWidth <= innerWidth };
+          return { beside: f.top < h.bottom, fits: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) <= 0 };
         });
         check(res.beside && res.fits, `phone-360 Bookmarks (0 songs, >12 albums): filter stays beside heading`);
       } finally { await context.close(); }
@@ -265,6 +266,7 @@ const fixtures = {
         await page.waitForSelector('#favshuffle');
         await page.waitForSelector('#filter');
         const res = await page.evaluate(() => {
+          const m = document.querySelector('#main');
           const f = document.querySelector('#filter').getBoundingClientRect();
           const p = document.querySelector('#favplay').getBoundingClientRect();
           const s = document.querySelector('#favshuffle').getBoundingClientRect();
@@ -272,7 +274,7 @@ const fixtures = {
           return {
             sameRow: Math.abs(cy(f) - cy(p)) <= 2 && Math.abs(cy(p) - cy(s)) <= 2,
             order: f.right < p.left && p.right < s.left,
-            fits: document.documentElement.scrollWidth <= innerWidth,
+            fits: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) <= 0,
           };
         });
         check(res.sameRow && res.order && res.fits, `desktop-1280 Bookmarks: filter, Play songs and Shuffle share one row`);
@@ -294,7 +296,7 @@ const fixtures = {
           return ['.hero h1', '.hero .eyebrow', '.hero p.muted', '.hero p.blurb'].every((sel) => {
             const el = document.querySelector(sel);
             return el && el.getBoundingClientRect().right <= maxRight + 1 && el.scrollWidth <= el.clientWidth + 1;
-          }) && document.documentElement.scrollWidth <= innerWidth;
+          }) && Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) <= 0;
         });
         check(p, `layout-phone-800 Person: unspaced hero text wraps cleanly inside #main`);
         await fx.go(page, `/shared/${USER_KEY}/${SH_ID}`);
@@ -304,7 +306,7 @@ const fixtures = {
           const mcs = getComputedStyle(m);
           const maxRight = m.getBoundingClientRect().right - parseFloat(mcs.paddingRight);
           const h1 = document.querySelector('.hero h1');
-          return h1 && h1.getBoundingClientRect().right <= maxRight + 1 && h1.scrollWidth <= h1.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth;
+          return h1 && h1.getBoundingClientRect().right <= maxRight + 1 && h1.scrollWidth <= h1.clientWidth + 1 && Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) <= 0;
         });
         check(sh8, `layout-phone-800 Shared: unspaced hero title wraps cleanly inside #main`);
         check(!state.errors.length, `layout-phone-800: no page errors`);
