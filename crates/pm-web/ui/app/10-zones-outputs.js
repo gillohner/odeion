@@ -307,7 +307,7 @@
   // zone, and back to your own zone once that group is gone. A zone you picked yourself stays.
   const followAlong = (quiet = false) => {
     const g = state.along || state.hosting; const target = g && g.zone ? g.zone.id : null;
-    const home = (g && g.your_zone) || state.alongHome || safeGetStorage('pm.alongHome') || null;
+    const home = (g && g.your_zone) || state.alongHome || null;
     if (g && g.your_zone) {
       state.alongHome = g.your_zone;
       try { localStorage.setItem('pm.alongHome', g.your_zone); } catch { /* storage unavailable */ }
@@ -318,7 +318,7 @@
     if (to) selectZone(to, false);
     const onGroupNow = !!(state.zone && !isBrowser() && state.zones[state.zone] && isGroupZone(state.zone, state.zones[state.zone]));
     // Keep pm.alongHome while the listen-along group still exists in state.zones even if stopped.
-    if (!g && !onGroupNow && (state.alongHome || safeGetStorage('pm.alongHome'))) {
+    if (!g && !onGroupNow && state.alongHome) {
       state.alongHome = null;
       try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
     }
@@ -345,16 +345,16 @@
       }
     } catch {
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
-      const home = state.alongHome || safeGetStorage('pm.alongHome') || null;
+      const home = state.alongHome || null;
       const moved = !isBrowser() && state.zone && !state.zones[state.zone] && isGroupZone(state.zone) && home && state.zones[home];
-      state.along = null; state.hosting = null;
       if (moved) {
+        state.along = null; state.hosting = null;
         selectZone(home, false);
         state.alongHome = null;
         try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
+        renderAlong();
+        if (!(opts && opts.quiet)) { renderZoneName(); renderBar(); refreshQueue(); }
       }
-      renderAlong();
-      if (moved && !(opts && opts.quiet)) { renderZoneName(); renderBar(); refreshQueue(); }
       renderListening();
       return;
     } finally {
@@ -371,8 +371,8 @@
     const zoneChanged = state.zone !== prevZoneId || state.zone !== beforeEnsure;
     renderZoneName();
     for (const nz of Object.values(state.zones || {})) syncVolumeSliders(nz);
-    if (zoneChanged && state.zoneGroupGone && !state.zone && prevZoneId) {
-      toast(`${state.zoneGroupGone} ended — pick a zone to play`);
+    if (zoneChanged && state.zoneChoice.gone && !state.zone && prevZoneId) {
+      toast(`${state.zoneChoice.gone} ended — pick a zone to play`);
     }
     const prevActive = oldZones && oldZones[prevZoneId];
     const cur = state.zones[state.zone];
@@ -399,7 +399,7 @@
     const curZ = state.zones[state.zone];
     const missingGroup = !!(state.zone && !isBrowser() && !curZ && isGroupZone(state.zone, oldZones && oldZones[state.zone]));
     const canPresence = !isOffline() && !phoneMode() && offers('along');
-    const needPresence = canPresence && (missingGroup || !!(state.along || state.hosting || state.alongHome || safeGetStorage('pm.alongHome')));
+    const needPresence = canPresence && (missingGroup || !!(state.along || state.hosting || state.alongHome));
     const beforeEnsure = state.zone;
     if (!missingGroup || !canPresence) {
       ensureZone();

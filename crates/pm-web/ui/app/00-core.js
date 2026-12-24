@@ -35,11 +35,26 @@
   const wordHere = () => { const y = $('#ytpanel .embedhead .muted'); if (y) y.textContent = `Plays only ${hereOnly().replace('This', 'this')} · YouTube’s own player · its ads and terms apply`; const t = $('#tokhint'); if (t) t.innerHTML = `It’s in the <code>api-token</code> file in the node’s data folder, and stays ${hereIn()}.`; };
   const decodeNote = () => ({ android: 'The app decodes the file and Android mixes it to the system rate; the node makes no signal-path claim.', desktop: 'The app decodes the file and the system mixes it; the node makes no signal-path claim.' }[appPlatform()] || 'This browser decodes the file itself; the node makes no signal-path claim.');
 
+  const initReadLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const isHereLabel = (s) => !s || s === hereName() || s === 'This browser' || s === 'This phone' || s === 'This computer' || s === 'Pick a zone';
+  const initZone = initReadLS('pm.zone') || '';
+  const initBarZone = (() => { try { const b = JSON.parse(initReadLS('pm.bar') || 'null'); return b && !isHereLabel(b.zone) ? b.zone : ''; } catch { return ''; } })();
+  const initZoneName = initZone && initZone !== BROWSER ? (initReadLS('pm.zoneName') || initBarZone || '') : '';
+  const initZoneGroup = initReadLS('pm.zoneGroup') || '';
+  const initZoneGone = initReadLS('pm.zoneGone') || '';
+
   const state = {
-    token: localStorage.getItem('pm.token') || '',
-    zone: localStorage.getItem('pm.zone') || '',
-    zoneGroupGone: (() => { try { return localStorage.getItem('pm.zoneGone') || ''; } catch { return ''; } })(),
-    alongHome: localStorage.getItem('pm.alongHome') || null,
+    token: initReadLS('pm.token') || '',
+    zone: initZone,
+    // One in-memory page choice filled once from storage at start; other tabs do not steer this page mid-flight.
+    zoneChoice: {
+      zone: initZone,
+      name: initZoneName,
+      group: !!(initZone && initZone !== BROWSER && initZoneGroup === initZone),
+      gone: initZoneGone,
+      browserPicked: initReadLS('pm.zonePicked') === BROWSER || initZone === BROWSER,
+    },
+    alongHome: initReadLS('pm.alongHome') || null,
     zones: {},
     lyrics: new Map(),
     formats: null,

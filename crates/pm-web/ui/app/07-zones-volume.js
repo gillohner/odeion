@@ -297,9 +297,9 @@
   const phoneRemoteMode = () => typeof shellMode === 'function' && shellMode() === 'phone' && !isOffline() && !phoneMode();
   const browserPlaying = () => isBrowser() && ((!audio.paused && !audio.ended) || !!state.natOn || !!state.ytOn || !!(state.starting && state.starting.zone === BROWSER));
   const isGroupZone = (zid, oldZ = null) => !!(
-    (oldZ && groupMemberIds(oldZ).length)
+    ((oldZ || (state.zones && state.zones[zid])) && groupMemberIds(oldZ || state.zones[zid]).length)
     || isGroupId(zid)
-    || safeGetStorage('pm.zoneGroup') === zid
+    || (state.zoneChoice && state.zoneChoice.group && state.zoneChoice.zone === zid)
     || (state.removedGroups && state.removedGroups.has(zid))
   );
   // One pure zone-selection rule (no DOM, no storage, no writes). `ensureZone` only calls it and applies the answer.
@@ -366,10 +366,10 @@
     if (!state.zonesSeen) return;
     const prevZone = state.zone;
     const zones = state.zones || {};
-    const saved = safeGetStorage('pm.zone') || '';
-    const storedZone = saved || state.wantedZone || (!isBrowser() ? state.zone : '');
-    const storedZoneName = (storedZone && storedZone === saved && safeGetStorage('pm.zoneName')) || state.wantedZoneName || (!storedZone || storedZone === saved ? barKept().zone : '') || '';
-    const storedGone = state.zoneGroupGone || safeGetStorage('pm.zoneGone') || '';
+    const ch = state.zoneChoice;
+    const storedZone = ch.zone || (!isBrowser() ? state.zone : '');
+    const storedZoneName = storedZone && storedZone !== BROWSER && !isHereLabel(ch.name) ? ch.name : '';
+    const storedGone = ch.gone || '';
     const res = resolveZone({
       phone: phoneRemoteMode(),
       zones,
@@ -377,52 +377,79 @@
       storedZoneName,
       storedIsGroup: !!(storedZone && storedZone !== BROWSER && isGroupZone(storedZone)),
       storedGone,
-      browserPicked: !!(state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || saved === BROWSER),
+      browserPicked: !!ch.browserPicked,
       browserIsPlaying: browserPlaying(),
       alongGroup: (state.along && state.along.zone && state.along.zone.id) || (state.hosting && state.hosting.zone && state.hosting.zone.id) || '',
-      ownZone: (state.along && state.along.your_zone) || (state.hosting && state.hosting.your_zone) || state.alongHome || safeGetStorage('pm.alongHome') || '',
+      ownZone: (state.along && state.along.your_zone) || (state.hosting && state.hosting.your_zone) || state.alongHome || '',
       devOutputs: !!state.devOutputs,
       canPick: (z) => (state.devOutputs || !devOutput(z.output)) && zoneOpen(z) && !ownZoneHidden(z),
     });
     if (res.why === 'group-ended') {
-      if (state.wantedZone === storedZone) state.wantedZone = '';
+      ch.zone = '';
+      ch.name = '';
+      ch.group = false;
+      ch.gone = res.goneName;
       try {
         if (safeGetStorage('pm.zone') === storedZone) {
           localStorage.removeItem('pm.zone');
           localStorage.removeItem('pm.zoneName');
+          localStorage.setItem('pm.zoneGone', res.storeGone);
         }
         if (safeGetStorage('pm.zoneGroup') === storedZone) localStorage.removeItem('pm.zoneGroup');
-        localStorage.setItem('pm.zoneGone', res.storeGone);
       } catch {}
       state.zone = '';
-      state.wantedZoneName = '';
-      state.zoneGroupGone = res.goneName;
     } else if (res.save && res.zone) {
       selectZone(res.zone, false, true);
     } else {
       state.zone = res.zone;
       if (res.why === 'stored' || res.why === 'stored-unavailable') {
-        state.wantedZone = res.zone;
-        if (res.name) state.wantedZoneName = res.name;
+        ch.browserPicked = false;
+        ch.zone = res.zone;
+        if (res.name && !isHereLabel(res.name)) ch.name = res.name;
+        const zObj = zones[res.zone];
+        if (res.why === 'stored' && zObj && (groupMemberIds(zObj).length || isGroupId(res.zone))) {
+          ch.group = true;
+          try {
+            if (safeGetStorage('pm.zone') === res.zone && safeGetStorage('pm.zoneGroup') !== res.zone) {
+              localStorage.setItem('pm.zoneGroup', res.zone);
+            }
+          } catch {}
+        }
       } else if (res.why === 'gone-mark') {
-        state.zoneGroupGone = res.goneName;
+        ch.gone = res.goneName;
       }
     }
     if (state.zone !== prevZone) queueShown();
   };
   const selectZone = (id, explicit = true, save = true) => {
     state.zone = id;
-    state.zoneGroupGone = '';
+    const ch = state.zoneChoice;
+    ch.gone = '';
     if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
     const sz = state.zones && state.zones[id];
-    const zName = (sz && sz.name) || (id === state.wantedZone ? state.wantedZoneName : '') || '';
+    const isGrp = !!(id && id !== BROWSER && ((sz && groupMemberIds(sz).length) || isGroupId(id) || (id === ch.zone && ch.group)));
+    const rawName = id === BROWSER ? '' : ((sz && sz.name) || (id === ch.zone ? ch.name : '') || '');
+    const zName = !isHereLabel(rawName) ? rawName : '';
+    if (id === BROWSER) {
+      if (explicit || !save) ch.browserPicked = true;
+      if (save || explicit) {
+        ch.zone = BROWSER;
+        ch.name = '';
+        ch.group = false;
+      }
+    } else {
+      ch.browserPicked = false;
+      ch.zone = id;
+      ch.name = zName;
+      ch.group = isGrp;
+    }
     try {
       if (save) {
         localStorage.removeItem('pm.zoneGone');
         localStorage.setItem('pm.zone', id);
         if (id !== BROWSER && zName) localStorage.setItem('pm.zoneName', zName);
         else localStorage.removeItem('pm.zoneName');
-        if (id !== BROWSER && ((sz && groupMemberIds(sz).length) || isGroupId(id))) localStorage.setItem('pm.zoneGroup', id);
+        if (id !== BROWSER && isGrp) localStorage.setItem('pm.zoneGroup', id);
         else localStorage.removeItem('pm.zoneGroup');
         if (explicit) {
           if (id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
@@ -432,12 +459,6 @@
         }
       }
     } catch { /* storage unavailable */ }
-    if (id !== BROWSER) {
-      state.browserPicked = false;
-      state.wantedZone = id;
-      if (zName) state.wantedZoneName = zName;
-    }
-    if (explicit) state.browserPicked = id === BROWSER;
   };
   // What the bar showed last (zone, song, artist), kept in this browser: until the node answers,
   // the bar shows it rather than "Zone" and "Nothing playing" (owner's recording: a second shell
@@ -451,15 +472,15 @@
     const z = currentZone();
     if (z && state.zonesSeen) {
       barKeep({ zone: z.name });
-      if (z.id === state.zone) {
-        state.wantedZoneName = z.name;
+      if (z.id !== BROWSER && z.id === state.zone && z.id === state.zoneChoice.zone && !isHereLabel(z.name)) {
+        state.zoneChoice.name = z.name;
         try { if (safeGetStorage('pm.zone') === z.id && safeGetStorage('pm.zoneName') !== z.name) localStorage.setItem('pm.zoneName', z.name); } catch {}
       }
     }
-    else if (!z && state.zonesSeen && state.zoneGroupGone && !state.zone) barKeep({ zone: '' });
+    else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone) barKeep({ zone: '' });
     const unavail = !z && state.zonesSeen && state.zone && !isBrowser();
-    const gone = !z && state.zonesSeen && !state.zone && !!state.zoneGroupGone;
-    const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.wantedZoneName ? `${state.wantedZoneName} (unavailable)` : 'Zone (unavailable)') : 'Zone');
+    const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
+    const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');
     $('#zonename').textContent = name; $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
     syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
   };

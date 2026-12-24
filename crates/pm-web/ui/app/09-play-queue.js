@@ -604,7 +604,7 @@
     const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
     const shownToggle = $('#toggle');
     const shownAction = shownStale && action.action === 'toggle' ? (shownToggle && shownToggle.getAttribute('aria-label') === 'Pause' ? 'pause' : 'play') : null;
-    if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && (state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || safeGetStorage('pm.zone') === BROWSER))) {
+    if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && state.zoneChoice.browserPicked)) {
       const ok = await state.whenZonesReady(5000);
       if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }

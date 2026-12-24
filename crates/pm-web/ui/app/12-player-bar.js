@@ -312,12 +312,12 @@
       return;
     }
     if (z && state.zonesSeen) barKeep(np ? { title: np.item.title || '', sub: np.item.artist || '', transport: z.transport || 'stopped' } : { title: '', sub: '', transport: 'stopped' });
-    else if (!z && state.zonesSeen && state.zoneGroupGone && !state.zone) barKeep({ title: '', sub: '', transport: 'stopped' });
+    else if (!z && state.zonesSeen && state.zoneChoice.gone && !state.zone) barKeep({ title: '', sub: '', transport: 'stopped' });
     if (!np) {
       // A zone that stopped on an error says so here, until the next track starts (the node clears it)
       const err = z && z.transport === 'stopped' && z.error;
-      const gone = !z && state.zonesSeen && !state.zone && !!state.zoneGroupGone;
-      putHtml(npEl, waitHtml || errHtml || `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title muted">${err ? 'Stopped' : gone ? `${esc(state.zoneGroupGone)} ended` : 'Nothing playing'}</div><div class="np-sub">${err ? `<span class="warn-text" role="alert" title="${esc(z.error)}">Couldn’t play on ${esc(z.name)}: ${esc(z.error)}</span>` : gone ? 'Pick a zone to play' : esc(z ? z.name : '')}</div></div>`);
+      const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
+      putHtml(npEl, waitHtml || errHtml || `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title muted">${err ? 'Stopped' : gone ? `${esc(state.zoneChoice.gone)} ended` : 'Nothing playing'}</div><div class="np-sub">${err ? `<span class="warn-text" role="alert" title="${esc(z.error)}">Couldn’t play on ${esc(z.name)}: ${esc(z.error)}</span>` : gone ? 'Pick a zone to play' : esc(z ? z.name : '')}</div></div>`);
       put(npEl, '_barName', 'Now playing', (v) => { npEl.setAttribute('aria-label', v); });
       putText($('#pos'), '0:00'); putText($('#dur'), '0:00'); seek.value = 0; setFill(seek); miniProgress(0); put(seek, '_barWords', '', () => { seek.removeAttribute('aria-valuetext'); });
       // (nothing playing: the pill says what it opens, "Sound", not a grey dot or a dash)
