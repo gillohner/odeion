@@ -99,6 +99,23 @@ const looksOn = (c) => c.opacity === 1 && c.cursor !== 'not-allowed';
     check(errors.length === 0, `${width}: no page errors${errors.length ? ` (${errors[0]})` : ''}`);
     await page.context().close();
   }
+  // Speaker group form with two outputs that have no capabilities (`caps` omitted)
+  {
+    const noCaps = [
+      { id: 'upnp:RINCON_NC1', name: 'Sonos Plain A', protocol: 'upnp', group_by: 'sonos' },
+      { id: 'upnp:RINCON_NC2', name: 'Sonos Plain B', protocol: 'upnp', group_by: 'sonos' },
+    ];
+    const { page, state } = await fx.create(browser, 1280, { fixtures: { '/outputs': { body: noCaps }, '/zones': { body: noCaps.map(zone) }, '/homeserver/bundled': { body: { configured: false, reachable: false } } } });
+    try {
+      await fx.go(page, '/settings/playback');
+      await page.waitForSelector('#groupouts input', { timeout: 10000 });
+      await page.locator('#groupouts label.chip', { hasText: 'Sonos Plain A' }).click();
+      await page.locator('#groupouts label.chip', { hasText: 'Sonos Plain B' }).click();
+      const s = await read(page);
+      check(s.chips.length === 2 && s.chips.every((c) => c.on && !c.off), `no-caps: two outputs without capabilities render and can be picked together (${JSON.stringify(s.chips)})`);
+      check(state.errors.length === 0, `no-caps: no page errors (${state.errors.join('; ')})`);
+    } finally { await page.context().close(); }
+  }
   await browser.close();
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

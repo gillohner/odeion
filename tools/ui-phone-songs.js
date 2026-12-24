@@ -25,7 +25,9 @@ const INFO = { mode: 'phone', capabilities: ['search', 'items', 'sources', 'book
 const SONG = { id: 1, title: 'Pocket Song', artists: [{ id: 7, name: 'Phone Band' }], album: { id: 9, title: 'Phone Album', year: 2026 }, duration_ms: 61000, track_no: 1, disc_no: 1,
   file: { container: 'flac', format: { kind: 'pcm', bits: 16, rate_hz: 44100, channels: 2 } }, offline: { bytes: 1234, format: 'original' },
   canonical: { url: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69' } };
-const LIST = { offline: false, device_id: null, synced_at: null, bytes: 1234, queued: 0, tracks: [SONG], albums: [{ id: 9, title: 'Phone Album', year: 2026, track_ids: [1], cover: false }], playlists: [], favourites: { track_ids: [] } };
+const SONG_NULL = { ...SONG, id: 2, title: 'Unknown Length Song', duration_ms: null, track_no: 2 };
+const SONG_ZERO = { ...SONG, id: 3, title: 'Zero Length Song', duration_ms: 0, track_no: 3 };
+const LIST = { offline: false, device_id: null, synced_at: null, bytes: 1234, queued: 0, tracks: [SONG, SONG_NULL, SONG_ZERO], albums: [{ id: 9, title: 'Phone Album', year: 2026, track_ids: [1, 2, 3], cover: false }], playlists: [], favourites: { track_ids: [] } };
 
 const run = async (browser, w) => {
   const r = await fx.create(browser, w, { mobile: w < 600 });
@@ -39,7 +41,8 @@ const run = async (browser, w) => {
     if (v === '/zones') return json([]);
     if (v === '/sources') return json([]);
     if (v === '/play-order') return json({ order: [], services: [] });
-    if (v === '/offline') { r.offline++; return json(LIST); }
+    // (r.pending: the phone still works out the length of song 2)
+    if (v === '/offline') { r.offline++; return json(r.pending ? { ...LIST, lengths_pending: r.pending > 1, tracks: [SONG, r.pending > 1 ? SONG_NULL : { ...SONG_NULL, duration_ms: 125000 }, SONG_ZERO] } : LIST); }
     // A search finds the phone's song (a library hit with its track id)
     if (v === '/search') return route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library' },
       body: JSON.stringify({ source: 'library', status: 'ok', ms: 0, counts: [], hits: [{ kind: 'song', id: 'lib-1', title: 'Pocket Song', subtitle: 'Phone Band', track_id: 1, album: 'Phone Album', duration_ms: 61000 }] }) + '\n' });
@@ -58,7 +61,7 @@ const run = async (browser, w) => {
       if (r.failUpload === 2) { r.failUpload = 0; await r.held; }
       return json({ offset: Number(req.headers()['content-length'] || 4), state: 'stored' });
     }
-    if (/^\/library\/tracks\/1\/file/.test(v)) return route.fulfill({ status: 404, body: '' });
+    if (/^\/library\/tracks\/\d+\/file/.test(v)) return route.fulfill({ status: 404, body: '' });
     return json({ error: 'Not available on this phone' }, 503);
   });
   await r.context.addInitScript(() => {
@@ -91,8 +94,22 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     const main = await p.locator('#main').innerText();
     check(/My songs/.test(main) && /Pocket Song/.test(main), `${at}: My songs lists the phone's song`);
     check(!/Downloads|Offline:/.test(main), `${at}: nothing says Downloads or Offline`);
+    const durs = await p.evaluate(() => [...document.querySelectorAll('#main .track')].map((r) => [r.dataset.tid, (r.querySelector('.dur') || {}).textContent.trim()]));
+    check(durs.some(([id, d]) => id === '1' && d === '1:01'), `${at}: known length shows 1:01 (${JSON.stringify(durs)})`);
+    check(durs.some(([id, d]) => id === '2' && d === '') && durs.some(([id, d]) => id === '3' && d === '') && !durs.some(([, d]) => d === '0:00'), `${at}: rows with no known length never show 0:00 (${JSON.stringify(durs)})`);
     check(await shown(p, '#phoneadd'), `${at}: "Add songs" is there`);
     await p.screenshot({ path: path.join(SHOTS, `my-songs-${w}.png`) });
+    // Lengths worked out after an update come into their rows by themselves, the page not drawn again
+    r.pending = 2;
+    await fx.go(p, '/queue'); await fx.go(p, '/downloads');
+    await p.waitForFunction(() => document.querySelector('#main .track[data-tid="2"]'), null, { timeout: 5000 }).catch(() => {});
+    await p.evaluate(() => { document.querySelector('#main .track[data-tid="2"]').dataset.before = ''; });
+    r.pending = 1;
+    const came = await p.waitForFunction(() => document.querySelector('#main .track[data-tid="2"][data-before] .dur')?.textContent.trim() === '2:05', null, { timeout: 7000 }).then(() => true, () => false);
+    check(came, `${at}: a length worked out meanwhile comes into its row`);
+    const quiet = r.offline; await sleep(2600);
+    check(r.offline === quiet, `${at}: and nothing asks again after the last one (${r.offline - quiet})`);
+    r.pending = 0;
     // An album of the phone's songs: its way back says My songs too
     await p.click('[data-dlalbum="9"]').catch(() => {});
     await p.waitForSelector('[data-dlclose]', { timeout: 3000 }).catch(() => {});
@@ -149,7 +166,7 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     await p.click('[data-dlplay="all"]').catch(() => {});
     await sleep(800);
     const plays = await p.evaluate(() => window.__audioPlays);
-    check(plays.some((u) => /\/v1\/library\/tracks\/1\/file/.test(u)), `${at}: Shuffle plays the phone's file (${plays.join(', ')})`);
+    check(plays.some((u) => /\/v1\/library\/tracks\/\d+\/file/.test(u)), `${at}: Shuffle plays the phone's file (${plays.join(', ')})`);
     // Its links stay on the phone: no artist page, no Match, the album opens the phone's album page
     const links = await p.evaluate(() => { const row = document.querySelector('#main .track'); return row ? { artist: !!row.querySelector('.by [data-artist-credit]'), match: !!row.querySelector('[data-act="identify"]'), by: (row.querySelector('.by') || {}).innerText || '' } : null; });
     check(links && !links.artist && !links.match && /Phone Band/.test(links.by), `${at}: a phone song names its artist without a link, and has no Match (${JSON.stringify(links)})`);

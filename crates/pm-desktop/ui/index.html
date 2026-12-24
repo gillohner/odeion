@@ -40,10 +40,42 @@
       <button id="aside-go" class="primary" type="button">Continue</button>
     </section>
 
+    <section id="node-down" hidden>
+      <h2>Couldn’t reach your node</h2>
+      <p id="node-down-msg" class="small"></p>
+      <div class="row">
+        <button id="node-down-retry" class="primary" type="button">Try again</button>
+        <button id="node-down-phone" class="secondary" type="button" hidden>Use on this phone</button>
+        <button id="node-down-back" class="secondary" type="button">Back</button>
+      </div>
+    </section>
+
+    <section id="no-node-desktop" hidden>
+      <h2>No node found</h2>
+      <p class="small">Odeion plays music from an Odeion node on your computer or home network. Set up a node, sign it in with Pubky Ring, and sign in here again — or connect to one by address.</p>
+      <div class="row">
+        <button id="no-node-address" class="primary" type="button">Connect to a node by address</button>
+        <button id="no-node-back" class="secondary" type="button">Back</button>
+      </div>
+    </section>
+
+    <section id="record-err" hidden>
+      <h2>Couldn’t check your account</h2>
+      <p id="record-err-msg" class="small"></p>
+      <div class="row">
+        <button id="record-err-retry" class="primary" type="button">Try again</button>
+        <button id="record-err-back" class="secondary" type="button">Back</button>
+      </div>
+    </section>
+
     <section id="connect" hidden>
-      <p>Sign in with Pubky Ring. The app finds your node by itself.</p>
-      <button id="ring" class="primary">Sign in with Pubky Ring</button>
+      <p>Sign in to start listening.</p>
+      <div class="row">
+        <button id="ring" class="primary" type="button">Sign in with Pubky Ring</button>
+        <button id="passport" class="secondary" type="button">Log in with Pubky Passport</button>
+      </div>
       <div id="ring-out" class="out" hidden>
+        <p id="ring-step" class="step" hidden></p>
         <div id="qr" class="qr"></div>
         <p>Scan this with Pubky Ring on your phone, or open it on this device.</p>
         <div class="row">
@@ -52,13 +84,13 @@
         </div>
         <p class="muted">Waiting for approval…</p>
       </div>
-      <section id="lan" class="lan">
-        <div class="lan-head"><h2>On this network</h2><button id="lan-again" class="link" type="button" hidden>Search again</button></div>
-        <p id="lan-status" class="small">Looking for nodes…</p>
-        <ul id="lan-list" class="lan-list"></ul>
-      </section>
       <details id="manual-box">
-        <summary>Or connect by address</summary>
+        <summary>Connect to a node by address</summary>
+        <section id="lan" class="lan">
+          <div class="lan-head"><h2>On this network</h2><button id="lan-again" class="link" type="button" hidden>Search again</button></div>
+          <p id="lan-status" class="small">Looking for nodes…</p>
+          <ul id="lan-list" class="lan-list"></ul>
+        </section>
         <form id="manual">
           <label>Node address<input id="url" autocomplete="url" inputmode="url" placeholder="192.168.1.10:7788" required></label>
           <label>API token<input id="tok" type="password" autocomplete="current-password"></label>
@@ -66,11 +98,6 @@
           <button class="primary" type="submit">Connect</button>
         </form>
       </details>
-      <section id="phone" class="lan" hidden>
-        <div class="lan-head"><h2>No node?</h2></div>
-        <p class="small">Use Odeion on this phone with your own TIDAL and Qobuz. You sign in with Pubky Ring: your streaming sign-ins, Bookmarks and listens are kept on your homeserver, so a node you add later has them too.</p>
-        <button id="phone-go" class="secondary" type="button">Use without a node</button>
-      </section>
     </section>
 
     <p id="err" class="err" role="alert" hidden></p>

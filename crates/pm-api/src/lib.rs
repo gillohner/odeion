@@ -61,6 +61,7 @@ pub mod keep_playing;
 pub use pm_sources::hls;
 pub mod home;
 pub mod identify;
+pub(crate) mod import_file;
 pub mod imports;
 pub mod item;
 pub mod jamendo;
@@ -540,10 +541,10 @@ fn v1_routes() -> access::Routes {
         .route("/sources/tidal/collection", get(tidal::collection))
         .route("/sources/tidal/callback", post(tidal::pasted_callback))
         .route("/sources/spotify/callback", post(spotify::pasted_callback))
-        .route("/sources/tidal/stream/{id}", get(tidal::stream))
+        .route("/sources/tidal/stream/{id}", get(tidal::stream_route))
         .route("/sources/deezer/stream/{id}", get(deezer::stream))
         .route("/sources/jamendo/stream/{id}", get(jamendo::stream))
-        .route("/sources/qobuz/stream/{id}", get(qobuz::stream))
+        .route("/sources/qobuz/stream/{id}", get(qobuz::stream_route))
         .route(
             "/sources/qobuz/unofficial",
             get(qobuz::get_status).put(qobuz::put),
@@ -3635,7 +3636,12 @@ async fn controller_login_start(
         id.clone(),
         (Arc::new(flow), std::time::Instant::now(), origin, device, access),
     );
+    let live_ids: std::collections::HashSet<String> = logins.keys().cloned().collect();
     drop(logins);
+    s.controller_poll_locks
+        .lock()
+        .await
+        .retain(|k, _| live_ids.contains(k));
     let qr_svg = qr_svg(&url);
     let owner_face = profiles::login_face(&s, &owner, profiles::FaceFrom::Owner).await;
     Ok(Json(ControllerLoginStarted {
@@ -3713,15 +3719,29 @@ async fn controller_login_poll(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<ControllerLoginStatus> {
     let id = q.get("id").cloned().unwrap_or_default();
+    // Serialize concurrent polls of the SAME id (e.g. a second browser tab opened by Ring's
+    // return link) without blocking any other sign-in or holding `controller_logins` across I/O.
+    let poll_lock = {
+        let mut locks = s.controller_poll_locks.lock().await;
+        locks
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _per_id = poll_lock.lock().await;
     // The lock is held to read the sign-in, never across its poll (a network call): one caller
     // polling from many connections holds up nobody else's sign-in
     let (flow, device, access) = {
         let mut logins = s.controller_logins.lock().await;
         let Some((flow, at, _, device, access)) = logins.get(&id) else {
+            drop(logins);
+            s.controller_poll_locks.lock().await.remove(&id);
             return Ok(Json(ControllerLoginStatus::of("expired")));
         };
         if at.elapsed() > CONTROLLER_LOGIN_TTL {
             logins.remove(&id);
+            drop(logins);
+            s.controller_poll_locks.lock().await.remove(&id);
             return Ok(Json(ControllerLoginStatus::of("expired")));
         }
         (flow.clone(), device.clone(), *access)
@@ -3734,7 +3754,12 @@ async fn controller_login_poll(
     let ended = || async {
         let mut logins = s.controller_logins.lock().await;
         let ours = logins.get(&id).is_some_and(|(f, ..)| Arc::ptr_eq(f, &flow));
-        ours && logins.remove(&id).is_some()
+        let removed = ours && logins.remove(&id).is_some();
+        drop(logins);
+        if removed {
+            s.controller_poll_locks.lock().await.remove(&id);
+        }
+        removed
     };
     match polled {
         Ok(None) => Ok(Json(ControllerLoginStatus::of("pending"))),

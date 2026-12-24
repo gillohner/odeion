@@ -62,6 +62,7 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
         }
         if (m === 'DELETE') {
           delCount++;
+          if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The store is full' }) });
           await new Promise((r) => setTimeout(r, 250));
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
         }
@@ -89,6 +90,17 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       check(await page.evaluate(() => document.activeElement?.matches('[data-smseedrm="0"]')), `${at}: removing second seed moves focus to remaining seed remove button`);
       await page.click('[data-smseedrm="0"]');
       check(await page.evaluate(() => document.activeElement?.id === 'smseedq'), `${at}: removing last seed moves focus back to seed search`);
+      // A held Enter on a seed's Remove takes one seed out, not the ones the focus is handed on to
+      for (const q of ['Se', 'Dr', 'Se']) {
+        await page.locator('#smseedq').fill(q);
+        await page.waitForSelector('[data-smseed="0"]');
+        await page.click('[data-smseed="0"]');
+      }
+      await page.focus('[data-smseedrm="0"]');
+      await page.keyboard.down('Enter'); for (let i = 0; i < 6; i++) await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+      const heldSeeds = await page.locator('[data-smseedrm]').count();
+      check(heldSeeds === 2, `${at}: a held Enter on a seed Remove takes one seed out (3 -> ${heldSeeds})`);
+      while (await page.locator('[data-smseedrm]').count()) await page.locator('[data-smseedrm]').first().click();
       // Add rule preserves focus on new rule's field select
       await page.click('#smadd');
       check(await page.evaluate(() => document.activeElement?.matches('[data-smrule="1"] [data-k="field"]')), `${at}: Add a rule moves focus to new rule field`);
@@ -141,6 +153,14 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED] }, '/smart/s1/tracks':
       check(!repeatCheck.single && repeatCheck.repEnter && repeatCheck.repSpace, `${at}: Delete suppresses repeat Enter/Space only (${JSON.stringify(repeatCheck)})`);
       await page.click('#smdel');
       check(delCount === 0 && await page.locator('#smdel').innerText().then((t) => /Really delete\?/.test(t)), `${at}: first Delete arms Really delete? without deleting`);
+      // A Delete the node refuses keeps focus on Delete and frees Save and Delete again
+      refuse = true; delCount = 0;
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.focus('#smdel'); await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && !document.querySelector('#smdel').disabled, null, { timeout: 5000 }).catch(() => {});
+      const afterDelFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, save: document.querySelector('#smsave')?.disabled, del: document.querySelector('#smdel')?.disabled }));
+      check(delCount === 1 && /store is full/.test(afterDelFail.said) && afterDelFail.on === 'smdel' && afterDelFail.save === false && afterDelFail.del === false, `${at}: a refused Delete keeps the focus on Delete, both buttons free again (${JSON.stringify(afterDelFail)})`);
+      refuse = false; delCount = 0;
       await page.locator('#smdel').dblclick();
       await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
       check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);

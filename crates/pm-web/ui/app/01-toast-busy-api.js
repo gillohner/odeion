@@ -327,12 +327,14 @@
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
-  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz' };
+  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz' };
   const humanError = (raw, path = '') => {
     const text = String(raw || '');
-    const svcKey = (/^\/sources\/([a-z]+)/.exec(path) || /^([a-z]+): /.exec(text) || [])[1];
-    const who = SVC_WORDS[svcKey] || (svcKey ? svcKey[0].toUpperCase() + svcKey.slice(1) : 'The service');
-    const where = svcKey && SVC_WORDS[svcKey] && svcKey !== 'pubky' && svcKey !== 'pinakes' ? ' · Sources' : '';
+    // ("your homeserver: …" is the person's own; "their homeserver: …" is the one of whoever shared it)
+    const own = /\b(?:your|the) (homeserver)\b/i.exec(text); const theirs = /\btheir homeserver\b/i.test(text);
+    const svcKey = ((/^\/sources\/([a-z]+)/.exec(path) || /^([a-z]+): /.exec(text) || (!theirs && own) || [])[1] || '').toLowerCase();
+    const who = SVC_WORDS[svcKey] || (svcKey ? svcKey[0].toUpperCase() + svcKey.slice(1) : theirs ? 'Their homeserver' : 'The service');
+    const where = svcKey && SVC_WORDS[svcKey] && svcKey !== 'pubky' && svcKey !== 'homeserver' && svcKey !== 'pinakes' ? ' · Sources' : '';
     if (/deserializ|missing field|invalid type|unknown variant|at line \d+ column/i.test(text)) return "The node didn't understand that request. Reload the page and try again.";
     if (/premium/i.test(text)) return `${who} needs a Premium plan for this${where}.`;
     if (/answered 401|unauthori[sz]ed|invalid[_ ]token|token (has )?expired/i.test(text)) return `${who} wants you to sign in again${where}.`;
@@ -341,7 +343,7 @@
     if (/answered 429|rate.?limit|too many requests/i.test(text)) return `${who} is busy; try again in a minute.`;
     if (/answered 5\d\d|bad gateway|service unavailable/i.test(text)) return `${who} isn't answering right now; try again later.`;
     if (/timed? ?out|deadline/i.test(text)) return `${who} took too long to answer; try again.`;
-    if (/error sending request|connection refused|dns error|could not resolve/i.test(text)) return `Couldn't reach ${who === 'The service' ? 'the service' : who}; check the node's internet connection.`;
+    if (/error sending request|connection refused|dns error|could not resolve/i.test(text)) return `Couldn't reach ${who.replace(/^(The|Your|Their) /, (w) => w.toLowerCase())}; check the node's internet connection.`;
     return text;
   };
   // A change already on its way is not sent twice: the same request again (method, path and body) while
@@ -409,13 +411,14 @@
     if (method !== 'GET' && /^\/(sources|play-order)\b/.test(path)) { state.svcRank = null; state.svcRankLoading = null; state.svcRankGen = (state.svcRankGen || 0) + 1; }
     const text = await r.text();
     let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch { json = { error: text }; }
+    const htmlErr = !r.ok && /^\s*</.test(text);
+    try { json = text ? JSON.parse(text) : null; } catch { json = htmlErr ? null : { error: text }; }
     // The node refused this browser's token (its own answer, not a service refusing a sign-in typed here)
     if (r.status === 401 && json && json.error === NODE_REFUSED) { sessionEnded(sent); throw new Error('Log in to use the node.'); }
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
     if (r.status === 409 && json && json.needs_connect && /^\/(playlists|collections)\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
-    if (!r.ok) { const raw = json && json.error ? json.error : `HTTP ${r.status}`; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== humanError(raw, path)) console.warn(`${method} ${path}: ${raw}`); const err = new Error(humanError(raw, path)); err.raw = raw; err.status = r.status; err.body = json; throw err; }
+    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
     return json;
   };
 

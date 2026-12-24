@@ -11,7 +11,7 @@ pass/fail with a screenshot or log line for each check, and the exact OS version
 
 1. Install and start. macOS: right-click → Open the first time (unsigned). Windows: SmartScreen →
    More info → Run anyway. Android: allow installs from the browser or file manager.
-2. Connect by address: "Or connect by address", the node's http://<ip>:7788 and its token. A wrong
+2. Connect by address: "Connect to a node by address", the node's http://<ip>:7788 and its token. A wrong
    token says "The node refused the token"; the right one opens the node's UI, signed in (no second
    token prompt).
 3. Quit and start again: the UI opens by itself. Stop the node, start the app: "Can't reach …" with

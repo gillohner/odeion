@@ -20,7 +20,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const answer = (q) => {
   const file = q.get('file'); const dry = q.get('dry_run') === 'true';
   const n = { 'tracks.xlsx': [3, 1, 'tracks'], 'albums.xlsx': [4, 2, 'albums'], 'mix.xlsx': [2, 0, 'playlist'] }[file] || [1, 0, 'tracks'];
-  return { kind: n[2], name: n[2] === 'playlist' ? 'Mix' : null, rows: n[0], matched: !dry && answer.zero ? 0 : n[1], unmatched: n[0] - n[1], not_identified: 0, favourites: 0, tags_added: 0, playlist: null, tags_found: [['live', 2]], misses: [{ what: 'Unknown song', reason: 'not in this library' }], dry };
+  const m = !dry && answer.zero ? 0 : n[1];
+  return { kind: n[2], name: n[2] === 'playlist' ? 'Mix' : null, rows: n[0], matched: m, unmatched: n[0] - m, not_identified: 0, favourites: n[2] === 'playlist' ? 0 : m, tags_added: 0, playlist: null, tags_found: [['live', 2]], misses: [{ what: 'Unknown song', reason: 'not in this library' }], dry };
 };
 const file = (name) => ({ name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('PK fixture') });
 const THREE = [file('tracks.xlsx'), file('albums.xlsx'), file('mix.xlsx')];
@@ -98,20 +99,20 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         // Import after it sends only the files that checked out, and says the other one was left out.
         net.fail = null; await reset(page); let n0 = sent.length;
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 1 bookmark\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
         const partial = sent.slice(n0);
         check(partial.length === 2 && partial.every((x) => x.dry === 'false') && !partial.some((x) => x.file === 'albums.xlsx'), `${width}: Import after a partly failed check sends only the files that checked out (${JSON.stringify(partial)})`);
-        check(/^Importing 2 files…$/.test((s[0] || {}).text || '') && /^Imported: 1 of 5 matched this library\. The file whose check failed was left out\. Check again is above the results\.$/.test(end), `${width}: it says the file whose check failed was left out (${JSON.stringify(s.map((x) => x.text))})`);
+        check(/^Importing 2 files…$/.test((s[0] || {}).text || '') && /^Imported: 1 bookmark \(1 of 5 matched this library\)\. The file whose check failed was left out\. Check it again is above the results\.$/.test(end), `${width}: it says the file whose check failed was left out (${JSON.stringify(s.map((x) => x.text))})`);
         const leftVis = await page.evaluate(() => (document.querySelector('#roonout [data-roonstate]') || {}).textContent || '');
-        check(/^Imported\. The file whose check failed was left out\. Check it again$/.test(leftVis), `${width}: and shows it, with Check it again (${leftVis})`);
+        check(/^Imported: 1 bookmark\. The file whose check failed was left out\. Check it again$/.test(leftVis), `${width}: and shows it, with Check it again (${leftVis})`);
         // Check it again checks just the file left out; its Import sends just that file.
         n0 = sent.length;
         await page.locator('#roonout [data-roon-again]').click({ timeout: 2000 }).catch(() => {});
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 8000 }).catch(() => {});
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 2 bookmarks\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         const retry = sent.slice(n0);
         check(retry.length === 2 && retry.every((x) => x.file === 'albums.xlsx') && retry[0].dry === 'true' && retry[1].dry === 'false', `${width}: Check it again checks and imports only the file left out (${JSON.stringify(retry)})`);
 
@@ -122,7 +123,7 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 8000 }).catch(() => {});
         net.odd = null; n0 = sent.length;
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 1 bookmark\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         const odd = sent.slice(n0);
         check(odd.length === 2 && !odd.some((x) => x.file === 'albums.xlsx'), `${width}: a file whose check answer could not be read is not imported (${JSON.stringify(odd)})`);
 
@@ -139,10 +140,10 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 8000 }).catch(() => {});
         await reset(page);
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 3 bookmarks\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
-        check(s.length <= 2 && /^Importing 3 files…$/.test((s[0] || {}).text || '') && /^Imported: 3 of 9 matched this library\.$/.test(end), `${width}: Import says it started and then Imported with the count (${JSON.stringify(s.map((x) => x.text))})`);
+        check(s.length <= 2 && /^Importing 3 files…$/.test((s[0] || {}).text || '') && /^Imported: 3 bookmarks \(3 of 9 matched this library\)\.$/.test(end), `${width}: Import says it started and then Imported with the count (${JSON.stringify(s.map((x) => x.text))})`);
         await page.screenshot({ path: path.join(SHOTS, `imported-${width}.png`), fullPage: true });
 
         // An import where one file fails: said in one line, with what did get in.
@@ -150,10 +151,12 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForFunction(() => !document.querySelector('#roongo').disabled, null, { timeout: 8000 }).catch(() => {});
         await reset(page); net.fail = 'albums.xlsx';
         await page.locator('#roongo').click({ timeout: 2000 }).catch(() => {});
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /except 1 file\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
-        check(s.length <= 2 && /^Imported what matched \(1 of 5 matched this library\), but not every file could be imported\. The results say which\.$/.test(end), `${width}: an import with a failed file says so in one line (${s.length}: ${end})`);
+        const partVis = await page.evaluate(() => (document.querySelector('#roonout [data-roonstate]') || {}).textContent || '');
+        check(s.length <= 2 && /^Imported 1 bookmark \(1 of 5 matched this library\), but not every file could be imported\. The results say which\. Try again is above the results\.$/.test(end), `${width}: an import with a failed file says so in one line (${s.length}: ${end})`);
+        check(partVis === 'Imported 1 bookmark, except 1 file. Try again', `${width}: and shows it, with Try again (${partVis})`);
         net.fail = null;
 
         // An import where every file fails doesn't say Imported.
@@ -164,7 +167,7 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForSelector('#roonout .joberr', { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(100);
         s = await said(page); end = (s[s.length - 1] || {}).text || '';
-        check(/^Nothing was imported\. The results say why\.$/.test(end), `${width}: an import where every file fails says nothing was imported (${end})`);
+        check(/^Nothing was imported\. The results say why\. Try again is above the results\.$/.test(end), `${width}: an import where every file fails says nothing was imported (${end})`);
         net.fail = null;
 
         // An import where nothing matched after all (the library changed since the check): "Nothing was imported".
@@ -218,7 +221,7 @@ const reset = (page) => page.evaluate(() => { window.__said = []; });
         await page.waitForTimeout(Math.max(0, t0 + 3000 - Date.now())); // the first import has ended; the second still runs
         const held = await page.evaluate(() => ({ off: ['#roonfiles', '#roonfav', '#roonpl', '#roontags'].every((q) => document.querySelector(q).disabled), busy: /Importing/.test(document.querySelector('#roonout').textContent) }));
         check(held.off && held.busy, `${width}: an import left behind doesn't free a newer import's files and options (${JSON.stringify(held)})`);
-        await page.waitForFunction(() => /Imported\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction(() => /Imported: 1 bookmark\./.test(document.querySelector('#roonout').textContent), null, { timeout: 8000 }).catch(() => {});
         net.importSlow = 0;
 
         check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);

@@ -275,9 +275,10 @@ PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 def not_responding(nodes):
     """An "isn't responding" dialog in a dump: None when there is none; ("app", title, None) when it
-    is the app's own; ("system", title, its Wait button or None) for another app's. A loaded CI
-    emulator can show "Pixel Launcher isn't responding" over the app, and the dump then holds only
-    that dialog, so every wait behind it times out (run 46903278279, twice)."""
+    is the app's own; ("system", title, the button to tap or None) for another app's: Close app for
+    the launcher, Wait for any other. The dump holds only the dialog, so every wait behind it times
+    out (run 46903278279, twice), and for the launcher waiting does not help: see not_responding in
+    android-endpoint.py."""
     anr = next((n for n in nodes if re.search(r'text="[^"]*isn\S{0,6}t responding', n)), None)
     if not anr:
         return None
@@ -285,12 +286,13 @@ def not_responding(nodes):
     if re.search(r"odeion|pubky", title, re.I):
         return ("app", title, None)
     wait = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_wait"|text="Wait"', n)), None)
-    return ("system", title, wait)
+    close = next((n for n in nodes if re.search(r'resource-id="android:id/aerr_close"|text="Close app"', n)), None)
+    return ("system", title, (close if re.search(r"\blauncher", title, re.I) else None) or wait)
 
 
 def ui_nodes(evidence=False):
     """The screen's nodes; Android 13+'s notification prompt is refused, and another app's
-    "isn't responding" dialog is answered with Wait. The app's own such dialog raises
+    "isn't responding" dialog is answered (see not_responding). The app's own such dialog raises
     AppNotResponding, except with `evidence` (the screen as it is, for a failure's artifact)."""
     for _ in range(4):
         adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
@@ -302,7 +304,8 @@ def ui_nodes(evidence=False):
             raise AppNotResponding(f"the app itself is not responding ({stuck[1]!r})")
         if stuck and stuck[2]:
             adb("shell", "input", "tap", *map(str, center(stuck[2])))
-            log(f"a system app was not responding ({stuck[1]!r}): tapped Wait")
+            said = re.search(r'\stext="([^"]*)"', stuck[2])
+            log(f"a system app was not responding ({stuck[1]!r}): tapped {said.group(1) if said else 'its button'}")
             time.sleep(2)
             continue
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
@@ -607,7 +610,7 @@ def run():
         # The search page's one text field (its id and hint differ between WebViews)
         search = lambda n: 'resource-id="search"' in n or "EditText" in n
         until("the phone page's search box", lambda: find(search), timeout=120)
-        assert not find(labelled("Or connect by address")), "the connect page shows instead of phone mode"
+        assert not find(labelled("Connect to a node by address")), "the connect page shows instead of phone mode"
         shot("1-phone-mode")
 
         # Background scenario B0: Tap slow-loading (>10 s) song while nothing plays yet, press HOME before it loads
@@ -765,7 +768,8 @@ def self_test():
     assert not row_named("Slow Idle Song")('<node text="More for Slow Idle Song" class="android.widget.Button" />')
     assert not row_named("Slow Idle Song")('<node text="Slow Idle Song" class="android.widget.EditText" />')
     # ui_nodes() with adb stubbed: another app's "isn't responding" dialog over the notification
-    # prompt is answered with Wait, then the prompt is refused; the app's own dialog fails at once
+    # prompt is answered (the launcher closed, any other waited for), then the prompt is refused; the
+    # app's own dialog fails at once
     def node(text, rid, bounds):
         return f'<node index="0" text="{text}" resource-id="{rid}" package="android" bounds="{bounds}" />'
 
@@ -794,8 +798,10 @@ def self_test():
             g["adb"], g["log"], time.sleep = real
 
     nodes, taps = on_screens([anr("Pixel Launcher isn't responding"), prompt, page], ui_nodes)
-    assert taps == [("160", "379"), ("160", "411")], taps
+    assert taps == [("160", "331"), ("160", "411")], taps
     assert nodes == page, nodes
+    nodes, taps = on_screens([anr("System UI isn't responding"), page], ui_nodes)
+    assert taps == [("160", "379")] and nodes == page, taps
 
     def own_dialog():
         try:

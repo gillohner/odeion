@@ -1,0 +1,211 @@
+// Phone >= 44 px touch targets on tag chips (.ptag, .chiplink, .chipx Remove/Move, .tagfaces,
+// +N more on item pages, Genres, and /tag/...) and comment/reply buttons (.comment, .comment-form),
+// plus singular "1 reply" in commentRow (03-dialogs.js), keeping desktop compact and .ptag-add at
+// 40×40 drawn with 44×44 reach.
+// Real candidate assets, isolated responses: node tools/ui-phone-tags-comments.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-tags-comments-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let passed = 0;
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); ok ? passed++ : failed++; };
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, pct) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${pct}%; text-size-adjust: ${pct}%; }` });
+
+const SONG = 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69';
+const LINK = 'https://tidal.com/album/199574241';
+const ME = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const THEM = 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy';
+const P = Array.from({ length: 6 }, (_, i) => `pppp${String.fromCharCode(97 + i)}`.padEnd(52, 'y'));
+
+const fixtures = {
+  '/item/album/lib-7': {
+    body: {
+      source: 'Your library', source_id: 'library', kind: 'album', id: 'lib-7', title: 'Journey', section: 'albums',
+      target: { album_id: 7 }, uri: null, song_uri: SONG, link: LINK,
+      plays_from: { service: 'library', label: 'Your library' },
+      songs: [1, 2].map((n) => ({ id: `lib-${n}`, track_id: n, title: `Song ${n}`, artist: 'Sefa', duration_ms: 200000, no: n })),
+      artist: { id: 'lib-11', name: 'Sefa' }, year: 2024, albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [], on_pubky: null,
+    },
+  },
+  '/item/album/lib-7/extras': { body: {} },
+  '/reviews': { body: { reviews: [] } },
+  '/tags': {
+    body: {
+      uri: SONG,
+      tags: [
+        { label: 'a', synced: true },
+        { label: 'abcdefghijklmnopqrst', synced: true },
+        { label: 'frenchcore', synced: true },
+        { label: 'melodic', synced: false },
+      ],
+    },
+  },
+  '/discover/uri': {
+    body: {
+      uri: SONG, indexed: true, taggers: 9,
+      tags: [['a', 3], ['abcdefghijklmnopqrst', 2], ['frenchcore', 7], ['hardcore', 5], ['melodic', 3], ['uptempo', 2], ['classical', 2], ['dutch', 1]],
+      faces: { abcdefghijklmnopqrst: P.slice(0, 5), a: [P[0]], frenchcore: P.slice(0, 5), hardcore: [P[1]], melodic: P.slice(2, 4) },
+    },
+  },
+  '/home/tag': {
+    body: {
+      items: [{ kind: 'other', title: 'Journey Through Time', name: 'Journey Through Time', description: 'A fixture page', site: 'example.com', uri: 'https://example.com/journey' }],
+      tags: [['x', 4], ['electronic', 3]],
+    },
+  },
+  '/profiles': { body: [] },
+  '/comments': {
+    body: {
+      indexed: true,
+      comments: [
+        { post: `pubky://${ME}/pub/social/v1/posts/001`, id: '001', author: ME, name: 'Owner', content: 'One reply test', at: Date.now() - 60000, replies: 1, mine: true },
+        { post: `pubky://${THEM}/pub/social/v1/posts/002`, id: '002', author: THEM, name: 'Ann', content: 'Many replies test', at: Date.now() - 120000, replies: 1000, mine: false },
+      ],
+    },
+  },
+};
+
+const measureEls = (page, sel) => page.evaluate((s) => {
+  return [...document.querySelectorAll(s)].filter((e) => !e.hidden && e.getClientRects().length).map((e) => {
+    e.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const b = e.getBoundingClientRect();
+    const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+    const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h)); };
+    const out = (sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.25), cy + sy * (d + 0.25))) d += 0.25; return d; };
+    const pts = [[b.left + 1, cy], [b.right - 1, cy], [cx, b.top + 1], [cx, b.bottom - 1], [cx, cy]];
+    const clean = pts.every(([x, y]) => on(x, y));
+    return {
+      cls: e.className,
+      txt: (e.getAttribute('aria-label') || e.textContent || e.className).replace(/\s+/g, ' ').trim().slice(0, 35),
+      w: b.width, h: b.height,
+      rw: out(-1, 0) + out(1, 0), rh: out(0, -1) + out(0, 1),
+      clean,
+    };
+  });
+}, sel);
+
+async function checkAlbumTagsAndComments(browser, { width, android = false, touch = true, zoom = false, layoutPhone = false }) {
+  const at = `${android ? 'android' : layoutPhone ? 'layout-phone' : 'browser'}-${width}${zoom ? '-zoom170' : ''}`;
+  const { page, context, state } = await fx.create(browser, width, { mobile: touch, touch, fixtures });
+  try {
+    if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    if (layoutPhone) await context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
+    await page.setViewportSize({ width, height: 640 });
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector('#htags .ptag');
+    await page.waitForSelector('#icomments .comment');
+    // (the public tags and their faces are read after your own)
+    await page.waitForFunction(() => !document.querySelector('#htags .tag-skel') && document.querySelector('#htags .tagfaces'), null, { timeout: 6000 });
+    if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
+
+    const more = page.locator('#htags [data-htag-more]').first();
+    if (await more.count() && await more.isVisible()) {
+      const mBoxes = await measureEls(page, '#htags [data-htag-more]');
+      check(mBoxes.every((m) => m.w >= 44 && m.h >= 44 && m.clean), `${at} album +N more >= 44 px and clean (${mBoxes.map((m) => `${m.w.toFixed(1)}x${m.h.toFixed(1)}`).join(', ')})`);
+      await more.click();
+    }
+
+    const parts = await measureEls(page, '#htags :is(button.ptag:not(.ptag-add), .chiplink, .chipx, .tagfaces)');
+    check(parts.length > 0 && parts.every((p) => p.w >= 44 && p.h >= 44 && p.rw >= 43.5 && p.rh >= 43.5 && p.clean),
+      `${at} album tag chips/links/x/move/faces >= 44 px (${parts.filter((p) => p.w < 44 || p.h < 44 || p.rw < 44 || p.rh < 44 || !p.clean).map((p) => `${p.txt}:${p.w.toFixed(1)}x${p.h.toFixed(1)}/${p.rw.toFixed(1)}x${p.rh.toFixed(1)}:clean=${p.clean}`).join('; ') || `${parts.length} ok`})`);
+
+    const kinds = await page.evaluate(() => ['button.ptag:not(.ptag-add)', '.chiplink', '[data-htag-del]', '[data-htag-move]', '.tagfaces'].filter((s) => ![...document.querySelectorAll(`#htags ${s}`)].some((e) => e.getClientRects().length)));
+    check(!kinds.length, `${at} album: every kind of tag control was measured (missing: ${kinds.join(', ') || 'none'})`);
+    // The faces stay inside their button, clear of the × beside a long tag
+    const spill = await page.evaluate(() => [...document.querySelectorAll('#htags .tagfaces')].filter((f) => f.getClientRects().length).map((f) => { const b = f.getBoundingClientRect(); return Math.max(0, ...[...f.children].map((c) => { const r = c.getBoundingClientRect(); return Math.max(b.left - r.left, r.right - b.right); })); }));
+    check(spill.every((x) => x < 1), `${at} album: faces stay inside their button (${spill.map((x) => x.toFixed(1)).join(', ')})`);
+
+    const plus = await measureEls(page, '#htags .ptag-add');
+    check(plus.length >= 1 && plus.every((p) => Math.abs(p.w - 40) < 0.6 && Math.abs(p.h - 40) < 0.6 && p.rw >= 44 && p.rh >= 44),
+      `${at} album .ptag-add stays 40x40 drawn with >= 44 reach (${plus.map((p) => `${p.w.toFixed(1)}x${p.h.toFixed(1)}->${p.rw.toFixed(1)}x${p.rh.toFixed(1)}`).join(', ')})`);
+
+    // Comment reply count singular/plural + button tap targets
+    const replyLabels = await page.locator('#icomments [data-creplies]').allTextContents();
+    check(replyLabels[0]?.trim() === '1 reply' && replyLabels[1]?.trim() === '1,000 replies',
+      `${at} comment replies labels ("${replyLabels.join('", "')}")`);
+
+    await page.locator('#icomments [data-creply]').first().click();
+    await page.waitForSelector('#icomments .comment-sub form.comment-form button');
+    const cBtns = await measureEls(page, '#icomments :is(.comment, .comment-form) .btn.sm');
+    check(cBtns.length >= 5 && cBtns.every((b) => b.w >= 44 && b.h >= 44 && b.rw >= 44 && b.rh >= 44 && b.clean),
+      `${at} comment and form buttons >= 44 px (${cBtns.filter((b) => b.w < 44 || b.h < 44 || b.rw < 44 || b.rh < 44 || !b.clean).map((b) => `${b.txt}:${b.w.toFixed(1)}x${b.h.toFixed(1)}/${b.rw.toFixed(1)}x${b.rh.toFixed(1)}`).join('; ') || `${cBtns.length} ok`})`);
+
+    // Opened, the count is that of the replies listed
+    await page.locator('#icomments [data-creplies]').first().click();
+    const counted = await page.waitForFunction(() => document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '2 replies', null, { timeout: 4000 }).then(() => true, () => false);
+    check(counted, `${at} the reply count follows the replies listed (${await page.locator('#icomments [data-creplies]').first().textContent()})`);
+    const opened = await page.evaluate(() => { const li = [...document.querySelectorAll('#icomments .comment')].filter((c) => !c.closest('.comment-sub'))[1]; li.dataset.long = ''; li.querySelector(':scope > .toolbar [data-creplies]').click(); return li.dataset.cpost; });
+    await page.waitForFunction(() => document.querySelectorAll('#icomments [data-long] > .comment-sub .comment').length === 2, null, { timeout: 4000 });
+    check(/002$/.test(opened), `${at} the long thread is the one opened (${opened})`);
+    check(await page.evaluate(() => [...document.querySelectorAll('#icomments [data-creplies]')].filter((b) => !b.closest('.comment-sub')).map((b) => b.textContent.trim()).join()) === '2 replies,1,000 replies', `${at} a thread longer than what is listed keeps its count`);
+    const overAlbum = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
+    check(overAlbum <= 0, `${at} album no horizontal overflow (${overAlbum})`);
+    if (width === 360 && !android && !zoom) {
+      await page.locator('#htags').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(SHOTS, `album-tags-${at}.png`) });
+      await page.locator('#icomments').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(SHOTS, `album-comments-${at}.png`) });
+    }
+
+    // Genres + /tag/a
+    await fx.go(page, '/genres');
+    await page.waitForSelector('[data-mytag]');
+    if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
+    const gTags = await measureEls(page, '[data-mytag]');
+    check(gTags.length >= 4 && gTags.every((t) => t.w >= 44 && t.h >= 44 && t.rw >= 44 && t.rh >= 44 && t.clean),
+      `${at} /genres .ptag >= 44 px (${gTags.filter((t) => t.w < 44 || t.h < 44 || t.rw < 44 || t.rh < 44 || !t.clean).map((t) => `${t.txt}:${t.w.toFixed(1)}x${t.h.toFixed(1)}`).join('; ') || `${gTags.length} ok`})`);
+    if (width === 360 && !android && !zoom) await page.screenshot({ path: path.join(SHOTS, `genres-${at}.png`) });
+
+    await fx.go(page, '/tag/a,electronic');
+    await page.waitForSelector('#tagpicked .ptag');
+    await page.waitForSelector('#tagcotags .ptag');
+    if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
+    const tTags = await measureEls(page, '#tagpicked :is(.chiplink, .chipx), #tagcotags .ptag');
+    check(tTags.length >= 4 && tTags.every((t) => t.w >= 44 && t.h >= 44 && t.rw >= 43.5 && t.rh >= 43.5 && t.clean),
+      `${at} /tag/a,electronic tags >= 44 px (${tTags.filter((t) => t.w < 44 || t.h < 44 || t.rw < 44 || t.rh < 44 || !t.clean).map((t) => `${t.txt}:${t.w.toFixed(1)}x${t.h.toFixed(1)}`).join('; ') || `${tTags.length} ok`})`);
+
+    const overTag = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
+    check(overTag <= 0, `${at} /tag/a,electronic no horizontal overflow (${overTag})`);
+    check(!state.errors.length, `${at} no page errors (${state.errors.join('; ')})`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkDesktopCompact(browser) {
+  const { page, context, state } = await fx.create(browser, 1280, { fixtures });
+  try {
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector('#htags .ptag');
+    await page.waitForSelector('#icomments .comment');
+    const replyLabels = await page.locator('#icomments [data-creplies]').allTextContents();
+    check(replyLabels[0]?.trim() === '1 reply', `desktop 1280 comment reply singular ("${replyLabels[0]}")`);
+    const tagH = await page.locator('#htags .ptag').first().evaluate((e) => e.getBoundingClientRect().height);
+    const btnH = await page.locator('#icomments .comment .btn.sm').first().evaluate((e) => e.getBoundingClientRect().height);
+    check(tagH < 40 && btnH < 40, `desktop 1280 keeps compact tags (${tagH.toFixed(1)}) and comment buttons (${btnH.toFixed(1)})`);
+    check(!state.errors.length, `desktop 1280 no page errors (${state.errors.join('; ')})`);
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
+  try {
+    await checkAlbumTagsAndComments(browser, { width: 320 });
+    await checkAlbumTagsAndComments(browser, { width: 360 });
+    await checkAlbumTagsAndComments(browser, { width: 360, android: true });
+    await checkAlbumTagsAndComments(browser, { width: 412 });
+    await checkAlbumTagsAndComments(browser, { width: 360, zoom: true });
+    await checkAlbumTagsAndComments(browser, { width: 800, touch: false, layoutPhone: true });
+    await checkDesktopCompact(browser);
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

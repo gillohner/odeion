@@ -29,14 +29,17 @@ struct Gate {
     waiting: AtomicU64,
     /// Calls of `take` so far (for `hang`: opens of `hang:` items).
     taken: AtomicU64,
-    /// For `hang`: threads that ran a `hang:` open and have exited (see [`OpenThreadEnd`]).
+    /// Threads that ran an open and have exited (see [`OpenThreadEnd`]). For `hang`: a `hang:` one.
     ended: AtomicU64,
+    /// Every open so far that a zone's thread for it ran: its uri, and the flag set once the zone
+    /// gives it up.
+    opens: Mutex<Vec<(String, Arc<AtomicBool>)>>,
     /// For `hang`: the flag of the first open of a `turn-` item (its account's turn to download),
     /// which ends once it is given up. A `slowagain-turn-` item opens again only after that.
     given_up: Mutex<Option<Arc<AtomicBool>>>,
 }
 
-/// Counts a thread that ran a `hang:` open once it has exited. Thread-local destructors run
+/// Counts a thread that ran an open once it has exited. Thread-local destructors run
 /// after the thread's closure has returned, so by then the zone's own end-of-open bookkeeping on
 /// that thread (its "still running" flag) is done: a test that waits for `ended` knows the zone
 /// sees the open as finished, with no timing involved.
@@ -49,8 +52,8 @@ impl Drop for OpenThreadEnd {
 }
 
 thread_local! {
-    static OPEN_THREAD_END: std::cell::RefCell<Option<OpenThreadEnd>> =
-        const { std::cell::RefCell::new(None) };
+    static OPEN_THREAD_END: std::cell::RefCell<Vec<OpenThreadEnd>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Gate {
@@ -201,7 +204,8 @@ impl FrameSource for PatternSource {
 
 /// A stream that keeps count of its place (a `placed-` item). A seek takes a few empty blocks to
 /// get there; one to 90 ms or later is refused at once, and ends the one under way. After a pause
-/// it goes back to what was heard last if it can (`ranges`), else on from its next block.
+/// it goes back to what was heard last if it can (`ranges`), else on from its next block; with
+/// `slow` in its name its server answers that only once the test lets it (`hang`).
 struct PlacedSource {
     fmt: AudioFormat,
     total: u64,
@@ -209,6 +213,7 @@ struct PlacedSource {
     gate: Arc<Gate>,
     ranges: bool,
     under_way: Option<(u64, u8)>,
+    slow: Option<Arc<Gate>>,
 }
 
 impl PlacedSource {
@@ -253,6 +258,9 @@ impl FrameSource for PlacedSource {
         if let Some((to, _)) = self.under_way {
             return Ok(to);
         }
+        if let Some(server) = &self.slow {
+            server.take();
+        }
         if self.ranges {
             self.pos = ms * self.per_ms();
         }
@@ -293,11 +301,12 @@ struct Factory {
 
 impl SourceFactory for Factory {
     fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+        if let Some((flag, _)) = pm_zones::open_context() {
+            self.gate.opens.lock().unwrap().push((item.uri.clone(), flag));
+            OPEN_THREAD_END.with(|t| t.borrow_mut().push(OpenThreadEnd(self.gate.clone())));
+        }
         if item.uri.starts_with("hang:") {
-            OPEN_THREAD_END.with(|t| {
-                t.borrow_mut()
-                    .get_or_insert_with(|| OpenThreadEnd(self.hang.clone()));
-            });
+            OPEN_THREAD_END.with(|t| t.borrow_mut().push(OpenThreadEnd(self.hang.clone())));
             self.hang.take();
             return Err(SourceError::Open {
                 uri: item.uri.clone(),
@@ -357,6 +366,7 @@ impl SourceFactory for Factory {
                 gate: self.gate.clone(),
                 ranges: item.uri.contains("ranges"),
                 under_way: None,
+                slow: item.uri.contains("slow").then(|| self.hang.clone()),
             }));
         }
         Ok(Box::new(PatternSource {
@@ -440,6 +450,8 @@ struct Recorder {
     gone_reported: Mutex<u64>,
     /// The sink holds up to this many frames not heard yet, until it is flushed.
     holds: AtomicU64,
+    /// The next pause panics (a bug in the output).
+    pause_panics: std::sync::atomic::AtomicBool,
 }
 
 struct RecOutput {
@@ -560,6 +572,9 @@ impl AudioSink for RecSink {
         self.rec.reopen_now.swap(false, Ordering::SeqCst)
     }
     fn pause(&mut self) -> Result<bool, SinkError> {
+        if self.rec.pause_panics.swap(false, Ordering::SeqCst) {
+            panic!("a bug in the output's pause");
+        }
         if !self.rec.device_pause.load(Ordering::SeqCst) {
             return self.flush().map(|()| false);
         }
@@ -1396,6 +1411,115 @@ async fn a_seek_refused_while_paused_leaves_the_pause_where_it_was() {
     }
 }
 
+/// A seek refused while paused doesn't wait for the stream's server, which may take seconds: a stop
+/// or next right after it is taken at once, and only Play takes the stream back to what was heard
+/// last.
+#[tokio::test]
+async fn a_seek_refused_while_paused_does_not_hold_up_the_next_command() {
+    for then in ["stop", "next", "play"] {
+        let uri = "placed-ranges-slow";
+        let r = rig(&[(uri, RATE, 1000), ("b", RATE, 300)]);
+        r.rec.holds.store(BLOCK, Ordering::SeqCst);
+        r.zone
+            .enqueue(vec![QueueItem::new(uri), QueueItem::new("b")], Insert::End);
+        r.zone.play();
+        let mut w = r.zone.watch();
+        r.gate.allow(3);
+        wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+        r.gate.blocked().await;
+        r.zone.pause();
+        r.gate.allow(1);
+        w.wait_for(|s| s.transport == Transport::Paused).await.unwrap();
+        r.zone.seek_ms(95);
+        match then {
+            "stop" => {
+                r.zone.stop();
+                wait_for(|| r.zone.state().transport == Transport::Stopped).await;
+            }
+            "next" => {
+                r.zone.next();
+                wait_for(|| {
+                    let np = r.zone.state().now_playing;
+                    np.is_some_and(|n| n.item.uri == "b")
+                })
+                .await;
+            }
+            _ => {
+                r.zone.play();
+                r.hang.blocked().await;
+                r.hang.allow(1);
+                wait_for(|| r.zone.state().transport == Transport::Playing).await;
+                assert_eq!(r.zone.state().now_playing.unwrap().position_ms, 30);
+            }
+        }
+        assert_eq!(r.zone.state().error, None, "{then}");
+        let asked = r.hang.taken.load(Ordering::SeqCst);
+        assert_eq!(
+            asked,
+            u64::from(then == "play"),
+            "{then}: only Play asks the server"
+        );
+        r.gate.allow(1000);
+        assert_eq!(r.zone.wait_stopped().await.error, None, "{then}");
+        let mut want = frames(0, 400);
+        if then == "play" {
+            want.extend(frames(300, 1000));
+        }
+        if then != "stop" {
+            want.extend(frames(0, 300));
+        }
+        assert_eq!(*r.rec.samples.lock().unwrap(), want, "{then}");
+    }
+}
+
+/// A zone that goes away, or stops on a bug, tells the opens under way that nobody waits for them:
+/// the next track's, and that of a stream opened again after a seek it couldn't follow.
+#[tokio::test]
+async fn a_zone_that_goes_away_gives_up_its_opens() {
+    for (uri, next, panics) in [
+        ("a", "hang:b", false),
+        ("a", "hang:b", true),
+        ("slowagain-brokenseek", "b", false),
+        ("slowagain-brokenseek", "b", true),
+    ] {
+        let r = rig(&[(uri, RATE, 1000), ("b", RATE, 300)]);
+        r.zone
+            .enqueue(vec![QueueItem::new(uri), QueueItem::new(next)], Insert::End);
+        r.zone.play();
+        r.gate.allow(3);
+        wait_for(|| r.rec.samples.lock().unwrap().len() == 300).await;
+        r.gate.blocked().await;
+        let again = next == "b";
+        if again {
+            r.zone.seek_ms(70);
+            r.gate.allow(1);
+        }
+        r.hang.blocked().await;
+        let waits = if again { uri } else { next };
+        let opens = r.gate.opens.lock().unwrap().clone();
+        assert_eq!(
+            opens.iter().filter(|(u, _)| u == waits).count(),
+            1 + usize::from(again)
+        );
+        let (_, flag) = opens.into_iter().rfind(|(u, _)| u == waits).unwrap();
+        assert!(!flag.load(Ordering::SeqCst), "{uri}: wanted so far");
+        r.rec.pause_panics.store(panics, Ordering::SeqCst);
+        let zone = panics.then_some(r.zone);
+        if let Some(z) = &zone {
+            z.pause();
+        }
+        r.gate.allow(1);
+        wait_for(|| flag.load(Ordering::SeqCst)).await;
+        r.hang.allow(1);
+        if let Some(z) = zone {
+            wait_for(|| z.state().error.is_some()).await;
+            let st = z.state();
+            assert_eq!(st.transport, Transport::Stopped);
+            assert!(st.error.unwrap().contains("a bug in the output's pause"));
+        }
+    }
+}
+
 /// A sink whose device buffers (UPnP, BluOS) is told to pause, not flushed: the renderer stops
 /// at once instead of playing out seconds of buffer (NUC, 2026-10-30). A resume it cannot carry
 /// on (the device hung up during the pause) opens the output again at the paused position.
@@ -1819,9 +1943,17 @@ async fn crossfade_waits_for_a_track_long_enough_and_a_matching_format() {
 /// Let blocks through one at a time until the fade from a into b has begun (a's block 600..700
 /// is written), then hold the engine there.
 async fn into_the_fade(r: &Rig) {
+    // (once b is open, however late: a fade doesn't wait long for it)
+    play_to(r, 100).await;
+    wait_for(|| r.gate.ended.load(Ordering::SeqCst) == 2).await;
+    play_to(r, 700).await;
+}
+
+/// Block by block until `frames` were written and the zone waits for the next one.
+async fn play_to(r: &Rig, frames: usize) {
     loop {
         r.gate.blocked().await;
-        if r.rec.samples.lock().unwrap().len() >= 700 {
+        if r.rec.samples.lock().unwrap().len() >= frames {
             return;
         }
         r.gate.allow(1);
@@ -1839,6 +1971,13 @@ async fn crossfade_gives_way_to_play_next_during_the_fade() {
     into_the_fade(&r).await;
     // "Play next" while a fades into b: c comes first, b after it
     r.zone.enqueue(vec![QueueItem::new("c")], Insert::Next);
+    // c fades into b only if b is open by then, and it opens only once the opens given up above
+    // have ended, which a busy machine may do late. So c waits at its start until they have (a, b
+    // twice, c itself), and after its first block until b is open again
+    play_to(&r, 1000).await;
+    wait_for(|| r.gate.ended.load(Ordering::SeqCst) == 4).await;
+    play_to(&r, 1100).await;
+    wait_for(|| r.gate.ended.load(Ordering::SeqCst) == 5).await;
     r.gate.allow(1000);
     let st = r.zone.wait_stopped().await;
     assert_eq!(st.error, None);

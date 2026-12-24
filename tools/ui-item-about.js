@@ -71,6 +71,17 @@ const RAW = new RegExp(`https?://|${MBID}|/music/calvin`);
       check(r.aboutTop != null && (p.kind === 'song' ? !r.hasSongs || r.aboutTop < r.songsTop : r.aboutTop < r.songsTop), `${at}: the blurb and facts come before ${musicSection} (${r.aboutTop} < ${r.songsTop})`);
       check(r.last === 'idetails' && r.detailsTop > (r.songsTop || 0), `${at}: Details is the last section (${r.sections.join(' → ')})`);
       check(r.detailsOpen === (w >= 600), `${at}: Details is ${w >= 600 ? 'open' : 'closed'} (${r.detailsOpen})`);
+      const detSummaryH = await page.evaluate(() => document.querySelector('#idetails > summary').getBoundingClientRect().height);
+      if (w < 600) {
+        check(detSummaryH >= 44, `${at}: collapsed Details summary is a 44 px tap (${detSummaryH.toFixed(1)} px)`);
+        const detPt = await page.evaluate(() => { const s = document.querySelector('#idetails > summary'); s.scrollIntoView({ block: 'center', behavior: 'instant' }); const b = s.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height - 4 }; });
+        await page.touchscreen.tap(detPt.x, detPt.y); await sleep(150);
+        const detNow = await page.evaluate(() => document.querySelector('#idetails').open);
+        check(detNow === true, `${at}: tapping Details summary edge opens Details`);
+        await page.touchscreen.tap(detPt.x, detPt.y); await sleep(100);
+      } else {
+        check(detSummaryH < 44, `${at}: desktop Details summary stays compact (${detSummaryH.toFixed(1)} px)`);
+      }
       check(!RAW.test(r.aboveSongs), `${at}: no raw URL, MusicBrainz id or file path above the songs${RAW.test(r.aboveSongs) ? ': ' + (r.aboveSongs.match(RAW) || [])[0] : ''}`);
       check(/MusicBrainz/.test(r.detailsText) && (key !== 'artist' || /Wikidata/.test(r.detailsText) && /Picture/.test(r.detailsText)) && /Text: /.test(r.detailsText), `${at}: Details holds the ids, links and credits`);
       if (key === 'artist') {

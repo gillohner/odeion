@@ -37,6 +37,9 @@ tracing = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+pm-app-player = { workspace = true }
+pm-zones = { workspace = true }
+pm-endpoint = { workspace = true }
 tempfile = "3"
 # The phone's vault sync against the bundled homeserver (tests/phone_vault.rs, CI's bundle job):
 # a test signer and the local relays the node's vault tests use

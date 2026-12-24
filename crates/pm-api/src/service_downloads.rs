@@ -254,10 +254,14 @@ async fn run(s: Arc<NodeState>, who: Who, id: String, source: String, songs: Vec
             _ => None,
         };
         let (s2, who2, src, root2, job) = (s.clone(), who.clone(), source.clone(), root.clone(), id.clone());
-        let r = tokio::task::spawn_blocking(move || one(&s2, &who2, &src, &t, &meta, pic, &root2, &job))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
+        let r = tokio::task::spawn_blocking(move || {
+            one(&s2, &who2, &src, &t, &meta, pic, &root2, &job)
+                // (whatever ended it: a song left by a Cancel is not one that failed)
+                .map_err(|e| if cancelled(&job) { "cancelled".into() } else { e })
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
         update(&id, |j| match &r {
             Ok(()) => j.done += 1,
             // (a song left by a Cancel is not one that failed)
@@ -301,17 +305,22 @@ fn one(
         .strip_prefix(&format!("{source}:track:"))
         .ok_or("not a song of this service")?
         .to_string();
+    // (a Cancel ends the wait for the account's turn too)
+    let this = job.to_string();
+    let stop = move || cancelled(&this);
     let (mut reader, ext): (Box<dyn std::io::Read + Send>, &'static str) = if source == "tidal" {
         let ep = crate::tidal::endpoints(s);
         // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC file
-        let first = crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who);
-        let again = matches!(&first, Ok(Some(f)) if f.segments.is_some());
-        let got = if again {
-            drop(first);
-            crate::tidal_unofficial::open_blocking_at(&s.library, &ep, &tid, who, Some("LOSSLESS"))
-        } else {
-            first
-        };
+        let got = pm_sources::readahead::with_saving_until(stop, || {
+            let first = crate::tidal_unofficial::open_blocking(&s.library, &ep, &tid, who);
+            let again = matches!(&first, Ok(Some(f)) if f.segments.is_some());
+            if again {
+                drop(first);
+                crate::tidal_unofficial::open_blocking_at(&s.library, &ep, &tid, who, Some("LOSSLESS"))
+            } else {
+                first
+            }
+        });
         match got {
             Ok(Some(f)) => (f.reader, f.ext),
             Ok(None) => {
@@ -331,6 +340,7 @@ fn one(
         let resp = download::qobuz_file_in_turn(
             crate::sources::http_client(),
             &pm_sources::qobuz::gate_account(&sess),
+            stop,
             || {
                 crate::qobuz::file_url_blocking(&s.library, &tid, who).map_err(|e| match e {
                     pm_sources::qobuz::StreamError::Mode(m)

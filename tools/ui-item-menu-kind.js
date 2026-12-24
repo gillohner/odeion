@@ -87,6 +87,15 @@ const closeMenu = async (page) => { await page.keyboard.press('Escape'); await u
         await press(page, page.locator('#ifav'), phone);
         const put = await until(() => state.hits.slice(from).find((h) => h.m === 'PUT' && /^\/(bookmarks|favourites)/.test(h.v)));
         check(!!put && /"album_id":7/.test(put.body || '') && !/track_id/.test(put.body || ''), `${w}: the album page's heart (one song) bookmarks the album: ${put ? put.body : 'no PUT'}`);
+        // Blank Rename album… explains why nothing was saved instead of closing silently
+        await openMenu(page, '#imore', phone);
+        await press(page, page.locator('.menu').getByText('Rename album…'), phone);
+        await page.waitForSelector('dialog.dialog[open] [data-field]');
+        await page.locator('dialog.dialog[open] [data-field]').fill('   ');
+        await press(page, page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }), phone);
+        const msg = await until(async () => { const t = await page.evaluate(() => (document.querySelector('#toast.show') || {}).textContent || ''); return /Give the album a name/.test(t) ? t : null; });
+        const editPut = state.hits.slice(from).find((h) => h.m === 'PUT' && /\/library\/albums\/7\/edit/.test(h.v));
+        check(!!msg && !editPut, `${w}: blank Rename album warns ("${msg}") and sends no PUT`);
       }
       await context.close();
     }

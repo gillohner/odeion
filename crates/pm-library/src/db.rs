@@ -956,6 +956,32 @@ impl Library {
         Ok(())
     }
 
+    /// Run `f`: what it writes through this library lands together, or, when it fails, not at all
+    /// (inside a batch, the batch goes on without it). Only for a caller that has the library to
+    /// itself (its [`LibraryLock`] held): a write by anyone else meanwhile would share its end.
+    pub fn atomically<T, E: From<LibraryError>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let run = |sql: &str| self.lock().execute_batch(sql).map_err(LibraryError::from);
+        let (begin, keep, undo) = if self.lock().is_autocommit() {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT atomically",
+                "RELEASE atomically",
+                "ROLLBACK TO atomically; RELEASE atomically",
+            )
+        };
+        run(begin)?;
+        let r = f().and_then(|v| run(keep).map(|()| v).map_err(E::from));
+        // (a full disk ends the transaction by itself: nothing left to undo then)
+        if r.is_err() && !self.lock().is_autocommit() {
+            run(undo)?;
+        }
+        r
+    }
+
     // ----- tracks -------------------------------------------------------
 
     /// Insert or update a track, keyed by its file path. Returns the id.
@@ -2699,13 +2725,31 @@ impl Library {
     pub fn tracks_by_file_name(&self, name: &str) -> Result<Vec<Track>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(&format!(
-            "{TRACK_SELECT} WHERE fi.path LIKE ?1 ESCAPE '\\' AND +fi.missing = 0 LIMIT 20"
+            "{TRACK_SELECT} WHERE fi.path LIKE ?1 ESCAPE '\\' AND +fi.missing = 0 LIMIT {SAME_NAME_MAX}"
         ))?;
         let escaped = name.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         let raws: Vec<RawTrack> = stmt
             .query_map(params![format!("%/{escaped}")], row_to_track_raw)?
             .collect::<std::result::Result<_, _>>()?;
         raws.into_iter().map(|raw| finish_track(&conn, raw)).collect()
+    }
+
+    /// What [`Self::tracks_by_file_name`] looks up, read once for an import of many lines: it goes
+    /// through every file each time.
+    pub fn file_names(&self) -> Result<FileNames> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT path, track_id FROM files WHERE +missing = 0")?;
+        let mut rows = stmt.query([])?;
+        let mut names = FileNames::default();
+        while let Some(r) = rows.next()? {
+            if let Some((_, name)) = r.get_ref(0)?.as_str().unwrap_or_default().rsplit_once('/') {
+                let songs = names.0.entry(name.to_ascii_lowercase()).or_default();
+                if songs.len() < SAME_NAME_MAX {
+                    songs.push(TrackId(r.get(1)?));
+                }
+            }
+        }
+        Ok(names)
     }
 
     /// The library track for a title and (optional) artist: the first search
@@ -2743,6 +2787,15 @@ impl Library {
     /// Match an imported playlist entry: exact path, then file name, then
     /// title and artist.
     pub fn resolve_import(&self, t: &ImportedTrack) -> Result<Option<Track>> {
+        self.resolve_import_among(t, None)
+    }
+
+    /// [`Self::resolve_import`] with the file names read before ([`Self::file_names`]).
+    pub fn resolve_import_among(
+        &self,
+        t: &ImportedTrack,
+        names: Option<&FileNames>,
+    ) -> Result<Option<Track>> {
         if let Some(p) = t.path.as_deref().and_then(crate::import::local_path) {
             if let Some(row) = self.file_by_path(&p)? {
                 if let Some(track) = self.get_track(row.track_id)? {
@@ -2750,7 +2803,10 @@ impl Library {
                 }
             }
             if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                let hits = self.tracks_by_file_name(name)?;
+                let hits = match names {
+                    Some(n) => n.tracks(self, name)?,
+                    None => self.tracks_by_file_name(name)?,
+                };
                 if hits.len() == 1 {
                     return Ok(hits.into_iter().next());
                 }
@@ -4832,6 +4888,22 @@ impl Library {
     }
 }
 
+/// How many files of one name are looked at.
+const SAME_NAME_MAX: usize = 20;
+
+/// The songs of every file by its name, in lower case ([`Library::file_names`]).
+#[derive(Default)]
+pub struct FileNames(std::collections::HashMap<String, Vec<TrackId>>);
+
+impl FileNames {
+    /// [`Library::tracks_by_file_name`]'s answer.
+    fn tracks(&self, lib: &Library, name: &str) -> Result<Vec<Track>> {
+        let songs = self.0.get(&name.to_ascii_lowercase());
+        let songs = songs.into_iter().flatten();
+        songs.filter_map(|id| lib.get_track(*id).transpose()).collect()
+    }
+}
+
 /// Run `f` holding the write lock from its start (`BEGIN IMMEDIATE`, waiting for another writer
 /// through the busy handler), unless a batch already holds it. A transaction that reads first
 /// and writes later asks for the lock only at its first write, and in WAL mode that write fails
@@ -6016,6 +6088,88 @@ mod tests {
         let formats = lib.album_formats().unwrap();
         assert_eq!(formats.len(), 3);
         assert!(formats.iter().any(|f| f.label == "24/96 FLAC" && f.hi_res));
+    }
+
+    /// An import of many lines looks file names up in a list read once: the same songs as one by one.
+    #[test]
+    fn file_names_read_once_find_the_same_songs() {
+        let lib = Library::open_in_memory().unwrap();
+        for (path, title) in [
+            ("/music/a/One.flac", "One"),
+            ("/music/b/one.FLAC", "Other one"),
+            ("/music/b/50%_off.flac", "Sale"),
+            ("/music/b/50 x off.flac", "Not it"),
+            ("/music/ä/Ärger.flac", "Ärger"),
+            ("/music/gone/gone.flac", "Gone"),
+        ] {
+            lib.upsert_track(&sample_track(path, title)).unwrap();
+        }
+        for i in 0..30 {
+            let t = sample_track(&format!("/music/{i}/track.flac"), &format!("T{i}"));
+            lib.upsert_track(&t).unwrap();
+        }
+        let scan = lib.begin_scan(Path::new("/music/gone")).unwrap();
+        lib.mark_missing_under(Path::new("/music/gone"), scan).unwrap();
+        let names = lib.file_names().unwrap();
+        for name in [
+            "One.flac",
+            "ONE.flac",
+            "50%_off.flac",
+            "Ärger.flac",
+            "gone.flac",
+            "none.flac",
+        ] {
+            let one_by_one = lib.tracks_by_file_name(name).unwrap();
+            assert_eq!(names.tracks(&lib, name).unwrap(), one_by_one, "{name}");
+            let line = ImportedTrack {
+                title: "other ONE".into(),
+                path: Some(format!("/roon/{name}")),
+                ..Default::default()
+            };
+            assert_eq!(
+                lib.resolve_import_among(&line, Some(&names)).unwrap(),
+                lib.resolve_import(&line).unwrap(),
+                "{name}"
+            );
+        }
+        assert_eq!(names.tracks(&lib, "track.flac").unwrap().len(), 20);
+        assert_eq!(lib.tracks_by_file_name("track.flac").unwrap().len(), 20);
+    }
+
+    /// What is written together stays or goes together, on its own and inside a scan's batch.
+    #[test]
+    fn writes_made_atomically_land_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        let lib = Library::open(&db).unwrap();
+        let get = |l: &Library, k: &str| l.get_setting(k).unwrap();
+        for batch in [false, true] {
+            if batch {
+                lib.begin_batch().unwrap();
+                lib.set_setting("scan", "1").unwrap();
+            }
+            let failed: std::result::Result<(), LibraryError> = lib.atomically(|| {
+                lib.set_setting("a", "1")?;
+                lib.lock().execute_batch("no such statement")?;
+                Ok(())
+            });
+            assert!(failed.is_err());
+            assert_eq!(get(&lib, "a"), None);
+            let n: Result<i32> = lib.atomically(|| {
+                lib.set_setting("b", "1")?;
+                lib.set_setting("c", "1")?;
+                Ok(7)
+            });
+            assert_eq!(n.unwrap(), 7);
+            lib.commit_batch().unwrap();
+            let other = Library::open(&db).unwrap();
+            assert_eq!(get(&other, "b").as_deref(), Some("1"));
+            assert_eq!(get(&other, "a"), None);
+            assert_eq!(get(&other, "scan").is_some(), batch);
+            for k in ["b", "c"] {
+                lib.delete_setting(k).unwrap();
+            }
+        }
     }
 
     /// Every lookup that also asks "is the file there" must not be planned through the index on

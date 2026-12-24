@@ -2,7 +2,9 @@
 // [data-setup-sources], "Which speakers work"), Your library (My music's #stsave/#sync and Node
 // library's acoustid.org/new-application), and Sources/Accounts Guide and setup links (.guide-lnk,
 // .sg-ext) take at least 44 × 44 px taps without stealing taps from nearby controls or overflowing
-// at narrow/large-text sizes, while desktop keeps its compact text links.
+// at narrow/large-text sizes, while desktop keeps its compact text links. A link that makes its tap
+// with its own padding (Get started, AcoustID, .sg-ext) covers no neighbour's words either: only the plain
+// words of its own sentence can lie under it. (Guide links and My music's use a layer: not measured here.)
 // Real candidate assets, isolated responses:
 //   node tools/ui-phone-link-targets.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -112,32 +114,65 @@ const libFixtures = (savingState, resign = false, acoustidState = 'missing', tid
   '/listenbrainz': { body: { connected: false } },
 });
 
+const ownSpotify = {
+  '/sources/spotify/signin': {
+    body: {
+      ways: [{ id: 'app', label: 'Sign in with your own app', note: 'Uses your own Spotify app.', available: true }],
+      details: { status: { signed_in: false, configured: true, app_from: 'settings', client_id: '0123456789abcdef0123456789abcdef', redirect_uri: 'http://127.0.0.1:7788/v1/sources/spotify/callback' }, spotify: { configured: true, app_from: 'settings', client_id: '0123456789abcdef0123456789abcdef', redirect_uri: 'http://127.0.0.1:7788/v1/sources/spotify/callback' } },
+    },
+  },
+};
+
 const measureAll = (page, selector) => page.evaluate((sel) => {
   const targets = [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length);
   const items = targets.map((el) => {
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
     const b = el.getBoundingClientRect();
-    const cx = b.left + b.width / 2;
-    const cy = b.top + b.height / 2;
+    const rects = [...el.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
     const on = (x, y) => {
       if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
       const h = document.elementFromPoint(x, y);
       return !!h && (h === el || el.contains(h));
     };
-    const out = (sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+    const out = (cx, cy, sx, sy) => { let d = 0; while (d < 60 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+    const frags = (rects.length ? rects : [b]).map((r) => {
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      return { rw: +(out(cx, cy, -1, 0) + out(cx, cy, 1, 0)).toFixed(1), rh: +(out(cx, cy, 0, -1) + out(cx, cy, 0, 1)).toFixed(1) };
+    });
     const cs = getComputedStyle(el);
+    // Words under the link's box (over 2 px, as ui-overlap.js counts), except the plain ones of its own sentence (a bold button name in it counts)
+    const covers = [];
+    const words = document.createTreeWalker(document.querySelector('#main'), NodeFilter.SHOW_TEXT);
+    for (let n = words.nextNode(); n; n = words.nextNode()) {
+      const p = n.parentElement;
+      if (!n.data.trim() || el.contains(n) || p === el.parentElement || p.closest('.sr-only, option, svg') || getComputedStyle(p).visibility === 'hidden') continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const t of range.getClientRects()) {
+        for (const r of rects) {
+          const w = Math.min(r.right, t.right) - Math.max(r.left, t.left);
+          const h = Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top);
+          if (w > 2 && h > 2) covers.push(`"${n.data.trim().slice(0, 30)}" ${w.toFixed(1)}×${h.toFixed(1)}`);
+        }
+      }
+    }
     const card = el.closest('.setup-card, .set-rows');
     const cb = card ? card.getBoundingClientRect() : null;
     return {
       text: el.textContent.trim(),
       id: el.id || '',
+      inline: cs.display === 'inline',
+      inParagraph: !el.closest('.toolbar') && !!el.closest('p, li'),
       lines: el.getClientRects().length,
       fontSize: parseFloat(cs.fontSize),
       boxW: +b.width.toFixed(1),
       boxH: +b.height.toFixed(1),
-      reachW: +(out(-1, 0) + out(1, 0)).toFixed(1),
-      reachH: +(out(0, -1) + out(0, 1)).toFixed(1),
+      reachW: Math.max(...frags.map((f) => f.rw)),
+      reachH: Math.min(...frags.map((f) => f.rh)),
       underlined: cs.textDecorationLine.includes('underline'),
+      pads: parseFloat(cs.paddingTop) > 0 && parseFloat(cs.paddingBottom) > 0,
+      covers,
       fitsCard: !cb || (b.left >= cb.left - 0.5 && b.right <= cb.right + 0.5),
     };
   });
@@ -165,7 +200,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const [width, android] of [[320, false], [360, false], [412, false], [480, false], [599, false], [360, true], [1280, false]]) {
+    for (const [width, android] of [[320, false], [360, false], [390, false], [412, false], [480, false], [599, false], [360, true], [1280, false]]) {
       const phone = width < 600;
       const at = `${android ? 'android' : 'browser'}-${width}`;
 
@@ -181,8 +216,11 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           check(m.items.length === 3, `${at} Get started: all 3 links drawn (${m.items.length})`);
           for (const it of m.items) {
             check(it.underlined && it.fitsCard, `${at} Get started "${it.text}": underlined and inside card`);
-            if (phone) check(it.reachW >= 44 && it.reachH >= 44, `${at} Get started "${it.text}": >= 44 px reach (${it.reachW}×${it.reachH}, box ${it.boxW}×${it.boxH})`);
-            else check(it.boxH < 44, `${at} Get started "${it.text}": compact on desktop (${it.boxH} px)`);
+            if (phone) {
+              check(it.reachW >= 44 && it.reachH >= 44, `${at} Get started "${it.text}": >= 44 px reach (${it.reachW}×${it.reachH}, box ${it.boxW}×${it.boxH})`);
+              if (it.inParagraph) check(it.inline, `${at} Get started "${it.text}": stays inline inside sentence`);
+              check(it.pads && !it.covers.length, `${at} Get started "${it.text}": covers no neighbour's words (${it.covers.join('; ')})`);
+            } else check(it.boxH < 44, `${at} Get started "${it.text}": compact on desktop (${it.boxH} px)`);
           }
           if (phone) {
             const hide = await measureAll(page, '#setuphide');
@@ -202,10 +240,10 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
         } finally { await context.close(); }
       }
 
-      if (width === 480 || width === 599) continue;
+      const wide = width === 480 || width === 599; // only Spotify's steps here: at 599 the one with the link is a single line
 
       // 2. Your library: My music (#stsave / #sync)
-      for (const [savingState, id, endpoint] of [['error', '#stsave', '/storage/save'], ['saved', '#sync', '/pubky/sync']]) {
+      for (const [savingState, id, endpoint] of (wide ? [] : [['error', '#stsave', '/storage/save'], ['saved', '#sync', '/pubky/sync']])) {
         const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: libFixtures(savingState, savingState === 'error') });
         try {
           if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
@@ -235,7 +273,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
       }
 
       // 3. Node library AcoustID link (missing and refused)
-      for (const acidState of (width === 360 && !android ? ['missing', 'refused'] : ['missing'])) {
+      for (const acidState of (wide ? [] : width === 360 && !android ? ['missing', 'refused'] : ['missing'])) {
         const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: libFixtures('saved', false, acidState) });
         try {
           if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
@@ -246,7 +284,8 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           check(m.items.length === 1, `${at} Node library AcoustID (${acidState}): shown`);
           if (m.items[0]) {
             check(m.items[0].underlined && m.items[0].fitsCard, `${at} Node library AcoustID (${acidState}): underlined and inside card`);
-            if (phone) check(m.items[0].reachW >= 44 && m.items[0].reachH >= 44, `${at} Node library AcoustID (${acidState}): >= 44 px reach (${m.items[0].reachW}×${m.items[0].reachH})`);
+            if (phone) check(m.items[0].inline && m.items[0].reachW >= 44 && m.items[0].reachH >= 44, `${at} Node library AcoustID (${acidState}): inline with >= 44 px reach (${m.items[0].reachW}×${m.items[0].reachH})`);
+            if (phone) check(m.items[0].pads && !m.items[0].covers.length, `${at} Node library AcoustID (${acidState}): covers no neighbour's words (${m.items[0].covers.join('; ')})`);
             else check(m.items[0].boxH < 44, `${at} Node library AcoustID (${acidState}): compact on desktop (${m.items[0].boxH} px)`);
           }
           check(!m.stolen.length, `${at} Node library AcoustID (${acidState}): no stolen taps (${m.stolen.join('; ')})`);
@@ -261,23 +300,29 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
         ['/sources/tidal', 'a[href*="/docs/guides/"]', 2, 'Sources tidal signed-in', true],
         ['/sources/qobuz', 'a[href*="/docs/guides/"]', 1, 'Sources qobuz', false],
         ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', 1, 'Sources spotify', false],
+        ['/sources/spotify', 'a[href*="developer.spotify.com/dashboard"]', 1, 'Sources spotify, app changed', false],
         ['/sources/youtube', 'a[href*="console.cloud.google.com"]', 1, 'Sources youtube', false],
         ['/settings/accounts', 'a[href*="last.fm/api/account/create"]', 1, 'Settings accounts lastfm', false],
         ['/settings/accounts', 'a[href*="listenbrainz.org/settings"]', 1, 'Settings accounts listenbrainz', false],
-      ]) {
-        const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: libFixtures('saved', false, 'missing', signedIn) });
+      ].filter(([route]) => !wide || route === '/sources/spotify')) {
+        const { page, context, state } = await fx.create(browser, width, { mobile: phone, touch: phone, tracks: [], fixtures: { ...libFixtures('saved', false, 'missing', signedIn), ...(tag.endsWith('app changed') ? ownSpotify : {}) } });
         try {
           if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
           await page.setViewportSize({ width, height: 640 });
           await fx.go(page, route);
+          // (their own app is set up: Change opens the steps right under Change and Forget)
+          if (tag.endsWith('app changed')) await page.click('#spotappchange');
           await page.waitForSelector(sel);
           const m = await measureAll(page, sel);
           check(m.items.length === want, `${at} ${tag}: ${want} link(s) shown (${m.items.length})`);
           for (const it of m.items) {
             check(it.underlined && it.fitsCard, `${at} ${tag}: underlined and inside card`);
             if (sel.includes('docs/guides')) check(it.lines === 1, `${at} ${tag}: Guide stays single line`);
-            if (phone) check(it.reachW >= 44 && it.reachH >= 44, `${at} ${tag}: >= 44 px reach (${it.reachW}×${it.reachH})`);
-            else check(it.boxH < 44, `${at} ${tag}: compact on desktop (${it.boxH} px)`);
+            if (phone) {
+              check(it.reachW >= 44 && it.reachH >= 44, `${at} ${tag}: >= 44 px reach (${it.reachW}×${it.reachH})`);
+              if (it.inParagraph && !sel.includes('docs/guides')) check(it.inline, `${at} ${tag}: stays inline inside sentence`);
+              if (!sel.includes('docs/guides')) check(it.pads && !it.covers.length, `${at} ${tag}: covers no neighbour's words (${it.covers.join('; ')})`);
+            } else check(it.boxH < 44, `${at} ${tag}: compact on desktop (${it.boxH} px)`);
           }
           check(!m.stolen.length, `${at} ${tag}: no stolen taps (${m.stolen.join('; ')})`);
           check(m.overflow <= 0, `${at} ${tag}: no sideways overflow (${m.overflow})`);
@@ -315,6 +360,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
         const grew = before.items.length === want && m.items.length === want && m.items.every((it, i) => before.items[i] && it.fontSize >= before.items[i].fontSize * 1.4);
         check(grew, `360-170% ${route}: ${want} link(s), computed fontSize grew (${before.items.map((x) => x.fontSize)} -> ${m.items.map((x) => x.fontSize)})`);
         check(m.items.every((it) => it.fitsCard && it.reachW >= 44 && it.reachH >= 44), `360-170% ${route}: links fit inside card with >= 44 px reach (${JSON.stringify(m.items)})`);
+        if (route !== '/library' && !sel.includes('docs/guides')) check(m.items.every((it) => it.pads && !it.covers.length), `360-170% ${route}: links cover no neighbour's words (${m.items.map((it) => it.covers.join('; ')).join(' | ')})`);
         check(!m.stolen.length && m.overflow <= 0, `360-170% ${route}: no stolen taps or overflow (stolen: ${m.stolen.join('; ')}, overflow: ${m.overflow})`);
         check(!state.errors.length, `360-170% ${route}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

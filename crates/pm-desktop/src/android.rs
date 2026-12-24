@@ -471,6 +471,41 @@ pub fn share_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Read and clear any pending Pubky Ring return (`""`, or `done`, `cancel` or `error`, with `/` and
+/// the sign-in's key after it when the link had one; `ring_wait::returned`) recorded by `RingReturn.handle` in `MainActivity.onNewIntent`. Never reads or logs query
+/// parameters or `errorMessage`.
+pub fn take_ring_return(app: &tauri::AppHandle, on_outcome: impl FnOnce(String) + Send + 'static) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window(crate::MAIN) else {
+        return;
+    };
+    let scheduled = window.with_webview(move |wv| {
+        wv.jni_handle().exec(move |env, activity, _webview| {
+            let outcome = crate::crash::guarded("Pubky Ring return", || {
+                use jni021::objects::JClass;
+                let class = app_class(env, activity, "RingReturn")?;
+                let cls: &JClass = class.as_obj().into();
+                let s = env
+                    .call_static_method(cls, "take", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                Ok(String::from(env.get_string(&s.into())?))
+            })
+            .unwrap_or(Err(jni021::errors::Error::NullPtr("panicked")));
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            if let Ok(kind) = outcome {
+                if !kind.is_empty() {
+                    on_outcome(kind);
+                }
+            }
+        });
+    });
+    if let Err(e) = scheduled {
+        tracing::debug!("cannot check Pubky Ring return: {e}");
+    }
+}
+
 /// A Passport link in a Custom Tab (`CustomTab.open`, tools/release/android/CustomTab.kt), from
 /// the app's main thread; `Err` when the window is gone (the caller opens it as any link then).
 /// A Custom Tab that can't open (the class missing, a JNI failure) opens it as any link, through

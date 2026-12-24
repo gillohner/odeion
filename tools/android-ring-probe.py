@@ -20,6 +20,7 @@ Usage: android-ring-probe.py <apk> <fixture dir with ca.pem, leaf.pem, leaf.key>
 import http.server
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -228,6 +229,27 @@ def main():
         keep = [l.strip() for l in text.splitlines() if any(k in l.lower() for k in ("frozen", "procstate", "cached", "oom adj", "setprocstate"))]
         return keep[:12]
 
+    deep_link = {}
+
+    def open_link(link):
+        """Opens a link as a browser would; whether `am` says it was taken. (One quoted command: the
+        device's shell would cut an unquoted link at its first `&`.)"""
+        out = sh(f"am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d '{link}'", timeout=60)
+        return "Status:" in out and "Error" not in out
+
+    def activity_state():
+        dumpsys = sh("dumpsys", "activity", "activities", timeout=30)
+        ids = sorted(set(re.findall(
+            r"ActivityRecord\{([0-9a-fA-F]+)\s+u\d+\s+" + re.escape(PKG) + r"/\.MainActivity\b",
+            dumpsys,
+        )))
+        resumed = any(
+            PKG + "/.MainActivity" in line
+            for line in dumpsys.splitlines()
+            if "ResumedActivity" in line or "mResumedActivity" in line or "topResumedActivity" in line
+        )
+        return ids, resumed
+
     try:
         launch = ["shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"]
         try:
@@ -249,11 +271,54 @@ def main():
             states["background_100s"] = process_state()
             adb(*launch)
             steps = wait_for("done", 300)
+        if "done" in steps:
+            before_ids, before_resumed = activity_state()
+            adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            # (a dump that lists the activity, but not in front: an empty one says nothing. A launcher
+            # that was busy gets HOME once more)
+            left_front = False
+            for n in range(40):
+                ids_now, r_now = activity_state()
+                if ids_now and not r_now:
+                    left_front = True
+                    break
+                if n == 20:
+                    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+                time.sleep(0.5)
+            done_taken = open_link("odeion://ring/done")
+            after_ids, after_resumed = [], False
+            for _ in range(30):
+                after_ids, after_resumed = activity_state()
+                if after_resumed:
+                    break
+                time.sleep(0.5)
+            canary = "RING_CANARY_DO_NOT_LOG"
+            error_taken = open_link(f"odeion://ring/error?errorCode=TEST&errorMessage={canary}")
+            time.sleep(1.5)
+            err_ids, err_resumed = activity_state()
+            # Everything the app's own process logged, under any tag
+            pid = sh("pidof", PKG).split()
+            app_log = sh("logcat", "-d", f"--pid={pid[0]}", timeout=60) if pid else ""
+            deep_link = {
+                "left_front": left_front,
+                "done_taken": done_taken,
+                "error_taken": error_taken,
+                "app_log_lines": len(app_log.splitlines()),
+                "canary_logged": canary in app_log,
+                "before_ids": before_ids,
+                "before_resumed": before_resumed,
+                "after_ids": after_ids,
+                "after_resumed": after_resumed,
+                "err_ids": err_ids,
+                "err_resumed": err_resumed,
+                "canary": canary,
+            }
     finally:
         time.sleep(1)
         lc.terminate()
         save_diagnostics("end")
-    report = {"android": release, "api": api, "steps": steps, "fixture_requests": seen, "process_states": states}
+    report = {"android": release, "api": api, "steps": steps, "fixture_requests": seen,
+              "process_states": states, "deep_link": deep_link}
     (out / "ring-probe.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
 
@@ -331,6 +396,25 @@ def main():
         failures.append("public homeserver: no lookup (relays, DHT, default) found its ICANN endpoint "
                         f"(relays: {steps.get('resolve_relays', {}).get('lookup')}, "
                         f"DHT: {steps.get('resolve_dht', {}).get('lookup')}, relay TLS: {steps.get('relay_tls')})")
+    if deep_link:
+        if len(deep_link["before_ids"]) != 1 or not deep_link["before_resumed"]:
+            failures.append(f"deep link: expected one resumed MainActivity before HOME ({deep_link})")
+        if not deep_link["left_front"]:
+            failures.append(f"deep link: the app never left the front after HOME, so the links prove nothing ({deep_link})")
+        if not deep_link["done_taken"] or not deep_link["error_taken"]:
+            failures.append(f"deep link: Android did not take an odeion://ring link ({deep_link})")
+        if not deep_link["after_resumed"]:
+            failures.append(f"deep link: odeion://ring/done did not bring MainActivity to the front ({deep_link})")
+        if deep_link["after_ids"] != deep_link["before_ids"] or len(deep_link["after_ids"]) != 1:
+            failures.append(f"deep link: odeion://ring/done opened a second activity ({deep_link})")
+        if not deep_link["err_resumed"] or deep_link["err_ids"] != deep_link["before_ids"]:
+            failures.append(f"deep link: odeion://ring/error broke MainActivity ({deep_link})")
+        if not deep_link["app_log_lines"]:
+            failures.append("deep link: the app's own log could not be read")
+        if deep_link["canary_logged"] or deep_link["canary"] in logfile.read_text(errors="replace"):
+            failures.append("deep link: errorMessage from odeion://ring/error reached logcat")
+    elif "done" in steps:
+        failures.append("deep link check did not run")
     for f in failures:
         log("FAIL " + f)
     if failures:

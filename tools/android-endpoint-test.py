@@ -85,12 +85,38 @@ if not select.select([0], [], [], .1)[0]:
         self.assertIn("timeout", log.call_args_list[0].args[0])
 
     def test_reachable_open_or_broken_node_is_not_an_accepted_fixture(self):
-        for status in ["200", "403", "404", "503", "timeout", "no HTTP response", "exit 1"]:
+        for status in ["200", "403", "404", "503", "timeout", "no HTTP response"]:
             with self.subTest(status=status), patch.object(ep, "NODE", "http://127.0.0.1:7788"), \
                     patch.object(ep, "adb", return_value=self.route), patch.object(ep, "log"), \
                     patch.object(ep, "guest_http_status", side_effect=["401", status]):
                 with self.assertRaisesRegex(RuntimeError, "must refuse an absent token with 401"):
                     ep.prepare_node_transport()
+
+    def test_a_connection_the_emulator_cannot_make_yet_is_tried_again(self):
+        # The address is read again each time: it can change while the network comes up
+        other = self.route.replace("10.0.2.16", "10.0.2.15")
+        with patch.object(ep, "NODE", "http://127.0.0.1:7788"), patch.object(ep, "log"), patch.object(ep.time, "sleep"), \
+                patch.object(ep, "adb", side_effect=[other, "", self.route]), \
+                patch.object(ep, "guest_http_status", side_effect=["exit 1", "exit 1", "401"]) as probe:
+            self.assertEqual(ep.prepare_node_transport(), "10.0.2.16:17788")
+        self.assertEqual([c.args[0] for c in probe.call_args_list], ["10.0.2.2", "10.0.2.15", "10.0.2.16"])
+        # ...an open node is still refused after it, and the wait ends
+        with patch.object(ep, "NODE", "http://127.0.0.1:7788"), patch.object(ep, "log"), patch.object(ep.time, "sleep"), \
+                patch.object(ep, "adb", return_value=self.route), \
+                patch.object(ep, "guest_http_status", side_effect=["401", "exit 1", "200"]):
+            with self.assertRaisesRegex(RuntimeError, "got 200"):
+                ep.prepare_node_transport()
+        with patch.object(ep, "NODE", "http://127.0.0.1:7788"), patch.object(ep, "log"), patch.object(ep.time, "sleep"), \
+                patch.object(ep, "adb", return_value=self.route), patch.object(ep, "guest_http_status", return_value="exit 1"), \
+                patch.object(ep.time, "monotonic", side_effect=[0, 1, 2, 3, 61, 62, 63]):
+            with self.assertRaisesRegex(RuntimeError, "got exit 1"):
+                ep.prepare_node_transport()
+        # ...and another exit (no `nc` at all) is no network to wait for
+        with patch.object(ep, "NODE", "http://127.0.0.1:7788"), patch.object(ep, "log"), patch.object(ep.time, "sleep") as slept, \
+                patch.object(ep, "adb", return_value=self.route), patch.object(ep, "guest_http_status", return_value="exit 127"):
+            with self.assertRaisesRegex(RuntimeError, "got exit 127"):
+                ep.prepare_node_transport()
+            slept.assert_not_called()
 
     def test_reverse_setup_failure_is_fatal(self):
         with patch.object(ep, "NODE", "http://localhost:7788"), patch.object(ep, "log"), \
@@ -267,8 +293,8 @@ class ThisPhoneTests(unittest.TestCase):
 
 class NotRespondingTests(unittest.TestCase):
     """ui_nodes() against "isn't responding" dialogs, with adb stubbed: the app's own dialog is a
-    failure that no RuntimeError fallback swallows, its screen is kept as evidence, and another
-    app's dialog is answered with Wait."""
+    failure that no RuntimeError fallback swallows, its screen is kept as evidence, the launcher's
+    is answered with Close app and any other app's with Wait."""
 
     def dialog(self, title):
         return ep._ui(("android", "android:id/alertTitle", title, ""), ("android", "android:id/aerr_close", "Close app", ""),
@@ -305,13 +331,20 @@ class NotRespondingTests(unittest.TestCase):
             with self.assertRaises(ep.AppNotResponding):
                 fallback()
 
-    def test_another_apps_dialog_is_answered_with_wait(self):
-        with self.screens(self.dialog("Pixel Launcher isn't responding"), ep.SAMPLE_APP_HOME) as adb, \
-                patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+    def answered(self, title):
+        """The names of the buttons tapped on `title`'s dialog, the app's Home behind it."""
+        dialog = self.dialog(title)
+        with self.screens(dialog, ep.SAMPLE_APP_HOME) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
             nodes = ep.ui_nodes()
         self.assertTrue(any('text="Home"' in n for n in nodes))
-        taps = [c.args for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
-        self.assertEqual(len(taps), 1)
+        at = {tuple(map(str, ep.center(n))): re.search(r' text="([^"]*)"', n).group(1) for n in re.findall(r"<node [^>]*>", dialog)}
+        return [at.get(c.args[3:]) for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
+
+    def test_the_launchers_dialog_is_answered_with_close_app(self):
+        self.assertEqual(self.answered("Pixel Launcher isn't responding"), ["Close app"])
+
+    def test_another_apps_dialog_is_answered_with_wait(self):
+        self.assertEqual(self.answered("System UI isn't responding"), ["Wait"])
 
     def update_question(self):
         return ep._ui((ep.PKG, "android:id/alertTitle", "Update Odeion", ""),
@@ -320,10 +353,10 @@ class NotRespondingTests(unittest.TestCase):
 
     def test_the_apps_update_question_is_answered_with_later(self):
         # A release run built before a newer edge published: the question covers the connect page
-        connect = ep._ui((ep.PKG, "", "Or connect by address", ""))
+        connect = ep._ui((ep.PKG, "", "Connect to a node by address", ""))
         with self.screens(self.update_question(), connect) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
             nodes = ep.ui_nodes()
-        self.assertTrue(any("Or connect by address" in n for n in nodes))
+        self.assertTrue(any("Connect to a node by address" in n for n in nodes))
         taps = [c.args for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
         later = next(n for n in re.findall(r"<node [^>]*>", self.update_question()) if "LATER" in n)
         self.assertEqual(taps, [("shell", "input", "tap", *map(str, ep.center(later)))])
@@ -333,6 +366,46 @@ class NotRespondingTests(unittest.TestCase):
         with self.screens(page) as adb, patch.object(ep, "log"), patch.object(ep.time, "sleep"):
             ep.ui_nodes()
         self.assertFalse([c for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")])
+
+
+class VolumeKeyTests(unittest.TestCase):
+    """press_volume_up(): one press, and only with the app's window in front."""
+    APP = f"mCurrentFocus=Window{{8e2b11 u0 {ep.PKG}/{ep.PKG}.MainActivity}}"
+    DIALOG = "mCurrentFocus=Window{d103337 u0 Application Not Responding: com.google.android.apps.nexuslauncher}"
+
+    def press(self, *windows, ui_nodes=None):
+        windows = list(windows)
+        self.did = []
+
+        def adb(*args, **_):
+            if args[:3] == ("shell", "dumpsys", "window"):
+                now = windows.pop(0) if len(windows) > 1 else windows[0]
+                # The whole dump of Android 11 to 14 still holds the launcher's dialog from before
+                return now if args[3:] == ("displays",) else f"WINDOW MANAGER LAST ANR\n  {self.DIALOG}\n{now}"
+            self.did.append(args[-1])
+            return ""
+        with patch.object(ep, "adb", side_effect=adb), patch.object(ep.time, "sleep"), \
+                patch.object(ep, "ui_nodes", side_effect=ui_nodes or (lambda: self.did.append("dialog answered"))):
+            ep.press_volume_up()
+
+    def test_with_the_app_in_front_it_is_pressed_once(self):
+        self.press(self.APP)
+        self.assertEqual(self.did, ["KEYCODE_VOLUME_UP"])
+
+    def test_a_dialog_over_the_app_is_answered_before_the_press(self):
+        self.press(self.DIALOG, self.APP)
+        self.assertEqual(self.did, ["dialog answered", "KEYCODE_VOLUME_UP"])
+
+    def test_the_apps_own_dialog_fails_without_a_press(self):
+        with self.assertRaises(ep.AppNotResponding):
+            self.press(self.DIALOG, ui_nodes=ep.AppNotResponding("the app itself is not responding"))
+        self.assertEqual(self.did, [])
+
+    def test_the_app_never_in_front_fails_without_a_press(self):
+        with patch.object(ep.time, "time", side_effect=range(0, 1000, 20)):
+            with self.assertRaisesRegex(RuntimeError, "Application Not Responding"):
+                self.press(self.DIALOG)
+        self.assertNotIn("KEYCODE_VOLUME_UP", self.did)
 
 
 if __name__ == "__main__":

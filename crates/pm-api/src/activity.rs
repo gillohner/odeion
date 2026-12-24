@@ -5,6 +5,7 @@
 //! music `listen` post, private or public as the listen history setting says,
 //! or nothing when it is off ([`crate::listens`]).
 
+use crate::import_file::{self, in_turns, one_at_a_time, ImportFile};
 use crate::playlists::store;
 use crate::state::NodeState;
 use crate::types::*;
@@ -12,7 +13,7 @@ use crate::{ApiError, ApiResult};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use pm_library::Library;
+use pm_library::{FileNames, Library};
 use pm_model::{MusicUri, Track};
 use pm_pubky::schemas::post::TYPE_ACTIVITY;
 use pm_pubky::{ActivitySource, MusicContent, MusicPost, Playlist, PlaylistItem, Visibility};
@@ -21,19 +22,29 @@ use std::sync::Arc;
 /// Find a library track for a described item: by canonical URL when given,
 /// else by a title + artist search (first hit whose title matches).
 pub(crate) fn resolve_described(lib: &Library, d: &DescribedTrack) -> Result<Option<Track>, ApiError> {
+    resolve_described_among(lib, d, None)
+}
+
+/// [`resolve_described`] with the file names read before ([`Library::file_names`]).
+fn resolve_described_among(
+    lib: &Library,
+    d: &DescribedTrack,
+    names: Option<&FileNames>,
+) -> Result<Option<Track>, ApiError> {
     if let Some(uri) = d.uri.as_deref().filter(|u| !u.trim().is_empty()) {
         let m = MusicUri::parse(uri).map_err(|e| ApiError::bad_request(format!("{uri}: {e}")))?;
         if let Some(t) = lib.tracks_by_canonical(&m)?.into_iter().next() {
             return Ok(Some(t));
         }
     }
-    Ok(lib.resolve_import(&pm_library::ImportedTrack {
+    let line = pm_library::ImportedTrack {
         title: d.title.clone(),
         artist: d.artist.clone(),
         album: d.album.clone(),
         path: d.path.clone(),
         duration_ms: None,
-    })?)
+    };
+    Ok(lib.resolve_import_among(&line, names)?)
 }
 
 fn source_of(s: &str) -> ActivitySource {
@@ -121,7 +132,9 @@ pub(crate) async fn import_playlist(
     State(s): State<Arc<NodeState>>,
     Json(body): Json<ImportPlaylist>,
 ) -> ApiResult<ImportedPlaylist> {
-    import_described(&s, body.name, body.description, body.tracks).map(Json)
+    one_at_a_time(move || import_tracks(&s, body.name, body.description, body.tracks, None))
+        .await
+        .map(Json)
 }
 
 /// Import a playlist file (M3U/M3U8, PLS, CSV, Roon's Excel export) sent as the
@@ -129,8 +142,12 @@ pub(crate) async fn import_playlist(
 pub(crate) async fn import_playlist_file(
     State(s): State<Arc<NodeState>>,
     Query(q): Query<ImportFileQuery>,
-    body: axum::body::Bytes,
+    ImportFile(body): ImportFile,
 ) -> ApiResult<ImportedPlaylist> {
+    one_at_a_time(move || import_file(&s, q, body)).await.map(Json)
+}
+
+fn import_file(s: &Arc<NodeState>, q: ImportFileQuery, body: Vec<u8>) -> Result<ImportedPlaylist, ApiError> {
     let format = match q.format.as_deref().map(str::to_ascii_lowercase).as_deref() {
         Some("m3u") | Some("m3u8") => Some(pm_library::ImportFormat::M3u),
         Some("pls") => Some(pm_library::ImportFormat::Pls),
@@ -143,6 +160,8 @@ pub(crate) async fn import_playlist_file(
         .ok_or_else(|| ApiError::bad_request(pm_library::import::ImportError::UnknownFormat.to_string()))?;
     let list = pm_library::import::parse(&body, format, None)
         .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    let key = import_file::key(q.import_id.as_deref(), &body);
+    drop(body);
     let name = q
         .name
         .filter(|n| !n.trim().is_empty())
@@ -154,32 +173,54 @@ pub(crate) async fn import_playlist_file(
         })
         .unwrap_or_else(|| "Imported playlist".into());
     let tracks: Vec<DescribedTrack> = list.tracks.into_iter().map(Into::into).collect();
-    import_described(&s, name, None, tracks).map(Json)
+    import_tracks(s, name, None, tracks, key)
 }
 
-/// A playlist from described tracks (the Roon import uses it too).
+/// The file names of the library, for an import with this many lines; a few are looked up one by
+/// one.
+pub(crate) fn names_for(s: &NodeState, lines: usize) -> Result<Option<FileNames>, ApiError> {
+    if lines < 50 {
+        return Ok(None);
+    }
+    Ok(Some(s.library.lock().expect("library poisoned").file_names()?))
+}
+
+/// Said for a list with nothing to keep in it.
+pub(crate) const NO_SONGS: &str = "none of the lines names a song";
+
+/// The refusal of a list of which more songs would go in than a collection holds.
+pub(crate) fn too_long(items: usize) -> Option<ApiError> {
+    let most = pm_pubky::schemas::limits::PLAYLIST_ITEMS_MAX;
+    (items > most).then(|| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{items} songs of this list would go in. A collection holds up to {most}: split the list into parts."),
+        )
+    })
+}
+
+/// A playlist from described tracks (the Roon import uses it too), inside [`one_at_a_time`]. An
+/// import with a `key` ([`import_file::key`]) that is in already gets its first answer again.
 pub(crate) fn import_tracks(
     s: &Arc<NodeState>,
     name: String,
     description: Option<String>,
     tracks: Vec<DescribedTrack>,
+    key: Option<String>,
 ) -> Result<ImportedPlaylist, ApiError> {
-    import_described(s, name, description, tracks)
-}
-
-fn import_described(
-    s: &Arc<NodeState>,
-    name: String,
-    description: Option<String>,
-    tracks: Vec<DescribedTrack>,
-) -> Result<ImportedPlaylist, ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
+    if let Some(k) = &key {
+        let lib = s.library.lock().expect("library poisoned");
+        if let Some(before) = import_file::answered(&lib, k)? {
+            return Ok(before);
+        }
+    }
+    let names = names_for(s, tracks.len())?;
     let parsed = tracks.len();
     let mut items = Vec::new();
     let mut unresolved = Vec::new();
     let mut kept = 0;
-    for d in &tracks {
-        match bridge(&lib, d)? {
+    in_turns(s, &tracks, |lib, d| {
+        match bridge(lib, d, names.as_ref())? {
             Bridged::Identified(u) => items.push(PlaylistItem::of(u)),
             Bridged::Kept(u) => {
                 items.push(PlaylistItem::of(u));
@@ -188,31 +229,36 @@ fn import_described(
             }
             Bridged::Empty => unresolved.push(d.clone()),
         }
-    }
+        Ok(())
+    })?;
     if items.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "none of the lines names a song",
-        ));
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, NO_SONGS));
+    }
+    if let Some(e) = too_long(items.len()) {
+        return Err(e);
     }
     let playlist = Playlist::new(name.clone(), description, None, items);
     let post = MusicPost::new(MusicContent::Playlist(playlist));
     let id = post.create_id();
     post.validate(Some(&id))
         .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
-    store(&lib, &post, &id, Visibility::Private)?;
-    // Matched songs only, as every importer counts them; the kept links are `kept`
-    let imported = post.as_playlist().map(|p| p.items.len()).unwrap_or(0) - kept;
-    drop(lib);
-    s.notify_library();
-    Ok(ImportedPlaylist {
+    let answer = ImportedPlaylist {
         id,
         name,
         parsed,
-        imported,
+        // Matched songs only, as every importer counts them; the kept links are `kept`
+        imported: post.as_playlist().map(|p| p.items.len()).unwrap_or(0) - kept,
         unresolved,
         kept,
-    })
+    };
+    let lib = s.library.lock().expect("library poisoned");
+    lib.atomically(|| {
+        store(&lib, &post, &answer.id, Visibility::Private)?;
+        key.iter().try_for_each(|k| import_file::note(&lib, k, &answer))
+    })?;
+    drop(lib);
+    s.notify_library();
+    Ok(answer)
 }
 
 /// What an import line became (TASK-pinakes-social-ux.md B4).
@@ -229,7 +275,7 @@ enum Bridged {
 /// One import line to a collection item, the same matching for every format (M3U, PLS, CSV, the
 /// Roon export, a service playlist): the library first, then the MusicBrainz id, the ISRC, a
 /// music link, then the line kept as a link.
-fn bridge(lib: &pm_library::Library, d: &DescribedTrack) -> Result<Bridged, ApiError> {
+fn bridge(lib: &Library, d: &DescribedTrack, names: Option<&FileNames>) -> Result<Bridged, ApiError> {
     // A line's address may sit in `uri` or, in a playlist file, in its path
     let addresses: Vec<&str> = [d.uri.as_deref(), d.path.as_deref()]
         .into_iter()
@@ -242,7 +288,7 @@ fn bridge(lib: &pm_library::Library, d: &DescribedTrack) -> Result<Bridged, ApiE
         uri: music.as_ref().map(MusicUri::to_url),
         ..d.clone()
     };
-    let found = resolve_described(lib, &lookup)?;
+    let found = resolve_described_among(lib, &lookup, names)?;
     if let Some(u) = found.as_ref().and_then(|t| t.publishable_uri()) {
         return Ok(Bridged::Identified(u.to_url()));
     }

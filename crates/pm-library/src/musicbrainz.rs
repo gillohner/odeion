@@ -717,14 +717,15 @@ mod tests {
         assert_eq!(overlapped.load(Ordering::SeqCst), 0, "requests ran in parallel");
         let at = log.lock().unwrap().clone();
         assert_eq!(at.len(), 4, "one 503, then three answers");
-        // The first answer was a 503 asking for 2 s: nobody asked before it was over
-        assert!(
-            at[1] - at[0] >= Duration::from_millis(1_950),
-            "{:?}",
-            at[1] - at[0]
-        );
-        for w in at[1..].windows(2) {
-            assert!(w[1] - w[0] >= Duration::from_millis(300), "{:?}", w[1] - w[0]);
+        // The first answer was a 503 asking for 2 s: nobody asked before it was over, and then a
+        // turn every 300 ms. All counted from the first request: it was sent before it arrived and
+        // answered 50 ms after, so an arrival noted late on a busy machine only adds to these
+        for (n, after) in [(1, 2_050), (2, 2_350), (3, 2_650)] {
+            assert!(
+                at[n] - at[0] >= Duration::from_millis(after),
+                "request {n}: {:?}",
+                at[n] - at[0]
+            );
         }
         assert!(started.elapsed() < Duration::from_secs(5));
     }

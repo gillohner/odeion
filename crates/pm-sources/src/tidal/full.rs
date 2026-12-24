@@ -488,17 +488,20 @@ pub fn playback_info(
     if let Some(sid) = &sess.session_id {
         q.push(("sessionId", sid.clone()));
     }
-    let resp = client
-        .get(format!("{v1}/tracks/{id}/playbackinfopostpaywall"))
-        .bearer_auth(&sess.access_token)
-        .header(reqwest::header::USER_AGENT, PLAYBACK_USER_AGENT)
-        .header("x-tidal-client-version", PLAYBACK_CLIENT_VERSION)
-        .query(&q)
-        .send()
-        .map_err(|e| FullError::Track(format!("playback info: {}", e.without_url())))?;
-    let status = resp.status();
-    let v: Value = resp.json().unwrap_or(Value::Null);
-    match status.as_u16() {
+    let url = format!("{v1}/tracks/{id}/playbackinfopostpaywall");
+    let (status, bytes) = crate::readahead::get_cancellable(
+        client,
+        &url,
+        &[
+            ("user-agent", PLAYBACK_USER_AGENT),
+            ("x-tidal-client-version", PLAYBACK_CLIENT_VERSION),
+        ],
+        Some(&sess.access_token),
+        &q,
+    )
+    .map_err(|e| FullError::Track(format!("playback info: {e}")))?;
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    match status {
         200..=299 => Ok(v),
         404 => Err(FullError::Track("TIDAL has no stream for this track".into())),
         401 | 403 => Err(FullError::Mode(format!(
@@ -1011,9 +1014,15 @@ pub fn open_as(
         ));
     }
     let v = playback_info(client, v1, &sess, id, &quality)?;
+    if crate::readahead::is_cancelled() {
+        return Err(FullError::Track("the play was given up".into()));
+    }
     let (mut answer, mut media) = read_answer(&v, &quality)?;
     let mut first = None;
     if quality == "HI_RES_LOSSLESS" && answer.lossy() {
+        if crate::readahead::is_cancelled() {
+            return Err(FullError::Track("the play was given up".into()));
+        }
         let again =
             playback_info(client, v1, &sess, id, "LOSSLESS").and_then(|v| read_answer(&v, "LOSSLESS"));
         match again {
@@ -1039,18 +1048,18 @@ pub fn open_as(
             .map(|f| format!(" (HI_RES_LOSSLESS had answered {f})"))
             .unwrap_or_default()
     );
+    if crate::readahead::is_cancelled() {
+        return Err(FullError::Track("the play was given up".into()));
+    }
     // Read ahead of playback on a thread of its own, holding the account's turn until the whole
     // track is in (or the reader goes)
     let mut length = None;
     let source: Box<dyn std::io::Read + Send> = match &media {
         Media::File(url, ..) => {
-            let resp = client
-                .get(url)
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| FullError::Track(format!("stream: {}", e.without_url())))?;
-            length = resp.content_length();
-            Box::new(resp)
+            let (reader, len) =
+                crate::readahead::open_stream_cancellable(client, url, "stream").map_err(FullError::Track)?;
+            length = len;
+            reader
         }
         Media::Segments(segs) => Box::new(crate::segmented::SegmentReader::new(client, segs.urls())),
     };

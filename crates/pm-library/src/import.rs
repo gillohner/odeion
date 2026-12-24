@@ -7,7 +7,7 @@
 //! described tracks; [`crate::Library::resolve_import`] matches them to the
 //! library by path, file name, then title and artist.
 
-use calamine::{DataType, Reader, Xlsx};
+use calamine::{Data, Reader, Xlsx};
 use pm_model::text::percent_decode;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,20 @@ pub enum ImportError {
     Xlsx(String),
     #[error("not an .xlsx file, or it is protected with a password")]
     NotXlsx,
+    #[error("the file has more than {LINES_MAX} lines")]
+    TooManyLines,
+}
+
+/// The most lines a file is read to: with nothing but a letter on each, a large file's lines take
+/// a hundred times its size in memory.
+pub const LINES_MAX: usize = 500_000;
+
+/// A text file's lines, unless there are too many.
+pub(crate) fn text_of(bytes: &[u8]) -> Result<&str, ImportError> {
+    if bytes.iter().filter(|b| **b == b'\n').count() > LINES_MAX {
+        return Err(ImportError::TooManyLines);
+    }
+    std::str::from_utf8(bytes).map_err(|_| ImportError::NotText)
 }
 
 const TITLE_KEYS: &[&str] = &[
@@ -125,18 +139,9 @@ pub fn detect_format(file_name: Option<&str>, bytes: &[u8]) -> Option<ImportForm
 /// Parse `bytes` as `format`; relative M3U and PLS entries resolve against `base`.
 pub fn parse(bytes: &[u8], format: ImportFormat, base: Option<&Path>) -> Result<ImportedList, ImportError> {
     match format {
-        ImportFormat::M3u => {
-            let text = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText)?;
-            Ok(parse_m3u(text, base))
-        }
-        ImportFormat::Pls => {
-            let text = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText)?;
-            Ok(parse_pls(text, base))
-        }
-        ImportFormat::Csv => {
-            let text = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText)?;
-            parse_csv(text)
-        }
+        ImportFormat::M3u => Ok(parse_m3u(text_of(bytes)?, base)),
+        ImportFormat::Pls => Ok(parse_pls(text_of(bytes)?, base)),
+        ImportFormat::Csv => parse_csv(text_of(bytes)?),
         ImportFormat::Xlsx => parse_xlsx(bytes),
     }
 }
@@ -289,7 +294,8 @@ pub fn parse_pls(text: &str, base: Option<&Path>) -> ImportedList {
     list
 }
 
-/// Split one CSV record; handles quotes and doubled quotes.
+/// Split one CSV record; handles quotes and doubled quotes. Past [`COLUMNS_MAX`] fields the rest
+/// stays in the last one.
 pub(crate) fn split_record(line: &str, delim: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -302,7 +308,7 @@ pub(crate) fn split_record(line: &str, delim: char) -> Vec<String> {
                 chars.next();
             }
             '"' => quoted = !quoted,
-            c if c == delim && !quoted => out.push(std::mem::take(&mut cur)),
+            c if c == delim && !quoted && out.len() < COLUMNS_MAX => out.push(std::mem::take(&mut cur)),
             c => cur.push(c),
         }
     }
@@ -394,57 +400,116 @@ pub fn parse_csv(text: &str) -> Result<ImportedList, ImportError> {
     Ok(ImportedList { name: None, tracks })
 }
 
-/// Open an Excel workbook. An `.xlsx` is a zip; anything else (an older `.xls`, one with a
-/// password) is refused here, before the reader goes looking for what it is.
-pub(crate) fn open_xlsx(bytes: &[u8]) -> Result<Xlsx<Cursor<Vec<u8>>>, ImportError> {
+/// Read a table's rows one at a time: the first `columns` knows, among its first ten, is the header
+/// (Roon writes a title above it), and `item` makes something of those after it.
+pub(crate) fn read_table<C, T>(
+    rows: impl Iterator<Item = Vec<String>>,
+    columns: fn(&[String]) -> Option<C>,
+    item: fn(&[String], &C) -> Option<T>,
+) -> Option<(C, Vec<T>)> {
+    let mut header = None;
+    let mut items = Vec::new();
+    for (n, row) in rows.enumerate() {
+        match &header {
+            Some(c) => items.extend(item(&row, c)),
+            None if n < 10 => header = columns(&row),
+            None => break,
+        }
+    }
+    header.map(|c| (c, items))
+}
+
+/// [`read_table`] for an Excel workbook: its first sheet with something in it, and that sheet's
+/// name; at most `most` lines. A sheet is read cell by cell, never held whole: a large library's takes several times the
+/// file's size. A sheet that can't be read to its end is passed over.
+#[allow(clippy::type_complexity)]
+pub(crate) fn read_workbook<C, T>(
+    bytes: &[u8],
+    most: usize,
+    columns: fn(&[String]) -> Option<C>,
+    item: fn(&[String], &C) -> Option<T>,
+) -> Result<Option<(String, C, Vec<T>)>, ImportError> {
+    // An `.xlsx` is a zip; anything else (an older `.xls`, one with a password) is refused here,
+    // before the reader goes looking for what it is
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err(ImportError::NotXlsx);
     }
-    calamine::open_workbook_from_rs(Cursor::new(bytes.to_vec()))
-        .map_err(|e: calamine::XlsxError| ImportError::Xlsx(e.to_string()))
+    let mut wb: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(bytes))
+        .map_err(|e: calamine::XlsxError| ImportError::Xlsx(e.to_string()))?;
+    for sheet in wb.sheet_names() {
+        let Ok(mut cells) = wb.worksheet_cells_reader(&sheet) else {
+            continue;
+        };
+        // Whether the sheet was read to its end, once there is no more of it
+        let mut whole = None;
+        let mut lines = 0;
+        // The first cell of the row after the one being read
+        let mut ahead: Option<((u32, u32), String)> = None;
+        let rows = std::iter::from_fn(|| {
+            let mut at = None;
+            let mut row: Vec<String> = Vec::new();
+            while whole.is_none() && lines <= most {
+                let ((r, c), text) = match ahead.take() {
+                    Some(cell) => cell,
+                    None => match cells.next_cell() {
+                        Ok(Some(cell)) => (cell.get_position(), cell_text(cell.get_value().clone().into())),
+                        end => {
+                            whole = Some(end.is_ok());
+                            break;
+                        }
+                    },
+                };
+                let c = c as usize;
+                if text.is_empty() || c >= COLUMNS_MAX {
+                    continue;
+                }
+                if at.is_some_and(|at| at != r) {
+                    ahead = Some(((r, c as u32), text));
+                    break;
+                }
+                at = Some(r);
+                if row.len() <= c {
+                    row.resize(c + 1, String::new());
+                }
+                row[c] = text;
+            }
+            lines += usize::from(at.is_some());
+            at.filter(|_| lines <= most).map(|_| row)
+        });
+        let read = read_table(rows, columns, item);
+        if lines > most {
+            return Err(ImportError::TooManyLines);
+        }
+        if let Some((cols, items)) = read.filter(|(_, items)| whole == Some(true) && !items.is_empty()) {
+            return Ok(Some((sheet, cols, items)));
+        }
+    }
+    Ok(None)
+}
+
+/// The most columns read, Excel's own limit.
+const COLUMNS_MAX: usize = 16_384;
+
+fn cell_text(c: Data) -> String {
+    match c {
+        Data::String(s) => s,
+        other => other.to_string(),
+    }
+}
+
+/// A sheet's name, unless it is the one Excel gives ("Sheet1").
+pub(crate) fn named(sheet: String) -> Option<String> {
+    (!sheet.to_lowercase().starts_with("sheet")).then_some(sheet)
 }
 
 /// Roon's Excel export (and any sheet with a header row within its first rows).
 pub fn parse_xlsx(bytes: &[u8]) -> Result<ImportedList, ImportError> {
-    let mut wb = open_xlsx(bytes)?;
-    let mut list = ImportedList::default();
-    for (sheet, range) in wb.worksheets() {
-        let rows: Vec<Vec<String>> = range
-            .rows()
-            .map(|r| {
-                r.iter()
-                    .map(|c| {
-                        if c.is_empty() {
-                            String::new()
-                        } else if let Some(s) = c.as_string() {
-                            s
-                        } else {
-                            c.to_string()
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let Some(h) = rows.iter().take(10).position(|r| find_columns(r).is_some()) else {
-            continue;
-        };
-        let cols = find_columns(&rows[h]).expect("checked");
-        for r in &rows[h + 1..] {
-            if let Some(t) = row_to_track(r, &cols) {
-                list.tracks.push(t);
-            }
-        }
-        if list.name.is_none() && !sheet.to_lowercase().starts_with("sheet") {
-            list.name = Some(sheet.clone());
-        }
-        if !list.tracks.is_empty() {
-            break;
-        }
-    }
-    if list.tracks.is_empty() {
-        return Err(ImportError::NoTitleColumn("any sheet of the workbook"));
-    }
-    Ok(list)
+    let (sheet, _, tracks) = read_workbook(bytes, LINES_MAX, find_columns, row_to_track)?
+        .ok_or(ImportError::NoTitleColumn("any sheet of the workbook"))?;
+    Ok(ImportedList {
+        name: named(sheet),
+        tracks,
+    })
 }
 
 /// A playlist name from a file name: `My Mix.m3u8` → `My Mix`.
@@ -546,6 +611,77 @@ mod tests {
             parse_csv("a,b\n1,2\n"),
             Err(ImportError::NoTitleColumn(_))
         ));
+    }
+
+    /// A stray cell in the last row and column doesn't make a table of every cell before it, and
+    /// numbers and gaps read as they did.
+    #[test]
+    fn a_sheet_with_a_stray_cell_far_away_is_read() {
+        let mut xlsx = tiny_xlsx(
+            "Far",
+            &[
+                &["Title", "Artist", "Length"],
+                &["One", "", "241"],
+                &["Two", "B", ""],
+            ],
+        );
+        let l = parse_xlsx(&xlsx).unwrap();
+        assert_eq!(l.name.as_deref(), Some("Far"));
+        xlsx = with_sheet(&xlsx, |xml| {
+            xml.replace("t=\"inlineStr\"><is><t>241</t></is>", "><v>241</v>")
+                .replace(
+                    "</sheetData>",
+                    "<row r=\"1048576\"><c r=\"XFD1048576\"><v>1</v></c></row></sheetData>",
+                )
+        });
+        let far = parse_xlsx(&xlsx).unwrap();
+        assert_eq!(far, l);
+        assert_eq!(far.tracks[0].duration_ms, Some(241_000));
+        assert_eq!(
+            (far.tracks[0].artist.as_deref(), far.tracks[1].artist.as_deref()),
+            (None, Some("B"))
+        );
+        // Cut off in the middle: refused, not half a list
+        let cut = with_sheet(&xlsx, |xml| xml[..xml.find("Two").unwrap()].to_string());
+        assert!(parse_xlsx(&cut).is_err());
+    }
+
+    /// A file with more lines than any library has songs is refused before its lines are kept.
+    #[test]
+    fn too_many_lines_are_refused() {
+        let list = |lines: usize| "a\n".repeat(lines).into_bytes();
+        for format in [ImportFormat::M3u, ImportFormat::Csv, ImportFormat::Pls] {
+            let r = parse(&list(LINES_MAX + 1), format, None);
+            assert!(matches!(r, Err(ImportError::TooManyLines)), "{format:?}");
+        }
+        let r = crate::roon::parse_roon(&list(LINES_MAX + 1), Some("x.csv"));
+        assert_eq!(r.unwrap_err().to_string(), "the file has more than 500000 lines");
+        assert_eq!(split_record(&",".repeat(1 << 20), ',').len(), COLUMNS_MAX + 1);
+        let xlsx = tiny_xlsx("Long", &[&["Title"], &["One"], &["Two"]]);
+        let read = |most| read_workbook(&xlsx, most, find_columns, row_to_track);
+        assert_eq!(read(3).unwrap().unwrap().2.len(), 2);
+        assert!(matches!(read(2), Err(ImportError::TooManyLines)));
+    }
+
+    /// The workbook with its sheet's XML changed.
+    fn with_sheet(xlsx: &[u8], change: impl Fn(&str) -> String) -> Vec<u8> {
+        use std::io::Read;
+        let mut from = zip::ZipArchive::new(Cursor::new(xlsx)).unwrap();
+        let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..from.len() {
+            let mut f = from.by_index(i).unwrap();
+            let name = f.name().to_string();
+            let mut text = String::new();
+            f.read_to_string(&mut text).unwrap();
+            if name.contains("worksheets/") {
+                text = change(&text);
+            }
+            let stored =
+                zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            to.start_file(name, stored).unwrap();
+            to.write_all(text.as_bytes()).unwrap();
+        }
+        to.finish().unwrap().into_inner()
     }
 
     fn tiny_xlsx(sheet: &str, rows: &[&[&str]]) -> Vec<u8> {

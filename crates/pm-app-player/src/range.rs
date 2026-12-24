@@ -3,20 +3,116 @@
 //! body that breaks off (a mobile link) is asked for again where it broke, a few times. A server
 //! that doesn't take ranges is read from the start only, and the decoder cannot seek it.
 
-use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
-use reqwest::StatusCode;
+use reqwest::{Client, Response, StatusCode};
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 /// The header that says an ask is for the next song, opened while one plays (`1`).
 pub const AHEAD_HEADER: &str = "x-pm-ahead";
+pub const PLAYER_HEADER: &str = "x-pm-player";
+pub const SEQ_HEADER: &str = "x-pm-seq";
+
+/// Cancellation token shared between `AppPlayer` / `pm_zones` and in-flight [`RangeReader`] HTTP calls.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<CancelInner>);
+
+impl std::fmt::Debug for Cancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cancel")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+#[derive(Default)]
+struct CancelInner {
+    flag: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.flag.store(true, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.flag.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let n = self.0.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+fn http_rt() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("range reader tokio runtime")
+    })
+}
+
+static ZONE_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+pub(crate) fn wake_zone_opens() {
+    if let Some(n) = ZONE_WAKE.get() {
+        n.notify_waiters();
+    }
+}
+
+/// Whose ask it is: said again with every later ask of the same stream (a seek, a part read on after
+/// a break), so the node and the phone know it for the choice it belongs to. A newer choice by hand
+/// has a higher `seq` and ends the others; one asked for again never does.
+#[derive(Clone, Default)]
+pub struct OpenMeta {
+    pub player: Option<String>,
+    pub seq: Option<u64>,
+    pub cancel: Option<Cancel>,
+}
+
+impl OpenMeta {
+    fn on(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(p) = &self.player {
+            req = req.header(PLAYER_HEADER, p);
+        }
+        if let Some(s) = self.seq {
+            req = req.header(SEQ_HEADER, s.to_string());
+        }
+        req
+    }
+}
 
 /// A seek forward by at most this much reads on in the open body instead of asking again.
 const SKIP_IN_BODY: u64 = 256 * 1024;
 /// How many times a body that broke off is asked for again (each time from where it broke).
 const RETRIES: u32 = 3;
+
+struct OpenBody {
+    resp: Response,
+    at: u64,
+    buf: Vec<u8>,
+    buf_at: usize,
+}
 
 pub struct RangeReader {
     client: Client,
@@ -26,11 +122,13 @@ pub struct RangeReader {
     content_type: String,
     pos: u64,
     /// The open body and the offset it is at.
-    body: Option<(Response, u64)>,
+    body: Option<OpenBody>,
     /// Pause before asking again (shorter in tests).
     backoff: Duration,
     /// Set: it reads only while somebody holds this (a seek's stream, see `source`).
     wanted: Option<Weak<()>>,
+    meta: OpenMeta,
+    zone_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl std::fmt::Debug for RangeReader {
@@ -57,18 +155,57 @@ fn header(r: &Response, name: reqwest::header::HeaderName) -> String {
         .to_string()
 }
 
+async fn wait_abort(cancel: Option<&Cancel>, zone_cancel: Option<&AtomicBool>) {
+    let wake = ZONE_WAKE.get_or_init(tokio::sync::Notify::new);
+    match (cancel, zone_cancel) {
+        (Some(c), Some(zc)) => loop {
+            if c.is_cancelled() || zc.load(Ordering::SeqCst) {
+                return;
+            }
+            let n1 = c.0.notify.notified();
+            let n2 = wake.notified();
+            if c.is_cancelled() || zc.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::select! {
+                _ = n1 => {}
+                _ = n2 => {}
+            }
+        },
+        (Some(c), None) => c.cancelled().await,
+        (None, Some(zc)) => loop {
+            if zc.load(Ordering::SeqCst) {
+                return;
+            }
+            let n = wake.notified();
+            if zc.load(Ordering::SeqCst) {
+                return;
+            }
+            n.await;
+        },
+        (None, None) => std::future::pending::<()>().await,
+    }
+}
+
 /// Extract the node's JSON `error` message from a failed response when present, else `HTTP <code>`.
-fn error_message(resp: Response) -> String {
+async fn error_message(mut resp: Response) -> String {
     let fallback = format!("HTTP {}", resp.status().as_u16());
     let ct = header(&resp, CONTENT_TYPE);
     if !ct.to_ascii_lowercase().contains("json") {
         return fallback;
     }
-    let mut buf = Vec::new();
-    if resp.take(4096).read_to_end(&mut buf).is_err() {
-        return fallback;
+    let mut bytes = Vec::new();
+    while bytes.len() < 4096 {
+        match resp.chunk().await {
+            Ok(Some(c)) => {
+                let take = c.len().min(4096 - bytes.len());
+                bytes.extend_from_slice(&c[..take]);
+            }
+            Ok(None) => break,
+            Err(_) => return fallback,
+        }
     }
-    serde_json::from_slice::<serde_json::Value>(&buf)
+    serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .and_then(|v| {
             v.get("error")
@@ -82,32 +219,50 @@ fn error_message(resp: Response) -> String {
 impl RangeReader {
     /// Ask for `url` from its start; an error names what came back instead (`HTTP 404` or the node's message).
     pub fn open(client: &Client, url: &str) -> Result<Self, String> {
-        let resp = client
+        Self::open_with(client, url, OpenMeta::default())
+    }
+
+    pub fn open_with(client: &Client, url: &str, meta: OpenMeta) -> Result<Self, String> {
+        let ctx = pm_zones::open_context();
+        let ahead = ctx
+            .as_ref()
+            .is_some_and(|(_, ahead)| ahead.load(Ordering::SeqCst));
+        let zone_cancel = ctx.map(|(c, _)| c);
+        if meta.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+            || zone_cancel.as_ref().is_some_and(|z| z.load(Ordering::SeqCst))
+        {
+            return Err("another song or a stop came first".into());
+        }
+        let req = client
             .get(url)
             .header(RANGE, "bytes=0-")
             // (the next song, asked while one plays: the node waits for that one's download)
-            .header(
-                AHEAD_HEADER,
-                if pm_zones::open_context()
-                    .is_some_and(|(_, ahead)| ahead.load(std::sync::atomic::Ordering::SeqCst))
-                {
-                    "1"
-                } else {
-                    "0"
-                },
-            )
-            .send()
-            .map_err(|e| e.without_url().to_string())?;
-        let status = resp.status();
-        let (len, ranges) = match status {
-            StatusCode::PARTIAL_CONTENT => (total_of(&header(&resp, CONTENT_RANGE)), true),
-            StatusCode::OK => (
-                header(&resp, CONTENT_LENGTH).parse().ok(),
-                header(&resp, ACCEPT_RANGES).eq_ignore_ascii_case("bytes"),
-            ),
-            _ => return Err(error_message(resp)),
-        };
-        let content_type = header(&resp, CONTENT_TYPE);
+            .header(AHEAD_HEADER, if ahead { "1" } else { "0" });
+        let req = meta.on(req);
+        let cancel_ref = meta.cancel.as_ref();
+        let zc_ref = zone_cancel.as_deref();
+        let (resp, len, ranges, content_type) = http_rt().block_on(async {
+            let fut = async {
+                let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+                let status = resp.status();
+                let (len, ranges) = match status {
+                    StatusCode::PARTIAL_CONTENT => (total_of(&header(&resp, CONTENT_RANGE)), true),
+                    StatusCode::OK => (
+                        header(&resp, CONTENT_LENGTH).parse().ok(),
+                        header(&resp, ACCEPT_RANGES).eq_ignore_ascii_case("bytes"),
+                    ),
+                    _ => return Err(error_message(resp).await),
+                };
+                let content_type = header(&resp, CONTENT_TYPE);
+                Ok((resp, len, ranges, content_type))
+            };
+            tokio::pin!(fut);
+            tokio::select! {
+                biased;
+                _ = wait_abort(cancel_ref, zc_ref) => Err("another song or a stop came first".into()),
+                res = &mut fut => res,
+            }
+        })?;
         Ok(Self {
             client: client.clone(),
             url: url.to_string(),
@@ -115,9 +270,16 @@ impl RangeReader {
             ranges,
             content_type,
             pos: 0,
-            body: Some((resp, 0)),
+            body: Some(OpenBody {
+                resp,
+                at: 0,
+                buf: Vec::new(),
+                buf_at: 0,
+            }),
             backoff: Duration::from_millis(800),
             wanted: None,
+            meta,
+            zone_cancel,
         })
     }
 
@@ -129,6 +291,11 @@ impl RangeReader {
 
     fn given_up(&self) -> bool {
         self.wanted.as_ref().is_some_and(|w| w.strong_count() == 0)
+            || self.meta.cancel.as_ref().is_some_and(Cancel::is_cancelled)
+            || self
+                .zone_cancel
+                .as_ref()
+                .is_some_and(|z| z.load(Ordering::SeqCst))
     }
 
     /// What the server says it sent (`audio/flac`), without parameters.
@@ -158,30 +325,127 @@ impl RangeReader {
     /// The rest of the resource from `self.pos`.
     fn reopen(&mut self) -> std::io::Result<()> {
         self.body = None;
+        if self.given_up() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "nobody waits for this any more",
+            ));
+        }
         if !self.ranges && self.pos != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "the server sends this only from its start",
             ));
         }
-        let resp = self
+        let req = self
             .client
             .get(&self.url)
-            .header(RANGE, format!("bytes={}-", self.pos))
-            .send()
-            .map_err(|e| std::io::Error::other(e.without_url().to_string()))?;
-        match resp.status() {
-            StatusCode::PARTIAL_CONTENT => {}
-            StatusCode::OK if self.pos == 0 => {}
-            StatusCode::RANGE_NOT_SATISFIABLE => {
-                // At (or past) the end: nothing more to read
-                self.len = Some(self.len.unwrap_or(self.pos).min(self.pos));
-                return Ok(());
+            .header(RANGE, format!("bytes={}-", self.pos));
+        let req = self.meta.on(req);
+        let cancel_ref = self.meta.cancel.as_ref();
+        let zc_ref = self.zone_cancel.as_deref();
+        let resp = http_rt().block_on(async {
+            let fut = async {
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| std::io::Error::other(e.without_url().to_string()))?;
+                match resp.status() {
+                    StatusCode::PARTIAL_CONTENT => Ok(Some(resp)),
+                    StatusCode::OK if self.pos == 0 => Ok(Some(resp)),
+                    StatusCode::RANGE_NOT_SATISFIABLE => Ok(None),
+                    // (another song was chosen meanwhile: asking again changes nothing)
+                    StatusCode::CONFLICT => Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        error_message(resp).await,
+                    )),
+                    _ => Err(std::io::Error::other(error_message(resp).await)),
+                }
+            };
+            tokio::pin!(fut);
+            tokio::select! {
+                biased;
+                _ = wait_abort(cancel_ref, zc_ref) => Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "nobody waits for this any more",
+                )),
+                res = &mut fut => res,
             }
-            _ => return Err(std::io::Error::other(error_message(resp))),
-        }
-        self.body = Some((resp, self.pos));
+        })?;
+        let Some(resp) = resp else {
+            // At (or past) the end: nothing more to read
+            self.len = Some(self.len.unwrap_or(self.pos).min(self.pos));
+            return Ok(());
+        };
+        self.body = Some(OpenBody {
+            resp,
+            at: self.pos,
+            buf: Vec::new(),
+            buf_at: 0,
+        });
         Ok(())
+    }
+
+    fn sleep_or_cancel(&self, d: Duration) -> bool {
+        let cancel_ref = self.meta.cancel.as_ref();
+        let zc_ref = self.zone_cancel.as_deref();
+        http_rt().block_on(async {
+            tokio::select! {
+                biased;
+                _ = wait_abort(cancel_ref, zc_ref) => true,
+                _ = tokio::time::sleep(d) => false,
+            }
+        })
+    }
+
+    fn read_body_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let cancel_ref = self.meta.cancel.as_ref();
+        let zc_ref = self.zone_cancel.as_deref();
+        let body = self.body.as_mut().expect("opened above");
+        if body.buf_at < body.buf.len() {
+            let n = buf.len().min(body.buf.len() - body.buf_at);
+            buf[..n].copy_from_slice(&body.buf[body.buf_at..body.buf_at + n]);
+            body.buf_at += n;
+            if body.buf_at >= body.buf.len() {
+                body.buf.clear();
+                body.buf_at = 0;
+            }
+            body.at += n as u64;
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        let chunk = http_rt().block_on(async {
+            loop {
+                let fut = body.resp.chunk();
+                tokio::pin!(fut);
+                let c = tokio::select! {
+                    biased;
+                    _ = wait_abort(cancel_ref, zc_ref) => return Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "nobody waits for this any more",
+                    )),
+                    c = &mut fut => c.map_err(|e| std::io::Error::other(e.without_url().to_string()))?,
+                };
+                match c {
+                    Some(b) if b.is_empty() => continue,
+                    other => return Ok(other),
+                }
+            }
+        })?;
+        match chunk {
+            Some(c) => {
+                let n = buf.len().min(c.len());
+                buf[..n].copy_from_slice(&c[..n]);
+                if c.len() > n {
+                    body.buf = c[n..].to_vec();
+                    body.buf_at = 0;
+                }
+                body.at += n as u64;
+                self.pos += n as u64;
+                Ok(n)
+            }
+            None => Ok(0),
+        }
     }
 
     fn at_end(&self) -> bool {
@@ -197,17 +461,29 @@ impl Read for RangeReader {
         let mut tries = 0;
         loop {
             if self.given_up() {
+                self.body = None;
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::ConnectionAborted,
                     "nobody waits for this any more",
                 ));
             }
-            if self.body.as_ref().is_none_or(|(_, at)| *at != self.pos) {
+            if self.body.as_ref().is_none_or(|b| b.at != self.pos) {
                 if let Err(e) = self.reopen() {
+                    if self.given_up() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionAborted,
+                            "nobody waits for this any more",
+                        ));
+                    }
                     // A broken link: once it's back, from here
                     if tries < RETRIES && e.kind() != std::io::ErrorKind::Unsupported {
                         tries += 1;
-                        std::thread::sleep(self.backoff * tries);
+                        if self.sleep_or_cancel(self.backoff * tries) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionAborted,
+                                "nobody waits for this any more",
+                            ));
+                        }
                         continue;
                     }
                     return Err(e);
@@ -216,17 +492,17 @@ impl Read for RangeReader {
                     return Ok(0);
                 }
             }
-            let (body, at) = self.body.as_mut().expect("opened above");
-            match body.read(buf) {
-                Ok(0) if self.len.is_none_or(|l| *at >= l) => return Ok(0),
+            let at_before = self.body.as_ref().map_or(0, |b| b.at);
+            match self.read_body_chunk(buf) {
+                Ok(0) if self.len.is_none_or(|l| at_before >= l) => return Ok(0),
                 // Ended short of its length: broke off
                 Ok(0) => {}
-                Ok(n) => {
-                    *at += n as u64;
-                    self.pos += n as u64;
-                    return Ok(n);
-                }
+                Ok(n) => return Ok(n),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if self.given_up() => {
+                    self.body = None;
+                    return Err(e);
+                }
                 Err(e) => tracing::debug!(pos = self.pos, "stream broke off: {e}"),
             }
             self.body = None;
@@ -239,7 +515,12 @@ impl Read for RangeReader {
                 ));
             }
             tries += 1;
-            std::thread::sleep(self.backoff * tries);
+            if self.sleep_or_cancel(self.backoff * tries) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "nobody waits for this any more",
+                ));
+            }
         }
     }
 }
@@ -265,13 +546,21 @@ impl Seek for RangeReader {
             ));
         }
         // A little ahead in the open body: read on to it
-        if let Some((body, at)) = self.body.as_mut() {
-            if *at == self.pos && target > self.pos && target - self.pos <= SKIP_IN_BODY {
-                let want = target - self.pos;
-                let got = std::io::copy(&mut body.by_ref().take(want), &mut std::io::sink()).unwrap_or(0);
-                *at += got;
-                if got != want {
-                    self.body = None;
+        let skip = self
+            .body
+            .as_ref()
+            .filter(|b| b.at == self.pos && target > self.pos && target - self.pos <= SKIP_IN_BODY)
+            .map(|_| target - self.pos);
+        if let Some(mut want) = skip {
+            let mut sink = [0u8; 8192];
+            while want > 0 && !self.given_up() {
+                let take = sink.len().min(want as usize);
+                match self.read_body_chunk(&mut sink[..take]) {
+                    Ok(0) | Err(_) => {
+                        self.body = None;
+                        break;
+                    }
+                    Ok(n) => want -= n as u64,
                 }
             }
         }
@@ -552,6 +841,52 @@ pub(crate) mod tests {
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, want);
+    }
+
+    /// A server that answers each ask with the next of `answers`; the heads it was asked with.
+    fn says(answers: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let a2 = asked.clone();
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") && r.read_line(&mut head).is_ok_and(|n| n > 0) {}
+                a2.lock().unwrap().push(head.to_ascii_lowercase());
+                let _ = s.write_all(&answer);
+            }
+        });
+        (url, asked)
+    }
+
+    /// A part read on after a break is the same choice of the same player (it ends nobody's
+    /// download); once another song was chosen, it isn't asked for again and again.
+    #[test]
+    fn a_later_ask_says_whose_it_is_and_an_overtaken_one_ends() {
+        let first = b"HTTP/1.1 206 Partial Content\r\ncontent-type: audio/flac\r\ncontent-range: bytes 0-99/100\r\nconnection: close\r\n\r\n0123456789".to_vec();
+        let refused = b"HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec();
+        let (url, asked) = says(vec![first, refused.clone(), refused]);
+        let meta = OpenMeta {
+            player: Some("app-1".into()),
+            seq: Some(7),
+            cancel: None,
+        };
+        let mut r = RangeReader::open_with(&client(), &url, meta).unwrap().quick();
+        let mut got = Vec::new();
+        assert!(r.read_to_end(&mut got).is_err());
+        assert_eq!(got, b"0123456789");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2, "refused once, that is all: {asked:?}");
+        for head in &asked {
+            assert!(
+                head.contains("x-pm-player: app-1") && head.contains("x-pm-seq: 7"),
+                "{head}"
+            );
+        }
+        assert!(asked[1].contains("range: bytes=10-"), "{}", asked[1]);
     }
 
     #[test]

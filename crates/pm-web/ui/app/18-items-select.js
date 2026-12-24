@@ -142,7 +142,28 @@
     };
     $('[data-ppclose]', d).onclick = () => done();
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
-    showFieldDialog(d, $('#ppq', d));
+    d.addEventListener('keydown', (e) => {
+      // (the arrows of an input method choose its word)
+      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.isComposing || e.keyCode === 229) return;
+      const inp = $('#ppq', d);
+      const list = [...(!$('#ppfail', d).hidden ? [$('[data-ppretry]', d)].filter(Boolean) : []), ...$$('#pplist button', d)];
+      if (!list.length) return;
+      const cur = document.activeElement;
+      if (cur === inp && e.key === 'ArrowDown') { e.preventDefault(); list[0].focus(); return; }
+      const i = list.indexOf(cur); if (i < 0) return;
+      e.preventDefault();
+      if (e.key === 'ArrowUp') { if (i === 0) inp.focus(); else list[i - 1].focus(); }
+      else if (i < list.length - 1) list[i + 1].focus();
+    });
+    const submit = () => {
+      const q = $('#ppq', d).value.trim();
+      const rows = $$('[data-ppi]', d); const newBtn = $('[data-ppnew]', d);
+      if (unread() && !q) { const r = $('[data-ppretry]', d); if (r) r.focus(); return; }
+      if (rows.length === 1 && q) { rows[0].click(); return; }
+      if (!rows.length && newBtn) { newBtn.click(); return; }
+      const to = rows[0] || newBtn; if (to) to.focus();
+    };
+    showFieldDialog(d, $('#ppq', d), { submit });
   }); };
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();
@@ -431,7 +452,13 @@
           finally {
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
-            if (closeOnDone && still && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect();
+            if (selOn() && selNow.page === job.page && selNow.where === job.where) {
+              if (closeOnDone && still) endSelect();
+              else if (!closeOnDone && lostFocus()) {
+                const nb = $(`[data-sel="${what}"]`, selBar);
+                if (nb && !nb.disabled) nb.focus({ preventScroll: true });
+              }
+            }
           }
         })();
         job.p = raw.catch(() => {});
@@ -558,6 +585,12 @@
         const s = getSelection(); if (again || (String(s) !== '' && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return;
         state.startAnchor = null; // (a tap on the row, not a press of a Play: no spinner on one pressed before)
         playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback);
+      };
+    });
+    $$('[data-srow][data-card], [data-srow][data-search]', box).forEach((r) => {
+      r.onclick = (e) => {
+        if (!r.closest('.selecting') || e.target.closest('.selbox, a, button, input')) return;
+        const c = $('.selbox input', r); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); }
       };
     });
     fillCards(box);

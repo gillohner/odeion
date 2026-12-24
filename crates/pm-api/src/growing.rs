@@ -69,7 +69,25 @@ const COME_BACK_S: u64 = 5;
 
 /// Every place is taken.
 #[derive(Debug)]
-pub(crate) struct Full;
+struct Full;
+
+/// Why `join_or_start` / `kept` could not start or continue for this ask.
+#[derive(Debug)]
+pub(crate) enum StartErr {
+    Full,
+    Overtaken,
+}
+
+impl From<Full> for StartErr {
+    fn from(_: Full) -> Self {
+        Self::Full
+    }
+}
+
+/// 409 for an older play ask overtaken by a newer one from the same player.
+pub(crate) fn overtaken() -> Response {
+    crate::ApiError::new(axum::http::StatusCode::CONFLICT, "a newer song choice came first").into_response()
+}
 
 /// 503 with `Retry-After`, for an ask that got no place.
 pub(crate) fn come_back_later() -> Response {
@@ -215,7 +233,13 @@ pub(crate) struct Fetch {
     /// Asked ahead of time (the app player's next song): it may wait for the account's download
     /// under way however long that takes, so no first-byte limit.
     ahead: bool,
+    /// The players that asked for it (`None`: one that gives no name). A newer choice of one of
+    /// them ends it only when no other is among them: another device may be listening too.
+    players: Mutex<std::collections::HashSet<Option<String>>>,
 }
+
+/// How many players' newest choices are remembered.
+const PLAYERS_KEPT: usize = 1024;
 
 /// The most room made at once for a track of a known length.
 const RESERVE_MAX: u64 = 1 << 30;
@@ -229,6 +253,7 @@ const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 impl Fetch {
     fn give_up(&self) {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        pm_sources::readahead::wake();
     }
 
     /// Give it up unless some of it has come; `false` if it has.
@@ -240,6 +265,18 @@ impl Fetch {
             self.give_up();
         }
         unsent
+    }
+
+    /// Another ask for it, by `player`.
+    fn heard_by(&self, player: Option<&str>) {
+        let mut players = self.players.lock().expect("fetch players");
+        players.insert(player.map(str::to_string));
+    }
+
+    /// `player` went on to another song: whether nobody else asked for this one.
+    fn left_by(&self, player: &str) -> bool {
+        let mut players = self.players.lock().expect("fetch players");
+        players.remove(&Some(player.to_string())) && players.is_empty()
     }
 
     /// How long nobody has waited for it, as far as it was looked at.
@@ -336,6 +373,9 @@ pub(crate) struct Ask<'a> {
     pub(crate) mime: &'a str,
     /// The app player's next song, asked for while one plays.
     pub(crate) ahead: bool,
+    /// Single-player stream replacement id (`x-pm-player` / `pmp`) and monotonic click seq.
+    pub(crate) player: Option<&'a str>,
+    pub(crate) seq: Option<u64>,
 }
 
 impl Ask<'_> {
@@ -362,6 +402,8 @@ struct Fetches {
 pub struct Streams {
     fetches: Arc<Mutex<Fetches>>,
     taken: Arc<Mutex<Taken>>,
+    /// By person and player: the newest choice heard, and when.
+    player_seq: Mutex<HashMap<(String, String), (u64, std::time::Instant)>>,
 }
 
 /// An ask's wait for a place: since it began, or since it ended another fetch for it.
@@ -441,6 +483,8 @@ impl Streams {
                 track: &track,
                 mime: "",
                 ahead: false,
+                player: None,
+                seq: None,
             };
             let song = || Some((bytes::Bytes::from_static(b"song"), String::new()));
             held.push(self.kept(ask, song).await.unwrap().unwrap().0);
@@ -481,6 +525,58 @@ impl Streams {
         }
     }
 
+    /// Before an ask is answered: one of a player whose newer choice was heard already is refused.
+    /// A newer choice than any heard so far (a higher `seq`, no early ask) ends the fetches only this
+    /// player listens to, and those nobody waits for any more (a moment without a listener is another
+    /// device between two asks), so it takes the account's turn. An ask of the
+    /// same choice again never does: a seek, a part read on, the next song opened by itself.
+    fn prepare(&self, ask: &Ask<'_>) -> Result<(), StartErr> {
+        if let (Some(pl), Some(sq)) = (ask.player, ask.seq) {
+            let mut seqs = self.player_seq.lock().expect("player seq");
+            let k = (ask.who.to_string(), pl.to_string());
+            let prev = seqs.get(&k).map_or(0, |(sq, _)| *sq);
+            if sq < prev {
+                return Err(StartErr::Overtaken);
+            }
+            if sq == prev {
+                return Ok(());
+            }
+            if seqs.len() >= PLAYERS_KEPT && !seqs.contains_key(&k) {
+                let oldest = seqs.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone());
+                if let Some(k) = oldest {
+                    seqs.remove(&k);
+                }
+            }
+            seqs.insert(k, (sq, std::time::Instant::now()));
+            drop(seqs);
+            if !ask.ahead {
+                let mut fetches = self.fetches.lock().expect("fetches");
+                fetches.running.retain(|k, f| {
+                    if k == ask.key || f.place.who != ask.who {
+                        return true;
+                    }
+                    let only_its = f.left_by(pl);
+                    if only_its || f.alone_for() >= ALONE_FOR {
+                        f.give_up();
+                    }
+                    !only_its
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a newer choice of `ask`'s player was heard since [`Self::prepare`]. Looked at under the
+    /// lock of the fetches, so a fetch is either started before the newer choice ends them, or not.
+    fn overtaken(&self, ask: &Ask<'_>) -> bool {
+        let (Some(pl), Some(sq)) = (ask.player, ask.seq) else {
+            return false;
+        };
+        let seqs = self.player_seq.lock().expect("player seq");
+        seqs.get(&(ask.who.to_string(), pl.to_string()))
+            .is_some_and(|(newest, _)| sq < *newest)
+    }
+
     /// The fetch of `ask.key` under way, or a new one started once it has a place: `start` runs on
     /// a blocking thread, pushes the track into the fetch it gets and answers how it ended; `keep`
     /// gets the whole track and its media type when it ended well (before any ask hears it ended,
@@ -491,24 +587,29 @@ impl Streams {
         ask: Ask<'_>,
         start: impl FnOnce(&Fetch) -> Result<(), String> + Send + 'static,
         keep: impl FnOnce(bytes::Bytes, String) + Send + 'static,
-    ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full> {
+    ) -> Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), StartErr> {
+        self.prepare(&ask)?;
         let (mut run, mut wait) = (Some((start, keep)), Wait::default());
         within(|| {
             let mut fetches = self.fetches.lock().expect("fetches");
+            if self.overtaken(&ask) {
+                return Some(Err(StartErr::Overtaken));
+            }
             let running = fetches.running.get(ask.key).filter(|f| !f.given_up()).cloned();
             if let Some(f) = running.or_else(|| fetches.ended.get(ask.key)?.upgrade()) {
                 let rx = f.progress.subscribe();
                 *f.alone.lock().expect("fetch alone") = None;
-                return Some((f, rx));
+                f.heard_by(ask.player);
+                return Some(Ok((f, rx)));
             }
             let Some(place) = self.take(&ask, false) else {
                 self.make_room(&fetches, &ask, &mut wait);
                 return None;
             };
             let (start, keep) = run.take()?;
-            Some(self.begin(&mut fetches, &ask, place, start, keep))
+            Some(Ok(self.begin(&mut fetches, &ask, place, start, keep)))
         })
-        .await
+        .await?
     }
 
     fn begin(
@@ -531,6 +632,7 @@ impl Streams {
             place,
             total: Mutex::new(None),
             ahead,
+            players: Mutex::new([ask.player.map(str::to_string)].into()),
         });
         fetches.running.insert(ask.key.to_string(), f.clone());
         // Nobody waiting for it (the asks went away) for UNWANTED_FOR: a wait for the account's turn
@@ -595,21 +697,25 @@ impl Streams {
         &self,
         ask: Ask<'_>,
         find: impl Fn() -> Option<(bytes::Bytes, String)>,
-    ) -> Result<Option<(bytes::Bytes, String)>, Full> {
+    ) -> Result<Option<(bytes::Bytes, String)>, StartErr> {
+        self.prepare(&ask)?;
         let mut wait = Wait::default();
         within(|| {
             let fetches = self.fetches.lock().expect("fetches");
+            if self.overtaken(&ask) {
+                return Some(Err(StartErr::Overtaken));
+            }
             // (looked up again at each try: an ask that waits holds none of it)
             let Some((bytes, mime)) = find() else {
-                return Some(None);
+                return Some(Ok(None));
             };
             let Some(place) = self.take(&ask, true) else {
                 self.make_room(&fetches, &ask, &mut wait);
                 return None;
             };
-            Some(Some((placed(bytes, place), mime)))
+            Some(Ok(Some((placed(bytes, place), mime))))
         })
-        .await
+        .await?
     }
 }
 
@@ -797,6 +903,8 @@ mod tests {
             track,
             mime: "audio/flac",
             ahead: false,
+            player: None,
+            seq: None,
         }
     }
 
@@ -864,6 +972,131 @@ mod tests {
             "{kept:?}"
         );
         assert_eq!(starts.load(Ordering::SeqCst), 1, "one fetch for both asks");
+    }
+
+    /// An ask of `who`'s player for `track`, its choice `seq`.
+    fn by<'a>(track: &'a str, player: &'a str, seq: u64) -> Ask<'a> {
+        Ask {
+            player: Some(player),
+            seq: Some(seq),
+            ..ask("t", track)
+        }
+    }
+
+    /// A fetch for `ask` that goes on until it is given up.
+    async fn going(streams: &Streams, ask: Ask<'_>) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
+        let started = streams.join_or_start(
+            ask,
+            |f| {
+                while f.push(&[1; 10]) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err("given up".into())
+            },
+            |_, _| {},
+        );
+        started.await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_newer_choice_ends_a_players_other_fetches() {
+        let streams = Streams::default();
+        let (a, _rx) = going(&streams, by("a", "app", 3)).await;
+        let (next, _rx2) = going(
+            &streams,
+            Ask {
+                ahead: true,
+                ..by("next", "app", 3)
+            },
+        )
+        .await;
+        // A seek in the song that plays, the same choice asked for again, an ask with no number
+        streams.prepare(&by("a", "app", 3)).unwrap();
+        let unsaid = Ask {
+            seq: None,
+            ..by("x", "app", 0)
+        };
+        streams.prepare(&unsaid).unwrap();
+        streams.prepare(&ask("t", "x")).unwrap();
+        assert!(!a.given_up() && !next.given_up());
+        // A late ask of the choice before is refused
+        assert!(matches!(
+            streams.prepare(&by("old", "app", 2)),
+            Err(StartErr::Overtaken)
+        ));
+        assert!(!a.given_up() && !next.given_up());
+        // Another person's player of the same name has numbers of its own
+        let other = Ask {
+            who: "u",
+            ..by("b", "app", 9)
+        };
+        streams.prepare(&other).unwrap();
+        assert!(!a.given_up() && !next.given_up());
+        streams.prepare(&by("b", "app", 4)).unwrap();
+        assert!(a.given_up() && next.given_up());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_two_devices_play_goes_on_when_one_of_them_changes_songs() {
+        let streams = Streams::default();
+        let (f, rx) = going(&streams, by("both", "phone", 1)).await;
+        let (_, rx2) = going(&streams, by("both", "laptop", 1)).await;
+        streams.prepare(&by("b", "phone", 2)).unwrap();
+        assert!(!f.given_up(), "the laptop still plays it");
+        streams.prepare(&by("c", "laptop", 2)).unwrap();
+        assert!(f.given_up(), "nobody does now");
+        // One that gives no name counts as another too
+        let (f, rx3) = going(&streams, by("named", "phone", 3)).await;
+        let (_, rx4) = going(&streams, ask("t", "named")).await;
+        streams.prepare(&by("d", "phone", 4)).unwrap();
+        assert!(!f.given_up());
+        // Between two asks of the other device (a seek there) nobody listens for a moment
+        drop((rx, rx2, rx3, rx4));
+        streams.prepare(&by("e", "phone", 5)).unwrap();
+        assert!(!f.given_up(), "the other device only asks again");
+        tokio::time::sleep(ALONE_FOR + std::time::Duration::from_millis(400)).await;
+        streams.prepare(&by("g", "phone", 6)).unwrap();
+        assert!(f.given_up(), "nobody waits for it any more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ask_overtaken_while_it_waits_for_a_place_starts_nothing() {
+        let streams = Arc::new(Streams::default());
+        let mut held = Vec::new();
+        let mut n = 0;
+        while let Some(place) = streams.take(&ask("t", &format!("full-{n}")), false) {
+            held.push(place);
+            n += 1;
+            assert!(n < 1000, "the places end");
+        }
+        let started = Arc::new(AtomicUsize::new(0));
+        let (s2, started2) = (streams.clone(), started.clone());
+        let waiting = tokio::spawn(async move {
+            let late = s2.join_or_start(
+                by("late", "app", 1),
+                move |_| {
+                    started2.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                |_, _| {},
+            );
+            matches!(late.await, Err(StartErr::Overtaken))
+        });
+        // (the same for a track kept whole)
+        let s3 = streams.clone();
+        let kept = tokio::spawn(async move {
+            let whole = || Some((bytes::Bytes::from_static(b"whole"), "audio/flac".to_string()));
+            matches!(
+                s3.kept(by("kept", "app", 1), whole).await,
+                Err(StartErr::Overtaken)
+            )
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        streams.prepare(&by("b", "app", 2)).unwrap();
+        drop(held);
+        assert!(waiting.await.unwrap(), "refused, though there is room now");
+        assert!(kept.await.unwrap(), "and so is one of a kept track");
+        assert_eq!(started.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -963,7 +1196,7 @@ mod tests {
         }
     }
 
-    type Got = Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), Full>;
+    type Got = Result<(Arc<Fetch>, tokio::sync::watch::Receiver<Progress>), StartErr>;
 
     impl Held {
         /// [`Held::get`], and its first part is there.

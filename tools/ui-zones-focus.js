@@ -1,0 +1,439 @@
+// Play to popover (#zonepop), Home's Listening now (#h-listenwrap), and the bar's Leave (#alongleave):
+// keyboard navigation, focus retention across redraws/moves, and error/retry recovery.
+// Real UI in Chromium against fixtures (no node), at 1280, 1024, 768 and 360 px.
+//   node tools/ui-zones-focus.js [repo] [screenshot directory]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const shots = path.resolve(process.argv[3] || '/tmp/zones-focus-shots');
+fs.mkdirSync(shots, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await fn()) return true;
+    if (Date.now() > end) return false;
+    await sleep(40);
+  }
+};
+
+const q = [{ uri: fx.SONG, title: 'Journey Through Time', artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 }];
+const outputs = [
+  { id: 'upnp:k', name: 'Living room', kind: 'upnp', caps: { hw_volume: 'percent' } },
+  { id: 'upnp:l', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } },
+];
+const mkZone = (id, name, output, more = {}) => ({
+  id, name, output, transport: 'stopped', now_playing: null, queue: [], queue_index: null,
+  queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0,
+  volume: { percent: 40 }, ...more,
+});
+const Z1 = mkZone('z1', 'Living room', 'upnp:k', {
+  transport: 'paused',
+  now_playing: { item: q[0], index: 0, position_ms: 30000, duration_ms: 240000 },
+  queue: q, queue_index: 0,
+});
+const Z2 = mkZone('z2', 'Kitchen', 'upnp:l');
+const Z3 = mkZone('z3', 'Studio', 'upnp:s');
+const K_ALICE = 'a'.repeat(52);
+const K_BOB = 'b'.repeat(52);
+const K_CAROL = 'c'.repeat(52);
+
+(async () => {
+  const browser = await chromium.launch();
+  let fails = 0;
+  const check = async (name, fn) => {
+    try { await fn(); console.log('ok  ', name); }
+    catch (e) { fails++; console.log('FAIL', name, '-', e.message.split('\n')[0]); }
+  };
+
+  for (const w of [1280, 1024, 768]) {
+    const label = `${w} px`;
+    await check(`${label}: #zonepop keyboard open, arrow navigation, Move here fail/retry/success focus`, async () => {
+      let transferCalls = 0;
+      let allowTransfer = false;
+      let releaseTransfer;
+      let wsSend = null;
+      const zones = [Z1, Z2];
+      const { context, page, state } = await fx.create(browser, w, {
+        zone: 'z1',
+        fixtures: {
+          '/zones': { body: zones },
+          '/zones/z1': { body: Z1 },
+          '/zones/z2': { body: Z2 },
+          '/outputs': { body: outputs },
+          '/zones/z1/queue': { body: q },
+          '/zones/z2/queue': { body: [] },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSend = (msg) => ws.send(JSON.stringify(msg));
+        ws.onMessage((m) => {
+          let j; try { j = JSON.parse(m); } catch { return; }
+          if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id }));
+        });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+      });
+      await page.route('**/v1/zones/z1/transfer', async (r) => {
+        transferCalls++;
+        await new Promise((res) => { releaseTransfer = res; });
+        if (!allowTransfer) {
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Speaker offline' }) });
+        }
+        const moved = { ...Z2, transport: 'paused', now_playing: Z1.now_playing, queue: q, queue_index: 0 };
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(moved) });
+      });
+
+      try {
+        await fx.go(page, '/');
+        await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Living room'));
+
+        // Open #zonepop by keyboard
+        await page.focus('#zonebtn');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#zonepop:not([hidden])');
+        assert.equal(await page.getAttribute('#zonepop', 'role'), 'dialog', '#zonepop role=dialog');
+        assert.equal(await page.getAttribute('#zonepop', 'aria-label'), 'Play to', '#zonepop aria-label');
+        assert.equal(await page.getAttribute('#zonebtn', 'aria-expanded'), 'true', 'aria-expanded true');
+        const initial = await page.evaluate(() => ({
+          inPop: document.querySelector('#zonepop')?.contains(document.activeElement),
+          zone: document.activeElement?.getAttribute('data-zone'),
+        }));
+        assert.ok(initial.inPop, 'opening by keyboard focuses inside #zonepop');
+        assert.equal(initial.zone, 'z1', 'active zone focused first');
+
+        // Arrow navigation (ArrowDown, ArrowUp, End, Home), Tab wrap, and ArrowLeft/Right isolation
+        await page.keyboard.press('ArrowDown');
+        const afterDown = await page.evaluate(() => document.activeElement?.getAttribute('data-zone') || document.activeElement?.getAttribute('data-move') || document.activeElement?.id);
+        assert.ok(afterDown && afterDown !== 'z1', `ArrowDown moves focus (${afterDown})`);
+        await page.keyboard.press('End');
+        const afterEnd = await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('data-zone'));
+        assert.equal(afterEnd, 'zpvisible', `End moves focus to last item (${afterEnd})`);
+        await page.keyboard.press('Tab');
+        const afterTabWrap = await page.evaluate(() => ({
+          inPop: document.querySelector('#zonepop')?.contains(document.activeElement),
+          zone: document.activeElement?.getAttribute('data-zone'),
+        }));
+        assert.ok(afterTabWrap.inPop && afterTabWrap.zone === 'browser', `Tab wraps inside #zonepop (${JSON.stringify(afterTabWrap)})`);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'zpvisible', 'Shift+Tab wraps back to last item in #zonepop');
+        await page.keyboard.press('Home');
+        const afterHome = await page.evaluate(() => document.activeElement?.getAttribute('data-zone'));
+        assert.equal(afterHome, 'browser', `Home moves focus to first item (${afterHome})`);
+        const controls = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\//.test(h.v)).length;
+        const hitsBefore = controls();
+        await page.keyboard.press('ArrowLeft');
+        await sleep(60);
+        assert.equal(controls(), hitsBefore, 'ArrowLeft in #zonepop does not skip track');
+
+        // Move to [data-move="z2"] and press Enter while transfer fails + WS redraws meanwhile
+        await page.focus('#zonepop [data-move="z2"]');
+        await page.keyboard.press('Enter');
+        await until(() => transferCalls === 1);
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'zonepop', 'focus stays in #zonepop while move is in flight');
+        await page.keyboard.press('Space');
+        await page.keyboard.press('ArrowLeft');
+        await sleep(60);
+        wsSend({ type: 'zone', seq: 1, state: { ...Z1, transport: 'playing' } });
+        assert.ok(await until(() => page.evaluate(() => /playing/i.test(document.querySelector('#zonepop [data-zone="z1"] .state')?.textContent || ''))), 'the menu is drawn again while the move is in flight');
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'zonepop', 'WS redraw while move is in flight keeps focus in #zonepop');
+        releaseTransfer();
+        await page.waitForSelector('#zonepop .pop-err');
+        const errFocus = await page.evaluate(() => ({
+          move: document.activeElement?.getAttribute('data-move'),
+          inPop: document.querySelector('#zonepop')?.contains(document.activeElement),
+          err: document.querySelector('#zonepop .pop-err')?.textContent,
+        }));
+        assert.match(errFocus.err || '', /Speaker offline/, 'error shown in #zonepop');
+        assert.ok(errFocus.inPop && errFocus.move === 'z2', `focus returns to Move here retry button (${JSON.stringify(errFocus)})`);
+        if (w === 1280) await page.screenshot({ path: path.join(shots, 'after-zonepop-err-1280.png') });
+
+        assert.equal(controls(), hitsBefore, 'Space and the arrows during the move did not control the player');
+        // Retry with Enter and succeed -> focus moves to newly active [data-zone="z2"]
+        allowTransfer = true;
+        await page.keyboard.press('Enter');
+        await until(() => transferCalls === 2);
+        releaseTransfer();
+        await until(() => page.evaluate(() => document.querySelector('#zonepop [data-zone="z2"]')?.classList.contains('on')));
+        const okFocus = await page.evaluate(() => ({
+          zone: document.activeElement?.getAttribute('data-zone'),
+          inPop: document.querySelector('#zonepop')?.contains(document.activeElement),
+        }));
+        assert.ok(okFocus.inPop && okFocus.zone === 'z2', `focus moves to moved zone z2 (${JSON.stringify(okFocus)})`);
+
+        // Escape closes #zonepop and restores focus to #zonebtn
+        await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => document.querySelector('#zonepop').hidden));
+        assert.equal(await page.getAttribute('#zonebtn', 'aria-expanded'), 'false', 'aria-expanded false on close');
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'zonebtn', 'Escape returns focus to #zonebtn');
+
+        // Deliberate user focus move via Tab while transfer is in flight is respected (tracker.acted=true)
+        await page.focus('#zonebtn');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#zonepop:not([hidden])');
+        await page.focus('#zonepop [data-move="z1"]');
+        allowTransfer = false;
+        // reset to z2 as active zone via route
+        let backCalls = 0;
+        await page.route('**/v1/zones/z2/transfer', async (r) => {
+          backCalls++;
+          await new Promise((res) => { releaseTransfer = res; });
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Busy' }) });
+        });
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => document.activeElement?.id === 'zonepop'));
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-zone')), 'browser', 'Tab during move lands on first zone');
+        assert.ok(await until(() => backCalls === 1), 'the move back is on its way');
+        releaseTransfer();
+        await page.waitForSelector('#zonepop .pop-err');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-zone')), 'browser', 'focus not stolen if user tabbed during transfer');
+        await fx.cleanCopy(page);
+        assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    });
+
+    await check(`${label}: Listening now & Leave along keyboard focus, poll stability, error/retry, success`, async () => {
+      let presence = [
+        { key: 'owner', you: true, name: 'You' },
+        { key: K_ALICE, name: 'Alice', you: false, mine: false, playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
+        { key: K_BOB, name: 'Bob', you: false, mine: false, playing: true, title: 'Horizon', artist: 'Bicep', zone: { id: 'z4', name: 'Den' }, can_join: true },
+      ];
+      let presenceReads = 0;
+      let joinCalls = 0;
+      let joinMode = 'fail500';
+      let leaveCalls = 0;
+      let allowLeave = false;
+      let wsSend = null;
+      const zones = [Z1, Z2];
+      const GROUP = { ...Z1, id: 'group:upnp:k+alice', name: 'Studio + Living room', output: 'group:upnp:k+alice' };
+
+      const { context, page, state } = await fx.create(browser, w, {
+        zone: 'z1',
+        fixtures: {
+          '/zones': { body: zones },
+          '/zones/z1': { body: Z1 },
+          '/zones/z2': { body: Z2 },
+          '/outputs': { body: outputs },
+          '/me/presence': { body: { visible: 'hidden' } },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSend = (msg) => ws.send(JSON.stringify(msg));
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+      });
+      await page.route('**/v1/presence', (r) => { presenceReads++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) }); });
+      await page.route('**/v1/presence/along', (r) => {
+        if (r.request().method() === 'POST') {
+          joinCalls++;
+          if (joinMode === 'fail500') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Presence error' }) });
+          presence = presence.map((p) => (p.key === K_ALICE ? { ...p, mine: true, your_zone: 'z1' } : p));
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(GROUP) });
+        }
+        leaveCalls++;
+        if (!allowLeave) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Could not leave' }) });
+        presence = presence.map((p) => ({ ...p, mine: false }));
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
+      });
+
+      try {
+        await fx.go(page, '/');
+        await page.waitForSelector(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
+
+        // Focus Alice's Listen along via keyboard (Shift+Tab/Tab ensures keyedLast=true) and trigger a
+        // presence poll redraw with Carol inserted above Alice -> focus stays on Alice
+        await page.focus(`[data-alongjoin][data-alongkey="${K_BOB}"]`);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'focused Alice via Shift+Tab');
+        const readsBefore = presenceReads;
+        presence = [
+          presence[0],
+          { key: K_CAROL, name: 'Carol', you: false, mine: false, playing: true, title: 'Midnight', artist: 'M83', zone: { id: 'z5', name: 'Loft' }, can_join: true },
+          ...presence.slice(1),
+        ];
+        wsSend({ type: 'zone', seq: 1, state: Z3 });
+        await until(() => presenceReads > readsBefore && page.evaluate(() => /Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'poll redraw keeps focus on Alice Listen along');
+
+        // When the focused listener (Carol) disappears on poll redraw -> the heading, never someone else's button
+        // (a press meant for Carol would join Alice, and stop what plays here)
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_CAROL, 'focused Carol via Shift+Tab');
+        const readsBeforeDrop = presenceReads;
+        presence = presence.filter((p) => p.key !== K_CAROL);
+        wsSend({ type: 'zone', seq: 2, state: mkZone('z4', 'Den', 'upnp:d') });
+        await until(() => presenceReads > readsBeforeDrop && page.evaluate(() => !/Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
+        assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'poll redraw goes to the heading when Carol disappears');
+        await page.keyboard.press('Enter');
+        await sleep(100);
+        assert.equal(joinCalls, 0, 'Enter there joins nobody');
+        const readsHead = presenceReads;
+        presence = presence.map((p) => (p.key === K_BOB ? { ...p, title: 'Glue' } : p));
+        wsSend({ type: 'zone', seq: 3, state: mkZone('z6', 'Attic', 'upnp:t') });
+        assert.ok(await until(() => presenceReads > readsHead && page.evaluate(() => /Glue/.test(document.querySelector('#h-listening')?.textContent || ''))), 'drawn once more');
+        assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Listening now', 'the heading keeps the focus in the next redraw');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey')), K_ALICE, 'Tab goes on to Alice');
+
+        // Focus Alice's Listen along and fail -> focus returns to Alice's button
+        await page.keyboard.press('Enter');
+        await until(() => joinCalls === 1);
+        await until(() => page.evaluate((k) => !document.querySelector(`[data-alongjoin][data-alongkey="${k}"]`)?.disabled, K_ALICE));
+        const afterJoinErr = await page.evaluate(() => document.activeElement?.getAttribute('data-alongkey'));
+        assert.equal(afterJoinErr, K_ALICE, `focus returns to Alice Listen along on failure (${afterJoinErr})`);
+
+        // Succeed -> focus moves to #alongleave in bar
+        joinMode = 'ok';
+        await page.keyboard.down('Enter');
+        await until(() => joinCalls === 2);
+        await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+        const afterJoinOk = await page.evaluate(() => document.activeElement?.id);
+        assert.equal(afterJoinOk, 'alongleave', `focus moves to #alongleave after joining (${afterJoinOk})`);
+        // (Enter still held from Listen along: it must not press Leave)
+        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(200); await page.keyboard.up('Enter');
+        assert.equal(leaveCalls, 0, 'an Enter still held from Listen along does not leave');
+        if (w === 1280) await page.screenshot({ path: path.join(shots, 'after-along-1280.png') });
+
+        // Fail Leave via keyboard -> focus returns to #alongleave
+        await page.keyboard.press('Enter');
+        await until(() => leaveCalls === 1);
+        await until(() => page.evaluate(() => !document.querySelector('#alongleave')?.disabled));
+        const afterLeaveErr = await page.evaluate(() => document.activeElement?.id);
+        assert.equal(afterLeaveErr, 'alongleave', `focus returns to #alongleave on failure (${afterLeaveErr})`);
+
+        // Succeed Leave via keyboard -> #along hides and focus moves to #zonebtn
+        allowLeave = true;
+        await page.keyboard.press('Enter');
+        await until(() => leaveCalls === 2);
+        await until(() => page.evaluate(() => document.querySelector('#along').hidden));
+        const afterLeaveOk = await page.evaluate(() => document.activeElement?.id);
+        assert.equal(afterLeaveOk, 'zonebtn', `focus moves to #zonebtn after leaving (${afterLeaveOk})`);
+
+        // Mouse click on Listen along and Leave must NOT steal focus (Space must not re-fire)
+        await page.click(`[data-alongjoin][data-alongkey="${K_ALICE}"]`);
+        assert.ok(await until(() => joinCalls === 3 && page.evaluate(() => !document.querySelector('#along').hidden)), 'joined by mouse');
+        assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'mouse click on Listen along does not move focus to #alongleave');
+        await page.click('#alongleave');
+        assert.ok(await until(() => leaveCalls === 3 && page.evaluate(() => document.querySelector('#along').hidden)), 'left by mouse');
+        assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'zonebtn', 'mouse click on Leave does not move focus to #zonebtn');
+
+        await fx.cleanCopy(page);
+        assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    });
+  }
+
+  // A long menu scrolls: the item with the focus is in sight. The button says which popup is open.
+  await check('1280×420 with 16 zones: the focused item is always in sight; Sleep timer is said as a menu', async () => {
+    const many = [Z1, ...Array.from({ length: 15 }, (_, i) => mkZone(`m${i}`, `Room ${i}`, `upnp:m${i}`, i === 12 ? { transport: 'paused', now_playing: Z1.now_playing, queue: q, queue_index: 0 } : {}))];
+    const { context, page, state } = await fx.create(browser, 1280, { zone: 'm12', fixtures: { '/zones': { body: many }, '/outputs': { body: outputs }, '/me/presence': { body: { visible: 'hidden' } } } });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: many }));
+    });
+    const seen = () => page.evaluate(() => { const p = document.querySelector('#zonepop'); const a = document.activeElement; const b = a.getBoundingClientRect(); const c = p.getBoundingClientRect(); return { in: p.contains(a) && a !== p, ok: b.height > 20 && b.top >= c.top - 1 && b.bottom <= c.bottom + 1, scrolls: p.scrollHeight > p.clientHeight + 100, what: a.dataset.zone || a.dataset.move || a.id }; });
+    try {
+      await page.setViewportSize({ width: 1280, height: 420 });
+      await fx.go(page, '/');
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Room 12')), 'zone shown');
+      await page.focus('#zonebtn');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#zonepop:not([hidden])');
+      const at = [await seen()];
+      for (const k of ['ArrowDown', 'ArrowDown', 'Home', 'ArrowUp', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Home', ...Array(9).fill('Tab')]) { await page.keyboard.press(k); at.push({ k, ...(await seen()) }); }
+      assert.ok(at[0].scrolls && at[0].what === 'm12', `the menu is longer than its box and opens at the zone in use (${JSON.stringify(at[0])})`);
+      assert.deepEqual(at.filter((x) => !x.in || !x.ok), [], 'each focused item is in the menu and in sight');
+      // (a click on the menu's own blank part gives it the focus: Space still plays)
+      await page.evaluate(() => { document.querySelector('#zonepop').scrollTop = 0; });
+      await page.click('#zonepop .pop-title');
+      await page.keyboard.press('Space');
+      assert.ok(await until(() => state.hits.some((h) => h.m === 'POST' && /^\/zones\/m12\//.test(h.v)), 3000), 'Space plays after a click on a blank part of the menu');
+      await page.focus('#zpsleep');
+      await page.keyboard.press('Enter');
+      await page.locator('.popover.menu .pop-item').first().waitFor();
+      assert.equal(await page.getAttribute('#zonebtn', 'aria-haspopup'), 'menu', 'while Sleep timer is open the button says menu');
+      await page.keyboard.press('Escape');
+      assert.ok(await until(async () => (await page.getAttribute('#zonebtn', 'aria-haspopup')) === 'dialog' && (await page.getAttribute('#zonebtn', 'aria-expanded')) === 'false'), 'and a closed dialog again after');
+      assert.deepEqual(state.errors, [], 'no page errors');
+    } finally { await context.close(); }
+  });
+
+  // Phone/narrow Now playing -> #zonepop via #npzone, and Leave fallback in phone mini player at 360 px
+  await check('360 px: #npzone opens #zonepop into keyboard focus, Leave in mini player falls back to #toggle', async () => {
+    const zones = [Z1, Z2];
+    let presence = [
+      { key: 'owner', you: true, name: 'You' },
+      { key: K_ALICE, name: 'Alice', you: false, mine: true, your_zone: 'z1', playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
+    ];
+    const { context, page, state } = await fx.create(browser, 360, {
+      mobile: true,
+      zone: 'z1',
+      fixtures: {
+        '/zones': { body: zones }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 },
+        '/outputs': { body: outputs }, '/zones/z1/queue': { body: q },
+        '/me/presence': { body: { visible: 'hidden' } },
+      },
+    });
+    let send = null;
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      send = (m) => ws.send(JSON.stringify(m));
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+    });
+    await page.route('**/v1/presence', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) }));
+    await page.route('**/v1/presence/along', (r) => {
+      presence = presence.map((p) => ({ ...p, mine: false }));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
+    });
+    try {
+      await fx.go(page, '/');
+      await until(() => page.evaluate(() => /Journey Through Time/.test(document.querySelector('#np .np-title')?.textContent || '')));
+      await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+      // Alice stops by herself while the keyboard is on Leave: Now playing, not Play (Enter would start the music)
+      await page.focus('#alongleave');
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'alongleave', 'the keyboard is on Leave');
+      const all = presence; presence = [all[0]];
+      send({ type: 'zone', seq: 1, state: mkZone('z7', 'Hall', 'upnp:h') });
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('#along').hidden)), 'Leave goes when Alice stops');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'np', 'then the keyboard is on Now playing');
+      presence = all;
+      send({ type: 'zone', seq: 2, state: mkZone('z8', 'Porch', 'upnp:p') });
+      assert.ok(await until(() => page.evaluate(() => !document.querySelector('#along').hidden)), 'Leave is back');
+
+      await page.focus('#alongleave');
+      await page.keyboard.press('Enter');
+      await until(() => page.evaluate(() => document.querySelector('#along').hidden));
+      const phoneLeaveNext = await page.evaluate(() => document.activeElement?.id);
+      assert.equal(phoneLeaveNext, 'toggle', `phone Leave falls back to #toggle (${phoneLeaveNext})`);
+
+      await page.locator('#np .np-art').click();
+      await until(() => page.isVisible('#npzone'));
+      assert.equal(await page.getAttribute('#npzone', 'aria-haspopup'), 'dialog', '#npzone aria-haspopup=dialog');
+      assert.equal(await page.getAttribute('#npzone', 'aria-controls'), 'zonepop', '#npzone aria-controls=zonepop');
+      assert.equal(await page.getAttribute('#npzone', 'aria-expanded'), 'false', '#npzone aria-expanded=false before open');
+      await page.focus('#npzone');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#zonepop:not([hidden])');
+      assert.equal(await page.getAttribute('#npzone', 'aria-expanded'), 'true', '#npzone aria-expanded=true while open');
+      assert.equal(await page.getAttribute('#zonebtn', 'aria-expanded'), 'false', '#zonebtn stays aria-expanded=false when opened from #npzone');
+      await fx.cleanCopy(page);
+      const inPop = await page.evaluate(() => document.querySelector('#zonepop')?.contains(document.activeElement));
+      assert.ok(inPop, 'opening #zonepop from #npzone by keyboard moves focus into #zonepop');
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => document.querySelector('#zonepop').hidden));
+      assert.equal(await page.getAttribute('#npzone', 'aria-expanded'), 'false', '#npzone aria-expanded=false after close');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'npzone', 'Escape returns focus to #npzone');
+      await fx.cleanCopy(page);
+      assert.deepEqual(state.errors, [], 'no page errors');
+    } finally { await context.close(); }
+  });
+
+  await browser.close();
+  console.log(fails ? `${fails} FAIL` : 'all ok');
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

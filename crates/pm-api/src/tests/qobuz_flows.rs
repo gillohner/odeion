@@ -1752,3 +1752,152 @@ async fn qobuz_songs_under_way_have_a_limit_for_each_person() {
     assert_eq!(ask(9, false).await.unwrap().status(), StatusCode::OK);
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn qobuz_fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_per_account() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let track_data = Arc::new(vec![0x5Au8; 640 * 1024]);
+    let full_len = track_data.len();
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let finished = Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
+    let (asked_ref, base_ref) = (asked.clone(), base.clone());
+    let (td_ref, act_ref, pk_ref, fin_ref) =
+        (track_data.clone(), active.clone(), peak.clone(), finished.clone());
+    let mock = Router::new()
+        .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
+        .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
+        .route("/user/login", get(|| async {
+            Json(serde_json::json!({"user_auth_token": "t-fast", "user": {"id": 1223, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+        }))
+        .route("/track/getFileUrl", get(move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+            let tid = q.get("track_id").cloned().unwrap_or_default();
+            if tid != "521578" {
+                asked_ref.lock().unwrap().push(tid.clone());
+            }
+            let b = base_ref.clone();
+            async move { Json(serde_json::json!({"url": format!("{b}/file/{tid}")})) }
+        }))
+        .route("/file/{id}", get(move |Path(id): Path<String>| {
+            let (td, act, pk, fin) = (
+                td_ref.clone(),
+                act_ref.clone(),
+                pk_ref.clone(),
+                fin_ref.clone(),
+            );
+            async move {
+                let cur = act.fetch_add(1, SeqCst) + 1;
+                pk.fetch_max(cur, SeqCst);
+                struct DropGuard {
+                    id: String,
+                    sent: Arc<AtomicUsize>,
+                    act: Arc<AtomicUsize>,
+                    fin: Arc<std::sync::Mutex<Vec<(String, usize)>>>,
+                }
+                impl Drop for DropGuard {
+                    fn drop(&mut self) {
+                        self.act.fetch_sub(1, SeqCst);
+                        self.fin
+                            .lock()
+                            .unwrap()
+                            .push((self.id.clone(), self.sent.load(SeqCst)));
+                    }
+                }
+                let sent = Arc::new(AtomicUsize::new(0));
+                let guard = Arc::new(DropGuard {
+                    id,
+                    sent: sent.clone(),
+                    act,
+                    fin,
+                });
+                let parts = futures_util::stream::unfold((0usize, td, sent, guard), |(off, td, sent, guard)| async move {
+                    if off >= td.len() {
+                        return None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let end = (off + 32 * 1024).min(td.len());
+                    sent.fetch_add(end - off, SeqCst);
+                    Some((
+                        Ok::<_, std::convert::Infallible>(bytes::Bytes::copy_from_slice(&td[off..end])),
+                        (end, td, sent, guard),
+                    ))
+                });
+                axum::response::Response::builder()
+                    .header("content-length", full_len.to_string())
+                    .header("content-type", "audio/flac")
+                    .body(Body::from_stream(parts))
+                    .unwrap()
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (st, q) = call(
+        &app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/login",
+        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+
+    let mut handles = Vec::new();
+    for (wait, seq, id) in [(0u64, 1u64, 122301u32), (180, 2, 122302), (180, 3, 122303)] {
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        let app2 = app.clone();
+        handles.push(tokio::spawn(async move {
+            let req = Request::builder()
+                .uri(format!("/v1/sources/qobuz/stream/{id}?pmp=br-q&pms={seq}"))
+                .body(Body::empty())
+                .unwrap();
+            let resp = app2.oneshot(req).await.unwrap();
+            let st = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes().len();
+            (id, st, bytes)
+        }));
+    }
+    // Stale lower sequence for same player is rejected with 409 Conflict once seq 3 has arrived.
+    for _ in 0..40 {
+        if asked.lock().unwrap().iter().any(|id| id == "122303") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/sources/qobuz/stream/122302?pmp=br-q&pms=2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+    let last = handles.pop().unwrap().await.unwrap();
+    assert_eq!(last, (122303, StatusCode::OK, full_len));
+    for h in handles {
+        let _ = h.await;
+    }
+    assert_eq!(peak.load(SeqCst), 1, "at most 1 Qobuz download at once");
+    for (id, bytes) in finished.lock().unwrap().iter() {
+        if id != "122303" {
+            assert!(
+                *bytes < full_len / 2,
+                "replaced Qobuz track {id} should abort early ({bytes} of {full_len})"
+            );
+        }
+    }
+    server.abort();
+}

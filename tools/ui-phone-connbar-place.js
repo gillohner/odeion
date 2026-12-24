@@ -117,6 +117,21 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
   if (shown(nav)) { const b = nav.getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 4, b.top + 1); tabs = !!e && !!e.closest('#bottomnav'); }
   return { room, lift, cap, barLow, ask, want: Math.min(ask, cap), spt, spb, high: low - mt, mainB: main.getBoundingClientRect().bottom, low, tabs, libnav: !!main.querySelector(':scope > .libnav') };
 }, q);
+// The bar's place with the YouTube panel open, and where it should be: 8 px above the panel where that is 8 px
+// clear of the top bar, else 10 px from the top, clear of the panel
+const placeRead = (page) => page.evaluate(() => {
+  const cb = document.querySelector('#connbar'); const b = cb.getBoundingClientRect(); const low = cb.classList.contains('low');
+  const panel = document.querySelector('#ytpanel').getBoundingClientRect().top; const top = document.querySelector('.topbar').getBoundingClientRect().bottom;
+  const fits = panel - 8 - cb.offsetHeight >= top + 8;
+  return { low, t: b.top, b: b.bottom, panel, fits, right: low === fits && (fits ? Math.abs(b.bottom - (panel - 8)) <= 0.6 : Math.abs(b.top - 10) <= 0.6 && b.bottom <= panel) };
+});
+// The app's next update of the bar, drawn (each second while the node is gone it writes the node status's class, then
+// the bar's: a class written again counts as a change, the same text doesn't). False: none came
+const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
+  const mo = new MutationObserver(() => done(true)); const timer = setTimeout(() => done(false), 3000);
+  const done = (came) => { mo.disconnect(); clearTimeout(timer); requestAnimationFrame(() => requestAnimationFrame(() => res(came))); };
+  mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+}));
 
 (async () => {
   const browser = await chromium.launch();
@@ -340,10 +355,20 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       net.drop();
       check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
       await page.evaluate(() => { document.querySelector('#ytpanel').hidden = false; });
-      await sleep(300);
+      // (settled, then read once: the bar's place and the foot's room both right, and the same after the app's next
+      // update. The room alone is not enough: at 560×320 it is the same before the bar leaves its place over the panel)
+      const settled = await until(async () => {
+        const a = await placeRead(page); const ra = await roomRead(page);
+        if (!a.right || !(ra.lift > 0) || !near(ra.room, ra.want, 1)) return null;
+        if (!await nextUpdate(page)) return null;
+        const b = await placeRead(page); const rb = await roomRead(page);
+        return b.right && a.low === b.low && near(a.t, b.t) && near(a.b, b.b) && near(ra.room, rb.room) ? b : null;
+      }, 8000);
+      check(!!settled, `${tag}: the YouTube panel opened: the bar's place and the page's foot are right and stay so over the app's next update`);
       const m = await measure(page);
       const hits = await page.evaluate(() => { const b = document.querySelector('#connretry').getBoundingClientRect(); const x = (b.left + b.right) / 2; return [b.top + 2, b.bottom - 2].map((y) => { const e = document.elementFromPoint(x, y); return !!e && !!e.closest('#connretry'); }); });
-      check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5), `${tag}: with the YouTube panel open the bar is whole on screen, at the top or under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)})`);
+      const place = await placeRead(page);
+      check(m.bar.t >= 0 && m.bar.b <= h && (!m.low || m.bar.t >= m.topbar.b + 7.5) && place.right && place.low === m.low, `${tag}: with the YouTube panel open the bar is whole on screen, at the top, or 8 px above the panel where it fits under the top bar (${r0(m.bar.t)}–${r0(m.bar.b)}, ${m.low ? 'low' : 'top'}; top bar to ${r0(m.topbar.b)}, panel from ${r0(place.panel)})`);
       check(hits.every(Boolean), `${tag}: …and Retry now takes its taps (${hits.join(', ')})`);
       const room = await roomRead(page);
       check(room.barLow === m.low && room.lift > 0 && near(room.room, room.want, 1) && (room.cap < 1 || room.room > 0) && room.mainB <= room.low + 0.5, `${tag}: …and the page ends at the mini player (${r0(room.mainB)}, the bars at ${r0(room.low)}); its foot's room is ${m.low ? "the bar's height + 8 + the panel's lift (the bar fits low here)" : "the panel's lift + 8"}, at most what leaves 48 px between the page's scroll paddings (${r0(room.room)}, want ${r0(room.want)}: asked ${r0(room.ask)}, lift ${r0(room.lift)}, cap ${r0(room.cap)})`);
@@ -671,6 +696,44 @@ const roomRead = (page, q = '#ytpanel') => page.evaluate((q) => {
       });
       const v = await until(read, 4000);
       check(!!v && v.mid && v.closeHits.every(Boolean) && v.moreHits.every(Boolean) && v.embedCloseHits.every(Boolean) && v.retryHits.every(Boolean), `${tag}: the bar stays in the middle and Close, More, TIDAL Close, and Retry now all take taps (${JSON.stringify(v)})`);
+      await context.close();
+    }
+    // Near the overlap boundary (360×355, 360×360 with coarse touch targets): #embedclose's 48 px reach
+    // (6 px outside its 36 px box) stays clear of #connbar / #connretry's touch reach, with the default
+    // text and with the bar as wide as it may get (whatever the font). Without TIDAL's player it may be wider
+    for (const [w, h, tidal] of [[360, 355, true], [360, 360, true], [360, 640, false]]) for (const [txt, full] of tidal ? [['Reconnecting…', false], ['Wait', true]] : [['Wait', true]]) {
+      const tag = `${w}×${h} coarse touch ("${txt}"${full ? ', widest bar' : ''}) ${tidal ? 'TIDAL under' : 'no TIDAL under'} Now playing`;
+      const { page, context, net } = await open(browser, w, {
+        mobile: true, touch: true, tracks: [fx.track],
+        init: (ctx) => ctx.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]), JSON.stringify({ index: 0, id: 1, pos: 0 })]),
+      });
+      await page.setViewportSize({ width: w, height: h });
+      if (tidal) await page.evaluate(() => { document.querySelector('#embedpanel').hidden = false; });
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: the node dropped and the bar shows`);
+      await page.locator('.player').first().click({ position: { x: 120, y: 30 } });
+      if (full) await page.evaluate(() => { document.querySelector('#connbar').style.width = '100vw'; });
+      const v = await until(() => page.evaluate(async (txt) => {
+        const cb = document.querySelector('#connbar');
+        if (!document.body.classList.contains('np-open') || cb.classList.contains('low')) return null;
+        cb.querySelector('.connbar-text').textContent = txt;
+        window.dispatchEvent(new Event('resize'));
+        for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+        if (cb.querySelector('.connbar-text').textContent !== txt) return null;
+        const hits = (sel) => { const el = document.querySelector(sel); const b = el.getBoundingClientRect(); return [0.1, 0.5, 0.9].map((fx) => { const at = document.elementFromPoint(b.left + b.width * fx, b.top + b.height / 2); return !!at && (at === el || el.contains(at)); }); };
+        const ec = document.querySelector('#embedclose'); const eb = ec.getBoundingClientRect();
+        const ecReach = [[eb.left - 5, eb.top + eb.height / 2], [eb.right + 5, eb.top + eb.height / 2], [eb.left + eb.width / 2, eb.top - 5], [eb.left + eb.width / 2, eb.bottom + 5], [eb.left - 5, eb.top - 5]]
+          .every(([x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === ec || ec.contains(at)); });
+        const rt = document.querySelector('#connretry'); const rb = rt.getBoundingClientRect();
+        const retryReach = [[rb.left - 5, rb.top + rb.height / 2], [rb.right + 5, rb.top + rb.height / 2], [rb.left + rb.width / 2, rb.top - 7], [rb.left + rb.width / 2, rb.bottom + 7]]
+          .every(([x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === rt || rt.contains(at)); });
+        const r = cb.getBoundingClientRect(); const short = cb.classList.contains('short');
+        if (document.querySelector('#embedpanel').hidden) return { l: Math.round(r.left), r: Math.round(r.right), short, ncHits: hits('#npclose'), retryReach };
+        return { l: Math.round(r.left), r: Math.round(r.right), short, clearOfClose: r.right <= eb.left - 6, embedLeft: cb.classList.contains('embed-left'), ecReach, ncHits: hits('#npclose'), retryReach };
+      }, txt), 4000);
+      if (full) check(!!v && !v.short && v.r === w - (tidal ? 72 : 66), `${tag}: the bar is as wide as it may get (${JSON.stringify(v)})`);
+      if (!tidal) { check(!!v && v.ncHits.every(Boolean) && v.retryReach, `${tag}: Close and Retry now take taps`); await context.close(); continue; }
+      check(!!v && !v.embedLeft && v.clearOfClose && v.ecReach && v.ncHits.every(Boolean) && v.retryReach, `${tag}: centered connbar leaves #embedclose 48 px reach, #npclose, and #connretry clear (${JSON.stringify(v)})`);
       await context.close();
     }
     for (const [w, h] of [[360, 300], [360, 330]]) {

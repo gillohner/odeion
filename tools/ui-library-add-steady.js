@@ -52,13 +52,21 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             body: JSON.stringify({ homeserver: { mode: 'remote', quota_mb: 10000, used_bytes: 0 }, saving }),
           });
         });
-        let copyRate = 0; const ratePuts = [];
-        await context.route('**/v1/node/settings', (r) => {
-          if (r.request().method() === 'PUT') { const b = JSON.parse(r.request().postData() || '{}'); if (b.copy_rate != null) { copyRate = b.copy_rate; ratePuts.push(copyRate); } }
+        let copyRate = 0; const ratePuts = []; let holdRatePut = null; let refuseRatePut = false;
+        await context.route('**/v1/node/settings', async (r) => {
+          if (r.request().method() === 'PUT') {
+            if (holdRatePut) await holdRatePut;
+            const b = JSON.parse(r.request().postData() || '{}');
+            if (refuseRatePut) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'rate refused' }) });
+            if (b.copy_rate != null) { copyRate = b.copy_rate; ratePuts.push(copyRate); }
+          }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ copy_rate: copyRate }) });
         });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
           if (r.request().method() === 'POST') {
+            if (uploadPhase === 'postHtml502') {
+              return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+            }
             postCount++;
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: `up-${postCount}`, offset: 0, chunk_size: 4 * 1024 * 1024 }) });
           }
@@ -67,6 +75,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await context.route(/\/v1\/library\/uploads\/up-\d+/, (r) => {
           if (r.request().method() === 'PUT') {
             putCount++;
+            if (uploadPhase === 'html502') return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+            if (uploadPhase === 'abort') return r.abort('failed');
             if (uploadPhase === 'fail507') {
               return r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'Not enough space on your homeserver' }) });
             }
@@ -154,6 +164,42 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await again();
           const elsewhere = await page.inputValue('#copyrate');
           check(elsewhere === '300', `${at} a limit changed elsewhere shows (${elsewhere})`);
+          // My music redrawn while copy speed limit PUT is in flight:
+          // (a) on success, sets defaultValue of the box now on page and removes onblur so blur sends nothing again
+          ratePuts.length = 0;
+          let releaseRatePut; holdRatePut = new Promise((res) => { releaseRatePut = res; });
+          await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '800'; r.dispatchEvent(new Event('change', { bubbles: true })); });
+          await again();
+          releaseRatePut(); holdRatePut = null;
+          await page.waitForFunction(() => document.querySelector('#copyrate')?.defaultValue === '800', null, { timeout: 4000 }).catch(() => {});
+          const afterRedrawOk = await page.evaluate(() => { const r = document.querySelector('#copyrate'); return { val: r.value, def: r.defaultValue, hasBlur: !!r.onblur }; });
+          await page.focus('#bulklabel');
+          await page.waitForTimeout(150);
+          check(afterRedrawOk.val === '800' && afterRedrawOk.def === '800' && !afterRedrawOk.hasBlur && ratePuts.join() === '800000', `${at} copyrate save succeeding after redraw updates box defaultValue, clears onblur, and sends once on blur (${JSON.stringify(afterRedrawOk)}, puts ${ratePuts.join()})`);
+          // (b) on refusal with no newer number typed, resets value to defaultValue and removes onblur
+          ratePuts.length = 0; refuseRatePut = true;
+          holdRatePut = new Promise((res) => { releaseRatePut = res; });
+          await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '950'; r.dispatchEvent(new Event('change', { bubbles: true })); });
+          await again();
+          releaseRatePut(); holdRatePut = null;
+          await page.waitForFunction(() => document.querySelector('#copyrate')?.value === '800', null, { timeout: 4000 }).catch(() => {});
+          const afterRedrawRefuse = await page.evaluate(() => { const r = document.querySelector('#copyrate'); return { val: r.value, def: r.defaultValue, hasBlur: !!r.onblur }; });
+          await page.focus('#bulklabel');
+          await page.waitForTimeout(150);
+          check(afterRedrawRefuse.val === '800' && afterRedrawRefuse.def === '800' && !afterRedrawRefuse.hasBlur && ratePuts.length === 0, `${at} copyrate refusal after redraw restores box value, clears onblur, and sends nothing on blur (${JSON.stringify(afterRedrawRefuse)}, puts ${ratePuts.length})`);
+          // (c) on refusal when a newer number was typed in the box, leaves the newer number alone
+          await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // ((b)'s words are still there)
+          holdRatePut = new Promise((res) => { releaseRatePut = res; });
+          await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '950'; r.dispatchEvent(new Event('change', { bubbles: true })); });
+          await again();
+          await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.value = '650'; });
+          releaseRatePut(); holdRatePut = null;
+          await page.waitForFunction(() => /rate refused/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+          const keptNewer = await page.evaluate(() => document.querySelector('#copyrate')?.value);
+          refuseRatePut = false;
+          await page.focus('#bulklabel');
+          for (let i = 0; i < 60 && !ratePuts.length; i++) await page.waitForTimeout(25);
+          check(keptNewer === '650' && ratePuts.join() === '650000', `${at} copyrate refusal after redraw keeps newer typed value (${keptNewer}, puts ${ratePuts.join()})`);
           await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
 
           // (saved: no redraws every 3 s under the checks of the focus below)
@@ -186,6 +232,42 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const lines = await page.evaluate(() => [...document.querySelectorAll('.uplist .upname')].map((x) => x.textContent).sort().join(','));
           check(putCount === 2 && lines === 'one.flac,two.flac', `${at} a failed file chosen again is tried in its own line (${lines}; PUT=${putCount})`);
 
+          // Network drop on chunk PUT says "Can’t reach the node." inline instead of raw browser error
+          uploadPhase = 'abort';
+          await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+          for (let i = 0; i < 80 && putCount < 3; i++) await page.waitForTimeout(50);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const abortMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/Can’t reach the node/.test(abortMsg), `${at} chunk network drop shows "Can’t reach the node." inline (${abortMsg})`);
+
+          // HTML 502 on chunk PUT shows plain status ("The node answered 502"), not HTML or "The service"
+          uploadPhase = 'html502';
+          await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+          for (let i = 0; i < 80 && putCount < 4; i++) await page.waitForTimeout(50);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const htmlChunkMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/The node answered 502/.test(htmlChunkMsg) && !/The service|<html>/i.test(htmlChunkMsg), `${at} chunk HTML 502 shows plain status (${htmlChunkMsg})`);
+
+          // A file moved or deleted since it was chosen can't be read: said as such, not "Can’t reach the node."
+          {
+            uploadPhase = 'abort';
+            const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'upfile-')); const p = path.join(dir, 'one.flac'); fs.writeFileSync(p, Buffer.alloc(64, 1));
+            // (the first chunk is held back until the file is gone)
+            await page.evaluate(() => { const f0 = window.fetch; window.__puts = 0; window.fetch = async (u, o) => { if (o && o.method === 'PUT' && /uploads/.test(String(u))) { window.__puts++; window.fetch = f0; await new Promise((r) => { window.__go = r; }); } return f0(u, o); }; });
+            await page.setInputFiles('#upfiles', p);
+            await page.waitForFunction(() => window.__puts === 1, null, { timeout: 6000 });
+            fs.rmSync(dir, { recursive: true, force: true });
+            await page.evaluate(() => window.__go());
+            await page.waitForSelector('#upretry', { timeout: 6000 });
+            const goneMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
+            check(/This file can’t be read any more\. Choose it again\./.test(goneMsg), `${at} an upload whose file is gone is said as such (${goneMsg})`);
+            // (the file again, for Retry failed below)
+            const at0 = putCount;
+            await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
+            for (let i = 0; i < 80 && putCount < at0 + 1; i++) await page.waitForTimeout(50);
+            await page.waitForSelector('#upretry', { timeout: 6000 });
+          }
+
           // Retry failed uploads cleanly
           uploadPhase = 'ok';
           await page.focus('#upretry');
@@ -195,6 +277,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(afterRetry.retryCount === 0 && /2 of 2/.test(afterRetry.text), `${at} Retry failed uploads both files and clears Retry failed`);
           const retryFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
           check(retryFocus === 'updrop', `${at} after Retry failed the focus is on the drop zone, not lost (${retryFocus})`);
+
+          // HTML 502 on upload session POST shows plain status ("The node answered 502"), not raw HTML
+          uploadPhase = 'postHtml502';
+          await page.setInputFiles('#upfiles', [{ name: 'three.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 3) }]);
+          await page.waitForSelector('#upretry', { timeout: 6000 });
+          const htmlPostMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /three\.flac/.test(li.textContent)) || {}).textContent || '');
+          check(/The node answered 502/.test(htmlPostMsg) && !/<html>/i.test(htmlPostMsg), `${at} session POST HTML 502 shows plain status (${htmlPostMsg})`);
+          await page.click('#upclear');
 
           // Closing upload card, then choosing Add music -> Upload files also opens and focuses #updrop
           await page.click('#libupclose');
@@ -251,9 +341,11 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             }),
           });
         });
+        let folderHold = null;
         await context.route('**/v1/library/folders', async (r) => {
           if (r.request().method() === 'POST') {
-            await new Promise((res) => setTimeout(res, 3500));
+            if (folderHold) await folderHold;
+            else await new Promise((res) => setTimeout(res, 3500));
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ scan_started: true }) });
           }
           return r.fallback();
@@ -302,15 +394,27 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const isOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent || document.activeElement.tagName);
           check(wasOn === 'Music/b.flac' && isOn === wasOn, `${at} Bring back keeps the focus on its song (${wasOn} -> ${isOn}; ${await shownPaths()})`);
 
-          // While Check runs with #acidkey empty, the scan poll waits (does not wipe #acidout)
+          // While Check runs with #acidkey empty, the scan poll waits (does not wipe #acidout);
+          // also if the page itself is drawn again while Check runs (e.g. an Add folder finishing), Check stays disabled/Checking… and finishes on the new card
           await page.waitForSelector('#acidkey', { timeout: 6000 });
+          let releaseFolder; folderHold = new Promise((res) => { releaseFolder = res; });
+          await page.fill('#folderadd', '/mnt/media/WhileCheck');
+          await page.click('#folderbtn');
           let releaseCheck; checkHold = new Promise((res) => { releaseCheck = res; });
+          await page.focus('#acidcheck');
           await page.click('#acidcheck');
+          await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; });
+          releaseFolder(); folderHold = null;
+          await page.waitForSelector('#acidrow:not([data-before])', { timeout: 6000 });
+          const redrawnDuringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled }));
+          check(redrawnDuringCheck.dis && redrawnDuringCheck.out === 'Checking…', `${at} page redrawn while Check runs keeps disabled and Checking… (${JSON.stringify(redrawnDuringCheck)})`);
           await page.waitForTimeout(3300);
           const duringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, val: document.querySelector('#acidkey')?.value }));
           check(duringCheck.val === '' && duringCheck.dis && duringCheck.out === 'Checking…', `${at} scan poll waits while AcoustID Check runs (${JSON.stringify(duringCheck)})`);
           releaseCheck(); checkHold = null;
           await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+          const afterCheckOnRedrawn = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, on: document.activeElement?.id }));
+          check(!afterCheckOnRedrawn.dis && afterCheckOnRedrawn.out === 'Key is valid' && afterCheckOnRedrawn.on === 'acidcheck', `${at} Check finishes on the redrawn card and keeps focus (${JSON.stringify(afterCheckOnRedrawn)})`);
           // Its answer and the focus stay over the next redraw
           await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
           await page.waitForSelector('#folderadd:not([data-before])', { timeout: 9000 });
@@ -329,11 +433,25 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const late = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
           check(late.v === 'typed-late' && late.on === 'acidkey' && late.save, `${at} a key typed while the page is read again stays (${JSON.stringify(late)})`);
           state.delay = 0;
-          // (nor taken away by one failed read of the card at a redraw: it comes back with the next)
-          idFails = 1;
-          const failedThere = await page.waitForFunction(() => document.querySelector('#idbox') && !document.querySelector('#acidkey'), null, { timeout: 9000, polling: 50 }).then(() => true, () => false);
+          // (nor taken away by consecutive failed reads of the card at redraws: error is shown in #idbox while waiting, and {key, said} returns when a read succeeds)
+          idFails = 2;
+          const errShown = await page.waitForFunction(() => { const b = document.querySelector('#idbox'); return b && !document.querySelector('#acidkey') && !/Loading/.test(b.textContent) && b.textContent.trim().length > 0; }, null, { timeout: 9000, polling: 50 }).then(() => true, () => false);
+          const errText = await page.evaluate(() => document.querySelector('#idbox')?.textContent || '');
           const back = await page.waitForFunction(() => document.querySelector('#acidkey')?.value === 'typed-late', null, { timeout: 9000 }).then(() => true, () => false);
-          check(failedThere && back, `${at} a typed key comes back after a failed read at a redraw (${failedThere}, ${back})`);
+          const backSaid = await page.evaluate(() => document.querySelector('#acidout')?.textContent || '');
+          check(errShown && back && backSaid === 'Key is valid', `${at} failed identify reads show error instead of Loading… ("${errText}") and restore key + Check answer (${back}, "${backSaid}")`);
+
+          // Leaving Node library while a failed identify read kept a typed key clears the kept key
+          await page.fill('#acidkey', 'left-before-ok');
+          idFails = 1;
+          await page.waitForFunction(() => document.querySelector('#idbox') && !document.querySelector('#acidkey'), null, { timeout: 9000, polling: 50 });
+          await page.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
+          await page.waitForFunction(() => !document.querySelector('#idbox'), null, { timeout: 4000 });
+          idFails = 0;
+          await page.evaluate(() => { history.pushState(null, '', '/library/node'); dispatchEvent(new PopStateEvent('popstate')); });
+          await page.waitForSelector('#acidkey', { timeout: 6000 });
+          const afterLeave = await page.inputValue('#acidkey');
+          check(afterLeave === '', `${at} leaving Node library clears kept AcoustID key (${JSON.stringify(afterLeave)})`);
 
           // Scan finishing still redraws when a key is typed in #acidkey, keeping the key and focus
           await page.fill('#acidkey', 'half-a-key');
@@ -384,6 +502,15 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const afterFail = await page.evaluate(() => { const r = document.querySelector('#acidrow'); if (r) r.dataset.before = ''; return document.querySelector('#acidkey')?.value ?? document.querySelector('#idbox')?.textContent; });
           const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }).then(() => true, () => false);
           check(!idFails && afterFail === 'abcdefgh' && readAgain, `${at} a failed read of an Identify run keeps the typed key and is tried again (${afterFail}, ${readAgain})`);
+          // Nothing typed: a failed read right after a switch is pressed doesn't end the run's progress for good
+          await page.fill('#acidkey', '');
+          await page.evaluate(() => document.activeElement.blur());
+          idFails = 1;
+          await page.evaluate(() => document.querySelector('#idauto').click());
+          for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(25);
+          const wentAway = await page.waitForFunction(() => !document.querySelector('#idphase'), null, { timeout: 4000, polling: 25 }).then(() => true, () => false);
+          const cameBack = await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 9000 }).then(() => true, () => false);
+          check(!idFails && wentAway && cameBack, `${at} an Identify run's progress comes back after a failed read (${wentAway}, ${cameBack})`);
           idRunning = false;
           await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 9000 });
 

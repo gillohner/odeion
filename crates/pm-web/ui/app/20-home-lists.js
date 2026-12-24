@@ -44,6 +44,15 @@
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (it) return discoverPlay(it, null, b); });
   };
+  // (`held`: the card is being drawn again, so its box going is not the person leaving it)
+  let cityDraft = null; // { nav, val, focused, s, e, dir, held }
+  const saveCityDraft = (root = main) => {
+    const ci = $('[data-city]', root);
+    if (!ci) return;
+    cityDraft = ci.value || document.activeElement === ci
+      ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection, held: true }
+      : null;
+  };
   const bindHome = (el, sec) => {
     const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist'].includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
@@ -56,19 +65,36 @@
     const cs = $('[data-city-save]', el);
     if (cs) {
       const ci = $('[data-city]', el);
+      if (ci && cityDraft && cityDraft.nav === navGen) {
+        if (cityDraft.val && ci.value !== cityDraft.val) ci.value = cityDraft.val;
+        if (cityDraft.focused && lostFocus()) {
+          ci.focus({ preventScroll: true });
+          try { ci.setSelectionRange(cityDraft.s, cityDraft.e, cityDraft.dir || 'none'); } catch { /* no caret */ }
+        }
+        cityDraft = null;
+      }
       needsText(ci, cs);
-      if (ci) ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
-      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
+      if (ci) {
+        ci.addEventListener('input', () => {
+          cityDraft = ci.value ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection } : null;
+        });
+        ci.addEventListener('blur', () => { if (cityDraft && !cityDraft.held && ci.isConnected) cityDraft.focused = false; });
+        ci.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && ci.value.trim()) cs.click(); };
+      }
+      cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); cityDraft = null; homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
   };
   const homeCache = new Map(); // section|window → { at, sec }
+  let homeCacheGen = 0;
+  { const clear = homeCache.clear.bind(homeCache); homeCache.clear = () => { homeCacheGen++; clear(); }; }
   const loadHomeSection = async (name, window, limit) => {
     const key = `${name}|${window || ''}|${limit || ''}`; const c = homeCache.get(key);
     if (c && Date.now() - c.at < 60000) return c.sec;
+    const gen = homeCacheGen;
     const sec = await api('GET', `/home/${name}?${new URLSearchParams({ ...(window ? { window } : {}), ...(limit ? { limit } : {}) })}`).catch((e) => ({ section: name, items: [], tags: [], error: e.message }));
     sec.items = sec.items || []; sec.tags = sec.tags || [];
     // "Needs a contact / a sign-in" answers are not kept: they change as soon as the owner acts
-    if (!sec.error && !sec.needs) homeCache.set(key, { at: Date.now(), sec });
+    if (gen === homeCacheGen && !sec.error && !sec.needs) homeCache.set(key, { at: Date.now(), sec });
     return sec;
   };
   const mins = (ms) => { if (ms && ms < 60000) return `${Math.round(ms / 1000)} s`; const m = Math.round((ms || 0) / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
@@ -110,7 +136,45 @@
     $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); discoverPlay(items[Number(b.dataset.dplay)], null, b); });
     // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
     $$('[data-view="sources"]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); inAppClick(() => openConnect(a))(e); });
-    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.dmore)]; showMenu(b, [{ title: itemName(it) }, { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }, ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []), ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []), ...it.also_on.filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })), { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }]); });
+    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      const it = items[Number(b.dataset.dmore)];
+      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || it.uri || it.page || null;
+      const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
+      const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
+      const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      showMenu(b, [
+        { title: itemName(it) },
+        { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
+        ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
+        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
+          if (it.in_library && it.in_library.id != null) {
+            await readPlaylists();
+            if (signedOut() || accountForgotten) return;
+            return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
+              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
+            });
+          }
+          return uriMenu(b, [it.uri || it.page], itemName(it));
+        } }] : []),
+        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: async () => {
+          // (after a click or key of theirs meanwhile the focus stays where they went)
+          const hadFocus = document.activeElement === b; let acted = false; const mark = (ev) => { if (!ev.repeat) acted = true; };
+          if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
+          try {
+            if (!(await setFavourite(favRef, !isRowFav))) return;
+            await render();
+            if (hadFocus && !acted && state.view === 'favourites' && lostFocus()) {
+              const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
+              if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
+            }
+          } catch (er) { toast(er.message, 'error'); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
+        } }] : []),
+        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []),
+        ...(it.also_on || []).filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })),
+        { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) },
+      ]);
+    });
   };
   // (action: { view, label } opens a page; { id, label } is a button the page binds itself)
   // (songs: the button depends on whether the library has songs; the box notes the count it was drawn

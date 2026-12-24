@@ -131,13 +131,36 @@ async function measureHit(page, selector, index = 0) {
       } finally { await context.close(); }
     }
 
-    // Desktop keeps compact summaries
+    // Desktop keeps compact summaries and fits own-app fields + Save inside the card
     const { page, context, state } = await fx.create(browser, 1280, { fixtures });
     try {
       await fx.go(page, '/settings/apps');
       await page.waitForSelector('.morenote > summary');
       const dMore = await page.locator('.morenote > summary').first().boundingBox();
       check(dMore.height < 30, `1280: Service apps More stays compact (${dMore.height.toFixed(1)} px)`);
+      const advSum = await page.locator('.app-adv > summary').first().boundingBox();
+      check(advSum.height < 30, `1280: Service apps Use your own app stays compact (${advSum.height.toFixed(1)} px)`);
+      await page.locator('.app-adv > summary').first().click();
+      await page.waitForSelector('.app-adv[open] .input');
+      const deskAdv = await page.evaluate(() => {
+        const adv = document.querySelector('.app-adv[open]');
+        const card = adv?.closest('.set-rows')?.getBoundingClientRect();
+        const inputs = [...adv.querySelectorAll('.input')];
+        const save = adv.querySelector('button.primary');
+        const sb = save?.getBoundingClientRect();
+        const hit = sb && document.elementFromPoint(sb.left + sb.width / 2, sb.top + sb.height / 2);
+        const lnk = adv.querySelector('a')?.getBoundingClientRect();
+        return {
+          inputsOk: !!card && inputs.length > 0 && inputs.every((inp) => {
+            const b = inp.getBoundingClientRect();
+            return b.width >= 100 && b.height >= 30 && b.left >= card.left - 0.5 && b.right <= card.right + 0.5;
+          }),
+          saveOk: !!card && !!sb && sb.width >= 40 && sb.height >= 30 && sb.left >= card.left - 0.5 && sb.right <= card.right + 0.5 && !!hit && (hit === save || save.contains(hit)),
+          linkCompact: !lnk || lnk.height < 30,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+        };
+      });
+      check(deskAdv.inputsOk && deskAdv.saveOk && deskAdv.linkCompact && deskAdv.overflow <= 0, `1280: Service apps own-app fields and Save fit inside card (${JSON.stringify(deskAdv)})`);
       check(!state.errors.length, `1280: no page errors`);
     } finally { await context.close(); }
   } finally { await browser.close(); }

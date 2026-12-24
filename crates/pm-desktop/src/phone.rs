@@ -204,31 +204,56 @@ pub fn phone_saved(app: AppHandle) -> Option<Saved> {
     saved_path(&app).and_then(|p| load_saved(&p))
 }
 
-/// Whether this build offers phone mode (the connect page shows "Use without a node").
+/// Whether this build offers phone mode (the connect page then offers it without a node).
 #[tauri::command]
 pub fn phone_available() -> bool {
     AVAILABLE
 }
 
-/// "Use without a node": Pubky Ring first (phone mode keeps settings, sign-ins and data on the
+/// Phone mode on its own: Pubky Ring first (phone mode keeps settings, sign-ins and data on the
 /// person's homeserver), then phone mode. The Ring address reaches the page as `ring-url`.
 #[tauri::command]
 pub async fn phone_ring(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     if !AVAILABLE {
         return Err("Phone mode is in the Android app".into());
     }
-    let (hs, session) = crate::ring_session(&app, &state, pm_pubky::homeserver::PHONE_CAPABILITIES).await?;
+    let stop = crate::ring_wait::Stop::begin(crate::ring_wait::DEADLINE);
+    let (hs, session) =
+        crate::ring_session(&app, &state, pm_pubky::homeserver::PHONE_CAPABILITIES, &stop).await?;
+    drop(hs);
+    match keep_session(&app, &session).await {
+        Ok(saved) => open(&app, &state, &saved, false).await,
+        Err(e) => {
+            crate::end_homeserver_session(session);
+            Err(e)
+        }
+    }
+}
+
+/// Keeps an approved Pubky session as phone mode's own and remembers phone mode: from here the app
+/// starts in it, so the session must not be ended any more. [`open_kept`] opens it.
+pub async fn keep_session(
+    app: &AppHandle,
+    session: &pm_pubky::homeserver::PubkySession,
+) -> Result<Saved, String> {
+    if !AVAILABLE {
+        return Err("Phone mode is in the Android app".into());
+    }
     let saved = Saved {
         pubky: session.public_key().z32(),
     };
-    if let Some(secret) = pm_pubky::homeserver::export_session_secret(&session).await {
-        keep_session_secret(&dir(&app, &saved.pubky)?, &secret)?;
+    if let Some(secret) = pm_pubky::homeserver::export_session_secret(session).await {
+        keep_session_secret(&dir(app, &saved.pubky)?, &secret)?;
     }
-    drop(hs);
-    let path = saved_path(&app).ok_or("no folder for the app's settings")?;
+    let path = saved_path(app).ok_or("no folder for the app's settings")?;
     store_saved(&path, Some(&saved))?;
     tracing::info!("phone mode: signed in with Pubky Ring");
-    open(&app, &state, &saved, false).await
+    Ok(saved)
+}
+
+/// Opens phone mode for the session [`keep_session`] kept.
+pub async fn open_kept(app: &AppHandle, state: &AppState, saved: &Saved) -> Result<Option<String>, String> {
+    open(app, state, saved, false).await
 }
 
 /// Where TIDAL is: TIDAL itself, or (Android emulator CI only, feature `phone-mode-fixture`)

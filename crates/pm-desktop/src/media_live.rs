@@ -178,6 +178,7 @@ impl Media {
             let mut st = self.state();
             if (n.url.is_some() && n.refused.is_none()) || st.native_player.is_some() {
                 st.native_player = Some(media::NativePlayback {
+                    url: n.url.clone().unwrap_or_default(),
                     playing: n.transport == pm_app_player::Transport::Playing,
                     position_ms: n.position_ms,
                     duration_ms: n.duration_ms.unwrap_or(0),
@@ -250,7 +251,7 @@ impl Media {
         let zone = Self::target(st);
         let zone = zone.as_str();
         if zone == media::BROWSER {
-            if let Some(n) = st.native_player {
+            if let Some(n) = &st.native_player {
                 return media::session_for_native(&st.page, n, &st.phone_volume);
             }
             return media::session_for_page(&st.page, "This phone");
@@ -285,7 +286,11 @@ impl Media {
     /// The phone's own players playing now: its zone's id, and `browser` for the WebView player.
     fn phone_playing(st: &State) -> Vec<String> {
         let mut v: Vec<String> = Self::phone_zone_playing(st).into_iter().collect();
-        if st.native_player.map_or_else(|| st.page.playing(), |n| n.playing) {
+        if st
+            .native_player
+            .as_ref()
+            .map_or_else(|| st.page.playing(), |n| n.playing)
+        {
             v.push(media::BROWSER.into());
         }
         v
@@ -333,7 +338,7 @@ impl Media {
             if let Some(a) = &art {
                 st.art = a.clone();
             }
-            let native = st.native_player.is_some_and(|n| n.playing)
+            let native = st.native_player.as_ref().is_some_and(|n| n.playing)
                 || crate::native::media_player().is_some_and(|p| p.focus_pending());
             let want = native || Self::phone_zone_playing(&st).is_some() || !st.paused_for_now.is_empty();
             let now = (want, want && Self::ducks());

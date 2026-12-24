@@ -136,6 +136,27 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+static OPEN_CANCEL_HOOKS: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
+
+/// Register a callback invoked when an open thread's context is cancelled or promoted from
+/// ahead-of-time (e.g. to wake waiters in `pm_sources::readahead`).
+pub fn on_open_cancel(f: fn()) {
+    let mut hooks = OPEN_CANCEL_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    if !hooks.iter().any(|&existing| std::ptr::fn_addr_eq(existing, f)) {
+        hooks.push(f);
+    }
+}
+
+fn wake_open_cancel_hooks() {
+    let hooks = OPEN_CANCEL_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for f in hooks {
+        f();
+    }
+}
+
 /// For a source opening on a zone's open thread: a flag set once the zone gives the open up,
 /// and whether the open is ahead of time (the next song while one plays). `None` on any other
 /// thread. A source that waits before it opens (its account's turn to download) waits only
@@ -366,15 +387,23 @@ impl Engine {
         tracing::error!(zone = %self.id, "the zone's audio thread panicked; the zone stopped and starts again: {why}");
         // The queue lock may have been held by the code that panicked; its data is still whole
         self.queue.clear_poison();
-        let (current, prefetch, incoming, sink) = (
-            self.current.take(),
+        let mut current = self.current.take();
+        // (opens under way: nobody waits for them any more)
+        let again = current.as_mut().and_then(|c| c.reopening.take()).map(|r| r.open);
+        for p in again.iter().chain(&self.prefetch) {
+            p.cancel.store(true, Ordering::SeqCst);
+            self.parked.push(p.running.clone());
+        }
+        let (current, again, prefetch, incoming, sink) = (
+            current,
+            again,
             self.prefetch.take(),
             self.incoming.take(),
             self.sink.take(),
         );
         // A sink or source that panics again while closing must not take the thread down
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            drop((current, prefetch, incoming, sink));
+            drop((current, again, prefetch, incoming, sink));
         }))
         .is_err()
         {
@@ -432,8 +461,8 @@ impl Engine {
     }
 
     fn teardown(&mut self) {
+        self.give_up_opens();
         self.current = None;
-        self.prefetch = None;
         self.incoming = None;
         if let Some(mut s) = self.sink.take() {
             let _ = s.flush();
@@ -567,6 +596,18 @@ impl Engine {
         })
     }
 
+    /// Whether a direct play choice, stop or shutdown is already waiting before the next item
+    /// starts opening (unlike [`Self::interrupted`], `Next` still starts the current item briefly
+    /// before skipping to the following one).
+    fn superseded_for_play(&mut self) -> bool {
+        while let Ok(c) = self.cmds.try_recv() {
+            self.deferred.push_back(c);
+        }
+        self.deferred
+            .iter()
+            .any(|(_, c)| matches!(c, Command::Stop | Command::Play(Some(_)) | Command::Shutdown))
+    }
+
     /// Start the queue item at `index` from the top, skipping unopenable
     /// items (at most one pass over the queue). A Stop, Next or Play that arrives while an
     /// item is being skipped ends the pass.
@@ -578,6 +619,9 @@ impl Engine {
         let mut index = index;
         let mut last_reason: Option<String> = None;
         for _ in 0..len.max(1) {
+            if self.superseded_for_play() {
+                return;
+            }
             let Some(item) = self.queue.lock().expect("queue poisoned").get(index).cloned() else {
                 break;
             };
@@ -854,17 +898,11 @@ impl Engine {
         if let Some(e) = (!reopening).then(|| c.source.seek_ms(ms).err()).flatten() {
             // A stream that cannot seek keeps playing from where it is; the caller hears why.
             tracing::info!(zone = %self.id, "seek not possible: {e}");
-            // (paused, from what was heard last, as Play does: the source's own place is ahead of
-            // it by what the output held)
-            let place = c.source.place_ms();
-            c.base_ms = match place.and(c.paused_at_ms) {
-                Some(_) => c.source.resume_ms(before).ok().or(c.source.place_ms()),
-                None => place,
-            }
-            .unwrap_or(before);
-            if c.paused_at_ms.is_some() {
-                c.paused_at_ms = Some(c.base_ms);
-            }
+            // (paused, the pause stays where it is: Play takes the source there. Doing it here would
+            // hold up the next command for as long as its server takes to answer. Should the source
+            // go on from another place, an earlier seek lost to a broken read, the clock follows then)
+            let place = c.source.place_ms().filter(|_| c.paused_at_ms.is_none());
+            c.base_ms = place.unwrap_or(before);
             c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
             self.dirty = true;
             self.emit(ZoneEvent::Error {
@@ -1038,8 +1076,17 @@ impl Engine {
         }
     }
 
+    /// Tell every open under way to stop: the track's own, opened again, and the one ahead.
+    fn give_up_opens(&mut self) {
+        if let Some(r) = self.current.as_mut().and_then(|c| c.reopening.take()) {
+            self.park(r.open);
+        }
+        self.drop_prefetch();
+    }
+
     fn park(&mut self, mut p: Prefetched) {
         p.cancel.store(true, Ordering::SeqCst);
+        wake_open_cancel_hooks();
         if !p.settle(Duration::ZERO) {
             self.parked.push(p.running.clone());
         }
@@ -1104,10 +1151,8 @@ impl Engine {
     }
 
     fn abort_current(&mut self) {
-        if let Some(r) = self.current.take().and_then(|c| c.reopening) {
-            self.park(r.open);
-        }
-        self.drop_prefetch();
+        self.give_up_opens();
+        self.current = None;
         self.incoming = None;
         if let Some(s) = self.sink.as_mut() {
             let _ = s.flush();
@@ -1452,6 +1497,7 @@ impl Engine {
                 Some(p) if p.index == index && p.item.id == item.id => {
                     // Its turn has come: no longer ahead of time
                     p.ahead_now.store(false, Ordering::SeqCst);
+                    wake_open_cancel_hooks();
                     p
                 }
                 other => {

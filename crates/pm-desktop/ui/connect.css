@@ -34,6 +34,7 @@ button.primary:disabled { opacity: 1; background: var(--card); color: var(--mute
 .row { display: grid; gap: 10px; }
 .out { margin-top: 18px; }
 .out p { margin-bottom: 12px; }
+.step { color: var(--fg); font-weight: 600; }
 .qr { background: #fff; border-radius: 12px; padding: 8px; width: max-content; margin: 0 auto 12px; }
 .qr svg { display: block; width: 220px; height: 220px; }
 .muted { margin-top: 12px; }

@@ -2976,3 +2976,494 @@ async fn a_tidal_song_gone_past_gives_its_place_and_plays_no_preview() {
     let _others = s.streams.full_but_for_the_owner().await;
     assert_eq!(ask(11).await.unwrap().status(), StatusCode::OK);
 }
+
+fn synthetic_flac_for_fast_clicks(frames: usize) -> Vec<u8> {
+    fn crc8(data: &[u8]) -> u8 {
+        let mut c = 0u8;
+        for &b in data {
+            c ^= b;
+            for _ in 0..8 {
+                c = if (c & 0x80) != 0 { (c << 1) ^ 0x07 } else { c << 1 };
+            }
+        }
+        c
+    }
+    fn crc16(data: &[u8]) -> u16 {
+        let mut c = 0u16;
+        for &b in data {
+            c ^= u16::from(b) << 8;
+            for _ in 0..8 {
+                c = if (c & 0x8000) != 0 {
+                    (c << 1) ^ 0x8005
+                } else {
+                    c << 1
+                };
+            }
+        }
+        c
+    }
+    fn utf8_num(mut n: u64) -> Vec<u8> {
+        if n < 0x80 {
+            return vec![n as u8];
+        }
+        let mut out = Vec::new();
+        while n > 0 {
+            out.push(0x80 | (n as u8 & 0x3F));
+            n >>= 6;
+        }
+        let len = out.len();
+        let mask = ((1u8 << len) - 1) << (8 - len);
+        if let Some(last) = out.last_mut() {
+            let low = *last & 0x3F;
+            if low >= (1u8 << (7 - len)) {
+                out.push(mask);
+            } else {
+                *last = mask | low;
+            }
+        }
+        out.reverse();
+        out
+    }
+    let block = 4096u32;
+    let total = frames as u64 * u64::from(block);
+    let mut out = Vec::with_capacity(42 + frames * (8 + block as usize * 2));
+    out.extend_from_slice(b"fLaC");
+    out.push(0x80);
+    out.extend_from_slice(&34u32.to_be_bytes()[1..]);
+    let mut si = [0u8; 34];
+    si[0..2].copy_from_slice(&(block as u16).to_be_bytes());
+    si[2..4].copy_from_slice(&(block as u16).to_be_bytes());
+    let sr = 44_100u32;
+    si[10] = (sr >> 12) as u8;
+    si[11] = (sr >> 4) as u8;
+    si[12] = (sr as u8 & 0x0F) << 4;
+    si[13] = (15 << 4) | ((total >> 32) as u8 & 0x0F);
+    si[14..18].copy_from_slice(&(total as u32).to_be_bytes());
+    out.extend_from_slice(&si);
+    let pcm: Vec<u8> = (0..block)
+        .flat_map(|i| ((i * 200) as i16).to_be_bytes())
+        .collect();
+    for idx in 0..frames as u64 {
+        let mut frame = Vec::with_capacity(12 + pcm.len());
+        frame.extend_from_slice(&[0xFF, 0xF8, 0xC9, 0x08]);
+        frame.extend_from_slice(&utf8_num(idx));
+        frame.push(crc8(&frame));
+        frame.push(0x02);
+        frame.extend_from_slice(&pcm);
+        let c16 = crc16(&frame);
+        frame.extend_from_slice(&c16.to_be_bytes());
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+#[derive(Default)]
+struct NodeFastMock {
+    asked_v1: std::sync::Mutex<Vec<String>>,
+    /// The asks left before their answer.
+    left_v1: std::sync::Mutex<Vec<String>>,
+    now_downloading: std::sync::atomic::AtomicUsize,
+    peak_downloads: std::sync::atomic::AtomicUsize,
+    finished_bytes: std::sync::Mutex<Vec<(String, usize)>>,
+}
+
+async fn start_slow_tidal(
+    audio: Arc<Vec<u8>>,
+    v1_delay_ms: u64,
+    chunk_delay_ms: u64,
+) -> (String, Arc<NodeFastMock>) {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mock = Arc::new(NodeFastMock::default());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let (m1, b1, m2) = (mock.clone(), base.clone(), mock.clone());
+    struct Guard(String, Arc<AtomicUsize>, Arc<NodeFastMock>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.2.now_downloading.fetch_sub(1, SeqCst);
+            self.2
+                .finished_bytes
+                .lock()
+                .unwrap()
+                .push((self.0.clone(), self.1.load(SeqCst)));
+        }
+    }
+    struct Asked(Option<String>, Arc<NodeFastMock>);
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            if let Some(id) = self.0.take() {
+                self.1.left_v1.lock().unwrap().push(id);
+            }
+        }
+    }
+    let app = Router::new()
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move |Path(id): Path<String>| {
+                let (m, base) = (m1.clone(), b1.clone());
+                async move {
+                    m.asked_v1.lock().unwrap().push(id.clone());
+                    let mut asked = Asked(Some(id.clone()), m.clone());
+                    if v1_delay_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(v1_delay_ms)).await;
+                    }
+                    asked.0 = None;
+                    let manifest = base64::engine::general_purpose::STANDARD.encode(format!(
+                        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file/{id}"]}}"#
+                    ));
+                    Json(serde_json::json!({"assetPresentation": "FULL", "audioQuality": "LOSSLESS", "manifestMimeType": "application/vnd.tidal.bts", "manifest": manifest}))
+                }
+            }),
+        )
+        .route(
+            "/file/{id}",
+            get(move |Path(id): Path<String>| {
+                let (m, audio) = (m2.clone(), audio.clone());
+                async move {
+                    let n = m.now_downloading.fetch_add(1, SeqCst) + 1;
+                    m.peak_downloads.fetch_max(n, SeqCst);
+                    let len = audio.len();
+                    let sent = Arc::new(AtomicUsize::new(0));
+                    let guard = Guard(id, sent.clone(), m);
+                    let body = futures_util::stream::unfold((audio, 0usize, guard, sent), move |(d, at, g, s)| async move {
+                        if at >= d.len() {
+                            return None;
+                        }
+                        if chunk_delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(chunk_delay_ms)).await;
+                        }
+                        let to = (at + 25_000).min(d.len());
+                        s.store(to, SeqCst);
+                        Some((Ok::<_, std::io::Error>(d[at..to].to_vec()), (d, to, g, s)))
+                    });
+                    axum::response::Response::builder()
+                        .header("content-type", "audio/flac")
+                        .header("content-length", len.to_string())
+                        .body(Body::from_stream(body))
+                        .unwrap()
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (base, mock)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_per_account() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    let flac = Arc::new(synthetic_flac_for_fast_clicks(600));
+    let full_len = flac.len();
+    let (base, mock) = start_slow_tidal(flac, 350, 40).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "AT".into(),
+            expires_at: pm_library::db::now_unix() + 3600,
+            user_id: Some("browser-fast-clicks-1223".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let nl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node_base = format!("http://{}", nl.local_addr().unwrap());
+    let app = router(s);
+    tokio::spawn(async move { axum::serve(nl, app).await.unwrap() });
+    let client = reqwest::Client::new();
+
+    // Case 1: fast clicks 1..=4 in one browser tab (100 ms apart) while 1 asks TIDAL (350 ms).
+    let mut old_reqs = Vec::new();
+    for seq in 1..=4u64 {
+        let u = format!("{node_base}/v1/sources/tidal/stream/1223{seq}?pmp=tab1&pms={seq}");
+        let fut = tokio::spawn({
+            let client = client.clone();
+            async move { client.get(&u).send().await }
+        });
+        if seq < 4 {
+            old_reqs.push(fut);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } else {
+            let r = tokio::time::timeout(Duration::from_secs(10), fut)
+                .await
+                .expect("last clicked song responds promptly")
+                .unwrap()
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            let body = r.bytes().await.unwrap();
+            assert_eq!(body.len(), full_len);
+        }
+    }
+    for old in old_reqs {
+        let _ = old.await;
+    }
+    assert_eq!(mock.peak_downloads.load(SeqCst), 1);
+    // Whatever began of the songs clicked past stopped short, and nothing of them still comes
+    assert_eq!(mock.now_downloading.load(SeqCst), 0);
+    for (id, bytes) in mock.finished_bytes.lock().unwrap().iter() {
+        assert!(
+            id == "12234" || *bytes < full_len / 2,
+            "song {id} stopped short ({bytes} of {full_len})"
+        );
+    }
+    // The song that came whole is kept: played again, or read from elsewhere, TIDAL isn't asked
+    let asked = |id: &str| mock.asked_v1.lock().unwrap().iter().filter(|x| *x == id).count();
+    assert_eq!(asked("12234"), 1);
+    let again = client
+        .get(format!(
+            "{node_base}/v1/sources/tidal/stream/12234?pmp=tab1&pms=5"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.bytes().await.unwrap().len(), full_len);
+    assert_eq!(asked("12234"), 1, "kept once it came whole");
+
+    // Part B: while the account's turn is held briefly, songs clicked past while waiting must
+    // never be asked from TIDAL once overtaken by the last click.
+    mock.asked_v1.lock().unwrap().clear();
+    let gate_name = pm_sources::readahead::account("tidal", "browser-fast-clicks-1223");
+    let mut hold = Some(pm_sources::readahead::with_saving(true, || {
+        pm_sources::readahead::acquire(&gate_name).unwrap()
+    }));
+    let mut skipped_reqs = Vec::new();
+    for seq in 10..=13u64 {
+        let u = format!("{node_base}/v1/sources/tidal/stream/1223{seq}?pmp=tab2&pms={seq}");
+        let fut = tokio::spawn({
+            let client = client.clone();
+            async move { client.get(&u).send().await }
+        });
+        if seq < 13 {
+            skipped_reqs.push(fut);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(hold.take());
+            let r = tokio::time::timeout(Duration::from_secs(10), fut)
+                .await
+                .expect("last waiting browser song plays once turn frees")
+                .unwrap()
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(r.bytes().await.unwrap().len(), full_len);
+        }
+    }
+    for req in skipped_reqs {
+        let _ = req.await;
+    }
+    let asked_b = mock.asked_v1.lock().unwrap().clone();
+    assert!(
+        !asked_b.contains(&"122311".to_string()) && !asked_b.contains(&"122312".to_string()),
+        "browser fast clicks while waiting must never ask TIDAL for superseded songs: {asked_b:?}"
+    );
+    assert!(asked_b.contains(&"122313".to_string()), "{asked_b:?}");
+
+    // Case 2: while 21 streams live via x-pm-player, 22 is clicked by hand.
+    let mut r21 = client
+        .get(format!("{node_base}/v1/sources/tidal/stream/122321"))
+        .header("x-pm-player", "app1")
+        .header("x-pm-seq", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r21.status(), StatusCode::OK);
+    // Read one chunk (21 is still downloading on TIDAL).
+    let _ = r21.chunk().await.unwrap();
+    let t0 = std::time::Instant::now();
+    let r22 = tokio::time::timeout(
+        Duration::from_secs(10),
+        client
+            .get(format!("{node_base}/v1/sources/tidal/stream/122322"))
+            .header("x-pm-player", "app1")
+            .header("x-pm-seq", "2")
+            .send(),
+    )
+    .await
+    .expect("new choice does not wait for previous full download")
+    .unwrap();
+    assert_eq!(r22.status(), StatusCode::OK);
+    assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
+    drop(r21);
+    let b22 = r22.bytes().await.unwrap();
+    assert_eq!(b22.len(), full_len);
+    let b21 = mock
+        .finished_bytes
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(id, _)| id == "122321")
+        .map(|(_, b)| *b)
+        .expect("song 21's download ended");
+    assert!(
+        b21 < full_len,
+        "playing song 21 stopped early when replaced by 22 ({b21} of {full_len})"
+    );
+    assert_eq!(mock.peak_downloads.load(SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fast_clicks_on_a_node_zone_cancel_past_opens_and_keep_one_download_per_account() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    let flac = Arc::new(synthetic_flac_for_fast_clicks(500));
+    let full_len = flac.len();
+    let (base, mock) = start_slow_tidal(flac, 350, 40).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "AT".into(),
+            expires_at: pm_library::db::now_unix() + 3600,
+            user_id: Some("zone-fast-clicks-1223".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let zone = s
+        .zones
+        .create("rt-zone", Arc::new(pm_zones::outputs::NullOutput::realtime()));
+
+    for n in 1..=4u32 {
+        let q = pm_zones::QueueItem::new(format!("tidal:track:12233{n}"));
+        zone.stop();
+        zone.clear();
+        zone.enqueue(vec![q], pm_zones::Insert::End);
+        zone.play_index(0);
+        if n == 1 {
+            // (its question is at TIDAL, which takes 350 ms, before the next click)
+            let since = std::time::Instant::now();
+            while !mock.asked_v1.lock().unwrap().iter().any(|id| id == "122331") {
+                assert!(since.elapsed() < Duration::from_secs(10), "song 31 was asked for");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } else if n < 4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let st = zone.state();
+            if st.transport == pm_zones::Transport::Playing
+                && st
+                    .now_playing
+                    .as_ref()
+                    .is_some_and(|np| np.item.uri == "tidal:track:122334")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "track 4 started playing on zone; state={:?}; asked={:?}; finished={:?}",
+            zone.state(),
+            mock.asked_v1.lock().unwrap(),
+            mock.finished_bytes.lock().unwrap()
+        )
+    });
+
+    assert_eq!(
+        mock.peak_downloads.load(SeqCst),
+        1,
+        "zone never had two downloads at once on one account"
+    );
+    // Song 31 was let go while TIDAL still had its question (350 ms): it left before the answer
+    let left = mock.left_v1.lock().unwrap().clone();
+    assert!(left.contains(&"122331".to_string()), "{left:?}");
+    for (id, bytes) in mock.finished_bytes.lock().unwrap().iter() {
+        assert!(
+            *bytes < full_len / 2,
+            "song {id} stopped short ({bytes} of {full_len})"
+        );
+    }
+
+    // While track 34 is still playing & downloading, switch zone to track 35: track 35 must
+    // end 34's download and start promptly rather than waiting for 34 to finish downloading.
+    let switch_t0 = std::time::Instant::now();
+    let q35 = pm_zones::QueueItem::new("tidal:track:122335");
+    zone.stop();
+    zone.clear();
+    zone.enqueue(vec![q35], pm_zones::Insert::End);
+    zone.play_index(0);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let st = zone.state();
+            if st.transport == pm_zones::Transport::Playing
+                && st
+                    .now_playing
+                    .as_ref()
+                    .is_some_and(|np| np.item.uri == "tidal:track:122335")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("track 35 started playing promptly while track 34 was downloading");
+    assert!(
+        switch_t0.elapsed() < Duration::from_secs(4),
+        "zone switch waited {:?}",
+        switch_t0.elapsed()
+    );
+    assert_eq!(mock.peak_downloads.load(SeqCst), 1);
+    let b34 = mock
+        .finished_bytes
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(id, _)| id == "122334")
+        .map(|(_, b)| *b)
+        .unwrap_or(full_len);
+    assert!(
+        b34 < full_len / 2,
+        "track 34 ended early when replaced by 35 ({b34} of {full_len})"
+    );
+
+    // Superseded zone opens while account turn is held must never ask TIDAL.
+    zone.stop();
+    mock.asked_v1.lock().unwrap().clear();
+    let gate_name = pm_sources::readahead::account("tidal", "zone-fast-clicks-1223");
+    let hold =
+        pm_sources::readahead::with_saving(true, || pm_sources::readahead::acquire(&gate_name).unwrap());
+    for n in 6..=8u32 {
+        let q = pm_zones::QueueItem::new(format!("tidal:track:12233{n}"));
+        zone.stop();
+        zone.clear();
+        zone.enqueue(vec![q], pm_zones::Insert::End);
+        zone.play_index(0);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    drop(hold);
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let st = zone.state();
+            if st.transport == pm_zones::Transport::Playing
+                && st
+                    .now_playing
+                    .as_ref()
+                    .is_some_and(|np| np.item.uri == "tidal:track:122338")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("last waiting zone track played");
+    let asked = mock.asked_v1.lock().unwrap().clone();
+    assert!(
+        !asked.contains(&"122336".to_string()) && !asked.contains(&"122337".to_string()),
+        "superseded zone opens while waiting never asked TIDAL: {asked:?}"
+    );
+    assert!(asked.contains(&"122338".to_string()), "{asked:?}");
+    zone.stop();
+}

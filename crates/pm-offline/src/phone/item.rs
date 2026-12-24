@@ -250,7 +250,7 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
                 "no": s.track_no,
                 "title": s.title,
                 "artist": s.artists.first(),
-                "duration_ms": s.duration_ms,
+                "duration_ms": s.duration_ms.filter(|&d| d > 0),
                 "track_id": s.id,
                 "id": format!("lib-{}", s.id),
                 "image": image,

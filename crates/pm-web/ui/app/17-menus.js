@@ -6,8 +6,8 @@
   // sleep timer, says so only while that menu is open; the page or the search box never does)
   const menuSaid = (open) => {
     const a = menuAnchor; if (!a || !a.matches || !a.matches('button, [role="button"]')) return;
-    if (open) { if (!a.hasAttribute('aria-haspopup')) { a._menuPassing = true; a.setAttribute('aria-haspopup', 'menu'); } a.setAttribute('aria-expanded', 'true'); }
-    else if (a._menuPassing) { a._menuPassing = false; a.removeAttribute('aria-haspopup'); a.removeAttribute('aria-expanded'); }
+    if (open) { const was = a.getAttribute('aria-haspopup'); if (was !== 'menu') { a._menuPassing = true; a._menuWas = was; a.setAttribute('aria-haspopup', 'menu'); } a.setAttribute('aria-expanded', 'true'); }
+    else if (a._menuPassing) { a._menuPassing = false; if (a._menuWas) { a.setAttribute('aria-haspopup', a._menuWas); a.setAttribute('aria-expanded', 'false'); } else { a.removeAttribute('aria-haspopup'); a.removeAttribute('aria-expanded'); } }
     else if (a.hasAttribute('aria-haspopup')) a.setAttribute('aria-expanded', 'false');
   };
   // Long-press on a phone, in a list that has Select: selection, with that row ticked (owner,
@@ -269,7 +269,7 @@
     <div class="eq" id="eq">${(cfg.eq || []).map((b, i) => eqRow(b, i)).join('')}</div>
     <div class="actions" style="margin-top:8px"><button class="btn sm" id="eq-add">${icon('plus')} Add band</button></div>
     <div class="actions" style="margin-top:14px"><button class="btn primary" id="d-save">Save</button><button class="btn" id="d-reset">Reset to bit-perfect</button><button class="btn ghost" id="d-close">Close</button></div></div>`;
-  const eqRow = (b, i) => `<div class="eq-row" data-i="${i}"><select class="input eq-kind">${BAND_KINDS.map((k) => `<option value="${k}" ${b.kind === k ? 'selected' : ''}>${k.replace('_', ' ')}</option>`).join('')}</select><input class="input eq-freq" type="number" min="10" max="22000" step="1" value="${b.freq_hz}" title="Hz"><input class="input eq-gain" type="number" min="-24" max="24" step="0.5" value="${b.gain_db ?? 0}" title="dB"><input class="input eq-q" type="number" min="0.1" max="20" step="0.1" value="${b.q ?? 0.7071}" title="Q"><label class="check small"><input type="checkbox" class="eq-on" ${b.enabled !== false ? 'checked' : ''}> on</label><button class="icon-btn eq-del" title="Remove band">${icon('close')}</button></div>`;
+  const eqRow = (b, i) => `<div class="eq-row" data-i="${i}"><label><span>Type</span><select class="input eq-kind">${BAND_KINDS.map((k) => `<option value="${k}" ${b.kind === k ? 'selected' : ''}>${k.replace('_', ' ')}</option>`).join('')}</select></label><label><span>Hz</span><input class="input eq-freq" type="number" min="10" max="22000" step="1" value="${b.freq_hz}"></label><label><span>dB</span><input class="input eq-gain" type="number" min="-24" max="24" step="0.5" value="${b.gain_db ?? 0}"></label><label><span>Q</span><input class="input eq-q" type="number" min="0.1" max="20" step="0.1" value="${b.q ?? 0.7071}"></label><label class="check small"><input type="checkbox" class="eq-on" ${b.enabled !== false ? 'checked' : ''}> on</label><button class="icon-btn eq-del" title="Remove band" aria-label="Remove band">${icon('close')}</button></div>`;
   const bindDspEditor = (zoneId, cfg) => {
     const num = (id) => { const v = $(id).value.trim(); return v === '' ? null : Number(v); };
     const collect = () => ({

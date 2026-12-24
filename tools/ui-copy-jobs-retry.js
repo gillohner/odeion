@@ -1,0 +1,534 @@
+// Copy to your homeserver, My music, and job progress cards: partial-failure preservation,
+// Try again recovery, non-JSON HTTP error messages, and keyboard focus across redraws.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-copy-jobs-retry.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: ['/tmp/pw', process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || '/tmp/copy-jobs-retry-shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+
+let ok = 0; let fail = 0;
+const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 8000) => { const end = Date.now() + ms; for (;;) { if (await fn()) return true; if (Date.now() > end) return false; await sleep(100); } };
+
+// (an answer held until .go())
+const hold = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
+
+async function runWidth(browser, width) {
+  const phone = width < 600;
+  const tag = `${width}`;
+  const files = Array.from({ length: 210 }, (_, i) => ({
+    path: `/priv/pubky.music/files/${i}.flac`,
+    name: `${i}.flac`,
+    size: 30e6,
+    song: { id: (i % 2) + 1, title: `Song ${i}`, artist: 'Sefa', album: 'Journey', album_id: 7 },
+  }));
+
+  const jobErrors = Array.from({ length: 20 }, (_, i) => ({ path: `/music/song-${i + 1}.flac`, reason: 'cannot read' }));
+  const stateCfg = {
+    musicMoreFail: true,
+    treePage2Fail: true,
+    totalsFail502: 0,
+    totalsFull507: false,
+    artistTracksMode: 'fail500', // 'fail500' | 'slowFail' | 'slowOk' | 'empty' | 'ok'
+    artistTracksAsks: 0,
+    musicHold: null,
+    musicAsks: 0,
+    searchHold: null,
+    firstHold: null,
+    firstAsks: 0,
+    gone: new Set(),
+    searchAsks: 0,
+    startFail: false,
+    saving: false,
+    albumsMode: 'ok', // 'fail' | 'pages' (1 000, then a last one that waits for albumsHold)
+    albumsHold: null,
+    copies: 0,
+    pauseHold: null,
+    artistHold: null,
+    cancels: 0,
+    pauseDelayMs: 0,
+    pauseFail: false,
+    jobsFail: false,
+    job: { id: 'j1', kind: 'copy', state: 'running', total: 20, done: 5, failed: 20, skipped: 0, bytes_total: 600e6, bytes_done: 150e6, errors: jobErrors, errors_count: 20, current_folder: '/music', speed_bps: 2.0e6, eta_s: 200 },
+  };
+  const treeQueries = [];
+
+  const { context, page, state } = await fx.create(browser, width, {
+    mobile: phone,
+    tracks: [fx.track, fx.track2],
+  });
+
+  await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) }));
+  await page.route('**/v1/storage', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { mode: 'external', user: KEY, quota_mb: 'unlimited' }, saving: { state: stateCfg.saving ? 'saving' : 'saved', pending: stateCfg.saving ? 3 : 0 } }) }));
+  await page.route('**/v1/me/music*', async (r) => {
+    const u = new URL(r.request().url());
+    const off = Number(u.searchParams.get('offset') || 0);
+    const lim = Number(u.searchParams.get('limit') || 200);
+    const q = (u.searchParams.get('q') || '').toLowerCase();
+    if (q) {
+      stateCfg.searchAsks++; if (stateCfg.searchHold) await stateCfg.searchHold.p;
+      const found = files.filter((f) => f.song.title.toLowerCase().includes(q));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files: found.slice(off, off + lim), count: found.length, bytes: found.length * 30e6 }) });
+    }
+    if (off > 0) stateCfg.musicAsks++;
+    else { stateCfg.firstAsks++; if (stateCfg.firstHold) await stateCfg.firstHold.p; }
+    const all = files.filter((f) => !stateCfg.gone.has(f.path));
+    if (off > 0 && stateCfg.musicHold) await stateCfg.musicHold.p;
+    if (off > 0 && stateCfg.musicMoreFail) {
+      return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) });
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files: all.slice(off, off + lim), count: all.length, bytes: all.length * 30e6 }) });
+  });
+  await page.route('**/v1/library/tree*', async (r) => {
+    const u = new URL(r.request().url());
+    const p = u.searchParams.get('path');
+    const after = u.searchParams.get('after');
+    treeQueries.push(u.search);
+    if (!p) {
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ children: [{ path: '/music', name: '/music', files: 400, bytes: 1e10, present: 0, leaf: false }], next: null }) });
+    }
+    if (after && stateCfg.treePage2Fail) {
+      return r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' });
+    }
+    if (after) {
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ children: [{ path: '/music/A201', name: 'A201', files: 10, bytes: 1e8, leaf: true }], next: null }) });
+    }
+    return r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        children: Array.from({ length: 200 }, (_, i) => ({ path: `/music/A${String(i + 1).padStart(3, '0')}`, name: `A${String(i + 1).padStart(3, '0')}`, files: 2, bytes: 2e7, leaf: true })),
+        next: 'A200',
+      }),
+    });
+  });
+  await page.route('**/v1/library/artists', (r) => r.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([{ id: 11, name: 'Sefa', track_count: 5 }, { id: 22, name: 'Dr. Peacock', track_count: 0 }]),
+  }));
+  await page.route('**/v1/library/artists/*/tracks', async (r) => {
+    const id = Number(/artists\/(\d+)\/tracks/.exec(r.request().url())[1]);
+    stateCfg.artistTracksAsks++;
+    if (id === 22 || stateCfg.artistTracksMode === 'empty') {
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [] }) });
+    }
+    if (stateCfg.artistTracksMode === 'slowFail') {
+      await sleep(800);
+      return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'late artist failure' }) });
+    }
+    if (stateCfg.artistTracksMode === 'slowOk') {
+      await stateCfg.artistHold.p;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [fx.track] }) });
+    }
+    if (stateCfg.artistTracksMode === 'fail500') {
+      return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) });
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [fx.track] }) });
+  });
+  await page.route('**/v1/library/albums*', async (r) => {
+    if (stateCfg.albumsMode === 'fail') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) });
+    let body = [{ id: 7, title: 'Journey', album_artist: 'Sefa' }];
+    if (stateCfg.albumsMode === 'pages') {
+      if (new URL(r.request().url()).searchParams.get('after')) { await stateCfg.albumsHold.p; body = [{ id: 5000, title: 'Last album', album_artist: 'Sefa' }]; }
+      else body = Array.from({ length: 1000 }, (_, i) => ({ id: 100 + i, title: `Album ${i}`, album_artist: 'Sefa' }));
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.route('**/v1/pubky/files/upload', (r) => {
+    if (!JSON.parse(r.request().postData() || '{}').dry_run) { stateCfg.copies++; if (stateCfg.startFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'database busy' }) }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'j1', state: 'running' }) }); }
+    if (stateCfg.totalsFail502 > 0) {
+      stateCfg.totalsFail502--;
+      return r.fulfill({ status: 502, contentType: 'text/html', body: '<html>502 Bad Gateway</html>' });
+    }
+    if (stateCfg.totalsFull507) {
+      return r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'Not enough room on your homeserver.', total: 10, bytes_total: 1e8, needed_bytes: 1e8, free_bytes: 1e6 }) });
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 10, bytes_total: 1e8, skipped: 0 }) });
+  });
+  await page.route('**/v1/pubky/files/upload/j1/pause', async (r) => {
+    if (stateCfg.pauseDelayMs) await sleep(stateCfg.pauseDelayMs);
+    if (stateCfg.pauseHold) await stateCfg.pauseHold.p;
+    if (stateCfg.pauseFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'pause failed' }) });
+    stateCfg.job.state = 'paused';
+    return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  await page.route('**/v1/pubky/files/upload/j1/resume', (r) => { stateCfg.job.state = 'running'; return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
+  await page.route('**/v1/pubky/files/jobs/j1/cancel', (r) => { stateCfg.cancels++; return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
+  await page.route('**/v1/pubky/files/jobs', (r) => {
+    if (stateCfg.jobsFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'jobs busy' }) });
+    stateCfg.job.done = stateCfg.job.done >= 19 ? 1 : stateCfg.job.done + 1; // (every answer draws the card again)
+    stateCfg.job.bytes_done = stateCfg.job.done * 30e6;
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ current: stateCfg.job, queued: [], last: null }) });
+  });
+
+  try {
+    // 1. My music Show more failure preserves loaded rows and lets Try again succeed
+    await fx.go(page, '/library');
+    await page.waitForSelector('#mmlist .mrow', { timeout: 5000 });
+    check(await page.locator('#mmlist .mrow').count() === 200, `${tag} My music loads 200 rows`);
+    await page.locator('[data-mmmore]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+    check(await page.locator('#mmlist .mrow').count() === 200, `${tag} My music Show more fail keeps all 200 loaded rows`);
+    check(await page.evaluate(() => document.activeElement?.hasAttribute('data-mmretry')), `${tag} My music Try again gets keyboard focus`);
+    stateCfg.musicMoreFail = false;
+    await page.keyboard.down('Enter');
+    check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 210), `${tag} My music Try again appends the remaining 10 rows`);
+    check(await page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '200'), `${tag} My music focus moves to newly loaded row 200 after final Try again`);
+    // (Enter still held from Try again: it must not play that song)
+    await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(250); await page.keyboard.up('Enter');
+    check(await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').length === 0) && !state.hits.some((h) => h.m === 'GET' && /^\/library\/tracks\/\d+$/.test(h.v)), `${tag} My music: an Enter still held from Try again plays nothing`);
+
+    // 1b. The place the user moved to while the page loads stays theirs, whether it fails or comes
+    await fx.go(page, '/library');
+    await page.waitForSelector('[data-mmmore]', { timeout: 5000 });
+    for (const [bad, what] of [[true, 'fails'], [false, 'comes']]) {
+      stateCfg.musicMoreFail = bad; stateCfg.musicHold = hold();
+      await page.locator(bad ? '#mmlist [data-mmmore]' : '#mmlist [data-mmretry]').focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Shift+Tab');
+      check(await page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '199'), `${tag} My music: Shift+Tab while the page loads is on the last song`);
+      stateCfg.musicHold.go(); stateCfg.musicHold = null;
+      check(await until(async () => (bad ? (await page.locator('[data-mmretry]:not([disabled])').count()) === 1 : (await page.locator('#mmlist .mrow').count()) === 210)), `${tag} My music: the page ${what}`);
+      check(await page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '199'), `${tag} My music: the keyboard stays on that song when the page ${what}`);
+    }
+
+    // 1c. While the node saves, the page is drawn again every 3 s: a Show more on its way goes on waiting in it
+    if (width === 1280) {
+      stateCfg.saving = true; stateCfg.musicHold = hold();
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      await page.locator('[data-mmmore]').focus();
+      stateCfg.musicAsks = 0;
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!document.querySelector('[data-mmmore]'); })), `${tag} My music: the page is drawn again while saving`);
+      check(await page.evaluate(() => { const b = document.querySelector('[data-mmmore]'); return b.disabled && b.classList.contains('is-spinning'); }), `${tag} My music: Show more still says it waits in the page drawn again`);
+      stateCfg.musicHold.go(); stateCfg.musicHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 210) && stateCfg.musicAsks === 1, `${tag} My music: its answer is used, asked once (${stateCfg.musicAsks})`);
+      check(await page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '200'), `${tag} My music: then the keyboard is on the first new song`);
+
+      // A search asked while the page is drawn again, with an older Show more still waiting: its answer is shown
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      stateCfg.musicHold = hold(); stateCfg.searchHold = hold();
+      await page.click('[data-mmmore]');
+      await page.fill('#mmq', 'Song 20');
+      check(await until(async () => stateCfg.searchAsks > 0), `${tag} My music: the search is asked`);
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark; })), `${tag} My music: the page is drawn again while the search waits`);
+      check(await page.isVisible('#mmq') && await page.evaluate(() => document.activeElement?.id === 'mmq') && await page.inputValue('#mmq') === 'Song 20' && await page.locator('#mmlist .mrow').count() === 0, `${tag} My music: the field, its words and the keyboard stay, and the old songs are not shown as matches`);
+      await page.keyboard.type('9');
+      check(await page.inputValue('#mmq') === 'Song 209' && await page.evaluate(() => document.querySelector('#nowplaying').hidden), `${tag} My music: the next letter goes into the field (${await page.inputValue('#mmq')})`);
+      stateCfg.musicHold.go(); stateCfg.musicHold = null; stateCfg.searchHold.go(); stateCfg.searchHold = null;
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 1 && /1 match/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the matches are shown, with their own count (${await page.locator('#mmlist .mrow').count()})`);
+
+      // A Show more that failed still says so in the page drawn again
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 5000 });
+      stateCfg.musicMoreFail = true;
+      await page.click('[data-mmmore]');
+      await page.waitForSelector('[data-mmretry]', { timeout: 5000 });
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!m.querySelector('.mrow'); })) && await page.locator('[data-mmretry]').count() === 1, `${tag} My music: a failed Show more keeps its message and Try again in the page drawn again`);
+      stateCfg.musicMoreFail = false;
+
+      // A first read with no answer: the page drawn again waits for it, the page opened again asks anew
+      stateCfg.firstHold = hold(); stateCfg.firstAsks = 0;
+      await fx.go(page, '/library');
+      check(await until(async () => stateCfg.firstAsks === 1), `${tag} My music: the first read is on its way`);
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark; })) && stateCfg.firstAsks === 1, `${tag} My music: the page drawn again waits for the same read (${stateCfg.firstAsks})`);
+      stateCfg.firstHold = null;
+      await page.locator('.nav-item[data-view="home"]').first().click();
+      await until(() => page.evaluate(() => !document.querySelector('#mmfiles')));
+      await page.goBack();
+      check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 200) && stateCfg.firstAsks === 2, `${tag} My music: opened again it asks anew (${stateCfg.firstAsks})`);
+
+      // A song deleted while the page is drawn again under the question goes from the list and the count
+      await page.route('**/v1/pubky/files', (r) => { if (r.request().method() !== 'DELETE') return r.fallback(); for (const p of JSON.parse(r.request().postData()).paths) stateCfg.gone.add(p); return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }); });
+      await fx.go(page, '/library');
+      await page.waitForSelector('[data-mmmore="0"], [data-mrow="0"] [data-mmore]', { timeout: 5000 });
+      await page.click('[data-mrow="0"] [data-mmore]');
+      await page.locator('.popover.menu .pop-item', { hasText: 'Delete from my homeserver' }).click();
+      const ask = page.locator('dialog[open]');
+      await ask.waitFor();
+      await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
+      check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!m.querySelector('.mrow'); })), `${tag} My music: the page is drawn again under the question`);
+      await ask.locator('button', { hasText: 'Delete' }).click();
+      check(await until(async () => /209 files/.test(await page.locator('#mmlist').innerText()) && !/Song 0\b/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the deleted song and its count are gone (${(await page.locator('#mmlist').innerText()).slice(0, 60).replace(/\n/g, ' ')})`);
+      stateCfg.gone.clear();
+      stateCfg.saving = false;
+    }
+
+    // 2. Job popover preserves focus and error scroll across 2s poll redraws, overlapping failed action + jobs error, and Pause -> Resume transition
+    await page.waitForSelector('#jobchip:not([hidden])', { timeout: 5000 });
+    await page.click('#jobchip');
+    await page.waitForSelector('#jobpop [data-jerrs]', { timeout: 3000 });
+    await page.click('#jobpop [data-jerrs]');
+    await page.waitForSelector('#jobpop .joberr', { timeout: 3000 });
+    const popScrolled = await page.evaluate(() => { const el = document.querySelector('#jobpop .joberr'); el.scrollTop = 60; return el.scrollTop; });
+    await page.locator('#jobpop [data-jact="pause"]').focus();
+    const beforeDone = await page.locator('#jobpop').innerText();
+    check(await until(async () => (await page.locator('#jobpop').innerText()) !== beforeDone, 6000), `${tag} Job popover is drawn again by a poll`);
+    check(await page.evaluate(() => document.activeElement?.dataset?.jact === 'pause' && !!document.activeElement.closest('#jobpop')), `${tag} Job popover keeps focus on Pause across 2s poll redraw`);
+    check(popScrolled > 0 && await page.evaluate(() => document.querySelector('#jobpop .joberr').scrollTop > 0), `${tag} Job popover keeps .joberr scroll across 2s poll redraw`);
+    stateCfg.pauseFail = true; stateCfg.jobsFail = true; stateCfg.pauseDelayMs = 2300;
+    await page.keyboard.press('Enter');
+    check(await until(async () => page.evaluate(() => { const b = document.querySelector('#jobpop [data-jact="pause"]'); return !!b && !b.disabled && document.activeElement === b; }), 5000), `${tag} Job popover re-enables and keeps focus on Pause when overlapping poll + fail + /jobs error occur`);
+    stateCfg.pauseFail = false; stateCfg.jobsFail = false; stateCfg.pauseDelayMs = 0;
+    // (a poll that lands while the Pause waits draws the card again: Pause stays off, nothing takes the focus)
+    stateCfg.pauseHold = hold();
+    await page.keyboard.press('Enter'); const midText = await page.locator('#jobpop').innerText();
+    check(await until(async () => (await page.locator('#jobpop').innerText()) !== midText, 8000), `${tag} Job popover is drawn again while a Pause waits`);
+    check(await page.evaluate(() => { const b = document.querySelector('#jobpop [data-jact="pause"]'); return !!b && b.disabled && !document.querySelector('#jobpop [data-jact="cancel"]').disabled; }), `${tag} Job popover: Pause stays off, Cancel on, in the card drawn meanwhile`);
+    stateCfg.pauseHold.go(); stateCfg.pauseHold = null;
+    check(await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.jact)) === 'resume', 5000), `${tag} Job popover moves focus from Pause to Resume even when a 2s poll lands mid-action`);
+    await page.keyboard.press('Escape');
+
+    // 3. Downloads job card keeps focus and error scroll across 2s poll redraws
+    await fx.go(page, '/downloads');
+    await page.waitForSelector('#dljob [data-jerrs]', { timeout: 5000 });
+    await page.click('#dljob [data-jerrs]');
+    await page.waitForSelector('#dljob .joberr', { timeout: 5000 });
+    const dlScrolled = await page.evaluate(() => { const el = document.querySelector('#dljob .joberr'); el.scrollTop = 60; return el.scrollTop; });
+    await page.locator('#dljob [data-jact="cancel"]').focus();
+    const dlBefore = await page.locator('#dljob').innerText();
+    check(await until(async () => (await page.locator('#dljob').innerText()) !== dlBefore, 8000), `${tag} Downloads job card is drawn again by a poll`);
+    check(await page.evaluate(() => document.activeElement?.dataset?.jact === 'cancel' && !!document.activeElement.closest('#dljob')), `${tag} Downloads job card keeps focus on Cancel across 2s poll redraw`);
+    check(dlScrolled > 0 && await page.evaluate(() => document.querySelector('#dljob .joberr').scrollTop > 0), `${tag} Downloads job card keeps .joberr scroll across 2s poll redraw`);
+
+    // 3b. Cancel goes through while a Pause waits for its answer; a held key presses only once
+    if (await page.locator('#dljob [data-jact="resume"]').count()) { await page.click('#dljob [data-jact="resume"]'); }
+    await page.waitForSelector('#dljob [data-jact="pause"]:not([disabled])', { timeout: 8000 });
+    stateCfg.pauseHold = hold();
+    await page.click('#dljob [data-jact="pause"]');
+    await page.locator('#dljob [data-jact="cancel"]').focus();
+    await page.keyboard.down('Enter');
+    check(await until(async () => stateCfg.cancels === 1, 3000), `${tag} Downloads: Cancel is sent while a Pause waits (${stateCfg.cancels})`);
+    check(await until(() => page.evaluate(() => { const b = document.querySelector('#dljob [data-jact="cancel"]'); return !!b && !b.disabled && document.activeElement === b; })), `${tag} Downloads: Cancel has the keyboard again after its answer`);
+    await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(250);
+    await page.keyboard.up('Enter');
+    check(stateCfg.cancels === 1, `${tag} Downloads: a held Enter on Cancel sends one (${stateCfg.cancels})`);
+    stateCfg.pauseHold.go(); stateCfg.pauseHold = null;
+
+    // 4. Copy dialog: tree Show more 502 error message & retry preserves page 1 + focus
+    await fx.go(page, '/library');
+    await page.waitForSelector('#pkcopyall', { timeout: 5000 });
+    await page.click('#pkcopyall');
+    await page.waitForSelector('.ctrow[data-cpath="/music"]', { timeout: 5000 });
+    await page.click('.ctrow[data-cpath="/music"] [data-ccaret]');
+    await page.waitForSelector('[data-cmore="/music"]', { timeout: 5000 });
+    await page.locator('[data-cmore="/music"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[data-cretry="/music"]', { timeout: 5000 });
+    const treeErr = await page.locator('.ctwait.retry').innerText();
+    check(/The node answered 502/.test(treeErr) && !/HTTP 502/.test(treeErr), `${tag} Tree 502 HTML renders plain message (${treeErr.trim()})`);
+    check(await page.evaluate(() => document.activeElement?.dataset?.cretry === '/music'), `${tag} Tree Show more fail moves focus to Try again`);
+    stateCfg.treePage2Fail = false;
+    await page.keyboard.down('Enter');
+    check(await until(async () => (await page.locator('.ctrow[data-cpath="/music/A201"]').count()) === 1), `${tag} Tree Try again loads page 2`);
+    check(await page.locator('.ctrow[data-cpath="/music/A001"]').count() === 1 && treeQueries.some((q) => /after=A200/.test(q)), `${tag} Tree Try again preserves page 1 and requests after=A200`);
+    check(await page.evaluate(() => { const a = document.activeElement; const b = a.getBoundingClientRect(); const t = document.querySelector('#ctree').getBoundingClientRect(); return a.dataset.cpath === '/music/A201' && a.tabIndex === 0 && b.top >= t.top - 1 && b.bottom <= t.bottom + 1; }), `${tag} Tree focus goes to the first new folder, in sight, when Show more finishes`);
+
+    await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+    check(await page.evaluate(() => document.activeElement?.dataset?.cpath === '/music/A201' && document.activeElement.getAttribute('aria-checked') === 'false'), `${tag} Tree: an Enter still held from Try again ticks nothing`);
+
+    // 5. Copy dialog totals 502 HTML shows plain message + Try again, keeps focus on repeated fail, recovers to Copy (or Cancel on 507)
+    stateCfg.totalsFail502 = 2;
+    await page.click('[data-cpick="all"]');
+    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    const tot502 = await page.locator('#copytotals').innerText();
+    check(/The node answered 502/.test(tot502) && !/HTTP 502/.test(tot502) && await page.isDisabled('#copygo'), `${tag} Copy totals 502 shows plain message, Try again, and disables Copy`);
+    await page.locator('#copyretot').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => stateCfg.totalsFail502 === 0 && !(await page.locator('#copytotals .spin').count()));
+    check(await page.evaluate(() => document.activeElement?.id === 'copyretot'), `${tag} Copy totals keeps keyboard focus on Try again across a second failure`);
+    await page.keyboard.down('Enter');
+    check(await until(async () => !(await page.isDisabled('#copygo')) && (await page.evaluate(() => document.activeElement?.id === 'copygo'))), `${tag} Copy totals Try again recovers and moves focus to Copy`);
+    // (Enter still held from Try again: it must not start the copy)
+    await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(250); await page.keyboard.up('Enter');
+    check(stateCfg.copies === 0 && await page.locator('dialog.copydlg').count() === 1, `${tag} An Enter still held from Try again starts no copy (${stateCfg.copies})`);
+
+    // (a start that fails says why, and Copy has the keyboard again)
+    stateCfg.startFail = true;
+    await page.keyboard.press('Enter');
+    check(await until(async () => /database busy/.test(await page.locator('#copytotals').innerText())) && await page.evaluate(() => document.activeElement?.id === 'copygo' && !document.activeElement.disabled) && stateCfg.copies === 1, `${tag} A copy that can't start says why and keeps the keyboard on Copy`);
+    stateCfg.startFail = false;
+
+    // 5b. Copy totals Try again falling on 507 moves focus to Cancel instead of body
+    stateCfg.totalsFail502 = 1; stateCfg.totalsFull507 = true;
+    await page.click('[data-cpick="album"]');
+    await page.waitForSelector('[data-cpid="7"]', { timeout: 5000 });
+    await page.locator('[data-cpid="7"]').focus();
+    await page.keyboard.press('Enter');
+    check(await page.evaluate(() => document.activeElement?.dataset?.cpid === '7'), `${tag} Album selection keeps keyboard focus on [data-cpid="7"]`);
+    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    await page.locator('#copyretot').focus();
+    await page.keyboard.press('Enter');
+    check(await until(async () => /Not enough room/.test(await page.locator('#copytotals').innerText()) && await page.isDisabled('#copygo') && (await page.evaluate(() => document.activeElement?.hasAttribute('data-cclose')))), `${tag} Copy totals Try again landing on 507 moves focus to Cancel`);
+    stateCfg.totalsFull507 = false;
+    await page.click('[data-cpick="all"]');
+    await until(async () => !(await page.isDisabled('#copygo')));
+
+    // 5c. Albums over 1 000: the place picked while the last page loads stays
+    stateCfg.albumsMode = 'fail';
+    await page.keyboard.press('Escape');
+    await page.click('#pkcopyall');
+    await page.click('[data-cpick="album"]');
+    await page.waitForSelector('#cplretry', { timeout: 5000 });
+    stateCfg.albumsMode = 'pages'; stateCfg.albumsHold = hold();
+    await page.locator('#cplretry').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[data-cpid="104"]', { timeout: 5000 });
+    await page.locator('[data-cpid="104"]').focus();
+    const drawn = await page.evaluate(() => { document.querySelector('#cplist').firstElementChild.dataset.mark = '1'; return true; });
+    stateCfg.albumsHold.go();
+    check(drawn && await until(() => page.evaluate(() => !document.querySelector('#cplist [data-mark]'))), `${tag} Albums: the list is drawn again with its last page`);
+    check(await page.evaluate(() => document.activeElement?.dataset?.cpid === '104'), `${tag} Albums: the keyboard stays on the album picked meanwhile`);
+    stateCfg.albumsMode = 'ok';
+
+    // 6. Artist selection keeps focus, shows warn-text + Try again on track fetch failure, guards stale failure, and handles empty artist
+    await page.click('[data-cpick="artist"]');
+    await page.waitForSelector('[data-cpid="11"]', { timeout: 5000 });
+    await page.locator('[data-cpid="11"]').focus();
+    await page.keyboard.press('Enter');
+    check(await page.evaluate(() => document.activeElement?.dataset?.cpid === '11'), `${tag} Artist selection keeps keyboard focus on [data-cpid="11"]`);
+    await page.waitForSelector('#copyretot', { timeout: 5000 });
+    check(await page.locator('#copytotals .warn-text').count() === 1 && /database busy/.test(await page.locator('#copytotals').innerText()), `${tag} Artist tracks failure shows warn-text + Try again`);
+    stateCfg.artistTracksMode = 'slowOk'; stateCfg.artistHold = hold();
+    stateCfg.artistTracksAsks = 0;
+    await page.locator('#copyretot').focus();
+    await page.keyboard.press('Enter');
+    check(await until(async () => stateCfg.artistTracksAsks === 1) && await page.locator('#copytotals .spin').count() === 1 && !(await page.locator('#copyretot').count()), `${tag} Artist tracks Try again shows Counting spinner immediately and removes Try again`);
+    stateCfg.artistHold.go();
+    check(await until(async () => !(await page.isDisabled('#copygo')) && (await page.evaluate(() => document.activeElement?.id === 'copygo'))), `${tag} Artist tracks Try again recovers and moves focus to Copy`);
+    stateCfg.artistTracksMode = 'ok';
+
+    // Empty artist
+    await page.click('[data-cpid="22"]');
+    check(await until(async () => /This artist has no songs/.test(await page.locator('#copytotals').innerText())) && await page.isDisabled('#copygo'), `${tag} Artist with 0 songs says so and keeps Copy disabled`);
+
+    // Stale slow failure from Artist 11 does not overwrite Everything
+    stateCfg.artistTracksMode = 'slowFail';
+    // Reset track_ids cache by reopening dialog
+    await page.keyboard.press('Escape');
+    await page.click('#pkcopyall');
+    await page.click('[data-cpick="artist"]');
+    await page.waitForSelector('[data-cpid="11"]', { timeout: 5000 });
+    stateCfg.artistTracksAsks = 0;
+    await page.click('[data-cpid="11"]');
+    check(await until(async () => stateCfg.artistTracksAsks === 1), `${tag} the slow artist read is on its way`);
+    await page.click('[data-cpick="all"]');
+    await until(async () => /10 files/.test(await page.locator('#copytotals').innerText()));
+    await sleep(1000); // (past the slow answer, 800 ms after its request)
+    check(!(await page.isDisabled('#copygo')) && /10 files/.test(await page.locator('#copytotals').innerText()), `${tag} Stale slow artist-tracks failure does not overwrite current totals`);
+
+    if (width === 1280) {
+      await page.screenshot({ path: path.join(SHOTS, `copy-retry-steady-${tag}.png`) });
+    }
+    check(await page.evaluate(() => { const de = document.documentElement; const m = document.querySelector('#main'); return de.scrollWidth <= de.clientWidth && m.scrollWidth <= m.clientWidth; }), `${tag} no horizontal overflow`);
+    check(state.errors.length === 0, `${tag} no page errors (${state.errors.join('; ') || 'none'})`);
+  } finally {
+    await context.close();
+  }
+}
+
+// The copy card: a node that never answers, and a next copy that takes the card over
+async function runJobCases(browser) {
+  const J = (id, total, more = {}) => ({ id, kind: 'copy', state: 'running', total, done: 1, failed: 0, skipped: 0, bytes_total: 6e8, bytes_done: 1e8, errors: [], errors_count: 0, speed_bps: 2e6, eta_s: 200, ...more });
+  const cfg = { current: J('j1', 20), last: null, pauses: [], cancels: [], dismissed: 0, after: null };
+  const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+  const js = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/v1/pubky', (r) => js(r, { user: KEY, unsynced: 0, needs_resign: false, sync: null }));
+  await page.route('**/v1/pubky/files/upload/*/pause', (r) => { cfg.pauses.push(r.request().url()); }); // (never answered)
+  await page.route('**/v1/pubky/files/jobs/*/cancel', (r) => { cfg.cancels.push(r.request().url()); if (cfg.after) cfg.after(); return js(r, {}); });
+  await page.route('**/v1/pubky/files/jobs/last', (r) => { cfg.dismissed++; cfg.last = null; return js(r, {}); });
+  await page.route('**/v1/pubky/files/jobs', (r) => js(r, { current: cfg.current, queued: [], last: cfg.last }));
+  await page.clock.install();
+  const on = () => page.evaluate(() => { const a = document.activeElement; return { act: a.dataset.jact || (a.hasAttribute('data-jobclose') ? 'close' : ''), tag: a.tagName, off: !!a.disabled }; });
+  const shows = (root, n) => until(() => page.evaluate(([q, t]) => (document.querySelector(q)?.textContent || '').includes(t), [root, `of ${n} files`]));
+  try {
+    await fx.go(page, '/downloads');
+    check(await shows('#dljob', 20), 'copy card: Downloads shows the first copy');
+    await page.locator('#dljob [data-jact="pause"]').focus();
+    await page.keyboard.press('Enter');
+    check(await until(async () => cfg.pauses.length === 1) && await page.locator('#dljob [data-jact="pause"]').isDisabled(), 'copy card: Pause is off while it waits');
+    await page.clock.fastForward(16000);
+    check(await until(async () => { const a = await on(); return a.act === 'pause' && !a.off; }), `copy card: with no answer Pause comes back with the keyboard (${JSON.stringify(await on())})`);
+    check(/didn’t answer/.test(await page.locator('#toast').innerText()), 'copy card: and says the node didn’t answer');
+    await page.keyboard.press('Enter');
+    check(await until(async () => cfg.pauses.length === 2), `copy card: the next press is sent (${cfg.pauses.length})`);
+    await page.clock.fastForward(16000);
+    await until(async () => (await on()).act === 'pause');
+    // (a click on a blank part while it waits: the place is theirs, the answer gives no focus)
+    await page.keyboard.press('Enter');
+    check(await until(async () => cfg.pauses.length === 3), 'copy card: the third press is sent');
+    const blank = await page.evaluate(() => { const n = document.querySelector('.sidebar, #sidebar, nav')?.getBoundingClientRect(); for (let y = innerHeight - 160; y > 200; y -= 10) { const e = document.elementFromPoint(n ? n.left + n.width / 2 : 100, y); if (e && !e.closest('button, a, input, [tabindex]')) return { x: n ? n.left + n.width / 2 : 100, y }; } return null; });
+    await page.mouse.click(blank.x, blank.y);
+    check(await page.evaluate(() => document.activeElement === document.body), 'copy card: that click leaves the focus on the page');
+    await page.clock.fastForward(16000);
+    check(await until(async () => !(await page.locator('#dljob [data-jact="pause"]').isDisabled())) && (await on()).act !== 'pause', `copy card: after a click elsewhere the answer takes no focus (${JSON.stringify(await on())})`);
+
+    // The first copy ends and the next one takes the card: an Enter meant for the first cancels nothing
+    await page.locator('#dljob [data-jact="cancel"]').focus();
+    cfg.current = J('j2', 33);
+    check(await shows('#dljob', 33), 'copy card: Downloads shows the next copy');
+    const dl = await on();
+    check(!dl.act && dl.tag === 'H2', `copy card: the keyboard goes to the page's heading, not to the next copy's Cancel (${JSON.stringify(dl)})`);
+    await page.keyboard.press('Enter');
+    await page.click('#jobchip');
+    await page.locator('#jobpop [data-jact="cancel"]').focus();
+    cfg.current = J('j3', 44);
+    check(await shows('#jobpop', 44), 'copy card: the popup shows the copy after that');
+    check((await on()).act === 'close', `copy card: in the popup it goes to Hide (${JSON.stringify(await on())})`);
+    check(cfg.cancels.length === 0, `copy card: no copy was cancelled (${cfg.cancels.join(' ')})`);
+    // (Enter held on Hide: the popup stays closed)
+    await page.keyboard.down('Enter');
+    check(await until(() => page.evaluate(() => document.querySelector('#jobpop').hidden && document.activeElement.id === 'jobchip')), 'copy card: Hide closes the popup, the keyboard is on the chip');
+    await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+    check(await page.evaluate(() => document.querySelector('#jobpop').hidden), 'copy card: Enter still held from Hide does not open it again');
+
+    // A copy that ends (by itself, or on your Cancel) leaves nobody on Dismiss, nor on the next copy's Cancel
+    const done = (id) => J(id, 20, { state: 'finished', finished: true, done: 17, failed: 3, failed_retryable: 3 });
+    const heading = async () => { const a = await on(); return !a.act && a.tag === 'H2'; };
+    for (const [what, press, end] of [
+      ['ends by itself', false, () => { cfg.current = null; cfg.last = done('j5'); }],
+      ['ends on your Cancel', true, () => { cfg.current = null; cfg.last = done('j5'); }],
+      ['gives way to the next on your Cancel', true, () => { cfg.current = J('j6', 55); cfg.last = done('j5'); }],
+    ]) {
+      cfg.current = J('j5', 20); cfg.last = null; cfg.cancels = []; cfg.dismissed = 0; cfg.after = press ? end : null;
+      await fx.go(page, '/downloads');
+      await shows('#dljob', 20);
+      await page.locator('#dljob [data-jact="cancel"]').focus();
+      await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab');
+      check((await on()).act === 'cancel', `copy card, a copy that ${what}: the keyboard is on Cancel`);
+      if (press) await page.keyboard.press('Enter'); else end();
+      check(await until(() => page.evaluate((n) => (n ? /of 55 files/ : /Retry failed/).test(document.querySelector('#dljob').textContent), cfg.current ? 1 : 0)) && await until(heading), `copy card, a copy that ${what}: then on the heading (${JSON.stringify(await on())})`);
+      await page.keyboard.press('Enter'); await sleep(150);
+      check(cfg.dismissed === 0 && cfg.cancels.length === (press ? 1 : 0), `copy card, a copy that ${what}: one more Enter does nothing (dismissed ${cfg.dismissed}, cancelled ${cfg.cancels.length})`);
+    }
+    check(state.errors.length === 0, `copy card: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await runJobCases(browser);
+    for (const w of [1280, 1024, 768, 360]) {
+      await runWidth(browser, w);
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${ok} ok, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

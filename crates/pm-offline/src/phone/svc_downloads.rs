@@ -292,25 +292,30 @@ async fn one(
     let meta = meta.clone();
     let job = job.to_string();
     // The service's answer for the person's own sign-in, read as a play reads it
+    // (a Cancel ends the wait for the account's turn too)
+    let (p4, this) = (p.clone(), job.clone());
+    let stop = move || p4.downloads.cancelled(&this);
     let opened: Opener = if source == "tidal" {
         let sess = tidal::session(p).await.map_err(|e| e.message)?;
         let quality = pm_sources::tidal::full::quality_of(&tidal::state(p));
         Box::new(move || {
-            let open = |q: &str| {
-                pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
-                    .map_err(|e| match e {
-                        pm_sources::tidal::full::FullError::Mode(m)
-                        | pm_sources::tidal::full::FullError::Track(m) => m,
-                    })
-            };
-            let mut f = open(quality)?;
-            // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC
-            // file (tagged; what a file kept with the songs needs)
-            if f.segments.is_some() && quality != "LOSSLESS" {
-                drop(f);
-                f = open("LOSSLESS")?;
-            }
-            Ok((f.reader, f.ext))
+            pm_sources::readahead::with_saving_until(stop, || {
+                let open = |q: &str| {
+                    pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
+                        .map_err(|e| match e {
+                            pm_sources::tidal::full::FullError::Mode(m)
+                            | pm_sources::tidal::full::FullError::Track(m) => m,
+                        })
+                };
+                let mut f = open(quality)?;
+                // Hi-res sent in segments is an untaggable MP4: the song is asked again as a FLAC
+                // file (tagged; what a file kept with the songs needs)
+                if f.segments.is_some() && quality != "LOSSLESS" {
+                    drop(f);
+                    f = open("LOSSLESS")?;
+                }
+                Ok((f.reader, f.ext))
+            })
         })
     } else {
         let (app, sess) = qobuz::ready(p).map_err(|e| e.message)?;
@@ -321,6 +326,7 @@ async fn one(
             let resp = pm_sources::download::qobuz_file_in_turn(
                 tidal_client(),
                 &pm_sources::qobuz::gate_account(&sess),
+                stop,
                 || {
                     pm_sources::qobuz::file_url_blocking(
                         store.as_ref(),
@@ -345,9 +351,18 @@ async fn one(
             Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
         })
     };
+    let fallback_duration_ms = t.duration_ms.filter(|&d| d > 0);
     let p3 = p.clone();
     tokio::task::spawn_blocking(move || {
-        let (mut reader, ext) = opened()?;
+        // (whatever ended it: a song left by a Cancel is not one that failed)
+        let left = |e: String| {
+            if p3.downloads.cancelled(&job) {
+                "cancelled".to_string()
+            } else {
+                e
+            }
+        };
+        let (mut reader, ext) = opened().map_err(left)?;
         let dir = p3.songs().dir().to_path_buf();
         // (a hi-res album song is up to a few hundred MB: room for one is asked first)
         if !p3.songs().room_for(500 << 20) {
@@ -372,7 +387,10 @@ async fn one(
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
-        let r = p3.songs().store(&part, &name).map(|_| ());
+        let r = p3
+            .songs()
+            .store_with_duration(&part, &name, fallback_duration_ms)
+            .map(|_| ());
         let _ = std::fs::remove_file(&part);
         r
     })

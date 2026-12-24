@@ -386,7 +386,7 @@
             bindResign(main);
             if ((sv && sv.state === 'saving') || (pk && pk.sync && pk.sync.running)) { clearTimeout(state.savePoll); state.savePoll = setTimeout(() => { if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); }, 3000); }
             $$('[data-goto-accounts]', main).forEach((b) => b.onclick = () => setView('settings', 'accounts'));
-            const cr = $('#copyrate'); if (cr) cr.onchange = async () => { cr.onblur = null; const kb = Math.max(0, Math.round(Number(cr.value) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); cr.defaultValue = cr.value; toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); const box = $('#copyrate'); if (box) box.value = box.defaultValue; } };
+            const cr = $('#copyrate'); if (cr) cr.onchange = async () => { cr.onblur = null; const sent = cr.value; const kb = Math.max(0, Math.round(Number(sent) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); const box = $('#copyrate', main) || cr; box.defaultValue = sent; if (box.value === sent) box.onblur = null; toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); const box = $('#copyrate', main) || cr; if (box.value === sent) { box.value = box.defaultValue; box.onblur = null; } } };
         const bt = $('#bulktag'); if (bt) bt.onclick = async () => {
           const label = $('#bulklabel').value.trim(); if (!label) return; bt.disabled = true;
           try { const r = await api('POST', '/tags/bulk', { label }); $('#bulkout').textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`; }
@@ -494,7 +494,7 @@
           if (state.view !== 'downloads') return;
           const byId = new Map(d.tracks.map((t) => [t.id, t]));
           const songsOf = (ids) => ids.map((i) => byId.get(i)).filter(Boolean);
-          const facts = [d.synced_at ? `Last synced ${ago(d.synced_at)}` : '', fileSize(d.bytes), d.queued ? `${countOf(d.queued, 'plays and hearts')} to send when your node is back` : ''].filter(Boolean).join(' · ');
+          const facts = [d.synced_at ? `Last synced ${ago(d.synced_at)}` : '', fileSize(d.bytes), d.queued ? `${countOf(d.queued, 'plays and hearts', 'play or heart')} to send when your node is back` : ''].filter(Boolean).join(' · ');
           const phoneAdd = phoneSongs && offers('add-songs') ? `<div class="actions"><input type="file" id="phoneaddin" multiple accept="audio/*,.flac,.m4a,.mp3,.ogg,.opus,.wav,.aif,.aiff" hidden><button class="btn iconic" id="phoneadd" aria-label="Add songs">${icon('plus')}<span class="btn-label">Add songs</span></button></div><div id="upbox"></div>` : '';
           const head = phoneSongs
             ? pageHead('My songs', d.tracks.length || null) + `<p class="muted small dl-note" role="status">Songs you added to this phone. ${esc(fileSize(d.bytes))}</p>` + phoneAdd
@@ -528,5 +528,6 @@
           bindAdd();
           showSvcLib(main, 'downloads');
           showSvcDl(main);
+          if (d.lengths_pending) lengthsSoon(main, byId);
           break;
         }

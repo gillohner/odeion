@@ -8,7 +8,37 @@
   // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
-  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar'];
+  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin'];
+  // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
+  // polls the same sign-in instead of starting another (never put in the address). Kept only once
+  // Ring was opened from here: a page loaded again before that shows every way to log in.
+  const PENDING_KEY = 'pm.pendingLogin';
+  const PENDING_TTL_MS = 10 * 60 * 1000;
+  const readPending = () => {
+    try {
+      const v = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+      if (v && typeof v.id === 'string' && v.id && typeof v.at === 'number' && Date.now() - v.at < PENDING_TTL_MS && v.at <= Date.now() + 60000) return v.id;
+      if (v) localStorage.removeItem(PENDING_KEY);
+    } catch { /* no storage */ }
+    return null;
+  };
+  const writePending = (id) => { try { if (id) localStorage.setItem(PENDING_KEY, JSON.stringify({ id, at: Date.now() })); } catch { /* no storage */ } };
+  const clearPending = (id) => {
+    try {
+      if (!id) { localStorage.removeItem(PENDING_KEY); return; }
+      const v = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+      if (v && v.id === id) localStorage.removeItem(PENDING_KEY);
+    } catch { /* no storage */ }
+  };
+  // Back from Ring in a new tab after a cancel or an error (ringOpenUrl): nothing is waiting any
+  // more, so this page starts anew. The mark goes from the address before the app reads it
+  const ringGaveUp = () => {
+    if (!location.hash.startsWith(RING_GAVE_UP)) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    clearPending();
+  };
+  ringGaveUp();
+  window.addEventListener('hashchange', ringGaveUp);
   // The auth middleware's answer to a missing or wrong token (lib.rs `auth`)
   const NODE_REFUSED = 'missing or wrong bearer token';
   // Set once the page forgot the account (log out, session ended): the page is about to reload,
@@ -33,7 +63,7 @@
   // `renewal`: the owner logged out while the node needs new folders, with a code from the node
   // (good until a renewal), so this log in asks for them too, also after Try again or an expired
   // QR code. Only then: anyone scanning a plain QR code is asked to read, nothing more
-  const lg = { flow: null, timer: null, asking: false, showQr: false, gen: 0, renewal: null, passport: null, passportAt: '', passportTs: 0 };
+  const lg = { flow: null, timer: null, asking: false, showQr: false, gen: 0, renewal: null, passport: null, passportAt: '', passportTs: 0, openedRing: false };
   const loginStop = () => { clearTimeout(lg.timer); lg.timer = null; lg.gen += 1; };
   // `<Passport's origin>/authorize#d=<the request, encoded once>`: the origin is the node's
   // (`passport`, its `[pubky] passport_base`), https only; no Passport without one
@@ -73,15 +103,29 @@
     $('#loginface').innerHTML = loginFace(owner);
     $('#loginh').textContent = f.node_name ? `Log in to ${f.node_name}` : 'Log in';
     const qr = f.qr_svg ? `<div class="loginqr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : '';
-    const open = (cls) => `<a class="btn ${cls}" id="loginring" href="${esc(ringUrl(f.url))}">Open in Pubky Ring</a>`;
+    const open = (cls) => `<a class="btn ${cls}" id="loginring" href="${esc(ringOpenUrl(f.url))}">Open in Pubky Ring</a>`;
     const wait = '<p class="loginwait" id="loginwait"><span class="spin" aria-hidden="true"></span>Waiting for your approval… this page continues by itself.</p>';
     const renew = f.renews ? `<p class="muted small">${passportUrl(f) ? 'Pubky Ring or Pubky Passport' : 'Pubky Ring'} also asks you to approve the new folders this node needs.</p>` : '';
     const passport = (cls) => (passportUrl(f) ? `<div class="loginpassport"><button class="btn ${cls}" type="button" id="loginpassport" aria-describedby="loginpassporthint">Log in with Pubky Passport</button><p class="muted small" id="loginpassporthint">Sign in with Google, no app needed.</p><p class="warn-text small" id="loginpassportout" role="alert"></p></div>` : '');
     $('#loginbody').innerHTML = ringFirst()
       ? `${open('primary loginmain')}${lg.showQr ? qr : ''}<button class="btn ghost sm" type="button" id="loginqrbtn" aria-expanded="${lg.showQr}">${lg.showQr ? 'Hide QR code' : 'Show QR code'}</button>${passport('loginmain')}${wait}${renew}`
       : `${qr}<p class="muted">Scan with Pubky Ring on your phone.</p>${open('ghost sm')}${passport('')}${wait}${renew}`;
+    const rb = $('#loginring'); if (rb) rb.onclick = () => { lg.openedRing = true; writePending(f.id); };
     const qb = $('#loginqrbtn'); if (qb) qb.onclick = () => { lg.showQr = !lg.showQr; drawLoginFlow(); };
     const pb = $('#loginpassport'); if (pb) pb.onclick = openPassport;
+  };
+  const drawPendingResume = () => {
+    $('#loginbody').innerHTML = '<p class="loginwait" id="loginwait"><span class="spin" aria-hidden="true"></span>Waiting for your approval… this page continues by itself.</p>'
+      + '<button class="btn ghost sm" type="button" id="loginstartover">Start over</button>';
+    const so = $('#loginstartover');
+    if (so) so.onclick = () => { const cur = lg.flow && lg.flow.id; loginStop(); clearPending(cur); lg.flow = null; loginStart(true); };
+  };
+  const adoptStoredToken = () => {
+    let tok = '';
+    try { tok = localStorage.getItem('pm.token') || ''; } catch { return false; }
+    if (!tok) return false;
+    loginStop(); clearPending(); lg.renewal = null; state.token = tok;
+    hideLogin(); connect(); return true;
   };
   const drawRefused = (p) => {
     const owner = p.owner_face || (lg.flow && lg.flow.owner_face) || { name: 'its owner' };
@@ -95,27 +139,51 @@
       + `<p class="loginmsg" id="loginrefused" role="alert">${msg}</p>`
       + (p.reason === 'no_access' ? '' : `<p class="muted small">To listen here as ${esc(them.name)}, ask ${esc(owner.name)} to give you access.</p>`)
       + '<button class="btn primary loginmain" type="button" id="loginagain">Try again</button>';
-    $('#loginagain').onclick = () => { $('#loginwhy').hidden = true; loginStart(); };
+    $('#loginagain').onclick = () => { $('#loginwhy').hidden = true; loginStart(true); };
     $('#loginagain').focus();
   };
   const loginPoll = (gen, wait = 2000) => {
     lg.timer = setTimeout(async () => {
       lg.timer = null;
       if (gen !== lg.gen) return;
+      if (adoptStoredToken()) return;
       let p; lg.asking = true;
       try { const r = await fetch(`/v1/auth/pubky/poll?id=${encodeURIComponent(lg.flow.id)}`); p = await r.json(); if (!r.ok) throw new Error(p.error || `HTTP ${r.status}`); } catch { lg.asking = false; if (gen === lg.gen) loginPoll(gen); return; } finally { lg.asking = false; }
       if (gen !== lg.gen) return;
       if (p.status === 'pending') return loginPoll(gen);
       if (p.status === 'ok' && p.token) {
-        loginStop(); lg.renewal = null; state.token = p.token; try { localStorage.setItem('pm.token', p.token); } catch { /* this tab keeps it */ }
+        loginStop(); clearPending(lg.flow.id); lg.renewal = null; state.token = p.token; try { localStorage.setItem('pm.token', p.token); } catch { /* this tab keeps it */ }
         hideLogin(); connect(); return;
       }
-      if (p.status === 'denied') { loginStop(); closePassport(); drawRefused(p); return; }
-      loginStart(); // the sign-in expired (ten minutes): a fresh one, quietly
+      if (p.status === 'denied') { loginStop(); clearPending(lg.flow.id); closePassport(); drawRefused(p); return; }
+      // Another tab may have just won the poll for this id and be writing pm.token.
+      if (adoptStoredToken()) return;
+      const endedId = lg.flow.id;
+      await new Promise((r) => setTimeout(r, 350));
+      if (gen !== lg.gen) return;
+      if (adoptStoredToken()) return;
+      const nextPending = readPending();
+      if (nextPending && nextPending !== endedId) {
+        lg.flow = { id: nextPending, pendingOnly: true };
+        drawPendingResume();
+        loginPoll(gen, 0);
+        return;
+      }
+      clearPending(endedId);
+      loginStart(true); // the sign-in expired (ten minutes): a fresh one, quietly
     }, wait);
   };
-  const loginStart = async () => {
-    loginStop(); closePassport(); const gen = lg.gen;
+  const loginStart = async (fresh = false) => {
+    loginStop(); closePassport(); const gen = lg.gen; lg.openedRing = false;
+    if (adoptStoredToken()) return;
+    if (lg.renewal || fresh) clearPending();
+    const pendingId = !lg.renewal && !fresh ? readPending() : null;
+    if (pendingId) {
+      lg.flow = { id: pendingId, pendingOnly: true };
+      drawPendingResume();
+      loginPoll(gen, 0);
+      return;
+    }
     $('#loginbody').innerHTML = '<p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p>';
     try {
       const r = await fetch('/v1/auth/pubky/start', lg.renewal ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ renewal: lg.renewal }) } : { method: 'POST' }); const j = await r.json();
@@ -129,11 +197,19 @@
     } catch (e) {
       if (gen !== lg.gen) return;
       $('#loginbody').innerHTML = `<p class="muted">Can’t start a log in: ${esc(e.message)}</p><button class="btn primary" type="button" id="loginretry">Try again</button>`;
-      $('#loginretry').onclick = () => loginStart();
+      $('#loginretry').onclick = () => loginStart(true);
     }
   };
   // Back from Pubky Ring: ask at once instead of waiting for the next tick (phones pause timers)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && lg.flow && lg.timer && !lg.asking) { clearTimeout(lg.timer); loginPoll(lg.gen, 0); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (signedOut() && adoptStoredToken()) return;
+    if (lg.flow && lg.timer && !lg.asking) { clearTimeout(lg.timer); loginPoll(lg.gen, 0); }
+  });
+  window.addEventListener('storage', (e) => { if (signedOut() && e.key === 'pm.token' && e.newValue) adoptStoredToken(); });
+  // Return from Ring on Android via x-cancel / x-error: only re-show a wait this page opened.
+  // (nothing waits in Ring any more, so the page loaded again doesn't say so either)
+  for (const back of ['pmdesktop:ring-cancel', 'pmdesktop:ring-error']) window.addEventListener(back, () => { if (!signedOut() || !lg.flow || !lg.openedRing) return; lg.openedRing = false; clearPending(lg.flow.id); if (!lg.flow.pendingOnly) drawLoginFlow(); });
   const showLogin = (why) => {
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;
@@ -220,7 +296,7 @@
     const out = $('#tokerr'); out.textContent = '';
     let r; try { r = await fetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }); } catch { out.textContent = 'Can’t reach the node. Try again.'; return; }
     if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; $('#tok').select(); return; }
-    state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }
+    clearPending(); state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }
     hideLogin(); connect();
   });
 

@@ -1813,6 +1813,306 @@ async fn roon_exports_move_over_with_a_report() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+/// A node with these songs, scanned, and its database's path.
+async fn node_with(
+    dir: &std::path::Path,
+    token: Option<&str>,
+    songs: &[(&str, Option<&str>)],
+) -> (Arc<NodeState>, std::path::PathBuf) {
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for (title, mbid) in songs {
+        write_wav(&music.join(format!("{title}.wav")), title, *mbid);
+    }
+    let settings = settings_for(dir, "imports", Some(music.clone()), token);
+    let db = settings.db_path.clone();
+    let s = NodeState::new(settings, Library::open(&db).unwrap(), OutputRegistry::new());
+    s.start_scan(vec![music]).unwrap();
+    for _ in 0..500 {
+        if !s.is_scanning() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        s.library.lock().unwrap().list_tracks(None, 100).unwrap().len(),
+        songs.len()
+    );
+    (s, db)
+}
+
+/// Sends `body` whole, as a page does, and only then reads the answer.
+async fn send_whole(port: u16, uri: &str, token: &str, body: &[u8]) -> (u16, serde_json::Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = format!(
+        "POST {uri} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nauthorization: Bearer {token}\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    c.write_all(head.as_bytes()).await.unwrap();
+    if let Err(e) = c.write_all(body).await {
+        panic!("{uri}: cut off while sending {} bytes: {e}", body.len());
+    }
+    let mut answer = Vec::new();
+    if let Err(e) = c.read_to_end(&mut answer).await {
+        panic!("{uri}: no answer to {} bytes: {e}", body.len());
+    }
+    let answer = String::from_utf8(answer).unwrap();
+    let (head, json) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (
+        status,
+        serde_json::from_str(json).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// A list of `size` bytes: two songs, and a long column no import reads.
+fn list_of(size: usize) -> Vec<u8> {
+    let mut v =
+        b"Title,Track Artist,Album,Length,Notes\nTagged,Tester,Lists,0:01,\nLost,Nobody,Lists,0:01,".to_vec();
+    v.resize(size, b'x');
+    v
+}
+
+/// A large library's Roon export is more than the 2 MB a route takes by default. Both imports take
+/// 32 MB; past that the node says so, also to a page that goes on sending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_is_imported_and_one_too_large_is_said() {
+    const LIMIT: usize = 32 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = node_with(dir.path(), Some("secret"), &[("Tagged", Some(MB))]).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(pm_api::serve_listener(s, listener));
+    let lists = [
+        "/v1/import/roon?file=List.csv",
+        "/v1/playlists/import/file?file=List.csv",
+    ];
+    let mut wrong = Vec::new();
+    for uri in lists {
+        for size in [3 << 20, LIMIT] {
+            let (st, r) = send_whole(port, uri, "secret", &list_of(size)).await;
+            let read = r["rows"].as_u64().or(r["parsed"].as_u64());
+            if (st, read) != (200, Some(2)) {
+                wrong.push(format!("{uri}, {size} bytes: {st} {r}"));
+            }
+        }
+        let (st, r) = send_whole(port, uri, "other", &list_of(100)).await;
+        assert_eq!(st, 401, "{uri}: {r}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for uri in lists {
+        for size in [LIMIT + 1, 2 * LIMIT] {
+            let (st, r) = send_whole(port, uri, "secret", &list_of(size)).await;
+            assert_eq!(st, 413, "{uri}: {r}");
+            assert_eq!(
+                r["error"], "This file is too big for the node. It takes files of up to 32 MB.",
+                "{uri}"
+            );
+        }
+    }
+}
+
+/// A database error halfway through a Roon import leaves nothing of it behind.
+#[tokio::test]
+async fn a_roon_import_that_fails_halfway_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, db) = node_with(dir.path(), None, &[("First", Some(MB)), ("Second", Some(MB2))]).await;
+    let app = router(s);
+    let export = "Title,Track Artist,Album Artist,Album,Tags,Favorite\nFirst,Tester,,Lists,calm,Yes\nSecond,Tester,,Lists,loud,Yes\n";
+    let uri = "/v1/import/roon?file=Tracks.csv&dry_run=false&tags=true";
+    let kept = |app: axum::Router| async move {
+        let (_, b) = call(&app, "GET", "/v1/bookmarks", None).await;
+        let (_, t) = call(&app, "GET", "/v1/tags", None).await;
+        (
+            b["uris"].as_array().unwrap().len(),
+            t["tags"].as_array().or(t.as_array()).unwrap().len(),
+        )
+    };
+    let broken = |on: &str| {
+        let sql = format!(
+            "DROP TRIGGER IF EXISTS broken; CREATE TRIGGER broken BEFORE INSERT ON {on}
+             BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;"
+        );
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+    };
+    // The second bookmark, then the second tag
+    for on in [
+        "bookmarks WHEN (SELECT COUNT(*) FROM bookmarks) > 0",
+        "tags WHEN (SELECT COUNT(*) FROM tags) > 0",
+    ] {
+        broken(on);
+        let (st, r) = upload(&app, uri, export.into()).await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{r}");
+        assert_eq!(kept(app.clone()).await, (0, 0), "{on}");
+    }
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken")
+        .unwrap();
+    let (st, r) = upload(&app, uri, export.into()).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(
+        (r["bookmarks"].as_u64(), r["tags_added"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(kept(app).await, (2, 2));
+}
+
+/// More songs than a collection holds: said by Roon's dry run already, not "Imported" with nothing in.
+#[tokio::test]
+async fn a_list_longer_than_a_collection_is_refused_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = node_with(dir.path(), None, &[("Tagged", Some(MB)), ("Plain", None)]).await;
+    let app = router(s);
+    // (one more line, a song without an id yet, which wouldn't go in: not counted as if it did)
+    let mut list = "Title,Track Artist,Album,Length\nPlain,Tester,Lists,0:01\n".to_string();
+    for n in 0..10_001 {
+        list += &format!("Lost {n},Nobody,Lists,0:01\n");
+    }
+    for uri in [
+        "/v1/import/roon?file=Long.csv",
+        "/v1/import/roon?file=Long.csv&dry_run=false",
+        "/v1/playlists/import/file?file=Long.csv",
+    ] {
+        let (st, r) = upload(&app, uri, list.clone().into()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {r}");
+        assert_eq!(
+            r["error"],
+            "10001 songs of this list would go in. A collection holds up to 10000: split the list into parts.",
+            "{uri}"
+        );
+    }
+    let (_, l) = call(&app, "GET", "/v1/playlists", None).await;
+    assert_eq!(l.as_array().unwrap().len(), 0);
+    // Only checked against the library: fine
+    let (st, r) = upload(&app, "/v1/import/roon?file=Long.csv&playlist=false", list.into()).await;
+    assert_eq!((st, r["unmatched"].as_u64()), (StatusCode::OK, Some(10_001)));
+}
+
+/// A page that never got the answer to its import sends it again with the same id: the collection
+/// of the first is the answer, also after a restart. Another id, another file, or a collection
+/// deleted since makes a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_sent_again_makes_no_second_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, db) = node_with(dir.path(), None, &[("Tagged", Some(MB))]).await;
+    let app = router(s);
+    let list = "Title,Track Artist,Album,Length\nTagged,Tester,Lists,0:01\nLost,Nobody,Lists,0:01\n";
+    let count = |app: axum::Router| async move {
+        let (_, l) = call(&app, "GET", "/v1/playlists", None).await;
+        l.as_array().unwrap().len()
+    };
+    let mut have = 0;
+    for (uri, at, [one, two]) in [
+        (
+            "/v1/import/roon?file=Mix.csv&dry_run=false&import_id=",
+            "/playlist",
+            ["r1", "r2"],
+        ),
+        (
+            "/v1/playlists/import/file?file=Mix.csv&import_id=",
+            "",
+            ["p1", "p2"],
+        ),
+    ] {
+        let send = |app: axum::Router, id: &'static str, list: String| async move {
+            let (st, r) = upload(&app, &format!("{uri}{id}"), list.into()).await;
+            assert_eq!(st, StatusCode::OK, "{r}");
+            r.pointer(at).unwrap().clone()
+        };
+        // (both under way at once: the first took longer than the page waited)
+        let (a, b) = tokio::join!(
+            send(app.clone(), one, list.into()),
+            send(app.clone(), one, list.into())
+        );
+        // (one of them made it; the other's answer comes without the lines)
+        let (a, b) = if b["unresolved"] == serde_json::json!([]) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(a["unresolved"].as_array().unwrap().len(), 1, "{a}");
+        let mut noted = a.clone();
+        noted["unresolved"] = serde_json::json!([]);
+        assert_eq!(b, noted, "{uri}: the first one's answer");
+        assert_eq!(
+            (a["imported"].as_u64(), a["kept"].as_u64()),
+            (Some(1), Some(1)),
+            "{a}"
+        );
+        have += 1;
+        assert_eq!(count(app.clone()).await, have, "{uri}: sent twice");
+        // After a restart
+        let settings = settings_for(dir.path(), "imports", None, None);
+        let again = router(NodeState::new(
+            settings,
+            Library::open(&db).unwrap(),
+            OutputRegistry::new(),
+        ));
+        assert_eq!(send(again, one, list.into()).await, noted, "{uri}");
+        // On purpose: another id, another file, none at all
+        for (id, list) in [
+            (two, list.to_string()),
+            (one, list.replace("Lost", "Gone")),
+            ("", list.to_string()),
+            ("", list.to_string()),
+        ] {
+            let c = send(app.clone(), id, list).await;
+            assert_ne!(c["id"], a["id"], "{uri}{id}");
+            have += 1;
+            assert_eq!(count(app.clone()).await, have, "{uri}{id}");
+        }
+        // Deleted since: made anew
+        let (st, r) = call(
+            &app,
+            "DELETE",
+            &format!("/v1/playlists/{}", a["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+        assert!(st.is_success(), "{st} {r}");
+        assert_ne!(send(app.clone(), one, list.into()).await["id"], a["id"], "{uri}");
+        assert_eq!(
+            count(app.clone()).await,
+            have,
+            "{uri}: deleted, then imported again"
+        );
+    }
+    // A line's address may have a sign-in in it: it isn't kept anywhere
+    let m3u = "#EXTM3U\n#EXTINF:1,Nobody - Secret\nhttp://nas:8096/stream?api_key=hunter2\n";
+    let uri = "/v1/playlists/import/file?file=nas.m3u&import_id=nas";
+    let (st, r) = upload(&app, uri, m3u.into()).await;
+    assert_eq!((st, r["kept"].as_u64()), (StatusCode::OK, Some(1)), "{r}");
+    have += 1;
+    let kept: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT group_concat(value) FROM settings) || (SELECT group_concat(json) FROM music_posts)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        kept.contains(r["id"].as_str().unwrap()) && !kept.contains("hunter2"),
+        "{kept}"
+    );
+    // The note can't be written: the collection isn't there either, and the import can be sent again
+    let sql = "CREATE TRIGGER broken BEFORE INSERT ON settings WHEN NEW.key = 'imports.done'
+               BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;";
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    let uri = "/v1/playlists/import/file?file=Mix.csv&import_id=three";
+    let (st, r) = upload(&app, uri, list.into()).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{r}");
+    assert_eq!(count(app.clone()).await, have);
+}
+
 /// An album with no MusicBrainz ids gets its cover from Apple's iTunes Search API, but only
 /// from a result whose title and artist match (mocked here), once, then from the art dir.
 #[tokio::test]

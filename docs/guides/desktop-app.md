@@ -37,19 +37,21 @@ there, or from the device maker's system update, and open the app again.
 
 The app opens on a connect page. Use one of these:
 
-- **On this network:** nodes on your home network are listed. Click yours and enter the access
-  token once.
-- **Or connect by address:** type the node's address (for example `192.168.1.10:7788`) and the token.
 - **Sign in with Pubky Ring:** once the node is signed in to Pubky (**Settings › My accounts**
-  on the node), the app finds it through your Pubky account, at home or away.
+  on the node), the app finds it through your Pubky account, at home or away. You approve twice: once
+  for your account, once for the node.
+- **Connect to a node by address:** open it to see the nodes on your home network. Click yours and
+  enter the access token once, or type the node's address (for example `192.168.1.10:7788`) and the
+  token.
 
 The app remembers the node. If the node's address changes (a new IP from the router), the app
 finds it again on the network by itself.
 
 ## Without a node (Android)
 
-On Android the app also works with no node: under **No node?** on the connect page, choose **Use
-without a node** and sign in with Pubky Ring. This is phone mode. The app plays on the phone from your
+On Android the app also works with no node: choose **Sign in with Pubky Ring** on the connect page. If
+your account has no node, the app opens by itself after that one approval; if your node doesn't answer,
+choose **Use on this phone**. This is phone mode. The app plays on the phone from your
 own TIDAL and Qobuz accounts and from songs you add to the phone. It keeps what you do on your Pubky
 homeserver, so a node you add later has it too.
 

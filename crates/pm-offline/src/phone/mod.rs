@@ -191,7 +191,7 @@ impl Phone {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(std::io::Error::other)?;
-        Ok(Arc::new(Self {
+        let p = Arc::new(Self {
             dir: c.dir,
             key: new_key(),
             store,
@@ -214,7 +214,25 @@ impl Phone {
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
             life: Default::default(),
-        }))
+        });
+        if p.songs.needs_repair() {
+            // Songs kept before their length could be read (they showed 0:00): worked out beside
+            // everything else. It ends with phone mode: nobody else holds the backend then
+            let phone = p.clone();
+            p.songs.repair_starts();
+            let started = std::thread::Builder::new()
+                .name("phone-songs-repair".into())
+                .spawn(move || {
+                    phone
+                        .songs
+                        .repair_missing_durations(&|| Arc::strong_count(&phone) > 1);
+                });
+            if let Err(e) = started {
+                tracing::warn!("phone mode: the songs' lengths wait for the next start: {e}");
+                p.songs.repair_missing_durations(&|| false);
+            }
+        }
+        Ok(p)
     }
 
     /// Phone mode was left (Settings › Connect to a node): its sync ends, a code sign-in waiting

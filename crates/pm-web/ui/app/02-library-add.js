@@ -29,10 +29,12 @@
       id = r.id; offset = r.offset || 0; chunk = r.chunk_size || chunk; upSet(key, id);
     }
     for (;;) {
-      const res = await fetch(`/v1/library/uploads/${encodeURIComponent(id)}?offset=${offset}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: f.slice(offset, offset + chunk) });
+      let res;
+      try { res = await fetch(`/v1/library/uploads/${encodeURIComponent(id)}?offset=${offset}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: f.slice(offset, offset + chunk) }); }
+      catch { await fileRead(f.slice(offset, offset + 1)); throw new Error("Can’t reach the node."); }
       const j = await res.json().catch(() => ({}));
       if (res.status === 409 && j.offset != null) { offset = j.offset; continue; }
-      if (!res.ok) throw Object.assign(new Error(humanError(j.error || `the node answered ${res.status}`, '/library/uploads')), { status: res.status });
+      if (!res.ok) throw Object.assign(new Error(j.error ? humanError(j.error, '/library/uploads') : `The node answered ${res.status}`), { status: res.status });
       offset = j.offset; u.done = Math.min(offset, f.size); drawUploads();
       if (j.state === 'failed') throw new Error(j.error || 'the homeserver did not take it');
       if (j.state === 'stored' || j.state === 'storing' || offset >= f.size) break;
@@ -170,7 +172,15 @@
   const pageWork = { started: {}, busy: {} };
   const pageAct = (fn) => async (...a) => { const at = location.pathname; pageWork.started[at] = (pageWork.started[at] || 0) + 1; pageWork.busy[at] = (pageWork.busy[at] || 0) + 1; try { return await fn(...a); } finally { pageWork.busy[at]--; } };
   const PL_IMPORT_LIMIT = 180000; // ms
+  // A chosen file's bytes. A file saved again, moved or deleted since it was chosen can't be read any more
+  const noFile = (status) => (status === 413 ? 'This file is too big for the node.' : `The node answered ${status}.`); // (refused before it was read)
+  const fileRead = (f) => f.arrayBuffer().catch(() => { throw new Error("This file can’t be read any more. Choose it again."); });
   const PL_FILES = ['libplimport', 'plimport'];
+  // An import's id, by its file: sent again after its answer was lost (by Try again, or the same file
+  // chosen again), the node answers with the collection it made and makes no second one. Answered, the
+  // file is done with: chosen again, it is a new import
+  const importIds = new Map();
+  const importId = (f) => { const k = upKey(f); if (!importIds.has(k)) importIds.set(k, [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')); return importIds.get(k); };
   const plImportLook = () => PL_FILES.forEach((id) => {
     const input = document.getElementById(id); const lab = input && input.closest('label'); if (!lab) return;
     const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
@@ -191,9 +201,11 @@
     const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), PL_IMPORT_LIMIT);
     try {
       const j = await (async () => {
-        const r = await fetch('/v1/playlists/import/file?file=' + encodeURIComponent(f.name), { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() });
-        const b = await r.json().catch(() => ({})); if (!r.ok || !b.id) throw new Error(b.error || `The node answered ${r.status}`);
-        libWrote(); return b;
+        const body = await fileRead(f); const maybeIn = 'Collections shows whether it is in.'; // (without the node's own answer it may be)
+        const r = await fetch(`/v1/playlists/import/file?file=${encodeURIComponent(f.name)}&import_id=${importId(f)}`, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body })
+          .catch((e) => { if (ac.signal.aborted) throw e; throw new Error(`Can’t reach the node. ${maybeIn}`); });
+        const b = await r.json().catch(() => ({})); if (!r.ok || !b.id) throw new Error(b.error ? humanError(b.error) : r.ok || r.status >= 500 ? `The node answered ${r.status}. ${maybeIn}` : noFile(r.status));
+        libWrote(); importIds.delete(upKey(f)); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
       api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => {});
@@ -237,6 +249,9 @@
       + sRow('Playlists on a service', 'TIDAL, Spotify, Deezer and the others: open the playlist on Sources and choose Import.', '<button class="btn ghost" data-view-go="sources">Open Sources</button>'))
       + importTab;
   };
+  // Key of files sent to Move from Roon's Import whose answer never came (kept across page visits so
+  // leaving Import to look in Collections or Bookmarks doesn't drop the warning; chosen again, it is another File)
+  const roonLost = new Set();
   const bindImport = () => {
     const pi = $('#libplimport');
     bindPlaylistFile(pi, 'libplout');
@@ -249,63 +264,112 @@
       // A screen reader hears #roonsay only: what started, then one line with the outcome, not
       // every "Checking 2 of 3…" or the whole list of files.
       let roonSeq = 0; let roonFiles = []; let roonOk = []; let roonDone = false;
+      const roonMatches = new WeakMap();
       // (Emptied first and filled a frame later, so the same words twice are read twice.)
       let roonSaid = 0;
       const roonSay = (s, t) => { if (!s || !s.isConnected) return; const n = ++roonSaid; s.textContent = ''; if (t) requestAnimationFrame(() => { if (n === roonSaid) s.textContent = t; }); };
       const roonCtl = () => ['#roonfiles', '#roonfav', '#roonpl', '#roontags'].map((q) => $(q)).filter(Boolean);
       const roonRun = pageAct(async (dry) => {
         const files = dry ? roonFiles : roonOk; const out = $('#roonout'); const go = $('#roongo');
+        const hadFocus = document.activeElement && (document.activeElement.id === 'roongo' ? 'go' : document.activeElement.hasAttribute('data-roon-again') ? 'again' : null);
         // (this run's own status line and controls: a run left behind by leaving Import says nothing
         // over a newer one and frees none of its controls)
         const sayEl = $('#roonsay'); const tell = (t) => { if (out.isConnected) roonSay(sayEl, t); }; const ctl = roonCtl();
         const seq = ++roonSeq; go.disabled = true;
         if (!files.length) { out.innerHTML = ''; tell(''); return; }
-        const opts = `favourites=${$('#roonfav').checked}&playlist=${$('#roonpl').checked}&tags=${$('#roontags').checked}&dry_run=${dry}`;
+        const favOn = $('#roonfav').checked; const plOn = $('#roonpl').checked; const tagsOn = $('#roontags').checked;
+        const anyOpt = favOn || plOn || tagsOn;
+        const opts = `favourites=${favOn}&playlist=${plOn}&tags=${tagsOn}&dry_run=${dry}`;
         // What it is doing goes on the first line; the last results stay, dimmed, so the page keeps its height
         const say = (html) => { $$('.roonfile', out).forEach((e) => e.classList.add('stale')); const s = $('[data-roonstate]', out); if (s) s.outerHTML = html; else out.insertAdjacentHTML('afterbegin', html); };
-        const parts = []; const ok = []; let matched = 0; let rows = 0; let failed = false;
+        const maybeLine = '<p class="small warn-text" data-roon-maybe>Its last import may have gone through: look in Collections and Bookmarks before you import it again.</p>';
+        const parts = []; const ok = []; let matched = 0; let rows = 0; let failed = false; let lost = 0;
+        let favs = 0; let tags = 0; let pls = 0; let unknown = 0;
         const many = files.length > 1 ? ` ${fmtCount(files.length)} files` : '';
         tell(dry ? `Checking${many}…` : `Importing${many}…`);
         if (!dry) ctl.forEach((e) => { e.disabled = true; });
         try {
           for (const [i, f] of files.entries()) {
             say(`<p class="muted small" data-roonstate><span class="spin"></span> ${dry ? 'Checking' : 'Importing'}${files.length > 1 ? ` ${i + 1} of ${files.length}` : ''}…</p>`);
+            const wasLost = roonLost.has(upKey(f)); let justLost = false;
             try {
-              const res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body: await f.arrayBuffer() });
-              const r = await res.json(); if (!res.ok) throw new Error(r.error || res.status);
-              if (!dry) libWrote();
+              const body = await fileRead(f); let res;
+              // (an import without the node's own answer may be in all the same)
+              const noAnswer = (why) => { if (dry) throw new Error(why); lost++; justLost = true; roonLost.add(upKey(f)); libWrote(); throw new Error(`${why} This file may be imported all the same: look in Collections and Bookmarks before you try again.`); };
+              try { res = await fetch(`/v1/import/roon?file=${encodeURIComponent(f.name)}&${opts}${dry ? '' : `&import_id=${importId(f)}`}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) }, body }); }
+              catch { noAnswer('Can’t reach the node.'); }
+              const r = await res.json().catch(() => null);
+              if (!res.ok) { if (r && r.error) throw new Error(humanError(r.error)); if (res.status < 500) throw new Error(noFile(res.status)); noAnswer(`The node answered ${res.status}.`); }
+              if (!r || typeof r !== 'object') noAnswer('The node sent an unreadable answer.');
+              if (!dry) { libWrote(); roonLost.delete(upKey(f)); importIds.delete(upKey(f)); }
+              if (dry) roonMatches.set(f, r.matched || 0);
+              const fFavs = r.favourites || r.bookmarks || 0; const fTags = r.tags_added || 0; const fPl = r.playlist ? 1 : 0;
+              favs += fFavs; tags += fTags; pls += fPl; if (r.kind !== 'playlist' || plOn) unknown += r.not_identified || 0; // (a playlist with collections off: that is why, not its songs)
               const kind = { tracks: 'Tracks', albums: 'Albums', playlist: `Playlist “${r.name || f.name}”` }[r.kind] || r.kind;
-              const did = [r.favourites ? `${r.favourites} bookmark${r.favourites === 1 ? '' : 's'}${dry ? ' to add' : ' added'}` : '', r.tags_added ? `${r.tags_added} tag${r.tags_added === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ' put on Pubky'}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
+              const did = [fFavs ? `${fFavs} bookmark${fFavs === 1 ? '' : 's'}${dry ? ' to add' : ''}` : '', fTags ? `${fTags} tag${fTags === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ''}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
               const row = `<div class="roonfile"><div class="name">${esc(f.name)} <span class="muted small">${esc(kind)}</span></div><p class="small">${fmtCount(r.matched)} of ${fmtCount(r.rows)} matched this library${did ? ' · ' + esc(did) : ''}</p>`
+                + (dry && roonLost.has(upKey(f)) ? maybeLine : '')
                 + (r.tags_found.length ? `<p class="muted small">Roon tags: ${r.tags_found.slice(0, 12).map(([l, c]) => `${esc(l)} (${c})`).join(', ')}${r.tags_found.length > 12 ? '…' : ''}</p>` : '')
                 + (r.misses.length ? `<details class="small"><summary>${r.unmatched + r.not_identified} not moved, and why</summary><ul class="misses">${r.misses.map((m) => `<li><strong>${esc(m.what)}</strong>: ${esc(m.reason)}</li>`).join('')}</ul></details>` : '') + '</div>';
               // (counted, and offered to Import, only once its answer could be read in full)
               matched += r.matched; rows += r.rows; ok.push(f); parts.push(row);
-            } catch (e) { failed = true; parts.push(`<div class="roonfile"><div class="name">${esc(f.name)}</div><p class="small joberr">${esc(e.message)}</p></div>`); }
+            } catch (e) { failed = true; parts.push(`<div class="roonfile"><div class="name">${esc(f.name)}</div><p class="small joberr">${esc(e.message)}</p>${wasLost && !justLost ? maybeLine : ''}</div>`); }
             if (dry && seq !== roonSeq) return; // (a newer check is on its way)
           }
         } finally { if (!dry) ctl.forEach((e) => { e.disabled = false; }); }
-        // (files whose check failed, not sent by Import: they stay chosen, for Check again)
-        const left = dry ? 0 : roonFiles.length - files.length;
-        if (dry) roonOk = ok; else if (left) roonFiles = roonFiles.filter((f) => !files.includes(f)); else roonDone = true;
+        // (files whose check or import failed are kept for retry; only files that succeeded are done)
+        const importFailed = dry ? [] : files.filter((f) => !ok.includes(f));
+        const dryFailed = dry ? [] : roonFiles.filter((f) => !files.includes(f));
+        const remaining = dry ? [] : roonFiles.filter((f) => !ok.includes(f));
+        const left = dryFailed.length;
+        if (dry) roonOk = ok;
+        else if (remaining.length) { roonFiles = remaining; roonOk = importFailed; roonDone = false; }
+        else roonDone = true;
+        const retryMatched = !dry && importFailed.reduce((s, f) => s + (roonMatches.get(f) || 0), 0);
         const leftWords = left === 1 ? ' The file whose check failed was left out.' : left ? ` The ${fmtCount(left)} files whose check failed were left out.` : '';
+        const againWord = dryFailed.length ? `Check ${remaining.length === 1 ? 'it' : 'them'} again` : retryMatched ? 'Try again' : 'Check again';
+        const wrote = favs + tags + pls;
+        // (how many are in now: the node counts one that was in before too, so not "added")
+        const didSum = [favs ? countOf(favs, 'bookmarks') : '', tags ? countOf(tags, 'tags') : '', pls ? countOf(pls, 'collections') : ''].filter(Boolean).join(', ');
+        const noneYet = `Nothing was imported: ${fmtCount(unknown)} need${unknown === 1 ? 's' : ''} identifying first.`;
+        const unclear = lost === 1 && files.length === 1
+          ? 'It isn’t clear whether this was imported.'
+          : `For ${countOf(lost, 'files')} it isn’t clear whether ${lost === 1 ? 'it was' : 'they were'} imported${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.`;
+        const importSaid = lost ? (wrote ? `Imported ${didSum}, but for ${countOf(lost, 'files')} that isn’t clear${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.` : unclear)
+          : !wrote ? (matched && !failed ? (unknown ? noneYet : 'Nothing was imported for the chosen options.') : 'Nothing was imported.')
+            : importFailed.length ? `Imported ${didSum}, except ${countOf(importFailed.length, 'files')}.` : `Imported: ${didSum}.`;
         out.innerHTML = (dry ? `<p class="muted small" data-roonstate>${failed ? 'Not every file could be checked; nothing changed yet. <button class="lnk" data-roon-again>Check again</button>' : 'Checked: nothing changed yet.'}</p>`
-          : `<p class="small" data-roonstate>${matched ? 'Imported.' : 'Nothing was imported.'}${leftWords}${left ? ` <button class="lnk" data-roon-again>Check ${left === 1 ? 'it' : 'them'} again</button>` : ''}</p>`) + parts.join('');
-        const again = $('[data-roon-again]', out); if (again) again.onclick = () => roonRun(true);
-        go.disabled = !dry || !matched || roonDone;
+          : `<p class="small" data-roonstate>${importSaid}${leftWords}${remaining.length ? ` <button class="lnk" data-roon-again>${againWord}</button>` : ''}</p>`) + parts.join('');
+        const again = $('[data-roon-again]', out); if (again) again.onclick = () => roonRun(dry || dryFailed.length > 0 || !retryMatched);
+        go.disabled = !anyOpt || (dry ? (!matched || roonDone) : !retryMatched);
         const nothing = dry && !matched && !failed;
         if (nothing) out.insertAdjacentHTML('afterbegin', '<p class="small">Nothing in these files matched this library yet: scan your music folders first (Your library › Node library), then choose the files again.</p>');
+        else if (dry && !anyOpt && matched) out.insertAdjacentHTML('afterbegin', '<p class="small">Tick Bookmarks, collections or tags to import.</p>');
         const tally = `${fmtCount(matched)} of ${fmtCount(rows)} matched this library`;
-        tell(nothing ? 'Checked: nothing in these files matched this library yet. Scan your music folders first, then choose the files again.'
-          : dry ? (failed ? `Not every file could be checked${matched ? `; in the others, ${tally}` : ''}. Nothing changed yet.${matched ? ' Import is ready for those.' : ''} Check again is above the results.`
-            : `Checked: ${tally}. Nothing changed yet${roonDone ? '' : '; Import is ready'}.`)
-            : (!matched ? (failed ? 'Nothing was imported. The results say why.' : 'Nothing was imported: nothing in these files matched this library.')
-              : !failed ? `Imported: ${tally}.` : `Imported what matched (${tally}), but not every file could be imported. The results say which.`) + leftWords + (left ? ' Check again is above the results.' : ''));
-        if (!dry) { state.playlists = await api('GET', '/playlists').catch(() => state.playlists); }
+        const maybeN = dry ? files.filter((f) => roonLost.has(upKey(f))).length : 0;
+        const maybeSay = maybeN ? ` ${maybeN === 1 && files.length === 1 ? 'Its' : maybeN === files.length ? 'Their' : `For ${countOf(maybeN, 'files')}, the`} last import may have gone through: look in Collections and Bookmarks before you import again.` : '';
+        tell((nothing ? 'Checked: nothing in these files matched this library yet. Scan your music folders first, then choose the files again.'
+          : dry ? (failed ? `Not every file could be checked${matched ? `; in the others, ${tally}` : ''}. Nothing changed yet.${matched && anyOpt ? ' Import is ready for those.' : ''} Check again is above the results.`
+            : `Checked: ${tally}. Nothing changed yet${roonDone ? '' : !anyOpt ? '; tick an option to import' : '; Import is ready'}.`)
+            : (lost ? `${wrote ? `Imported ${didSum}, but for ${countOf(lost, 'files')} that isn’t clear${importFailed.length > lost ? `, and ${countOf(importFailed.length - lost, 'files')} failed` : ''}.` : unclear} The results say more.`
+              : !wrote ? (failed ? 'Nothing was imported. The results say why.' : matched ? (unknown ? noneYet : 'Nothing was imported: nothing in these files to add for the chosen options.') : 'Nothing was imported: nothing in these files matched this library.')
+              : !failed ? `Imported: ${didSum} (${tally}).` : `Imported ${didSum} (${tally}), but not every file could be imported. The results say which.`) + leftWords + (remaining.length ? ` ${againWord} is above the results.` : '')) + maybeSay);
+        if (hadFocus && out.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+          const target = (hadFocus === 'again' && $('[data-roon-again]', out))
+            || (!go.disabled && go)
+            || $('[data-roon-again]', out)
+            || $('#roonfiles');
+          if (target) target.focus({ preventScroll: true });
+        }
+        // (not waited for: Import would stay busy, and drop a press, until it is answered)
+        if (!dry) api('GET', '/playlists').then((p) => { state.playlists = p; }).catch(() => {});
       });
       $('#roonfiles').onchange = (e) => { roonFiles = [...(e.target.files || [])]; e.target.value = ''; roonDone = false; roonRun(true); };
       ['#roonfav', '#roonpl', '#roontags'].forEach((q) => { $(q).onchange = () => { if (!roonDone) roonRun(true); }; });
       $('#roongo').onclick = () => roonRun(false);
+      // (the focus moves on by itself after a run, from Check again to Import: an Enter still held presses nothing there)
+      const heldKey = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('#roonfiles, #roongo, [data-roon-again]')) e.preventDefault(); };
+      ['#roonfiles', '#roongo', '#roonout'].forEach((q) => { $(q).onkeydown = heldKey; });
   };
   // The chosen tab's content, as the tab panel the tabs control
   const libPanel = (tab, html) => `<div id="libpanel" role="tabpanel" aria-labelledby="libtab-${tab}">${html}</div>`;

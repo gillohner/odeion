@@ -2603,14 +2603,69 @@ pub(crate) fn keep_stream(cache: &mut Vec<CachedStream>, entry: CachedStream) {
     cache.push(entry);
 }
 
+/// The longest name a player may give itself (more is no name).
+const PLAYER_MAX: usize = 64;
+
+/// Who asks for a stream, and with which of its choices: the app's player in headers, a page's in
+/// the address (`pmp`, `pms`).
+pub(crate) fn stream_player(
+    headers: &axum::http::HeaderMap,
+    query: Option<&str>,
+) -> (Option<String>, Option<u64>) {
+    let header_s = |k: &str| {
+        headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= PLAYER_MAX)
+            .map(str::to_string)
+    };
+    let mut player = header_s("x-pm-player");
+    let mut seq = header_s("x-pm-seq").and_then(|s| s.parse::<u64>().ok());
+    if let Some(q) = query {
+        for part in q.split('&') {
+            if let Some(v) = part
+                .strip_prefix("pmp=")
+                .filter(|v| !v.is_empty() && v.len() <= PLAYER_MAX && player.is_none())
+            {
+                player = Some(v.to_string());
+            } else if let Some(v) = part.strip_prefix("pms=").filter(|_| seq.is_none()) {
+                seq = v.parse::<u64>().ok();
+            }
+        }
+    }
+    (player, seq)
+}
+
 /// `GET /v1/sources/tidal/stream/{id}`: the track as one `audio/mp4` body
 /// with a known length and byte ranges, so browsers (the web UI's own zone)
 /// can play, pause and seek it like a file. Same rules as node playback
 /// (sign-in, previews, DRM refused).
+pub(crate) async fn stream_route(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    stream_with_query(s, caller, id, raw_query.as_deref(), headers).await
+}
+
+#[cfg(test)]
 pub(crate) async fn stream(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    stream_with_query(s, caller, id, None, headers).await
+}
+
+async fn stream_with_query(
+    s: Arc<NodeState>,
+    caller: crate::accounts::Caller,
+    id: String,
+    raw_query: Option<&str>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -2631,6 +2686,7 @@ pub(crate) async fn stream(
             .find(|(k, _, _, _)| *k == key)
             .map(|(_, _, b, mime)| (b.clone(), mime.clone()))
     };
+    let (player, seq) = stream_player(&headers, raw_query);
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
@@ -2640,9 +2696,13 @@ pub(crate) async fn stream(
         // The app's player asking for the next song while one plays: an early open (it waits for
         // the account's download under way, however long)
         ahead: headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1"),
+        player: player.as_deref(),
+        seq,
     };
-    let Ok(cached) = s.streams.kept(ask, find).await else {
-        return Ok(crate::growing::come_back_later());
+    let cached = match s.streams.kept(ask, find).await {
+        Ok(c) => c,
+        Err(crate::growing::StartErr::Overtaken) => return Ok(crate::growing::overtaken()),
+        Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
     };
     // Full tracks (unofficial) first when switched on; any trouble falls back to the official
     // stream (a preview), as on the node. The fetch runs on its own (one per track and person,
@@ -2707,8 +2767,10 @@ pub(crate) async fn stream(
                 );
             },
         );
-        let Ok((fetch, rx)) = started.await else {
-            return Ok(crate::growing::come_back_later());
+        let (fetch, rx) = match started.await {
+            Ok(v) => v,
+            Err(crate::growing::StartErr::Overtaken) => return Ok(crate::growing::overtaken()),
+            Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
         };
         match crate::growing::answer(fetch, rx, &headers).await {
             crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
@@ -2799,8 +2861,10 @@ pub(crate) async fn stream(
                     );
                 },
             );
-            let Ok((fetch, rx)) = started.await else {
-                return Ok(crate::growing::come_back_later());
+            let (fetch, rx) = match started.await {
+                Ok(v) => v,
+                Err(crate::growing::StartErr::Overtaken) => return Ok(crate::growing::overtaken()),
+                Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
             };
             let (bytes, mime) = crate::growing::whole(fetch, rx).await.map_err(upstream)?;
             tracing::info!(track = %id, bytes = bytes.len(), presentation = %m.presentation, "TIDAL stream fetched for a browser");

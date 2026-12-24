@@ -1040,6 +1040,9 @@ pub struct ImportFileQuery {
     /// `m3u`, `csv` or `xlsx` when the name does not say.
     #[serde(default)]
     pub format: Option<String>,
+    /// An id for this import: sent again with it, the file makes no second collection.
+    #[serde(default)]
+    pub import_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2305,6 +2308,9 @@ pub struct RoonImportQuery {
     /// A playlist export becomes a playlist (default true).
     #[serde(default)]
     pub playlist: Option<bool>,
+    /// An id for this import: sent again with it, a playlist export makes no second playlist.
+    #[serde(default)]
+    pub import_id: Option<String>,
 }
 
 /// One row that did not come over, and why.

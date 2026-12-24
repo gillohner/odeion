@@ -13,8 +13,9 @@
 //! The column names come from Roon's documentation of its export and have to be checked against a
 //! real export when one is available (`~/roon-export/`).
 
-use crate::import::{open_xlsx, parse_duration, split_record, ImportError};
-use calamine::{DataType, Reader};
+use crate::import::{
+    named, parse_duration, read_table, read_workbook, split_record, text_of, ImportError, LINES_MAX,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,82 +154,35 @@ fn row(cells: &[String], c: &Cols) -> Option<RoonRow> {
     (r.title.is_some() || r.album.is_some()).then_some(r)
 }
 
-/// A sheet's name (when it is not "Sheet1") and its rows as text.
-type Table = (Option<String>, Vec<Vec<String>>);
-
-/// The sheets of a workbook, or the one table of a CSV, as text rows.
-fn tables(bytes: &[u8], file_name: Option<&str>) -> Result<Vec<Table>, ImportError> {
-    let is_xlsx =
-        bytes.starts_with(b"PK\x03\x04") || file_name.is_some_and(|n| n.to_lowercase().ends_with(".xlsx"));
-    if is_xlsx {
-        let mut wb = open_xlsx(bytes)?;
-        return Ok(wb
-            .worksheets()
-            .into_iter()
-            .map(|(sheet, range)| {
-                let rows = range
-                    .rows()
-                    .map(|r| {
-                        r.iter()
-                            .map(|c| {
-                                if c.is_empty() {
-                                    String::new()
-                                } else if let Some(s) = c.as_string() {
-                                    s
-                                } else {
-                                    c.to_string()
-                                }
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let name = (!sheet.to_lowercase().starts_with("sheet")).then_some(sheet);
-                (name, rows)
-            })
-            .collect());
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| ImportError::NotText)?;
-    let text = text.trim_start_matches('\u{feff}');
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let delim = lines
-        .iter()
-        .take(10)
-        .flat_map(|l| [',', '\t', ';'].map(|d| (d, l.matches(d).count())))
-        .max_by_key(|(_, n)| *n)
-        .map(|(d, _)| d)
-        .unwrap_or(',');
-    Ok(vec![(
-        None,
-        lines.iter().map(|l| split_record(l, delim)).collect(),
-    )])
-}
-
 /// Read a Roon export (Excel or CSV) and tell which kind it is.
 pub fn parse_roon(bytes: &[u8], file_name: Option<&str>) -> Result<RoonExport, ImportError> {
-    for (name, rows) in tables(bytes, file_name)? {
-        // Roon writes a title row above the header: the header is the first row with known columns
-        let Some(h) = rows.iter().take(10).position(|r| columns(r).is_some()) else {
-            continue;
-        };
-        let c = columns(&rows[h]).expect("checked");
-        let out: Vec<RoonRow> = rows[h + 1..].iter().filter_map(|r| row(r, &c)).collect();
-        if out.is_empty() {
-            continue;
-        }
-        let kind = match (c.title.is_some(), c.library) {
-            (false, _) => RoonKind::Albums,
-            (true, true) => RoonKind::Tracks,
-            (true, false) => RoonKind::Playlist,
-        };
-        return Ok(RoonExport {
-            kind,
-            name,
-            rows: out,
-        });
-    }
-    Err(ImportError::NoTitleColumn(
-        "the export (no title or album column)",
-    ))
+    let is_xlsx =
+        bytes.starts_with(b"PK\x03\x04") || file_name.is_some_and(|n| n.to_lowercase().ends_with(".xlsx"));
+    let read = if is_xlsx {
+        read_workbook(bytes, LINES_MAX, columns, row)?.map(|(sheet, c, rows)| (named(sheet), c, rows))
+    } else {
+        let text = text_of(bytes)?.trim_start_matches('\u{feff}');
+        let lines = text.lines().filter(|l| !l.trim().is_empty());
+        let delim = lines
+            .clone()
+            .take(10)
+            .flat_map(|l| [',', '\t', ';'].map(|d| (d, l.matches(d).count())))
+            .max_by_key(|(_, n)| *n)
+            .map(|(d, _)| d)
+            .unwrap_or(',');
+        read_table(lines.map(|l| split_record(l, delim)), columns, row).map(|(c, rows)| (None, c, rows))
+    };
+    let (name, c, rows) = read
+        .filter(|(_, _, rows)| !rows.is_empty())
+        .ok_or(ImportError::NoTitleColumn(
+            "the export (no title or album column)",
+        ))?;
+    let kind = match (c.title.is_some(), c.library) {
+        (false, _) => RoonKind::Albums,
+        (true, true) => RoonKind::Tracks,
+        (true, false) => RoonKind::Playlist,
+    };
+    Ok(RoonExport { kind, name, rows })
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ const song = (id, title) => ({ ...fx.track, id, title, canonical_uri: `https://m
 // Alpha and Charlie play from the library, Bravo and Delta from TIDAL
 const SONGS = { A: song(1, 'Alpha'), B: song(2, 'Bravo'), C: song(3, 'Charlie'), D: song(4, 'Delta') };
 const FROM = { A: 'library', B: 'tidal', C: 'library', D: 'tidal' };
-const NAMES = { f1: 'Next shown', f2: 'Last shown', f3: 'Chip emptied', f4: 'Failed answer' };
+const NAMES = { f1: 'Next shown', f2: 'Last shown', f3: 'Chip emptied', f4: 'Failed answer', f5: 'Retry navigation' };
 const sum = (id, n) => ({ ...fx.summary, id, name: NAMES[id], items: n });
 const detailOf = (id, keys) => ({ summary: sum(id, keys.length), playlist: { ...sum(id, keys.length), items: keys.map((k) => ({ uri: SONGS[k].canonical_uri })) }, tracks: keys.map((k) => (FROM[k] === 'library' ? SONGS[k] : null)), entries: keys.map((k) => ({ kind: 'track', uri: SONGS[k].canonical_uri })), local_tracks: [] });
 const pfOf = (keys) => ({ order: { order: ['library', 'tidal'], services: [{ id: 'library', name: 'Your library', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] }, own_order: false, items: keys.map((k, i) => ({ index: i, uri: SONGS[k].canonical_uri, title: SONGS[k].title, artist: 'Sefa', duration_ms: 240000, track_id: FROM[k] === 'library' ? SONGS[k].id : null, stream_uri: FROM[k] === 'tidal' ? `tidal:track:${SONGS[k].id}` : null, plays_from: { service: FROM[k], label: FROM[k] === 'library' ? 'Your library' : 'TIDAL' }, sources: [] })) });
@@ -32,7 +32,9 @@ async function run(browser, width, android) {
   const tag = `${width}${android ? '-android' : ''}`; const phone = width < 600;
   const { page, context } = await fx.create(browser, width, { mobile: phone });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
-  const lists = { f1: ['A', 'B', 'C', 'D'], f2: ['A', 'B', 'C', 'D'], f3: ['A', 'B', 'C'], f4: ['A', 'B', 'C', 'D'] }; const writes = []; let pfFails = false;
+  const lists = { f1: ['A', 'B', 'C', 'D'], f2: ['A', 'B', 'C', 'D'], f3: ['A', 'B', 'C'], f4: ['A', 'B', 'C', 'D'], f5: ['A', 'B', 'C', 'D'] }; const writes = []; let pfFails = false; let pfHold = null;
+  // (the answer waits until it is let go, however slow the machine is)
+  const hold = () => { let go; pfHold = new Promise((r) => { go = r; }); return () => { pfHold = null; go(); }; };
   await page.route('**/v1/pubky', (r) => json(r, { user: null, sync: { running: false } }));
   await page.route('**/v1/storage', (r) => json(r, { homeserver: { mode: 'none' }, saving: { state: 'saved' } }));
   await page.route(/\/v1\/playlists\/(f\d+)(\/.*)?$/, async (r) => {
@@ -40,7 +42,7 @@ async function run(browser, width, android) {
     const [, , , id, ...rest] = u.pathname.split('/'); const sub = rest.join('/');
     if (m === 'DELETE' && sub.startsWith('items/')) { const k = Number(sub.split('/')[1]); writes.push(`${id} DELETE ${k}`); lists[id].splice(k, 1); return json(r, {}); }
     if (m !== 'GET') return r.fallback();
-    if (sub === 'play-from') return pfFails ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) }) : json(r, pfOf(lists[id]));
+    if (sub === 'play-from') { if (pfHold) await pfHold; return pfFails ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) }) : json(r, pfOf(lists[id])); }
     if (!sub) return json(r, detailOf(id, lists[id]));
     return r.fallback();
   });
@@ -114,10 +116,55 @@ async function run(browser, width, android) {
     check((await shown()) === 'Alpha,Charlie,Untitled', `${tag}: with no answer the rows show unfiltered (${await shown()})`);
     check((await chipOn()) === 'none', `${tag}: and no chip shows on while there is no answer (${await chipOn()})`);
     await page.screenshot({ path: path.join(SHOTS, `after-failed-answer-${tag}.png`) });
-    pfFails = false;
-    await page.click('#pfretry');
+    // Retry via keyboard while still failing (> 1.2 s so #pfretry disappears into the skeleton): focus returns to #pfretry
+    let release = hold();
+    await page.focus('#pfretry');
+    await page.keyboard.press('Enter');
+    check(await until(async () => !(await retry()), 8000), `${tag}: Try again starts a slow retry`);
+    release();
+    check(await until(async () => (await retry()) && (await focused()) === 'button#pfretry', 4000), `${tag}: failing again keeps keyboard focus on Try again (${await focused()})`);
+    // Retry via keyboard when it succeeds (> 1.2 s): focus moves to the source filter chips, not body
+    pfFails = false; release = hold();
+    await page.focus('#pfretry');
+    await page.keyboard.press('Enter');
+    check(await until(async () => !(await retry()), 8000), `${tag}: the retry that will succeed starts`);
+    release();
     check(await until(async () => (await chipOn()) !== 'none' && (await shown()) === 'Delta', 5000), `${tag}: once an answer comes the TIDAL chip is on again (${await chipOn()}; shows ${await shown()})`);
     check(/TIDAL/.test(await chipOn()), `${tag}: the chip on is TIDAL, as chosen (${await chipOn()})`);
+    check(await until(async () => (await page.evaluate(() => !!document.activeElement?.closest?.('#plsongs .plsummary [data-pfilter]'))), 2000), `${tag}: Try again success moves keyboard focus to the filter chips (${await focused()})`);
+    // If the user clicks empty page space while a slow Try again is in flight (leaving focus on main/body,
+    // i.e. nowhere()), completing does not steal focus onto the filter chips
+    pfFails = true;
+    await keyRemove('Delta');
+    check(await until(retry, 4000), `${tag}: failing again shows Try again`);
+    pfFails = false; release = hold();
+    await page.focus('#pfretry');
+    await page.keyboard.press('Enter');
+    check(await until(async () => !(await retry()), 8000) && (await chipOn()) === 'none', `${tag}: second slow retry starts`);
+    await page.click('.hero .sub');
+    const midFocus = await focused();
+    check(midFocus === 'main#main' || midFocus === 'body', `${tag}: clicking hero sub leaves focus off controls (${midFocus})`);
+    release();
+    check(await until(async () => (await chipOn()) !== 'none', 5000), `${tag}: second retry completes`);
+    const endFocus = await focused();
+    check(endFocus === 'main#main' || endFocus === 'body', `${tag}: after user clicked away during retry, focus stays off chips (${endFocus})`);
+    // Navigating away during a slow Try again and returning via Back/Forward does not steal focus
+    pfFails = false;
+    check(await open('f5', 'Alpha,Bravo,Charlie,Delta', 'tidal'), `${tag}: the fifth collection opens (${await shown()})`);
+    pfFails = true;
+    await keyRemove('Bravo');
+    check(await until(retry, 4000), `${tag}: fifth collection shows Try again`);
+    pfFails = false; release = hold();
+    await page.focus('#pfretry');
+    await page.keyboard.press('Enter');
+    check(await until(async () => !(await retry()), 3000), `${tag}: third slow retry starts`);
+    check((await chipOn()) === 'none', `${tag}: and its answer isn't there yet`);
+    await page.click('[data-back="playlists"]');
+    check(await until(async () => /\/playlists$/.test(page.url()), 3000), `${tag}: navigated back to Collections`);
+    release();
+    await page.goBack();
+    check(await until(async () => /\/playlist\/f5$/.test(page.url()) && (await chipOn()) !== 'none', 5000), `${tag}: returned to collection after navigation`);
+    check(!(await page.evaluate(() => !!document.activeElement?.closest?.('#plsongs .plsummary [data-pfilter]'))), `${tag}: returning after navigation does not steal focus onto filter chips (${await focused()})`);
     await page.screenshot({ path: path.join(SHOTS, `after-try-again-${tag}.png`) });
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no sideways overflow after Try again`);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no sideways overflow`);

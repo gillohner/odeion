@@ -214,7 +214,8 @@ phone's network and battery.
 
 ```
 APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a TIDAL and a Qobuz account.
-1. Fresh install. On the connect page, under "No node?", tap "Use without a node" and approve in Ring.
+1. Fresh install, an account with no node. On the connect page, tap "Sign in with Pubky Ring" and
+   approve in Ring.
    The app opens Search with no node. Settings › This phone shows your Pubky.
 2. Settings › My streaming accounts › TIDAL: sign in (Sign in with TIDAL, then the code way after
    signing out). Search a song and play it: it starts within a few seconds, seek works, the next song
@@ -225,8 +226,8 @@ APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a T
    album is in its Bookmarks, and the songs are in its listen history.
 5. A fresh install takes the node's sign-in. Uninstall the app. On the node, sign out of TIDAL and sign
    in again with the built-in app (not a TIDAL client of your own), so the vault holds the node's copy,
-   not the phone's from step 2. Install again, choose "Use without a node" and approve in Ring: the
-   phone lists itself in the vault. Then, with the node's token, `POST /v1/vault/sync` on the node (it
+   not the phone's from step 2. Install again, stop the node, sign in with Pubky Ring, choose "Use on
+   this phone" and start the node: the phone lists itself in the vault. Then, with the node's token, `POST /v1/vault/sync` on the node (it
    shares its sign-ins with the new phone; by itself it does every 15 minutes), then close the app on
    the phone and open it again (a start syncs at once; else within 15 minutes): TIDAL shows signed in. The node's `GET /v1/vault` lists a
    device "Odeion on this phone".
@@ -241,7 +242,8 @@ APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a T
    library lists them; with another homeserver, the node's Bring files here offers them. Remove one there:
    the phone doesn't copy it again.
 9. Settings › This phone › Connect to a node: the connect page. Connect to your node, then come back to
-   the connect page and choose "Use without a node" again: your sign-ins and songs are still there.
+   the connect page with the node stopped, sign in with Pubky Ring and choose "Use on this phone": your
+   sign-ins and songs are still there.
 10. If anything fails: `adb logcat -s pubky-music` (lines start "phone mode:"), the phone's model and
    Android version.
 ```

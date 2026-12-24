@@ -198,6 +198,10 @@ pub struct NodeState {
             ),
         >,
     >,
+    /// Per-sign-in poll locks: two browser tabs polling the same pending id serialize here
+    /// instead of polling the relay concurrently, while different sign-ins never wait on each other.
+    pub controller_poll_locks:
+        tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When a controller log in last warmed the homeserver records (`lib::controller_login_start`,
     /// a route that needs no token): its lookups run one at a time and at most every
     /// `lib::CONTROLLER_WARM_EVERY`.
@@ -540,6 +544,7 @@ impl NodeState {
             contact: std::sync::RwLock::new(contact),
             login: tokio::sync::Mutex::new(None),
             controller_logins: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            controller_poll_locks: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             controller_warmed: tokio::sync::Mutex::new(None),
             renewals: Default::default(),
             personal_homeserver: Mutex::new(None),

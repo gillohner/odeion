@@ -106,7 +106,7 @@
         <input type="range" id="vol" min="-60" max="0" value="0" aria-label="Volume">
       </div>
       <span class="along-chip" id="along" hidden><span class="along-text" id="alongtext"><span class="along-pre">Along with </span><span id="alongname"></span></span><button class="chip along-leave" id="alongleave" aria-label="Leave, stop listening along">Leave</button></span>
-      <button class="zone-btn" id="zonebtn"><svg class="ic"><use href="#i-zone"/></svg><span id="zonename">Zone</span><svg class="ic chev"><use href="#i-chevron"/></svg></button>
+      <button class="zone-btn" id="zonebtn" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="false"><svg class="ic"><use href="#i-zone"/></svg><span id="zonename">Zone</span><svg class="ic chev"><use href="#i-chevron"/></svg></button>
     </div>
   </footer>
   <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = k.sub || ''; } } } catch (e) { /* nothing kept */ }</script>
@@ -118,7 +118,7 @@
   </nav>
 </div>
 
-<div class="popover" id="zonepop" hidden></div>
+<div class="popover" id="zonepop" hidden role="dialog" aria-label="Play to" tabindex="-1"></div>
 <div class="popover qpanel" id="qpanel" hidden role="dialog" aria-label="Sound" tabindex="-1"></div>
 <div class="popover" id="jobpop" hidden role="status"></div>
 <div class="popover" id="volpop" hidden role="dialog" aria-label="Volume"></div>
