@@ -2,7 +2,7 @@
 //   * Top-level comment Post keeps focus while in flight (aria-disabled), ignores double submit,
 //     moves focus to the fresh comment textarea on desktop/keyboard (or heading on phone tap, or
 //     Try again if reload fails), and keeps focus on Post if POST fails.
-//   * Reply Post returns focus to the parent comment's Reply button when the reply box closes,
+//   * Reply Post takes focus on to the replies' button once the reply box closes,
 //     and keeps focus on Post if POST fails.
 //   * Delete comment/reply keeps focus on Delete while in flight (and on failure), moves focus to
 //     next comment -> previous comment -> parent Reply -> comment box (or heading on phone tap),
@@ -55,6 +55,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let failPost = false;
       let failDel = false;
       let postsSent = 0;
+      let getsAsked = 0; // (reads of the comments of this page, not of replies)
 
       const { page, context, state } = await fx.create(browser, width, {
         mobile,
@@ -65,6 +66,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const req = r.request();
         const u = new URL(req.url());
         if (req.method() === 'GET') {
+          if (!u.searchParams.get('post')) getsAsked++;
           if (getGate) await getGate;
           if (failGet) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
           const p = u.searchParams.get('post');
@@ -121,6 +123,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         check(postsSent === beforeCount + 1, `${at}: duplicate Enter while in flight sends only one POST (${postsSent - beforeCount})`);
         releasePost(); postGate = null;
         await sec.locator('li.comment', { hasText: 'First try' }).waitFor();
+        check(postsSent === beforeCount + 1, `${at}: and still only one once it is listed (${postsSent - beforeCount})`);
         check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: keyboard top-level Post moves focus to fresh textarea`);
 
         if (mobile) {
@@ -137,8 +140,10 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await topBtn.focus();
         let releaseGet; getGate = new Promise((res) => { releaseGet = res; });
         failGet = true;
-        await page.keyboard.press('Enter');
-        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        // (the read after this post is out, so the post itself is done; the toast says the same words as the one before)
+        const readsBefore = getsAsked; await page.keyboard.press('Enter');
+        { const end = Date.now() + 7000; while (getsAsked === readsBefore && Date.now() < end) await sleep(20); }
+        check(getsAsked === readsBefore + 1, `${at}: the comments are read again after the post`);
         check(await page.evaluate(() => {
           const b = document.querySelector('#icomments .comments-body > form.comment-form button');
           return document.activeElement === b && !b.disabled;
@@ -185,8 +190,8 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         check((await rForm.count()) === 0, `${at}: reply form closes after posting`);
         check(await page.evaluate(() => {
           const li = [...document.querySelectorAll('#icomments li.comment')].find((x) => x.textContent.includes('First comment'));
-          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creply]');
-        }), `${at}: reply Post returns focus to parent Reply button`);
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creplies]');
+        }), `${at}: reply Post takes focus on to the parent's replies`);
 
         // 5. Delete reply failure keeps focus on Delete; deleting replies down to 0 renders "No replies yet." and returns focus to parent Reply button
         const r1Del = ann.locator('.comment-sub li.comment', { hasText: 'My reply' }).locator('[data-cdel]');
@@ -211,15 +216,29 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         }), `${at}: failed Delete keeps focus on Delete button`);
         failDel = false;
 
+        let releaseDel; delGate = new Promise((res) => { releaseDel = res; });
         await page.keyboard.press('Enter');
         await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
-        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'Delete in flight');
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments .comment-sub [data-cdel][aria-disabled="true"]') && !document.activeElement.disabled), `${at}: Delete keeps the focus while the request is out`);
+        releaseDel(); delGate = null;
         await ann.locator('.comment-sub p', { hasText: 'No replies yet.' }).waitFor();
         check((await ann.locator(':scope > .toolbar [data-creplies]').count()) === 0, `${at}: deleting last reply removes reply count button`);
         check(await page.evaluate(() => {
           const li = [...document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment')].find((x) => x.textContent.includes('First comment'));
           return document.activeElement === li?.querySelector(':scope > .toolbar [data-creply]');
         }), `${at}: deleting last reply moves focus to parent Reply button`);
+
+        // 5b. A reply posted under "No replies yet.": those words go at once, also when the replies can't be read
+        await page.keyboard.press('Enter');
+        await rForm.locator('textarea').fill('Another reply');
+        await rForm.locator('button').focus();
+        failGet = true;
+        await page.keyboard.press('Enter');
+        await ann.locator(':scope > .toolbar [data-creplies]', { hasText: '1 reply' }).waitFor();
+        await page.locator('.toast.error', { hasText: 'Nexus unavailable' }).waitFor();
+        check(await ann.locator('.comment-sub p', { hasText: 'No replies yet.' }).count() === 0, `${at}: "1 reply" has no "No replies yet." under it`);
+        failGet = false;
 
         // 6. User acting elsewhere during an in-flight POST (clicking header edge -> body on desktop, or opening tag input -> typing) prevents focus theft
         await topBox.fill('Focus elsewhere');

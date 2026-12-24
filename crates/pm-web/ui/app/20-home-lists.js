@@ -188,7 +188,7 @@
           return uriMenu(b, [it.uri || it.page], itemName(it));
         }) }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
-          try { if (await setFavourite(favRef, !isRowFav)) await render(); } catch (er) { toast(er.message, 'error'); }
+          try { if (await setFavourite(favRef, !isRowFav)) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it, null, b) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),

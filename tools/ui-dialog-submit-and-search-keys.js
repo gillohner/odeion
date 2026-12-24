@@ -36,7 +36,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       let webdavStatus = 500;
       let webdavGate = null;
       let plStatus = 500;
-      let plCalls = 0;
+      let plCalls = 0; let plGate = null;
       let plName = 'Music and notes';
       let plDesc = null;
       let albumTitle = 'Journey';
@@ -97,7 +97,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
         }
         if (r.request().method() !== 'PUT') return r.fallback();
         plCalls++;
-        const b = r.request().postDataJSON();
+        const b = r.request().postDataJSON(); if (plGate) await plGate;
         if (plStatus !== 200) return json(r, { error: 'Collection save failed' }, plStatus);
         if (typeof b.name === 'string') plName = b.name;
         if (typeof b.description === 'string') plDesc = b.description;
@@ -136,7 +136,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       await page.locator('dialog[open] .choice').filter({ hasText: 'Post' }).click();
       await page.locator('dialog[open] .choice').filter({ hasText: 'Post' }).click({ force: true });
       await page.locator('dialog[open] [data-field]').press('Enter');
-      await sleep(180);
+      await until(async () => postCalls >= 2); await sleep(180);
       const busyPost = await page.evaluate(() => {
         const b = [...document.querySelectorAll('dialog[open] .choice')].find((x) => /Post/.test(x.textContent));
         return { busy: b && b.getAttribute('aria-busy'), disabled: b && b.getAttribute('aria-disabled'), ro: document.querySelector('dialog[open] [data-field]')?.readOnly };
@@ -164,11 +164,17 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       check(failTags.open && failTags.vals.every(([, v]) => v.startsWith('New ')) && trackEditCalls === 1,
         `${at} Edit tags: PUT error keeps dialog open with all 4 edits (${JSON.stringify(failTags)})`);
 
+      // (Enter held on Save: one request, not one after each error)
+      { const n0 = trackEditCalls; await page.focus('dialog[open] [data-save]'); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        await page.keyboard.down('Enter'); await until(() => page.evaluate(() => /Disk busy/.test(document.querySelector('#toast').textContent)));
+        for (let k = 0; k < 6; k++) { await page.keyboard.down('Enter'); await sleep(40); }
+        await page.keyboard.up('Enter'); check(trackEditCalls === n0 + 1, `${at} Edit tags: Enter held on Save sends once (${trackEditCalls - n0})`); trackEditCalls = 1; }
+
       let releaseTrack; trackGate = new Promise((res) => { releaseTrack = res; });
       trackEditStatus = 200;
       await page.click('dialog[open] [data-save]');
       await page.click('dialog[open] [data-save]', { force: true });
-      await sleep(100);
+      await until(async () => trackEditCalls >= 2); await sleep(100);
       check(trackEditCalls === 2, `${at} Edit tags: duplicate Save while in flight is dropped (${trackEditCalls})`);
       releaseTrack(); trackGate = null;
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && /Saved on this node/.test((document.querySelector('#toast') || {}).textContent || '')));
@@ -237,6 +243,16 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const afterPl = await page.evaluate(() => document.activeElement && document.activeElement.id);
       check(afterPl === 'plmore', `${at} Rename collection: Enter submit after mouse open restores focus to #plmore (${afterPl})`);
 
+      // 3b-late. Rename saved after Cancel: the page shows it, and the keyboard is on the collection's ⋯
+      { let relPl; plGate = new Promise((res) => { relPl = res; }); const n0 = plCalls;
+        await page.focus('#plmore'); await page.keyboard.press('Enter');
+        await page.locator('.popover.menu .pop-item').filter({ hasText: 'Rename' }).focus(); await page.keyboard.press('Enter');
+        await page.fill('dialog[open] [data-field]', 'Late Mix'); await page.locator('dialog[open] [data-field]').press('Enter');
+        await until(async () => plCalls === n0 + 1); await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]'))); plGate = null; relPl();
+        const late = await until(() => page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() === 'Late Mix' && document.activeElement?.id === 'plmore'));
+        check(!!late, `${at} Rename collection: saved after Cancel, the page shows the name and the focus is on ⋯`); }
+
       // 3c. Collection description: PUT error preserves typed description; success draws Description section
       plStatus = 500;
       await page.click('#plmore');
@@ -277,13 +293,15 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       check(await page.evaluate(() => !!document.querySelector('dialog[open]') && document.querySelector('dialog[open] [data-field]').value === '/tmp/missing-music'),
         `${at} Add folder: POST error keeps dialog open with typed path`);
 
+      await sleep(2600); // (an error toast keeps its place for 2.5 s, and only the newest of the words behind it is said)
       let releaseFolder; folderGate = new Promise((res) => { releaseFolder = res; });
-      folderStatus = 200;
+      folderStatus = 200; const foldersAsked = folderCalls;
       await page.locator('dialog[open] .choice').filter({ hasText: 'Add folder' }).click();
-      await sleep(60);
+      check(!!(await until(async () => folderCalls === foldersAsked + 1)), `${at} Add folder: the request is out before Cancel`);
       await page.keyboard.press('Escape');
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 1500);
       releaseFolder(); folderGate = null;
+      check(!!(await until(() => page.evaluate(() => /^Folder added/.test((document.querySelector('#toast') || {}).textContent || '')))), `${at} Add folder: a folder added after Cancel is still said`);
       await sleep(150);
       const afterFolderCancel = await page.evaluate(() => ({
         path: location.pathname,
@@ -293,6 +311,16 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       }));
       check(afterFolderCancel.path === '/library' && afterFolderCancel.mineSelected === 'true' && afterFolderCancel.nodeSelected !== 'true' && !afterFolderCancel.open,
         `${at} Add folder: cancelling in flight does not switch to Node library when POST settles (${JSON.stringify(afterFolderCancel)})`);
+
+      // (an error after Cancel is said too)
+      { let relF; folderGate = new Promise((res) => { relF = res; }); folderStatus = 400; const n0 = folderCalls;
+        await page.click('#libadd'); await page.locator('dialog[open] .choice').filter({ hasText: 'Add a folder or network share' }).click();
+        await page.locator('dialog[open] .choice').filter({ hasText: 'A folder on the node’s machine' }).click();
+        await page.fill('dialog[open] [data-field]', '/tmp/gone'); await page.locator('dialog[open] [data-field]').press('Enter');
+        await until(async () => folderCalls === n0 + 1); await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]'))); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        folderGate = null; relF();
+        check(!!(await until(() => page.evaluate(() => /Folder not found/.test(document.querySelector('#toast').textContent)))), `${at} Add folder: an error after Cancel is said`); }
 
       // 4b. Add a WebDAV share: busy uses readOnly + aria-disabled without disabling button, error keeps inputs
       await page.click('#libadd');

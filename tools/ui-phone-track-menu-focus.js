@@ -51,6 +51,16 @@ const pickMenuItemByKey = async (page, label) => {
   await page.keyboard.press('Enter');
 };
 
+// (the action is done: its toast is there, and the menu is out of the history; picking an item puts the
+// focus back on its ⋯ at once, so a check right after that proves nothing)
+const said = async (page, words) => {
+  await until(() => page.evaluate((w) => document.querySelector('#toast')?.textContent.includes(w) && !(history.state && history.state.transient), words));
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+};
+
+// (the list is drawn again after the action: a ⋯ from before it still has the focus until then)
+const markOld = (page) => page.evaluate(() => { window.__olds = new Set(document.querySelectorAll('[data-act="more"], [data-smore], [data-qmore]')); });
+
 async function runWidth(browser, { width, mobile = false, android = false }) {
   const at = `${width}${android ? ' Android' : mobile ? ' phone' : ' desktop'}`;
   let favTracks = [fx.track];
@@ -66,8 +76,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
   let candGate = null;
   let editGate = null;
   let listGate = null;
-  let mineGate = null;
+  let mineGate = null; let listWaits = 0; let mineWaits = 0; let gone1 = 0; // (reads held back, deletes answered)
   let sock = null;
+  let itemGate = null; let smartTracks = [fx.track, { ...fx.track2, id: 5, title: 'Journey Finale' }];
 
   const { context, page, state } = await fx.create(browser, width, {
     mobile,
@@ -148,6 +159,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       return json(r, { uris: favUris, tracks: favTracks, albums: favAlbums, artists: favArtists, other: favOther });
     });
 
+    await page.route('**/v1/item/song/lib-1', async (r) => { if (itemGate) await itemGate; return r.fallback(); });
+    await page.route('**/v1/smart/loved/tracks', (r) => json(r, { playlist: { id: 'loved', name: 'Loved', rules: [{ field: 'bookmark', op: 'is', value: 'yes' }], matches: 'all' }, tracks: smartTracks, matched: smartTracks.length }));
+
     await page.route('**/v1/discover/describe', (r) => json(r, favOther.map((u, i) => ({
       uri: u,
       page: u,
@@ -161,7 +175,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       const u = new URL(r.request().url());
       const p = u.pathname;
       if (p === '/v1/library/tracks') {
-        if (listGate) await listGate;
+        if (listGate) { listWaits++; await listGate; }
         return json(r, { tracks: libTracks, next: null });
       }
       if (p === '/v1/library/tracks/3/candidates') {
@@ -181,7 +195,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
         return json(r, {});
       }
       if (p === '/v1/library/tracks/1' && r.request().method() === 'DELETE') {
-        libTracks = libTracks.filter((t) => t.id !== 1);
+        libTracks = libTracks.filter((t) => t.id !== 1); gone1++;
         return json(r, {});
       }
       if (p === '/v1/library/tracks/3') return json(r, libTracks.find((t) => t.id === 3) || unmatched);
@@ -195,7 +209,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     });
 
     await page.route('**/v1/me/music*', async (r) => {
-      if (mineGate) await mineGate;
+      if (mineGate) { mineWaits++; await mineGate; }
       return json(r, {
         files: mineFiles,
         count: mineFiles.length,
@@ -312,9 +326,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
     await pickMenuItemByKey(page, 'Which song is this?…');
     await page.locator('dialog[open] button.choice').first().waitFor({ state: 'visible' });
-    await page.locator('dialog[open] button.choice').first().focus();
+    await page.locator('dialog[open] button.choice').first().focus(); await markOld(page);
     await page.keyboard.press('Enter');
-    const keptAccept = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    const keptAccept = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
     check(!!keptAccept, `${at}: Songs Which song is this?… accept restores focus to row ⋯`);
 
     // 2c. Songs (/tracks): Edit tags… cancel across background redraw + save restore focus to row ⋯
@@ -340,9 +354,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
     await pickMenuItemByKey(page, 'Edit tags…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
-    await page.locator('dialog[open] [data-save]').focus();
+    await page.locator('dialog[open] [data-save]').focus(); await markOld(page);
     await page.keyboard.press('Enter');
-    const keptEditSave = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    const keptEditSave = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
     check(!!keptEditSave, `${at}: Songs Edit tags… save restores focus to row ⋯`);
 
     // 2d. Songs (/tracks): Add to collection… cancel restores focus to row ⋯
@@ -355,7 +369,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
 
     // 2e (regression guard). Songs (/tracks): Add to Bookmarks keeps focus on row ⋯
     await openMenuByKey(page, '.track[data-tid="1"] [data-act="more"]');
-    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
     const keptBookmarkAdd = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '1' && document.activeElement?.dataset.act === 'more'));
     check(!!keptBookmarkAdd, `${at}: Songs Add to Bookmarks keeps focus on row ⋯ (regression guard)`);
 
@@ -371,14 +385,14 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await sleep(1100);
     let releaseList;
     listGate = new Promise((res) => { releaseList = res; });
-    sock.send(JSON.stringify({ type: 'library_changed' }));
-    await sleep(40);
-    await openMenuByKey(page, '.track[data-tid="1"] [data-act="more"]');
+    const held0 = listWaits; sock.send(JSON.stringify({ type: 'library_changed' }));
+    check(!!(await until(() => listWaits > held0)), `${at}: a list read is on its way before Remove from library`);
+    const gone0 = gone1; await openMenuByKey(page, '.track[data-tid="1"] [data-act="more"]');
     await pickMenuItemByKey(page, 'Remove from library');
     await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
     await page.locator('dialog[open] button.choice.primary').focus();
     await page.keyboard.press('Enter');
-    await sleep(40);
+    await until(() => gone1 > gone0); await said(page, 'emoved');
     listGate = null;
     releaseList();
     const movedToEmpty = await until(() => page.evaluate(() => document.activeElement?.matches('.empty > .btn') || false));
@@ -397,9 +411,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await openMenuByKey(page, '#plsongs [data-srow="2"] [data-smore]');
     await pickMenuItemByKey(page, 'Edit tags…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
-    await page.locator('dialog[open] [data-save]').focus();
+    await page.locator('dialog[open] [data-save]').focus(); await markOld(page);
     await page.keyboard.press('Enter');
-    const keptCollEdit = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.srow === '2' && document.activeElement?.hasAttribute('data-smore')));
+    const keptCollEdit = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('[data-srow]')?.dataset.srow === '2' && document.activeElement?.hasAttribute('data-smore')));
     check(!!keptCollEdit, `${at}: Collection itemMenu Edit tags… save on duplicate track keeps focus on row 2 ⋯`);
 
     await go(page, '/album/lib-7');
@@ -407,7 +421,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await pickMenuItemByKey(page, 'Edit tags…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.locator('dialog[open] [data-save]').focus();
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter'); await said(page, 'Saved on this node'); // (this page isn't drawn again by it)
     const keptAlbumEdit = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.np === 'track:1' && document.activeElement?.hasAttribute('data-smore')));
     check(!!keptAlbumEdit, `${at}: Album itemMenu Edit tags… save restores focus to row ⋯`);
 
@@ -439,9 +453,9 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await openMenuByKey(page, '[data-qmore="0"]');
     await pickMenuItemByKey(page, 'Which song is this?…');
     await page.locator('dialog[open] button.choice').first().waitFor({ state: 'visible' });
-    await page.locator('dialog[open] button.choice').first().focus();
+    await page.locator('dialog[open] button.choice').first().focus(); await markOld(page);
     await page.keyboard.press('Enter');
-    const keptQMore = await until(() => page.evaluate(() => document.activeElement?.dataset.qmore === '0'));
+    const keptQMore = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.dataset.qmore === '0'));
     check(!!keptQMore, `${at}: Queue Which song is this?… accept restores focus to [data-qmore="0"]`);
 
     // 5. Sources album (source-item): #amenu and [data-amore1] Add to collection… cancel restore focus
@@ -485,8 +499,8 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       Date.now = () => realNow() + 20000;
     });
     await page.locator('dialog[open] [data-save]').focus();
-    await page.keyboard.press('Enter');
-    await sleep(60);
+    const mine0 = mineWaits; await page.keyboard.press('Enter');
+    check(!!(await until(() => mineWaits > mine0)), `${at}: My music is read again after Edit tags…`);
     mineGate = null;
     releaseMine();
     await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
@@ -542,35 +556,52 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     favUris = [];
     await go(page, '/song/lib-1');
     await openMenuByKey(page, '#imore');
-    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
     const keptSongItemHeart = await until(() => page.evaluate(() => document.activeElement?.id === 'imore' && document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'));
     check(!!keptSongItemHeart, `${at}: Song item #imore Add to Bookmarks updates #ifav and keeps focus on #imore`);
+
+    // 6c. The ⋯ is done, and its menu out of the history, once the bookmark is saved, not only when a slow page is drawn again
+    // (a Back press meanwhile would only take the menu's entry and stay on the page)
+    favUris = []; await go(page, '/song/lib-1'); await openMenuByKey(page, '#imore');
+    let relItem; itemGate = new Promise((res) => { relItem = res; });
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await page.locator('.toast', { hasText: 'Added to Bookmarks' }).waitFor();
+    const freed = await until(() => page.evaluate(() => !(history.state && history.state.transient) && document.querySelector('#imore')?.getAttribute('aria-busy') !== 'true'), 3000);
+    check(!!freed, `${at}: the menu's history entry goes while the page is still being drawn again`);
+    itemGate = null; relItem();
+    check(!!(await until(() => page.evaluate(() => document.activeElement?.id === 'imore' && document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'))), `${at}: and the focus is on ⋯ once it is drawn`);
+
+    // 6d. A smart collection may ask for bookmarks: its songs are listed anew
+    favUris = ['track:1', 'track:5']; await go(page, '/smart/loved');
+    await openMenuByKey(page, '#smsongs [data-srow="0"] [data-smore]');
+    smartTracks = smartTracks.slice(1); await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const smartNext = await until(() => page.evaluate(() => document.querySelectorAll('#smsongs [data-srow]').length === 1 && /Journey Finale/.test(document.querySelector('#smsongs').textContent) && !!document.activeElement?.matches('#smsongs [data-smore="0"]')));
+    check(!!smartNext, `${at}: Remove from Bookmarks in a smart collection lists its songs anew and moves the focus to the next one`);
 
     // 7. Home (/home), Home section (/home/trending-songs), and Tag (/tag/live):
     // Add/Remove from Bookmarks keeps focus on the non-library song row's [data-smore]
     await go(page, '/home');
     await page.locator('#h-trending-songs [data-smore="0"]').waitFor({ state: 'visible' });
     await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
-    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
     const keptHomeAdd = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
     check(!!keptHomeAdd, `${at}: Home Add to Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
 
     await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
-    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks'); await said(page, 'Removed from Bookmarks');
     const keptHomeRem = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
     check(!!keptHomeRem, `${at}: Home Remove from Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
 
     await go(page, '/home/trending-songs');
     await page.locator('#hsfull [data-smore="0"]').waitFor({ state: 'visible' });
     await openMenuByKey(page, '#hsfull [data-smore="0"]');
-    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
     const keptHomeSec = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#hsfull')));
     check(!!keptHomeSec, `${at}: Home section Add to Bookmarks keeps focus on #hsfull [data-smore="0"]`);
 
     await go(page, '/tag/live');
     await page.locator('#tagbody [data-smore="0"]').waitFor({ state: 'visible' });
     await openMenuByKey(page, '#tagbody [data-smore="0"]');
-    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
     const keptTag = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#tagbody')));
     check(!!keptTag, `${at}: Tag page Add to Bookmarks keeps focus on #tagbody [data-smore="0"]`);
 

@@ -188,7 +188,7 @@
     if (af.matches('[data-stag]')) return { kind: 'stag', label: af.dataset.stag };
     if (af.matches('[data-facet]')) return { kind: 'facet', key: af.dataset.facet };
     if (af.matches('[data-sopen="top"]')) return { kind: 'topOpen' };
-    if (af.matches('[data-splaytop]')) return { kind: 'topPlay' };
+    if (af.matches('[data-splaytop]')) return { kind: 'topPlay', match: searchItemIds(prev && prev.top) };
     if (af.matches('[data-sallsongs]')) return { kind: 'allSongs' };
     if (af.matches('[data-selstart]')) return { kind: 'selstart' };
     if (af.matches('[data-sother]')) {
@@ -223,12 +223,14 @@
     if (saved.kind === 'allSongs' && run.allSongs && !$('[data-sallsongs]', box)) return;
     if (!lostFocus()) return;
     const focusableIn = (root) => root && $$('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])', root).find((el) => el.getClientRects().length);
-    const byKey = (list, match, idx) => {
+    // (`same`: only the item itself, not the one in its place)
+    const byKey = (list, match, idx, same = false) => {
       if (!list || !list.length) return -1;
       if (match && match.ids.length) {
         const k = list.findIndex((it) => { const curIds = searchItemIds(it).ids; return match.ids.some((id) => curIds.includes(id)); });
         if (k >= 0) return k;
       }
+      if (same) return -1;
       if (match && match.title) {
         const k = list.findIndex((it) => it && it.title === match.title);
         if (k >= 0) return k;
@@ -239,7 +241,8 @@
     if (saved.kind === 'stag') to = $$('[data-stag]', box).find((b) => b.dataset.stag === saved.label) || $('#stags [data-stag]', box);
     else if (saved.kind === 'facet') to = $$('[data-facet]', box).find((b) => b.dataset.facet === saved.key) || $('.facets [data-facet]', box);
     else if (saved.kind === 'topOpen') to = $('[data-sopen="top"]', box);
-    else if (saved.kind === 'topPlay') to = $('[data-splaytop]', box);
+    // (never on to Play of another item, here and in the tiles and songs: an Enter just then would play it)
+    else if (saved.kind === 'topPlay') to = (cur.top && byKey([cur.top], saved.match, 0, true) === 0 && $('[data-splaytop]', box)) || $('[data-sopen="top"]', box);
     else if (saved.kind === 'allSongs') to = $('[data-sallsongs]', box);
     else if (saved.kind === 'selstart') to = $('[data-skind="song"] [data-selstart]', box);
     else if (saved.kind === 'other') {
@@ -248,16 +251,20 @@
     } else if (saved.kind === 'tile') {
       const list = (cur.shown[saved.skind] || []).slice(0, 12); const k = byKey(list, saved.match, saved.idx);
       const t = k >= 0 ? $(`[data-skind="${saved.skind}"] [data-tile="${k}"]`, box) : null;
-      to = (t && saved.play && $('[data-tileplay]', t)) || t || $(`[data-skind="${saved.skind}"] [data-tile]`, box);
+      to = (t && saved.play && byKey(list, saved.match, saved.idx, true) === k && $('[data-tileplay]', t)) || t || $(`[data-skind="${saved.skind}"] [data-tile]`, box);
     } else if (saved.kind === 'srow') {
-      const list = cur.songs || []; const k = byKey(list, saved.match, saved.idx);
+      const list = cur.songs || []; const k = byKey(list, saved.match, saved.idx, true);
       const row = k >= 0 ? $(`[data-skind="song"] .srow[data-srow="${k}"]`, box) : null;
       if (row) {
         if (saved.ctrl.self) to = row;
         else if (saved.ctrl.artist != null) to = $$('[data-artist-credit]', row).find((a) => a.dataset.artistCredit === saved.ctrl.artist) || $('[data-artist-credit]', row);
         else if (saved.ctrl.sel) to = $(saved.ctrl.sel, row);
         if (!to || !to.getClientRects().length || to.disabled) to = $('[data-smore], [data-cmore]', row) || focusableIn(row);
-      } else to = focusableIn($('[data-skind="song"]', box));
+      } else {
+        // (no longer among the songs shown: on to See all, or a ⋯. An Enter just then must not play another song)
+        const mores = $$('[data-skind="song"] .srow :is([data-smore], [data-cmore])', box).filter(shown);
+        to = $('[data-sallsongs]', box) || mores[Math.min(saved.idx, mores.length - 1)] || search;
+      }
     }
     if (!to || !to.getClientRects().length) to = focusableIn(box) || search;
     if (to) { if (to.matches(UNTAGGED)) keyable(to); to.focus({ preventScroll: true }); }
@@ -436,6 +443,6 @@
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)
     $$('[data-scontact]', box).forEach((b) => b.onclick = openContact);
     const songList = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle }));
-    run.lastShown = { byKind, shown, songs: songList };
+    run.lastShown = { byKind, shown, songs: songList, top };
     restoreSearchFocus(savedFocus, box, run.lastShown, run);
   };

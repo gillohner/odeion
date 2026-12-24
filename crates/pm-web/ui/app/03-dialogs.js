@@ -31,6 +31,8 @@
     });
     dialogActionObserver.observe(dialog); dialogActionObserver.observe(footer);
   });
+  // (a key held down presses a dialog's button once, not again after each error)
+  const heldKey = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); };
   // Opens a dialog that has text fields, with its first focus. On a phone the heading takes it,
   // not `field`: a phone browser would raise its keyboard over the dialog, and the Android app's
   // WebView shows the field focused with no keyboard (as Search did). A tap on a field opens the
@@ -61,6 +63,7 @@
         field.addEventListener('blur', () => { spaceFromHeading = false; });
       }
     }
+    d.addEventListener('keydown', heldKey);
     if (submit) $$('input:not([type="hidden"])', d).forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); submit(); } }; });
     nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
     (h || field).focus(); if (select && !h) field.select();
@@ -73,10 +76,8 @@
     return Promise.resolve().then(fn).then(
       (ok) => ok !== false,
       (e) => {
-        if (d.isConnected) {
-          toast((e && e.message) || 'That didn’t work; try again.', 'error');
-          if (onError) onError();
-        }
+        toast((e && e.message) || 'That didn’t work; try again.', 'error'); // (also after Cancel)
+        if (d.isConnected && onError) onError();
         return false;
       }
     ).finally(() => {
@@ -122,8 +123,8 @@
       toast(val.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
     });
   };
-  // (anchor: kept for callers; keyboard focus across the redraw is handled by keepMenuRowFocus)
-  const removeFromLibrary = async (id, title, anchor) => {
+  // (where the keyboard goes on once the song has left the list: keepMenuRowFocus, around it)
+  const removeFromLibrary = async (id, title) => {
     // (its file, asked while the question is open: Bring back names the file, not the song, and the
     // node has no file for it once it is out)
     const file = api('GET', `/library/tracks/${id}`).then((t) => (t && t.file && t.file.path) || null, () => null);
@@ -137,13 +138,13 @@
       const mark = { id: Number(id), path: null, back: false, since: restoredPaths.length }; removedTracks.push(mark);
       file.then((f) => { mark.path = f; if (f && restoredPaths.slice(mark.since).includes(f)) mark.back = true; });
       for (const r of searchRuns.values()) for (const [src, a] of Object.entries(r.answers)) r.answers[src] = withoutTrack(a, src, id);
-      libraryChangedNow();
-      await render();
+      libraryChangedNow(); render();
     } catch (e) { toast(e.message, 'error'); }
   };
   const editAlbumTags = async (albumId, title, artist) => {
-    let saved = false; let keyed = false; let closed = false;
+    let saved = false; let closed = false;
     const onAlbum = () => state.view === 'item' && state.viewArg && state.viewArg.kind === 'album' && state.viewArg.id === `lib-${albumId}`;
+    const redraw = async () => { if (!onAlbum()) return; await render(); if (keyedLast && onAlbum() && lostFocus()) { const m = $('#imore'); if (m) m.focus({ preventScroll: true }); } };
     await choiceDialog({
       title: 'Rename the album',
       text: 'Kept on this node; the files stay as they are.',
@@ -151,16 +152,12 @@
       choices: [{ label: 'Save', value: 'save', primary: true }],
       onPick: async ({ text, focusField }) => {
         if (!text) { toast('Give the album a name', 'error'); focusField(); return false; }
-        keyed = keyedLast;
         await api('PUT', `/library/albums/${albumId}/edit`, { title: text, ...(artist != null ? { album_artist: artist } : {}) });
         saved = true; toast('Album renamed on this node'); libraryChangedNow();
-        if (closed && onAlbum()) await render();
+        if (closed) await redraw(); // (cancelled while it was saved)
       },
     });
-    closed = true;
-    if (!saved || !onAlbum()) return;
-    await render();
-    if (keyed && onAlbum() && lostFocus()) { const m = $('#imore'); if (m) m.focus({ preventScroll: true }); }
+    closed = true; if (saved) await redraw();
   };
   // "Add music": one button, three ways in
   const addMusicDialog = async () => {
@@ -181,6 +178,7 @@
       { label: 'A cloud drive', note: 'Google Drive or OneDrive: sign in on Node library.', value: 'drive' },
     ] });
     if (how === 'folder') {
+      let closed = false;
       const added = await choiceDialog({
         title: 'Add a folder',
         text: 'Its path on the node’s machine. The node checks it is there before saving it.',
@@ -190,9 +188,10 @@
           if (!text) { toast('Enter a folder path', 'error'); focusField(); return false; }
           const r = await api('POST', '/library/folders', { path: text });
           toast(r.scan_started ? 'Folder added: reading your files' : 'Folder added'); watchScan({ scanning: true });
+          if (closed && state.view === 'library') render(); // (cancelled while it was added)
         },
       });
-      if (added) setView('library', 'node');
+      closed = true; if (added) setView('library', 'node');
     }
     if (how === 'webdav') { const sh = await webdavDialog(); if (sh) { toast(`${sh.name} added; scanning`); setView('library', 'node'); } }
     if (how === 'drive') setView('library', 'node');
@@ -260,11 +259,11 @@
       if (ok && d.isConnected) done(payload);
     });
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
-    // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
-    d.addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); });
     if (field) {
       showFieldDialog(d, inp, { described: true, select: !!field.select, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
     } else {
+      // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
+      d.addEventListener('keydown', heldKey);
       nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
     }
   });
@@ -334,6 +333,7 @@
     // doesn't hide the comment just posted)
     let reads = 0;
     // (the comment box; the section's heading after a tap on a phone, where the box would bring the keyboard up)
+    const rowOf = (post) => $$('li.comment', body).find((x) => x.dataset.cpost === post);
     const focusTop = (typing) => { const box = typing && $(':scope > form.comment-form textarea', body); if (box) box.focus({ preventScroll: true }); else { const h = $('h3', sec); if (h) focusPage(h); } };
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
@@ -445,7 +445,8 @@
           return;
         }
         // (the list may have been drawn again meanwhile)
-        const at = li.isConnected ? li : $$('li.comment', body).find((x) => x.dataset.cpost === replyTo); if (!at) return;
+        const at = li.isConnected ? li : rowOf(replyTo); if (!at) { if (had && !act.acted() && sec.isConnected && lostFocus()) focusTop(typing); return; }
+        const none = $(':scope > .comment-sub > .comment-replies > p:not([data-runread])', at); if (none) none.remove(); // ("No replies yet.")
         setReplies(at, repliesNow(at) + 1); shownReplies(at); // (counted also when the replies can't be read now)
         // The empty reply box goes, and the keyboard with it on to the replies, or Reply
         const open = $(':scope > .comment-sub > form.comment-form', at); const gone = !open || !open.elements.content.value.trim();
@@ -491,7 +492,7 @@
           await api('DELETE', `/comments?post=${encodeURIComponent(d.dataset.cdel)}`); toast('Comment deleted');
           const key = `${uri}|${li0.dataset.cpost}`; commentDrafts.delete(key); closedReplies.delete(key);
           // (the list may have been drawn again meanwhile, still with it)
-          const li = li0.isConnected ? li0 : $$('li.comment', body).find((x) => x.dataset.cpost === li0.dataset.cpost);
+          const li = li0.isConnected ? li0 : rowOf(li0.dataset.cpost);
           const mine = () => had && !act.acted() && sec.isConnected && lostFocus();
           if (!li) { if (mine()) focusTop(typing); return; }
           // (the keyboard was on it: on to the next comment, the one before, the one it replied to, or the comment box)
@@ -501,7 +502,7 @@
           // (the last one listed: the words of an empty list, unless more is there that isn't listed or couldn't be read)
           if (!$(':scope > li.comment', ul)) { if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) ul.remove(); else ul.outerHTML = `<p class="muted small">No ${over ? 'replies' : 'comments'} yet.</p>`; }
           if (mine()) { const b = next && $(':scope > .toolbar button', next); if (b) b.focus({ preventScroll: true }); else focusTop(typing); }
-        } catch (err) { toast(err.message, 'error'); if (had && !act.acted() && d.isConnected && lostFocus()) d.focus({ preventScroll: true }); } finally { act.stop(); }
+        } catch (err) { toast(err.message, 'error'); const li = li0.isConnected ? li0 : rowOf(li0.dataset.cpost); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { act.stop(); }
       }
     });
     show();

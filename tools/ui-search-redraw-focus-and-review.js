@@ -3,8 +3,9 @@
 //      Tag chips (#stags), Facet chips, and Top result survives late streaming sources and late
 //      /search/tags redraws (following the same item even if late hits insert rows before it), while
 //      "See all N songs" still moves focus onto the newly revealed row.
-//   2. Item page My rating & Notes: shared in-flight save lock prevents concurrent PUT/DELETE races
-//      across stars and Save notes; repeated keydown on stars does not re-trigger; failed in-place
+//   2. Item page My rating & Notes: stars and Save notes of an item are saved one after the other,
+//      each with what the one before saved, also after the page was left during a redraw; a held Enter
+//      rates once; failed in-place
 //      redraw after rating or note save moves keyboard focus to Try again; Cancel resets discarded
 //      text and Escape closes the notes editor back to Edit/Add notes.
 // Real candidate assets, isolated API fixtures; no node or external network required.
@@ -238,8 +239,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           headers: { 'content-type': 'application/x-ndjson', 'x-pm-sources': 'pubky,library' },
           // Pubky answers first with 2 albums + 10 people; then library inserts song + Journey + 1 person before them!
           body: [
-            JSON.stringify({ source: 'pubky', ms: 5, status: 'ok', hits: [pubkyHits[1], extraPubAlbum, ...extraPeople], counts: [] }),
-            JSON.stringify({ source: 'library', ms: 20, status: 'ok', hits: [libHits[0], libHits[8], libHits[9], ...lateLibPeople], counts: [] }),
+            JSON.stringify({ source: 'pubky', ms: 5, status: 'ok', hits: [...(r.request().url().includes('songcheck') ? Array.from({ length: 6 }, (_, k) => ({ kind: 'song', id: `tidal-95${k}`, title: `Pushed Song ${k}`, subtitle: 'Bicep', keys: [`tidal:95${k}`], uri: `https://tidal.com/track/95${k}` })) : []), ...(r.request().url().includes('topcheck') ? [{ kind: 'album', id: 'tidal-970', title: 'Topcheck', subtitle: 'Bicep', keys: ['tidal:970'] }] : []), pubkyHits[1], extraPubAlbum, ...extraPeople], counts: [] }),
+            JSON.stringify({ source: 'library', ms: 20, status: 'ok', hits: [...(r.request().url().includes('topcheck') ? [{ kind: 'song', id: 'lib-60', track_id: 60, title: 'Topcheck', subtitle: 'Ada', keys: ['track:60'], exact: true }] : []), libHits[0], libHits[8], libHits[9], ...lateLibPeople], counts: [] }),
           ].join('\n') + '\n',
         }));
 
@@ -257,6 +258,22 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         releaseLateTags();
         await page.waitForSelector('[data-stag="ambient"]');
         check(await page.evaluate(() => document.activeElement?.matches('[data-sopen="top"]')), `${tag}: Top result link keeps focus across late /search/tags`);
+
+        // A song pushed out of the six shown: on to See all, not to Play (on a phone the row) of the song now in its place
+        await fx.go(page, '/search?q=songcheck');
+        await page.waitForSelector('[data-skind="song"] .srow[data-srow="5"]');
+        await page.focus(`[data-skind="song"] .srow[data-srow="5"]${mobile ? '' : ' [data-splay]'}`);
+        await page.evaluate(() => window.pmReleaseSecond());
+        await page.waitForSelector('[data-sother="playlist:0"]');
+        check(await page.evaluate(() => /Pushed Song 4/.test(document.querySelector('[data-skind="song"] .srow[data-srow="5"]').textContent) && document.activeElement?.matches('[data-sallsongs]')), `${tag}: a song pushed out of the list hands the focus to See all`);
+
+        // Another Top result: on to its title, not to its Play
+        await fx.go(page, '/search?q=topcheck');
+        await page.waitForSelector('[data-splaytop]'); await page.focus('[data-splaytop]');
+        check(await page.evaluate(() => /Album/.test(document.querySelector('#stop .sub').textContent)), `${tag}: the album is the Top result first`);
+        await page.evaluate(() => window.pmReleaseSecond());
+        await page.waitForSelector('[data-sother="playlist:0"]');
+        check(await page.evaluate(() => /Song/.test(document.querySelector('#stop .sub').textContent) && document.activeElement?.matches('[data-sopen="top"]')), `${tag}: another Top result gets the focus on its title, not on Play`);
 
         // Verify pushed-past-slice People row stays in People section rather than jumping to #search
         await fx.go(page, '/search?q=slicecheck');
@@ -281,19 +298,21 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         });
         let review = { rating: null, text: 'Initial note' };
         let putGate = null;
-        let putCalls = 0;
+        let putCalls = 0; const puts = [];
+        let itemGate = null; let itemAsked = 0; let itemDone = 0; let pending = 0; // (pending: so many answers say more songs come)
         let inFlightPuts = 0;
         let maxConcurrentPuts = 0;
         let failItemGet = false;
-        await page.route(/\/v1\/item\/album\/lib-7$/, (r) => {
+        await page.route(/\/v1\/item\/album\/lib-7$/, async (r) => {
           if (failItemGet) return json(r, { error: 'Node offline' }, 502);
-          return json(r, albumItem);
+          itemAsked++; if (itemGate) await itemGate;
+          await json(r, pending-- > 0 ? { ...albumItem, pending: true } : albumItem); itemDone++; return undefined;
         });
         await page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
           const m = r.request().method();
-          if (m === 'GET') return json(r, { reviews: [review] });
+          if (m === 'GET') return json(r, { reviews: review ? [review] : [] });
           if (m === 'PUT') {
-            putCalls++;
+            putCalls++; puts.push(r.request().postDataJSON());
             inFlightPuts++;
             maxConcurrentPuts = Math.max(maxConcurrentPuts, inFlightPuts);
             const body = JSON.parse(r.request().postData() || '{}');
@@ -303,7 +322,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             return json(r, {});
           }
           if (m === 'DELETE') {
-            review = { rating: null, text: review.text || '' };
+            review = null; // (as the node does: the notes go with it)
             return json(r, {});
           }
           return json(r, {});
@@ -325,13 +344,90 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(review.rating === 8 && putCalls === 2 && maxConcurrentPuts === 1, `${tag}: queued star (4 of 5) saved cleanly in sequence (${putCalls} PUTs, max ${maxConcurrentPuts} concurrent)`);
         check(await page.evaluate(() => document.getElementById('notesbtn').disabled === false), `${tag}: #notesbtn is re-enabled after save settles`);
 
+        // (nothing on its way any more: every save answered, every page read drawn)
+        const quiet = () => until(async () => {
+          const n = itemAsked; const still = () => itemAsked === n && itemDone === n && !inFlightPuts;
+          if (!still() || !(await page.evaluate(() => document.getElementById('notesbtn')?.disabled === false))) return false;
+          await sleep(150); return still();
+        });
+
         // 3a-clear: Clearing a star rating keeps the stars visually grey even while focus stays on that star
         await page.mouse.move(0, 0);
         await page.focus('#stars [data-rate="8"]');
         await page.keyboard.press('Enter');
-        await until(async () => (await page.locator('#ratingval').textContent()).trim() === '');
+        await until(async () => (await page.locator('#ratingval').textContent()).trim() === ''); await quiet();
+        check(await page.evaluate(() => !!document.activeElement?.matches('#stars [data-rate="8"]')), `${tag}: the star that was cleared has the focus again`);
         const clearedStars = await page.evaluate(() => [...document.querySelectorAll('#stars .star')].map((s) => s.className.replace('star ', '')).join(','));
         check(clearedStars === 'f0,f0,f0,f0,f0', `${tag}: clearing rating via keyboard leaves stars grey while focused (${clearedStars})`);
+
+        // 3a-order: a star and Save notes on their way together: neither sends the other's old value
+        await page.click('#notesbtn'); await page.fill('#notestext', 'Second note');
+        let relBoth; putGate = new Promise((res) => { relBoth = res; }); let before = putCalls;
+        await page.click('#stars [data-rate="4"]'); await until(() => putCalls === before + 1);
+        await page.click('#notessave'); putGate = null; relBoth();
+        await until(() => putCalls === before + 2); const last = puts[puts.length - 1];
+        check(last.rating === 4 && last.text === 'Second note', `${tag}: notes saved behind a star keep its rating (${JSON.stringify(last)})`);
+        check(!!(await until(async () => /Second note/.test(await page.locator('#notes').textContent()) && (await page.locator('#ratingval').textContent()) === '2 of 5')), `${tag}: both are on the page`);
+
+        await quiet();
+        // 3a-twice: a star waiting behind another, pressed again once the page shows the first: it is set, not cleared
+        let rel1; putGate = new Promise((res) => { rel1 = res; }); before = putCalls;
+        await page.click('#stars [data-rate="6"]'); await until(() => putCalls === before + 1);
+        await page.click('#stars [data-rate="8"]'); let rel2; putGate = new Promise((res) => { rel2 = res; }); rel1();
+        await until(async () => putCalls === before + 2 && (await page.locator('#ratingval').textContent()) === '3 of 5');
+        await page.click('#stars [data-rate="8"]'); putGate = null; rel2();
+        await until(() => putCalls === before + 3); await quiet();
+        check(putCalls === before + 3 && !!review && review.rating === 8, `${tag}: a star pressed again before it is shown stays set (${putCalls - before} PUT, ${review && review.rating})`);
+
+        // 3a-shown: with 4 of 5 shown, 3 and then 4 again while 3 is on its way: 4 stays
+        let rel3; putGate = new Promise((res) => { rel3 = res; }); before = putCalls;
+        await page.click('#stars [data-rate="6"]'); await until(() => putCalls === before + 1);
+        await page.click('#stars [data-rate="8"]'); putGate = null; rel3();
+        await until(() => putCalls === before + 2); await quiet();
+        check(putCalls === before + 2 && !!review && review.rating === 8 && (await page.locator('#ratingval').textContent()) === '4 of 5', `${tag}: the star shown, pressed again behind another, is set (${putCalls - before} PUT, ${review && review.rating})`);
+
+        // 3a-between: 2 is saved but the page still shows 4: 4 pressed then is set, not cleared
+        let relMid; itemGate = new Promise((res) => { relMid = res; }); before = putCalls; let asked = itemAsked;
+        await page.click('#stars [data-rate="4"]'); await until(() => putCalls === before + 1 && itemAsked > asked);
+        await page.click('#stars [data-rate="8"]'); await until(() => putCalls === before + 2); itemGate = null; relMid(); await quiet();
+        check(putCalls === before + 2 && !!review && review.rating === 8, `${tag}: the star still shown, pressed after another was saved, is set (${putCalls - before} PUT, ${review && review.rating})`);
+        await page.click('#stars [data-rate="4"]'); await until(async () => (await page.locator('#ratingval').textContent()) === '2 of 5'); await quiet();
+
+        // 3a-hold: Enter held on a star rates once, held while it is saved and after the redraw (a guard: the busy mark and the page's
+        // held-key rule each stop it too)
+        let relHold; putGate = new Promise((res) => { relHold = res; }); before = putCalls;
+        await page.focus('#stars [data-rate="6"]'); await page.keyboard.down('Enter'); await until(() => putCalls === before + 1);
+        for (let k = 0; k < 6; k++) { await page.keyboard.down('Enter'); await sleep(40); }
+        putGate = null; relHold(); await until(async () => (await page.locator('#ratingval').textContent()) === '3 of 5'); await quiet();
+        const onStar = () => page.evaluate(() => !!document.activeElement?.matches('#stars [data-rate="6"]'));
+        check(await onStar(), `${tag}: the star has the focus again while Enter is still held`);
+        for (let k = 0; k < 6; k++) { await page.keyboard.down('Enter'); await sleep(40); }
+        await page.keyboard.up('Enter'); await quiet();
+        check(putCalls === before + 1 && !!review && review.rating === 6 && await onStar(), `${tag}: Enter held on a star rates once (guard, ${putCalls - before} PUT, ${review && review.rating})`);
+
+        // 3a-away: the page left while a star is on its way, and opened again before it is saved (a page that
+        // came in steps: it was drawn again by itself first)
+        await quiet(); pending = 1; const drawn0 = itemDone; await fx.go(page, '/album/lib-7'); await until(() => itemDone >= drawn0 + 2, 9000); await quiet();
+        let relAway; putGate = new Promise((res) => { relAway = res; }); before = putCalls;
+        await page.click('#stars [data-rate="4"]'); await until(() => putCalls === before + 1);
+        await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
+        await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
+        await page.goBack(); await page.waitForSelector('#stars [data-rate="10"]');
+        check(await page.evaluate(() => document.getElementById('notesbtn').disabled && /3 of 5/.test(document.getElementById('ratingval').textContent)), `${tag}: opened again, the page shows the old rating and no notes while it is saved`);
+        putGate = null; relAway();
+        check(!!(await until(() => page.evaluate(() => document.getElementById('notesbtn')?.disabled === false && document.getElementById('ratingval').textContent === '2 of 5'))), `${tag}: once saved, that page shows it and Edit notes is on`);
+
+        // 3a-leave: the page left while it is drawn again after a rating: the next rating is still saved, and notes open
+        let relItem; itemGate = new Promise((res) => { relItem = res; }); before = putCalls; asked = itemAsked;
+        await page.click('#stars [data-rate="8"]'); await until(() => putCalls === before + 1 && itemAsked > asked); // (saved, being drawn again)
+        await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
+        await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
+        itemGate = null; relItem(); await page.goBack();
+        await page.waitForSelector('#stars [data-rate="10"]');
+        check(await page.evaluate(() => document.getElementById('notesbtn').disabled === false), `${tag}: Edit notes is on when you come back`);
+        before = putCalls; await page.click('#stars [data-rate="10"]');
+        check(!!(await until(async () => putCalls === before + 1 && (await page.locator('#ratingval').textContent()) === '5 of 5')), `${tag}: a rating after a page left during its redraw is saved (${putCalls - before} PUT)`);
+        review = { rating: null, text: 'Initial note' }; await fx.go(page, '/album/lib-7'); await page.waitForSelector('#notesbtn');
 
         // 3b. Cancel resets discarded draft text; Escape closes editor back to Edit notes
         await page.click('#notesbtn');
@@ -351,7 +447,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.focus('#notessave');
         await page.keyboard.press('Enter');
         const retried = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')));
-        check(!!retried, `${tag}: failed redraw after #notessave moves focus to Try again`);
+        check(!!retried, `${tag}: failed redraw after #notessave moves focus to Try again (guard)`);
 
         // Recover and test failed redraw after keyboard star save
         failItemGet = false;
@@ -361,7 +457,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.focus('#stars [data-rate="8"]');
         await page.keyboard.press('Enter');
         const starRetried = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')));
-        check(!!starRetried, `${tag}: failed redraw after star rating moves focus to Try again`);
+        check(!!starRetried, `${tag}: failed redraw after star rating moves focus to Try again (guard)`);
         await page.screenshot({ path: path.join(SHOTS, `review-failed-${tag}.png`) });
 
         check(!state.errors.length, `${tag}: no page errors in Review`);

@@ -438,12 +438,12 @@
         try {
           sh = await api('POST', '/library/webdav', { url: $('#wdurl', d).value.trim(), user: $('#wduser', d).value.trim(), password: $('#wdpass', d).value, name: $('#wdname', d).value.trim() || undefined });
         } catch (e) {
-          if (d.isConnected) { $('#wdmsg', d).textContent = e.message; if (lostFocus()) $('#wdurl', d).focus({ preventScroll: true }); }
+          if (d.isConnected) { $('#wdmsg', d).textContent = e.message; if (lostFocus()) $('#wdurl', d).focus({ preventScroll: true }); } else toast(e.message, 'error');
           return false;
         }
       });
       saving = false;
-      if (ok && d.isConnected) done(false, sh);
+      if (ok && d.isConnected) done(false, sh); else if (ok) toast(`${sh.name} added; scanning`); // (cancelled while it was checked)
     };
     showFieldDialog(d, $('#wdurl', d), { submit: () => { const b = $('#wdadd', d); if (b) b.click(); } });
   });
@@ -758,60 +758,55 @@
   const starsText = (v) => (v ? `${Math.floor(v / 2) || ''}${v % 2 ? '½' : ''}` : '');
   const starFill = (v, n) => (!v ? 0 : v >= 2 * n ? 2 : v === 2 * n - 1 ? 1 : 0);
   const reviewRow = (r) => { const v = r ? r.rating : null; return `<div class="reviewrow"><span class="eyebrow">My rating</span><span class="stars" id="stars" role="group" aria-label="My rating, in half stars">${[1, 2, 3, 4, 5].map((n) => `<span class="star f${starFill(v, n)}"><span class="glyph" aria-hidden="true">★</span><button class="half l" data-rate="${2 * n - 1}" aria-pressed="${v === 2 * n - 1}" aria-label="${n - 1 ? `${n - 1} and a half stars` : 'Half a star'}" title="${starsText(2 * n - 1)}"></button><button class="half r" data-rate="${2 * n}" aria-pressed="${v === 2 * n}" aria-label="${n} star${n === 1 ? '' : 's'}" title="${n}"></button></span>`).join('')}</span><span class="ratingval" id="ratingval">${v ? `${starsText(v)} of 5` : ''}</span><button class="btn sm ghost" id="notesbtn">${r && r.text ? 'Edit notes' : 'Add notes'}</button>${r && r.text ? `<div class="notes clamp" id="notes">${esc(r.text)}</div><button type="button" class="lnk small notes-more" id="notesmore" aria-controls="notes" aria-expanded="false" hidden>More</button>` : ''}<div class="notes-edit" id="notesedit" hidden><textarea class="input" id="notestext" rows="3" placeholder="Notes, kept privately on your homeserver">${esc(r ? r.text : '')}</textarea><div class="actions" style="margin-top:8px"><button class="btn primary sm" id="notessave">Save</button><button class="btn sm ghost" id="notescancel">Cancel</button></div></div></div>`; }; // lint-allow-glyph: the stars are the rating component's own styled glyphs
-  let reviewChain = Promise.resolve();
-  let reviewCur = null;
-  const reviewRatePending = new Map();
-  let restoringStarFocus = false;
+  // (an item's rating and notes are saved one after the other, each from what the one before came to: two
+  // at once would each send the other's old value. They also go on when the page is left meanwhile)
+  const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last }
+  let reviewKey = null; // (the item whose stars are on the page)
+  let starBack = null; // { star, gen }: the star the focus comes back to with a save's redraw (it shows what is saved, not that star's value)
   const bindReviewRow = (ref, r) => {
     const stars = $('#stars'); if (!stars) return;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
-    reviewCur = { key, rating: r ? r.rating : null, text: (r && r.text) || '' };
-    if (reviewRatePending.has(key)) { const b = $('#notesbtn'); if (b) b.disabled = true; }
-    const save = (kind, val) => {
-      const af = document.activeElement;
-      const nbSave = $('#notessave'); const hadNotes = kind === 'notes' && nbSave && af === nbSave;
-      const fromStar = kind === 'rate' && af && stars.contains(af) && af.dataset.rate ? af.dataset.rate : null;
-      const had = hadNotes || !!fromStar;
-      const gen = navGen; const sig = navCtl.signal; let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
-      if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: sig });
-      const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
-      if (kind === 'rate') { reviewRatePending.set(key, (reviewRatePending.get(key) || 0) + 1); const nb = $('#notesbtn'); if (nb) nb.disabled = true; }
-      const next = reviewChain.then(async () => {
-        if (gen !== navGen || !reviewCur || reviewCur.key !== key) { clear(); return; }
-        const rating = kind === 'rate' ? (reviewCur.rating === val ? null : val) : reviewCur.rating;
-        const text = kind === 'notes' ? val : reviewCur.text;
-        try {
-          if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString());
-          else await api('PUT', '/reviews', { ...ref, rating, text });
-          if (reviewCur && reviewCur.key === key) { reviewCur.rating = rating; reviewCur.text = text; }
-          toast('Review saved');
-        } catch (e) { clear(); toast(e.message, 'error'); return; }
-        restoringStarFocus = true;
-        try { await Promise.resolve(render()); } catch { /* render errors handled on page */ }
-        if (had && !acted && gen === navGen && lostFocus()) {
-          const to = (hadNotes ? $('#notesbtn', main) : $(`#stars [data-rate="${fromStar}"]`, main)) || $('[data-failed] [data-retry]', main);
-          if (to) to.focus({ preventScroll: true });
-        }
-        restoringStarFocus = false;
-        clear();
-      }).finally(() => {
-        restoringStarFocus = false;
-        if (kind === 'rate') {
-          const n = (reviewRatePending.get(key) || 1) - 1;
-          if (n > 0) reviewRatePending.set(key, n); else reviewRatePending.delete(key);
-          if (!reviewRatePending.has(key) && reviewCur && reviewCur.key === key) { const nb = $('#notesbtn', main); if (nb) nb.disabled = false; }
-        }
-      });
-      reviewChain = next.catch(() => {});
-      return next;
+    reviewKey = key; if (!(reviewSaving.get(key) || { n: 1 }).n) reviewSaving.delete(key); // (drawn anew: the page has it)
+    // (no notes while a star is saved: the redraw would take them)
+    const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
+    notesOff();
+    const save = async (kind, val) => {
+      const at = document.activeElement; const rate = kind === 'rate';
+      const star = rate && stars.contains(at) ? at.dataset.rate : null; const had = rate ? !!star : at === $('#notessave');
+      const gen = navGen; const { kind: k0, id: id0 } = state.viewArg || {}; const act = watchAct(had);
+      const s = reviewSaving.get(key) || { n: 0, rates: 0, rating: r ? r.rating : null, text: (r && r.text) || '', last: Promise.resolve() };
+      // (the star that is shown as set, and is what is saved, pressed again clears the rating)
+      const next = rate && !s.rates && cur === val && s.rating === val ? null : val;
+      reviewSaving.set(key, s); s.n++; if (rate) { s.rates++; notesOff(); }
+      const sent = s.last.then(async () => {
+        const rating = rate ? next : s.rating; const text = rate ? s.text : val;
+        if (rating == null && !text) await api('DELETE', '/reviews?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString()); else await api('PUT', '/reviews', { ...ref, rating, text });
+        Object.assign(s, { rating, text });
+      }).finally(() => { s.n--; if (rate) s.rates--; });
+      s.last = sent.catch(() => {});
+      try { await sent; } catch (e) { act.stop(); notesOff(); toast(e.message, 'error'); return; }
+      toast('Review saved');
+      if (gen !== navGen) {
+        // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
+        const same = () => state.view === 'item' && !!state.viewArg && state.viewArg.kind === k0 && state.viewArg.id === id0;
+        if (same() && lastDrawing && lastDrawing.on) await lastDrawing.done;
+        if (same()) { const box = $('#notesedit'); if (box && !box.hidden) notesOff(); else render(); }
+        return;
+      }
+      // (outside the queue: a redraw of a page left meanwhile never ends)
+      const back = { star, gen }; starBack = back; await Promise.resolve(render()).catch(() => {}); notesOff();
+      if (had && !act.acted() && gen === navGen && lostFocus()) {
+        const to = $(rate ? `#stars [data-rate="${star}"]` : '#notesbtn', main) || $('[data-failed] [data-retry]', main);
+        if (to) to.focus({ preventScroll: true });
+      }
+      if (starBack === back) starBack = null; act.stop();
     };
     const cur = r ? r.rating : null;
     const paint = (v) => $$('.star', stars).forEach((s, i) => { s.className = `star f${starFill(v, i + 1)}`; });
     stars.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     $$('[data-rate]', stars).forEach((b) => {
       b.onmouseenter = () => paint(Number(b.dataset.rate));
-      b.onfocus = () => { if (!restoringStarFocus) paint(Number(b.dataset.rate)); };
-      // The same value again clears the rating
+      b.onfocus = () => { if (!starBack || starBack.gen !== navGen || starBack.star !== b.dataset.rate) paint(Number(b.dataset.rate)); };
       // (busy until it is saved and the page drawn again with it: a quick second press on the same
       // star sends nothing, and the next one, on the new star, clears it)
       b.onclick = () => save('rate', Number(b.dataset.rate));
@@ -827,7 +822,7 @@
       syncMore(); if (window.ResizeObserver) new ResizeObserver(syncMore).observe(notes);
     }
     const ed = $('#notesedit');
-    if (ed) ed.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
+    if (ed) ed.onkeydown = (e) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
     $('#notesbtn').onclick = () => { $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } $('#notestext').focus(); };
     $('#notescancel').onclick = () => { const nt = $('#notestext'); if (nt) nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
     $('#notessave').onclick = () => save('notes', $('#notestext').value.trim());

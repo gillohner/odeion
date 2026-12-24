@@ -434,7 +434,7 @@
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
       if (!ok) return;
-      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; return now.load(); } catch (er) { toast(er.message, 'error'); }
+      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; now.load(); } catch (er) { toast(er.message, 'error'); }
     };
     const draw = () => {
       st.at = Date.now(); st.loaded = true;
