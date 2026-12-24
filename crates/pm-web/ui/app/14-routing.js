@@ -353,8 +353,7 @@
     if (v !== 'downloads' && LIB_TOP.some(([k]) => k === v)) state.lastLib = v;
     markTabs();
     const hasOfflineNav = document.body.classList.contains('offline') || document.body.classList.contains('app-dl') || (document.body.classList.contains('phone') && !document.body.classList.contains('no-songs'));
-    const noLib = document.body.classList.contains('no-library');
-    $$('.nav-item').forEach((b) => { const wanted = tab || v; const target = v === 'downloads' && !hasOfflineNav ? 'library' : (hasOfflineNav && noLib && wanted === 'library' ? 'downloads' : wanted); const on = b.dataset.view === target || (b.dataset.view === 'settings' && v === 'settings'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $$('.nav-item').forEach((b) => { const wanted = tab || v; const target = v === 'downloads' && !hasOfflineNav ? 'library' : wanted; const on = b.dataset.view === target || (b.dataset.view === 'settings' && v === 'settings'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     $('#scrim').hidden = true; closePop();
     // (the page takes Now playing's history entry. What had the focus when it opened is on the page this
     // one replaces: the focus goes to the mini player, not to a row about to go, which left it nowhere)

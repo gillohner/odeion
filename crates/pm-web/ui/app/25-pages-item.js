@@ -37,9 +37,7 @@
           // (a library song with no title is "Untitled", as on its row)
           state.itemTitle = pg.title || (pg.source_id === 'library' ? 'Untitled' : `Untitled on ${pg.source}`); state.itemSection = pg.section;
           // (and a screen reader's current page with it: Library stays marked for library items)
-          const itemTabRaw = state.tab || (LIB_VIEWS.includes(pg.section) ? 'library' : null);
-          const hasOfflineNav = document.body.classList.contains('offline') || document.body.classList.contains('app-dl') || (document.body.classList.contains('phone') && !document.body.classList.contains('no-songs'));
-          const itemTab = hasOfflineNav && document.body.classList.contains('no-library') && itemTabRaw === 'library' ? 'downloads' : itemTabRaw;
+          const itemTab = state.tab || (LIB_VIEWS.includes(pg.section) ? 'library' : null);
           $$('.nav-item').forEach((b) => { const on = b.dataset.view === itemTab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
           const fallback = { artist: pg.artist && pg.artist.name, album: kind === 'album' ? pg.title : '', image: pg.image };
           const songs = pg.songs || [];

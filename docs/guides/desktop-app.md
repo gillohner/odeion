@@ -66,7 +66,7 @@ homeserver, so a node you add later has it too.
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
   private or public). What you change while offline goes up at the next sync once the phone is online again: within
   15 minutes, or at once with your next change.
-- **My songs** (the Library tab on a phone, or My songs in the sidebar) lists the songs on the phone.
+- **My songs** (the Library tab on a phone, Library or My songs in the sidebar) lists the songs on the phone.
   **Add songs** opens the phone's file picker. The files are copied into the app's own storage, and
   nothing else on the phone sees them. A song you added can be bookmarked, and its plays kept as listens,
   when its tags carry a MusicBrainz recording id or an ISRC (as on a node).

@@ -3050,9 +3050,8 @@ body.offline .nav-item.nav-offline { display: flex; }
 /* Downloads in the Android app: in the sidebar while online too, and the mark on songs and
    albums kept on the phone */
 body.app-dl .nav-item.nav-offline { display: flex; }
-/* Phone mode: on >= 600 px screens .nav-offline ("My songs") is the single sidebar item for the
-   device's songs while .nav-item[data-view="library"] stays hidden when no-library; on < 600 px
-   [data-bnav="library"] stays visible whenever offers('songs') so the bottom tab bar keeps it. */
+/* Phone mode with songs on the phone: "My songs" (.nav-offline) and Library are both in the menu on
+   >= 600 px screens, the Library tab in the bar below it; Library opens the phone's songs too */
 body.phone:not(.no-songs) .nav-item.nav-offline { display: flex; }
 .dl-mark { display: inline-flex; align-items: center; margin-left: var(--sp-1h); color: var(--accent); vertical-align: middle; }
 .dl-mark .ic { width: 14px; height: 14px; }
@@ -3072,7 +3071,7 @@ body.phone .nav-label, body.phone .nav-item[data-view="zones"],
 body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone),
 body.no-home :is(.nav-item[data-view="home"], [data-bnav="home"]),
 body.no-search :is(.topbar .search, .nav-item[data-view="search"], [data-bnav="search"]),
-body.no-library .nav-item[data-view="library"], body.no-library.no-songs [data-bnav="library"],
+body.no-library.no-songs :is(.nav-item[data-view="library"], [data-bnav="library"]),
 body.no-bookmarks :is(#ifav, #npheart, [data-sfav], .track [data-act="fav"]),
 body.no-collections :is(.nav-item[data-view="playlists"], [data-bnav="playlists"], .selbar [data-sel="playlist"]), body.no-tags .selbar [data-sel="tag"] { display: none; }
 /* The source line on item pages (STEWARD-UX-PLAYER-SOURCES §1): small, one line, no pills */

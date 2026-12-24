@@ -250,8 +250,8 @@ const visibleNav = (page, width) => page.evaluate((w) => {
         } finally { await context.close(); }
       }
 
-      // 4. Phone mode -> Home, Discover, Library/My songs (no Zones; Collections hidden until phone offers collections;
-      //    no duplicate Library + My songs on >= 600 px), Connect your music without Add a folder, 4 Settings tabs,
+      // 4. Phone mode -> Home, Discover, Library (no Zones; Collections hidden until phone offers collections; on
+      //    >= 600 px My songs too, at the foot of the menu: both open the phone's songs, one is marked), Connect your music without Add a folder, 4 Settings tabs,
       //    PUT /v1/play-order persists, >= 44 px phone touch targets, no overflow/bnav clip, zero node mentions outside "Connect to a node"
       {
         const putOrders = [];
@@ -281,11 +281,30 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             check(cBtns.length === 2 && cBtns.every((h) => h >= 44), `${at} phone 0-music Home buttons >= 44 px (${cBtns.join(',')})`);
           }
           const pnav = await visibleNav(page, width);
-          const expectedPhoneNav = width >= 600 ? ['Home', 'Discover', 'My songs'] : ['Home', 'Discover', 'Library'];
-          check(JSON.stringify(pnav) === JSON.stringify(expectedPhoneNav), `${at} phone nav exact order (single songs entry, no Zones/Collections): ${pnav.join(', ')}`);
+          const expectedPhoneNav = width >= 600 ? ['Home', 'Discover', 'Library', 'My songs'] : ['Home', 'Discover', 'Library'];
+          check(JSON.stringify(pnav) === JSON.stringify(expectedPhoneNav), `${at} phone nav exact order (no Zones/Collections): ${pnav.join(', ')}`);
           if (width >= 600) {
             const offA11y = await page.evaluate(() => { const b = document.querySelector('.nav-item.nav-offline'); return b ? [b.title, b.getAttribute('aria-label')] : []; });
             check(offA11y[0] === 'My songs' && offA11y[1] === 'My songs', `${at} phone .nav-offline announces "My songs" (${JSON.stringify(offA11y)})`);
+            // Library and My songs open the same page, which marks My songs; Bookmarks and a song's page are Library's
+            const marked = () => page.evaluate(() => [...document.querySelectorAll('.sidebar .nav-item')].filter((b) => b.classList.contains('on') || b.hasAttribute('aria-current')).map((b) => `${b.textContent.trim()}${b.classList.contains('on') && b.getAttribute('aria-current') === 'page' ? '' : ' (half)'}`).join());
+            for (const entry of ['library', 'downloads']) {
+              await page.locator('.sidebar .nav-item[data-view="home"]').click();
+              await page.waitForFunction(() => location.pathname === '/' && document.querySelector('.connect-music-card'), null, { timeout: 6000 });
+              check(await marked() === 'Home', `${at} phone menu: Home is marked on Home (${await marked()})`);
+              const there = await page.locator(`.sidebar .nav-item[data-view="${entry}"]`).click({ timeout: 4000 })
+                .then(() => page.waitForFunction(() => location.pathname === '/downloads' && /^My songs/.test(document.querySelector('#main h2')?.textContent || ''), null, { timeout: 6000 })).then(() => true, () => false);
+              check(there && await marked() === 'My songs', `${at} phone menu: ${entry === 'library' ? 'Library' : 'My songs'} opens the phone's songs, only My songs is marked (${there}, ${await marked()})`);
+            }
+            await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="favourites"]').click());
+            await page.waitForFunction(() => location.pathname === '/favourites' && /^Bookmarks/.test(document.querySelector('#main h2')?.textContent || ''), null, { timeout: 6000 });
+            check(await marked() === 'Library', `${at} phone menu: Library is marked on Bookmarks (${await marked()})`);
+            state.fixtures['/item/song/lib-1'] = { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), section: 'home' } }; // (the phone's answer names no page of the library)
+            await fx.go(page, '/song/lib-1');
+            await page.waitForFunction((t) => (document.querySelector('#main .hero')?.textContent || '').includes(t), fx.track.title, { timeout: 6000 });
+            check(await marked() === 'Library', `${at} phone menu: Library is marked on a song's page (${await marked()})`);
+            await page.locator('.sidebar .nav-item[data-view="home"]').click();
+            await page.waitForFunction(() => location.pathname === '/' && document.querySelector('.connect-music-card'), null, { timeout: 6000 });
           }
           const cardText = await page.locator('.connect-music-card').innerText();
           check(/Connect your music/.test(cardText) && /TIDAL/.test(cardText) && /Qobuz/.test(cardText) && !/Add a folder/i.test(cardText), `${at} phone 0-music Home shows Connect your music (TIDAL, Qobuz, no Add a folder)`);
@@ -390,7 +409,7 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           await fx.go(page, '/');
           await page.waitForSelector('.connect-music-card', { timeout: 6000 });
           const cnav = await visibleNav(page, width);
-          const expectedColNav = width >= 600 ? ['Home', 'Discover', 'Collections', 'My songs'] : ['Home', 'Discover', 'Collections', 'Library'];
+          const expectedColNav = width >= 600 ? ['Home', 'Discover', 'Collections', 'Library', 'My songs'] : ['Home', 'Discover', 'Collections', 'Library'];
           check(JSON.stringify(cnav) === JSON.stringify(expectedColNav), `${at} phone with collections capability shows exact order: ${cnav.join(', ')}`);
           check(!state.errors.length, `${at} phone+collections no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
