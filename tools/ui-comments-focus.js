@@ -1,0 +1,279 @@
+// Keyboard focus and empty-state recovery in Comments (03-dialogs.js mountComments):
+//   * Top-level comment Post keeps focus while in flight (aria-disabled), ignores double submit,
+//     moves focus to the fresh comment textarea on desktop/keyboard (or heading on phone tap, or
+//     Try again if reload fails), and keeps focus on Post if POST fails.
+//   * Reply Post returns focus to the parent comment's Reply button when the reply box closes,
+//     and keeps focus on Post if POST fails.
+//   * Delete comment/reply keeps focus on Delete while in flight (and on failure), moves focus to
+//     next comment -> previous comment -> parent Reply -> comment box (or heading on phone tap),
+//     and replaces empty comment/reply lists with "No comments yet." / "No replies yet.".
+//   * Moving focus away during an in-flight POST/DELETE leaves focus where the user put it.
+//   * Held Enter (repeat: true) on Try again keeps focus restoration working and on Reply does
+//     not toggle the reply box open/closed repeatedly.
+// Real UI in Chromium, isolated responses (tools/ui-fixture.js).
+//   node tools/ui-comments-focus.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'comments-focus-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(page, fn, label, arg) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    if (await page.evaluate(fn, arg)) return;
+    await sleep(40);
+  }
+  throw new Error('Timed out: ' + label);
+}
+
+const ME = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const THEM = 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy';
+const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, mobile] of [[1280, false], [768, false], [360, true]]) {
+      const at = `${width}${mobile ? '-phone' : ''}`;
+      let topThread = [
+        { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG },
+        { post: post(ME, '0034A'), id: '0034A', author: ME, name: 'Me', content: 'My comment', at: Date.now() - 120000, replies: 0, mine: true, parent: fx.SONG },
+      ];
+      let annReplies = [
+        { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'My reply', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+      ];
+      let getGate = null;
+      let postGate = null;
+      let delGate = null;
+      let failGet = false;
+      let failPost = false;
+      let failDel = false;
+      let postsSent = 0;
+
+      const { page, context, state } = await fx.create(browser, width, {
+        mobile,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+
+      await page.route('**/v1/comments*', async (r) => {
+        const req = r.request();
+        const u = new URL(req.url());
+        if (req.method() === 'GET') {
+          if (getGate) await getGate;
+          if (failGet) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
+          const p = u.searchParams.get('post');
+          if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: annReplies }) });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: topThread }) });
+        }
+        if (req.method() === 'POST') {
+          postsSent++;
+          if (postGate) await postGate;
+          if (failPost) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Homeserver busy' }) });
+          const b = req.postDataJSON();
+          const c = { post: post(ME, `0034N${postsSent}`), id: `0034N${postsSent}`, author: ME, name: 'Me', content: b.content, at: Date.now(), replies: 0, mine: true, parent: b.uri || b.reply_to };
+          if (b.uri) topThread = [c, ...topThread];
+          else annReplies = [...annReplies, c];
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(c) });
+        }
+        if (req.method() === 'DELETE') {
+          if (delGate) await delGate;
+          if (failDel) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Delete failed' }) });
+          const target = u.searchParams.get('post');
+          topThread = topThread.filter((c) => c.post !== target);
+          annReplies = annReplies.filter((c) => c.post !== target);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ deleted: 1 }) });
+        }
+        return r.fallback();
+      });
+
+      try {
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#icomments li.comment');
+        const sec = page.locator('#icomments');
+
+        // 1. Top-level POST: failure keeps focus on Post, in-flight stays focusable, success focuses textarea (or h3 on phone tap)
+        const topBox = sec.locator('.comments-body > form.comment-form textarea');
+        const topBtn = sec.locator('.comments-body > form.comment-form button');
+        await topBox.fill('First try');
+        await topBtn.focus();
+        failPost = true;
+        await page.keyboard.press('Enter');
+        await page.locator('.toast.error', { hasText: 'Homeserver busy' }).waitFor();
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form button')), `${at}: failed top-level Post keeps focus on Post`);
+        failPost = false;
+
+        let releasePost; postGate = new Promise((res) => { releasePost = res; });
+        const beforeCount = postsSent;
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'Post marked aria-disabled');
+        check(await page.evaluate(() => {
+          const b = document.querySelector('#icomments .comments-body > form.comment-form button');
+          return document.activeElement === b && !b.disabled;
+        }), `${at}: in-flight Post keeps focus and avoids native disabled blur`);
+        await page.keyboard.press('Enter'); // duplicate press while busy is dropped
+        await sleep(60);
+        check(postsSent === beforeCount + 1, `${at}: duplicate Enter while in flight sends only one POST (${postsSent - beforeCount})`);
+        releasePost(); postGate = null;
+        await sec.locator('li.comment', { hasText: 'First try' }).waitFor();
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: keyboard top-level Post moves focus to fresh textarea`);
+
+        if (mobile) {
+          // Phone touch tap on Post should NOT raise soft keyboard by focusing textarea, nor drop to body
+          await topBox.fill('Phone tap post');
+          await topBtn.click();
+          await sec.locator('li.comment', { hasText: 'Phone tap post' }).waitFor();
+          check(await page.evaluate(() => document.activeElement?.matches('#icomments h3[data-navfocus]')), `${at}: phone touch Post moves focus to Comments heading (not textarea/body)`);
+        }
+
+        // 2. Top-level POST succeeds, reload show() fails -> focus stays on Post while reload is in flight, then goes to [data-cagain];
+        //    held Enter on Try again during an in-flight reload keeps focus on #icomments h3
+        await topBox.fill('Reload fails');
+        await topBtn.focus();
+        let releaseGet; getGate = new Promise((res) => { releaseGet = res; });
+        failGet = true;
+        await page.keyboard.press('Enter');
+        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        check(await page.evaluate(() => {
+          const b = document.querySelector('#icomments .comments-body > form.comment-form button');
+          return document.activeElement === b && !b.disabled;
+        }), `${at}: Post keeps focus while follow-up GET /comments is in flight`);
+        releaseGet(); getGate = null;
+        await sec.locator('[data-cagain]').waitFor();
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments [data-cagain]')), `${at}: failed reload after Post focuses Try again`);
+
+        failGet = false;
+        let releaseRetry; getGate = new Promise((res) => { releaseRetry = res; });
+        await sec.locator('[data-cagain]').focus();
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments [data-cagain]')?.getAttribute('aria-disabled') === 'true', 'Try again in flight');
+        await page.evaluate(() => {
+          document.querySelector('#icomments [data-cagain]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: true }));
+        });
+        releaseRetry(); getGate = null;
+        await sec.locator('li.comment', { hasText: 'Reload fails' }).waitFor();
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments h3[data-navfocus]')), `${at}: Try again after held repeat Enter during reload still moves focus to Comments heading`);
+
+        // 3. Held repeat Enter on Reply button does not toggle form repeatedly
+        const ann = sec.locator('li.comment', { hasText: 'First comment' });
+        const annReplyBtn = ann.locator(':scope > .toolbar [data-creply]');
+        await annReplyBtn.focus();
+        const prevented = await annReplyBtn.evaluate((b) => {
+          const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: true });
+          return !b.dispatchEvent(ev);
+        });
+        check(prevented, `${at}: repeat Enter on Reply button is prevented`);
+
+        // 4. Reply POST: failure keeps focus on Reply Post; success closes reply box and returns focus to [data-creply]
+        await annReplyBtn.click();
+        const rForm = ann.locator(':scope > .comment-sub > form.comment-form');
+        await rForm.locator('textarea').fill('A keyboard reply');
+        await rForm.locator('button').focus();
+        failPost = true;
+        await page.keyboard.press('Enter');
+        await page.locator('.toast.error', { hasText: 'Homeserver busy' }).waitFor();
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments .comment-sub > form.comment-form button')), `${at}: failed reply Post keeps focus on reply Post`);
+        failPost = false;
+
+        await page.keyboard.press('Enter');
+        await ann.locator('.comment-sub li.comment', { hasText: 'A keyboard reply' }).waitFor();
+        check((await rForm.count()) === 0, `${at}: reply form closes after posting`);
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments li.comment')].find((x) => x.textContent.includes('First comment'));
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creply]');
+        }), `${at}: reply Post returns focus to parent Reply button`);
+
+        // 5. Delete reply failure keeps focus on Delete; deleting replies down to 0 renders "No replies yet." and returns focus to parent Reply button
+        const r1Del = ann.locator('.comment-sub li.comment', { hasText: 'My reply' }).locator('[data-cdel]');
+        await r1Del.focus();
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments .comment-sub li.comment')].find((x) => x.textContent.includes('A keyboard reply'));
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creply]');
+        }), `${at}: deleting first reply moves focus to next reply`);
+
+        const r2Del = ann.locator('.comment-sub li.comment', { hasText: 'A keyboard reply' }).locator('[data-cdel]');
+        await r2Del.focus();
+        failDel = true;
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast.error', { hasText: 'Delete failed' }).waitFor();
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments .comment-sub li.comment')].find((x) => x.textContent.includes('A keyboard reply'));
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-cdel]');
+        }), `${at}: failed Delete keeps focus on Delete button`);
+        failDel = false;
+
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await ann.locator('.comment-sub p', { hasText: 'No replies yet.' }).waitFor();
+        check((await ann.locator(':scope > .toolbar [data-creplies]').count()) === 0, `${at}: deleting last reply removes reply count button`);
+        check(await page.evaluate(() => {
+          const li = [...document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment')].find((x) => x.textContent.includes('First comment'));
+          return document.activeElement === li?.querySelector(':scope > .toolbar [data-creply]');
+        }), `${at}: deleting last reply moves focus to parent Reply button`);
+
+        // 6. User acting elsewhere during an in-flight POST (clicking header edge -> body on desktop, or opening tag input -> typing) prevents focus theft
+        await topBox.fill('Focus elsewhere');
+        await topBtn.focus();
+        let releaseMovePost; postGate = new Promise((res) => { releaseMovePost = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'Post in flight for acted test');
+        if (!mobile) {
+          await page.mouse.click(2, 2);
+          releaseMovePost(); postGate = null;
+          await sec.locator('li.comment', { hasText: 'Focus elsewhere' }).waitFor();
+          check(await page.evaluate(() => document.activeElement === document.body), `${at}: clicking outside during POST does not steal focus back to textarea`);
+        } else {
+          await page.locator('[data-htag-plus]').click();
+          await page.locator('#htags input[data-htag-add]').waitFor();
+          await page.keyboard.type('z');
+          releaseMovePost(); postGate = null;
+          await sec.locator('li.comment', { hasText: 'Focus elsewhere' }).waitFor();
+          check(await page.evaluate(() => document.activeElement?.matches('#htags input[data-htag-add]')), `${at}: opening tag input during POST keeps focus in tag input`);
+          await page.keyboard.press('Escape');
+        }
+
+        // 7. Delete top-level comments: next sibling, previous sibling, and last comment -> empty state + textarea (or heading on phone tap)
+        while (await sec.locator('.comments-body > ul.comments > li.comment [data-cdel]').count()) {
+          const countBefore = await sec.locator('.comments-body > ul.comments > li.comment').count();
+          const firstDel = sec.locator('.comments-body > ul.comments > li.comment [data-cdel]').first();
+          await firstDel.focus();
+          await page.keyboard.press('Enter');
+          await page.locator('dialog[open] .choice', { hasText: 'Delete' }).press('Enter');
+          await until(page, (n) => document.querySelectorAll('#icomments .comments-body > ul.comments > li.comment').length < n, 'comment removed', countBefore);
+          check(await page.evaluate(() => document.activeElement !== document.body && document.querySelector('#icomments').contains(document.activeElement)), `${at}: deleting top-level comment keeps focus inside #icomments (remaining ${countBefore - 1})`);
+        }
+        // Now only Ann's comment remains; verify deleting the very last top-level comment
+        topThread = [{ post: post(ME, '0034LAST'), id: '0034LAST', author: ME, name: 'Me', content: 'Only mine', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'Only mine' }).waitFor();
+        await sec.locator('li.comment [data-cdel]').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).press('Enter');
+        await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
+        check((await sec.locator('.comments-body > ul.comments').count()) === 0, `${at}: deleting last top-level comment replaces empty ul with "No comments yet."`);
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: deleting last top-level comment via keyboard focuses comment textarea`);
+
+        await sec.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(SHOTS, `after-comments-focus-${at}.png`) });
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(failed ? `${failed} FAIL` : 'comments-focus: ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
