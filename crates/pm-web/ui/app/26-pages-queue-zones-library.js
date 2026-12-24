@@ -352,6 +352,7 @@
             if (state.view !== 'library' || (state.viewArg && state.viewArg !== 'mine')) return;
             const again = redrawing('library:mine');
             const place = again ? keepPlace() : null;
+            const oldBulkOut = again ? ($('#bulkout', main)?.textContent || '') : '';
             const typed = (again ? ['imppath', 'bulklabel', 'copyrate'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f && f.value !== f.defaultValue).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
             const oldRate = $('#copyrate', main); if (oldRate) oldRate.onchange = oldRate.onblur = null; // (taken off the page half typed, a browser calls that a change)
             const advOpen = again ? $$('details.set-adv', main).map((d) => d.open) : [];
@@ -374,7 +375,7 @@
             else {
               body = '<div id="mmfiles" aria-busy="true"></div>'
                 + sGroup('Copy from this node', sRow('Copy to your homeserver', 'Pick folders, an artist, an album or everything; files already there are skipped. It runs on the node in the background.', `<button class="btn" id="pkcopyall">${icon('upload')} Copy…</button>`))
-                + sGroup('Tag my library', sBlock('', 'One public tag on every identified song, so the music index matches your songs across services (saved to your homeserver with your other changes).', '<div class="toolbar"><input class="input" id="bulklabel" value="library" aria-label="Tag label"><button class="btn" id="bulktag">Tag</button></div><p class="muted small" id="bulkout" aria-live="polite"></p>'))
+                + sGroup('Tag my library', sBlock('', 'One public tag on every identified song, so the music index matches your songs across services (saved to your homeserver with your other changes).', `<div class="toolbar"><input class="input" id="bulklabel" value="library" aria-label="Tag label"><button class="btn ${state.bulkTagBusy ? 'is-busy is-spinning' : ''}" id="bulktag"${state.bulkTagBusy ? ' aria-busy="true" aria-disabled="true"' : ''}>Tag</button></div><p class="muted small" id="bulkout" aria-live="polite">${esc(oldBulkOut)}</p>`))
                 + (hs.mode !== 'bundled' ? `<details class="set-adv"><summary>Copy between this node and your homeserver</summary>${sRow('Bring files here', 'Files on your homeserver this node doesn’t have yet.', `<button class="btn ghost" id="pkmirror">${icon('download')} Bring them</button>`)}${sRow('Copy speed limit', 'Copies share your internet upload with this node\u2019s pages and the music it streams to you away from home. A limit leaves room for them; empty or 0 is no limit.', `<span class="toolbar"><input class="input rateinput" id="copyrate" type="number" min="0" step="100" inputmode="numeric" value="${ns.copy_rate ? Math.round(ns.copy_rate / 1000) : ''}" placeholder="No limit" aria-label="Copy speed limit in kB/s"><span class="muted small">kB/s</span></span>`)}</details>` : '');
             }
             main.innerHTML = head + libPanel(tab, status + upload + svcDlBox() + svcLibHtml() + body);
@@ -388,11 +389,35 @@
             if ((sv && sv.state === 'saving') || (pk && pk.sync && pk.sync.running)) { clearTimeout(state.savePoll); state.savePoll = setTimeout(() => { if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); }, 3000); }
             $$('[data-goto-accounts]', main).forEach((b) => b.onclick = () => setView('settings', 'accounts'));
             const cr = $('#copyrate'); if (cr) cr.onchange = async () => { cr.onblur = null; const sent = cr.value; const kb = Math.max(0, Math.round(Number(sent) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); const box = $('#copyrate', main) || cr; box.defaultValue = sent; if (box.value === sent) box.onblur = null; toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); const box = $('#copyrate', main) || cr; if (box.value === sent) { box.value = box.defaultValue; box.onblur = null; } } };
-        const bt = $('#bulktag'); if (bt) bt.onclick = async () => {
-          const label = $('#bulklabel').value.trim(); if (!label) return; bt.disabled = true;
-          try { const r = await api('POST', '/tags/bulk', { label }); $('#bulkout').textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`; }
-          catch (e) { toast(e.message, 'error'); }
-          bt.disabled = false;
+        const bl = $('#bulklabel'); if (bl) bl.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); $('#bulktag')?.click(); } };
+        const bt = $('#bulktag'); if (bt) bt.onclick = (e) => {
+          if (state.bulkTagBusy) { if (e) { e.preventDefault(); e.stopPropagation(); } return false; }
+          const inp = $('#bulklabel', main);
+          const label = inp ? inp.value.trim() : '';
+          if (!label) { toast('Enter a tag', 'error'); if (inp) inp.focus(); return false; }
+          return (async () => {
+            const hadFocus = document.activeElement === bt;
+            const gen = navGen;
+            let acted = false;
+            const mark = (e) => { if (!e.repeat && !(e.target instanceof Element && e.target.closest('#bulktag'))) acted = true; };
+            if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+            state.bulkTagBusy = true;
+            const bo0 = $('#bulkout', main); if (bo0) bo0.textContent = '';
+            try {
+              const r = await api('POST', '/tags/bulk', { label });
+              const bo = state.view === 'library' && (!state.viewArg || state.viewArg === 'mine') && $('#bulkout', main);
+              if (bo) bo.textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`;
+            } catch (e) { toast(e.message, 'error'); }
+            finally {
+              if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
+              state.bulkTagBusy = false;
+              const curBt = $('#bulktag', main);
+              if (curBt) {
+                if (curBt !== bt) { curBt.removeAttribute('aria-busy'); curBt.removeAttribute('aria-disabled'); curBt.classList.remove('is-busy', 'is-spinning'); }
+                if (hadFocus && !acted && gen === navGen && lostFocus()) curBt.focus({ preventScroll: true });
+              }
+            }
+          })();
         };
         const ca = $('#pkcopyall'); if (ca) ca.onclick = () => startUpload();
         const mi = $('#pkmirror'); if (mi) mi.onclick = async () => { mi.disabled = true; await bringFiles(); mi.disabled = false; };

@@ -511,18 +511,41 @@
   // Imports in flight, by service and playlist: a redrawn list keeps their buttons off (no second import)
   const importing = new Set();
   const importPlaylist = async (b, service, id) => {
-    const key = `${service}:${id}`; if (importing.has(key)) return;
+    const key = `${service}:${id}`; if (importing.has(key)) return false;
+    const had = document.activeElement === b; const gen = navGen;
+    const attr = { spotify: 'data-spl', soundcloud: 'data-scpl', tidal: 'data-tpl' }[service];
+    const matches = () => (attr ? $$(`[${attr}]`).filter((x) => x.getAttribute(attr) === String(id)) : []);
+    const curBtn = () => (b.isConnected ? b : matches()[0] || null);
     const name = SERVICE_NAMES[service] || service;
     let order = 'your play order'; try { const o = await api('GET', '/play-order'); order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
     const how = await choiceDialog({ title: 'Import this playlist', text: 'Where should its songs play from?', choices: [
       { label: `Keep ${name}`, note: `Each song is pinned to its ${name} track.`, value: 'keep', primary: true },
       { label: 'Auto', note: `Each song plays from the first source that has it (${order}).`, value: 'auto' },
     ] });
-    if (!how || importing.has(key)) return;
-    b.disabled = true; importing.add(key);
+    if (!how || importing.has(key)) {
+      const cur = curBtn();
+      const keep = had && gen === navGen && (!cur || document.activeElement === cur || lostFocus());
+      if (keep && cur && lostFocus()) cur.focus({ preventScroll: true });
+      return keep;
+    }
+    let acted = false;
+    const mark = (e) => {
+      const btn = e.target instanceof Element && e.target.closest('[data-spl], [data-scpl], [data-tpl]');
+      if (!e.repeat && btn !== b && !(btn && attr && btn.getAttribute(attr) === String(id))) acted = true;
+    };
+    if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+    importing.add(key); b.disabled = true; matches().forEach((x) => { x.disabled = true; });
     try { const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`); state.playlists = await api('GET', '/playlists'); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`); }
     catch (e) { toast(e.message, 'error'); }
-    importing.delete(key); b.disabled = false;
+    finally {
+      if (had) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
+      importing.delete(key); b.disabled = false;
+      matches().forEach((x) => { x.disabled = false; });
+      const cur = curBtn();
+      if (had && !acted && gen === navGen && cur && lostFocus()) cur.focus({ preventScroll: true });
+    }
+    const cur = curBtn();
+    return !!(had && !acted && gen === navGen && (!cur || document.activeElement === cur || lostFocus()));
   };
   // Theme: System (no attribute), or Light/Dark kept in this browser (index.html applies it early).
   const themePref = () => { try { return localStorage.getItem('pm.theme') || 'system'; } catch { return 'system'; } };
