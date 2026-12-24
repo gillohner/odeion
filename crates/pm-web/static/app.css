@@ -1905,6 +1905,7 @@ html[data-shell="phone"] .scanerrs[open] > ul { margin-top: 0; }
   .srow .thumbwrap { margin-right: 0; }
   .srow .src-badges { display: none; }
   .srow .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .srow .sub.hreason { overflow: hidden; white-space: normal; min-width: 0; }
   .search kbd, .search .kbd { display: none; }
 }
 /* The narrowest phones keep the zone's name, shortened: the sound pill doesn't name it there */
@@ -2285,6 +2286,8 @@ html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; ins
 .face.mono { position: relative; } /* (over the face before it, as one with a picture) */
 .face.mono, .face-bg.mono { display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-2xs); font-weight: var(--fw-bold); color: #fff; }
 .hero.person .blurb { max-width: 60ch; }
+.hero.person #pfollowArea + p.muted { margin-top: var(--sp-2h); }
+.hero.person #pfollowNote { margin-top: var(--sp-2); }
 /* The shell in two layouts (docs/ux/responsive.md; owner, 2026-11-04). html[data-shell] comes from
    the window width and Settings › Appearance › Layout: phone under 600 px (tabs, a mini player
    above them) and desktop from 600 px (the sidebar, the full player bar), tablets included. Touch
@@ -3790,8 +3793,10 @@ html[data-shell="phone"] #main > .hero.item-hero { container: ihero / inline-siz
   html[data-shell="phone"] #main > .hero.item-hero .actions:has(> #ishuffle) > :is(#iplay, #ishuffle) { padding-left: var(--sp-1h); padding-right: var(--sp-1h); min-width: 44px; justify-content: center; }
 }
 html[data-shell="phone"] .sk-srow > .icon-btn { display: none; }
-/* (a song row is one tap target on a phone: it plays; its song, artist and album pages are in its ⋯) */
-html[data-shell="phone"] .srow:not(.card-row) :is(.name, .sub) .lnk:not(.vmark) { pointer-events: none; }
+/* (a song row is one tap target on a phone: it plays; its song, artist and album pages are in its ⋯, except inline person links in reasons which open that person) */
+html[data-shell="phone"] .srow:not(.card-row) :is(.name, .sub) .lnk:not(.vmark):not(.hactor) { pointer-events: none; }
+html[data-shell="phone"] .srow .sub.hreason { overflow: visible; white-space: normal; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0; margin-top: var(--sp-0h); }
+html[data-shell="phone"] .srow .hactor { pointer-events: auto; position: relative; z-index: var(--z-above); display: inline-flex; align-items: center; font: inherit; line-height: inherit; min-width: 44px; min-height: 44px; max-width: 100%; overflow-wrap: anywhere; text-align: left; vertical-align: baseline; padding: 0 var(--sp-1); margin: -13px 0; margin-block: min(0px, calc((1lh - 44px) / 2)); outline-offset: -2px; }
 /* (so is a library song row: Songs, Favourites, a genre; its ⋯ has Go to song page, artist and album) */
 html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
 /* Phone: a library list's running number (Songs, Favourites, a genre, Downloads: 1, 2, 3…) goes, as
@@ -4038,3 +4043,16 @@ html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch);
 }
 .plsmart-note { margin-bottom: var(--sp-3); }
 .tile-unfollow { margin-top: var(--sp-1h); align-self: flex-start; }
+
+/* ---- Phase 4: Home and Discover people / reason lines ---- */
+#sexplore > .section + .section { margin-top: var(--sp-5); }
+.hbody > * + * { margin-top: var(--sp-4); }
+.hcols { margin-top: var(--sp-3); }
+.hpeople { gap: var(--sp-2); }
+.list-row.hperson-row { padding-top: var(--sp-2h); padding-bottom: var(--sp-2h); align-items: flex-start; }
+.hperson-row .sub { margin-top: var(--sp-0h); }
+.hreason { color: var(--muted); }
+.hactor { color: inherit; font: inherit; }
+.hperson-row .avatar { position: relative; overflow: hidden; }
+.hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }

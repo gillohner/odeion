@@ -145,6 +145,8 @@ const fixtures = {
           const r1b = r1Last.getBoundingClientRect();
           const r2First = row2[0];
           const r2b = r2First ? r2First.getBoundingClientRect() : null;
+          const hitR1Edge = document.elementFromPoint(r1b.left + r1b.width / 2, r1b.bottom - 1);
+          const hitR2Edge = r2b ? document.elementFromPoint(r2b.left + r2b.width / 2, r2b.top + 1) : null;
           const hitBelowR1 = document.elementFromPoint(r1b.left + r1b.width / 2, r1b.bottom + 2);
           const hitAboveR2 = r2b ? document.elementFromPoint(r2b.left + r2b.width / 2, r2b.top - 2) : null;
           const reach = chips.map((el) => {
@@ -166,8 +168,8 @@ const fixtures = {
             eyRight: eyr.right,
             maxRight,
             hasRow2: !!r2First,
-            r1BelowOk: hitBelowR1 === r1Last || r1Last.contains(hitBelowR1),
-            r2AboveOk: !r2First || hitAboveR2 === r2First || r2First.contains(hitAboveR2),
+            r1BelowOk: !!r2First && (hitR1Edge === r1Last || r1Last.contains(hitR1Edge)) && (hitBelowR1 === r1Last || r1Last.contains(hitBelowR1) || (r2b.top - r1b.bottom >= 7.5 && hitBelowR1 !== r2First && !r2First.contains(hitBelowR1))),
+            r2AboveOk: !r2First || ((hitR2Edge === r2First || r2First.contains(hitR2Edge)) && (hitAboveR2 === r2First || r2First.contains(hitAboveR2) || (r2b.top - r1b.bottom >= 7.5 && hitAboveR2 !== r1Last && !r1Last.contains(hitAboveR2)))),
             reach,
           };
         });

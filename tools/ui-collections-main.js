@@ -479,7 +479,7 @@ const ZONES = [{
       // and draws hero/Play/songs BEFORE gated /bookmarks & /tags answer (`e M4`)
       failBookmarksGet = true;
       await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
-      await page.locator('#main .hero .actions', { hasText: 'Follow unavailable' }).waitFor();
+      await page.locator('#shfollow', { hasText: 'Follow unavailable' }).waitFor();
       failBookmarksGet = false;
       await page.locator('#shfollowRetry').click();
       await page.locator('#shfollow[aria-pressed]').waitFor();

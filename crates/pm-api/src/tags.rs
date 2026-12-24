@@ -413,6 +413,7 @@ pub(crate) async fn put(
             }
             store_pending(&lib, &p)?;
             drop(lib);
+            crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
             s.notify_library();
             return Ok(Json(TagChanged {
                 uri: format!("track:{id}"),
@@ -486,6 +487,7 @@ pub(crate) async fn put(
         })?;
         (tag.uri, tag.label)
     };
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
     s.notify_library();
     Ok(Json(TagChanged {
         uri: url,
@@ -614,6 +616,7 @@ async fn tag_tracks(
         }
     }
     if out.tagged + out.waiting_match > 0 {
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
         s.notify_library();
     }
     Ok(Json(out).into_response())
@@ -691,6 +694,7 @@ pub(crate) async fn delete(
             (url, label, None, 0)
         }
     };
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
     s.notify_library();
     Ok(Json(TagChanged {
         uri,
@@ -798,6 +802,7 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
         change_genres_off(&lib, |off| off.labels.extend(from))?;
     }
     if out.updated > 0 {
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
         s.notify_library();
     }
     Ok(Json(out))

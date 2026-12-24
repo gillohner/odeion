@@ -14,7 +14,7 @@ fs.mkdirSync(shots, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
-const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
+const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'new-collections', 'tags', 'similar-people', 'concerts', 'podcasts', 'yours', 'new'];
 const needs = (name) => ({ section: name, items: [], tags: [], needs: 'contact', note: 'Set the upstream contact in Settings to see what Pubky knows.' });
 const steps = (contact) => ({ show: true, hidden: false, steps: [{ id: 'play', done: !!contact, optional: false }, ...(contact ? [{ id: 'contact', done: false, optional: false }] : [])] });
 const hidden = { show: false, hidden: true, steps: [{ id: 'play', done: false, optional: false }, { id: 'contact', done: false, optional: false }] };

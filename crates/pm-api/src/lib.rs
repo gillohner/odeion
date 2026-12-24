@@ -501,6 +501,8 @@ fn v1_routes() -> access::Routes {
         .route("/discover/uri", get(discover::on_pubky))
         .route("/discover/tag/{label}", get(discover::by_tag))
         .route("/discover/friends/{viewer}", get(discover::friends))
+        .route("/discover/explore", get(home::explore))
+        .route("/discover/explore/{section}", get(home::explore_section))
         .route("/sources", get(streaming::list))
         .route("/sources/{source}/search", get(streaming::search))
         .route(
@@ -3973,6 +3975,9 @@ mod tests {
     use pm_zones::outputs::NullOutput;
     use pm_zones::OutputRegistry;
     use tower::ServiceExt;
+
+    pub(crate) static HOME_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     fn write_wav(path: &std::path::Path, frames: u32) {
         let spec = hound::WavSpec {

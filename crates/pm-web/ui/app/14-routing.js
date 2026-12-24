@@ -454,13 +454,17 @@
     let going;
     if (st.v === 'search' && st.arg && st.arg.q) { search.value = st.arg.q; startSearch(st.arg.q, st.arg.in || 'everywhere'); going = setView('search', st.arg, 'pop'); }
     else going = setView(st.v, st.arg, 'pop');
-    // Back to where the page was scrolled, once all of it is drawn, and only if nothing newer was opened
-    // meanwhile (this navigation's generation and code, taken before anything else can start)
+    // Back to where the page was scrolled, once all of it is drawn, and only if the reader hasn't
+    // already scrolled or acted meanwhile or opened something newer.
     const gen = navGen; const drawnAll = navRendering;
+    let touched = false;
+    const ac = new AbortController();
+    ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((ev) => main.addEventListener(ev, (e) => { if (ev === 'keydown' && e.repeat) return; touched = true; ac.abort(); }, { passive: true, signal: ac.signal }));
     await going; await drawnAll;
     // (Bookmarks' From other services, drawn after the rest; a redraw meanwhile starts another)
     while (state.view === 'favourites' && gen === navGen && state.favOther) { const p = state.favOther; await p; if (state.favOther === p) break; }
-    if (st.scroll && gen === navGen) mainTo(st.scroll);
+    ac.abort();
+    if (st.scroll && gen === navGen && !touched) mainTo(st.scroll);
   });
   // The back arrow: one step back when there is in-app history, else the parent page.
   const goBack = (fallback) => { if (navDepth > 0) { overBack = null; overUndo = null; history.back(); } else if (fallback && fallback.startsWith('item:')) { const [, kind, ...id] = fallback.split(':'); setView('item', { kind, id: id.join(':') }); } else setView(fallback || 'home'); };

@@ -147,6 +147,7 @@ const clean = async (page, state, where) => {
         await page.goBack();
         await page.locator('#main .hero h1', { hasText: 'Night drives' }).waitFor();
         await page.locator('#shsongs .name', { hasText: track.title }).first().waitFor();
+        await page.locator('#shfollow').waitFor();
         row = await actionsRow(page);
         if (c.owner) {
           assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);

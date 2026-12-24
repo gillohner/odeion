@@ -16,7 +16,7 @@ use axum::Json;
 use pm_pubky::nexus::{NexusError, UserView};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Profiles are kept an hour, avatars a day.
@@ -24,7 +24,7 @@ const PROFILE_TTL: Duration = Duration::from_secs(3600);
 const AVATAR_TTL: Duration = Duration::from_secs(86_400);
 
 /// A person on a tag chip or in a list.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PersonCard {
     /// Raw z32 key.
     pub id: String,
@@ -42,6 +42,63 @@ pub struct PersonCard {
     /// Nexus has indexed them.
     #[serde(default)]
     pub known: bool,
+    /// Whether `following` is known (`false` when Nexus failed/timed out and no fresh local note exists).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub follow_known: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+impl Default for PersonCard {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            avatar: None,
+            you: false,
+            following: false,
+            known: false,
+            follow_known: true,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PersonCard {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            avatar: Option<String>,
+            #[serde(default)]
+            you: bool,
+            #[serde(default)]
+            following: bool,
+            #[serde(default)]
+            known: bool,
+            #[serde(default = "default_true")]
+            follow_known: bool,
+        }
+        let r = Raw::deserialize(d)?;
+        Ok(Self {
+            id: r.id,
+            name: r.name,
+            avatar: r.avatar,
+            you: r.you,
+            following: r.following,
+            known: r.known,
+            follow_known: r.follow_known,
+        })
+    }
 }
 
 /// `GET /v1/profiles/<id>`: the profile page.
@@ -69,6 +126,9 @@ pub struct PersonPage {
     /// What they tagged most recently (Pinakes, `author=<id>`).
     #[serde(default)]
     pub tagged: Vec<SearchHit>,
+    /// Set when reading their tagged music from Pinakes failed or timed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tagged_error: Option<String>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -84,111 +144,242 @@ pub(crate) fn short(id: &str) -> String {
     }
 }
 
-/// Profiles by key, with when they were asked (`None`: Nexus doesn't know them).
-type ProfileCache = Mutex<HashMap<String, (Instant, Option<UserView>)>>;
+/// Profiles by `(viewer, key)`, with when they were asked (`None`: Nexus doesn't know them).
+pub(crate) type ProfileCache = Mutex<HashMap<(Option<String>, String), (Instant, Option<UserView>)>>;
+/// Homeserver-only profile cache (5 min TTL) used when Nexus is down (`follow_known = false`).
+pub(crate) type HsProfileCache = Mutex<HashMap<String, (Instant, Option<UserView>)>>;
 
-fn profiles() -> &'static ProfileCache {
-    static C: OnceLock<ProfileCache> = OnceLock::new();
-    C.get_or_init(Default::default)
+const HS_PROFILE_TTL: Duration = Duration::from_secs(300);
+const NEXUS_FAIL_TTL: Duration = Duration::from_secs(30);
+
+pub(crate) const OWNER_MUST_SET_CONTACT: &str =
+    "The node’s owner hasn’t set the upstream contact in Settings yet.";
+
+fn nexus_recently_failed(s: &NodeState) -> bool {
+    let mut g = s.nexus_failed_at.lock().expect("nexus_failed_at");
+    match *g {
+        Some(at) if at.elapsed() < NEXUS_FAIL_TTL => true,
+        Some(_) => {
+            *g = None;
+            false
+        }
+        None => false,
+    }
+}
+
+fn mark_nexus_failed(s: &NodeState) {
+    *s.nexus_failed_at.lock().expect("nexus_failed_at") = Some(Instant::now());
+}
+
+fn clear_nexus_failed(s: &NodeState) {
+    *s.nexus_failed_at.lock().expect("nexus_failed_at") = None;
+}
+
+pub(crate) fn invalidate_cache(s: &NodeState) {
+    s.profile_cache.lock().expect("profiles").clear();
+    s.hs_profile_cache.lock().expect("hs_profiles").clear();
+    clear_nexus_failed(s);
 }
 
 fn me(s: &NodeState) -> Option<String> {
-    s.sync_handle().map(|h| h.z32().to_string())
+    s.sync_handle()
+        .map(|h| h.z32().to_string())
+        .or_else(|| s.test_owner_z32())
 }
 
 /// Follows made on this node win over Nexus for a while (Nexus indexes them a little later).
+/// Keyed by `profiles.follow.<viewer_z32>.<target_id>`; legacy keys without `<viewer>.` are ignored.
 const FOLLOW_KEY: &str = "profiles.follow.";
 
-fn local_follow(s: &NodeState, id: &str) -> Option<bool> {
-    let v = s
-        .library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(&format!("{FOLLOW_KEY}{id}"))
-        .ok()
-        .flatten()?;
+fn parse_follow_val(v: &str) -> Option<bool> {
     let (on, at) = v.split_once(':')?;
     let at: i64 = at.parse().ok()?;
     (pm_library::db::now_unix() - at < 3600).then_some(on == "1")
 }
 
+fn local_follow(s: &NodeState, viewer: &str, id: &str) -> Option<bool> {
+    let viewer = viewer.trim_start_matches("pubky");
+    if viewer.is_empty() {
+        return None;
+    }
+    let v = s
+        .library
+        .lock()
+        .expect("library poisoned")
+        .get_setting(&format!("{FOLLOW_KEY}{viewer}.{id}"))
+        .ok()
+        .flatten()?;
+    parse_follow_val(&v)
+}
+
+pub(crate) fn has_fresh_local_follow(s: &NodeState, viewer: &str) -> bool {
+    let viewer = viewer.trim_start_matches("pubky");
+    if viewer.is_empty() {
+        return false;
+    }
+    let prefix = format!("{FOLLOW_KEY}{viewer}.");
+    s.library
+        .lock()
+        .expect("library poisoned")
+        .settings_with_prefix(&prefix)
+        .map(|v| v.iter().any(|(_, val)| parse_follow_val(val) == Some(true)))
+        .unwrap_or(false)
+}
+
 /// Profiles for these people, batched and cached (one Nexus call for the ones not cached).
 async fn views(s: &NodeState, ids: &[String]) -> HashMap<String, Option<UserView>> {
-    views_from(s, ids, true).await
+    views_from(s, ids, true).await.0
 }
 
 #[cfg(test)]
-pub(crate) fn cache_view(id: &str, v: Option<UserView>) {
-    profiles()
+pub(crate) fn cache_view(s: &NodeState, id: &str, v: Option<UserView>) {
+    s.profile_cache
         .lock()
         .expect("profiles")
-        .insert(id.to_string(), (Instant::now(), v));
+        .insert((None, id.to_string()), (Instant::now(), v));
 }
 
 /// [`views`], asking the homeservers of people Nexus doesn't know only when `direct`; without it a
-/// miss isn't cached (a later full lookup still reads their profile).
-async fn views_from(s: &NodeState, ids: &[String], direct: bool) -> HashMap<String, Option<UserView>> {
+/// miss isn't cached (a later full lookup still reads their profile). Returns `(views, from_cache, nexus_ok)`
+/// and never writes failed Nexus lookups into `s.profile_cache`.
+async fn views_from(
+    s: &NodeState,
+    ids: &[String],
+    direct: bool,
+) -> (
+    HashMap<String, Option<UserView>>,
+    std::collections::HashSet<String>,
+    bool,
+) {
+    let viewer = me(s);
     let mut out = HashMap::new();
+    let mut from_cache = std::collections::HashSet::new();
     let mut missing = Vec::new();
     {
-        let cache = profiles().lock().expect("profiles");
+        let cache = s.profile_cache.lock().expect("profiles");
         for id in ids {
-            match cache.get(id) {
+            match cache.get(&(viewer.clone(), id.clone())) {
                 Some((at, v)) if at.elapsed() < PROFILE_TTL => {
                     out.insert(id.clone(), v.clone());
+                    from_cache.insert(id.clone());
                 }
                 _ => missing.push(id.clone()),
             }
         }
     }
     if missing.is_empty() {
-        return out;
+        return (out, from_cache, true);
     }
     let Some(d) = s.discovery() else {
+        // No contact configured: answer at once with short keys, no homeserver reads (`f N4`).
         for id in missing {
             out.insert(id, None);
         }
-        return out;
+        return (out, from_cache, false);
     };
-    let viewer = me(s);
-    let got = tokio::time::timeout(
-        Duration::from_secs(4),
-        d.nexus().users_by_ids(&missing, viewer.as_deref()),
-    )
-    .await
-    .ok()
-    .and_then(|r| r.ok())
-    .unwrap_or_default();
-    // People Nexus doesn't know: their own profile.json, a few at once
-    let unknown: Vec<String> = missing
+    let recent_fail = nexus_recently_failed(s);
+    let (got, nexus_ok) = if recent_fail {
+        (Vec::new(), false)
+    } else {
+        match tokio::time::timeout(
+            Duration::from_secs(4),
+            d.nexus().users_by_ids(&missing, viewer.as_deref()),
+        )
+        .await
+        {
+            Ok(Ok(v)) => {
+                clear_nexus_failed(s);
+                (v, true)
+            }
+            Ok(Err(_)) | Err(_) => {
+                mark_nexus_failed(s);
+                (Vec::new(), false)
+            }
+        }
+    };
+    // People Nexus doesn't know (or when Nexus failed): use short hs_profile_cache (5m)
+    // before reading their own homeservers so callers don't stall on every request (`f N4`, `f M3`).
+    let mut from_hs_map: HashMap<String, Option<UserView>> = HashMap::new();
+    let mut to_read_hs = Vec::new();
+    let need_hs: Vec<String> = missing
         .iter()
         .filter(|id| direct && !got.iter().any(|u| u.details.id == **id))
-        .take(12)
         .cloned()
         .collect();
+    if !need_hs.is_empty() {
+        if !nexus_ok {
+            let hs_cache = s.hs_profile_cache.lock().expect("hs_profiles");
+            for id in need_hs {
+                match hs_cache.get(&id) {
+                    Some((at, v)) if at.elapsed() < HS_PROFILE_TTL => {
+                        from_hs_map.insert(id, v.clone());
+                    }
+                    _ if !recent_fail && to_read_hs.len() < 12 => to_read_hs.push(id),
+                    _ => {}
+                }
+            }
+        } else {
+            to_read_hs = need_hs.into_iter().take(12).collect();
+        }
+    }
     let from_hs: Vec<(String, Option<UserView>)> =
-        futures_util::future::join_all(unknown.into_iter().map(|id| async move {
+        futures_util::future::join_all(to_read_hs.into_iter().map(|id| async move {
             let v = profile_from_homeserver(s, &id).await;
             (id, v)
         }))
         .await;
-    let mut cache = profiles().lock().expect("profiles");
+    if !nexus_ok && !from_hs.is_empty() {
+        let mut hs_cache = s.hs_profile_cache.lock().expect("hs_profiles");
+        if hs_cache.len() > 500 {
+            hs_cache.retain(|_, (at, _)| at.elapsed() < HS_PROFILE_TTL);
+            if hs_cache.len() > 500 {
+                hs_cache.clear();
+            }
+        }
+        for (id, v) in &from_hs {
+            hs_cache.insert(id.clone(), (Instant::now(), v.clone()));
+        }
+    }
+    for (id, v) in from_hs {
+        from_hs_map.insert(id, v);
+    }
+    let mut cache = s.profile_cache.lock().expect("profiles");
     for id in missing {
-        let v = got.iter().find(|u| u.details.id == id).cloned().or_else(|| {
-            from_hs
-                .iter()
-                .find(|(d, _)| *d == id)
-                .and_then(|(_, v)| v.clone())
-        });
-        if direct || v.is_some() {
-            cache.insert(id.clone(), (Instant::now(), v.clone()));
+        let from_nexus = got.iter().find(|u| u.details.id == id).cloned();
+        let v = from_nexus.clone().or_else(|| from_hs_map.remove(&id).flatten());
+        if nexus_ok && (direct || from_nexus.is_some()) {
+            cache.insert((viewer.clone(), id.clone()), (Instant::now(), v.clone()));
         }
         out.insert(id, v);
     }
-    out
+    (out, from_cache, nexus_ok)
 }
 
 fn card(s: &NodeState, id: &str, v: Option<&UserView>, me: Option<&str>) -> PersonCard {
+    card_for_user(s, id, v, me, true, true)
+}
+
+fn card_for_user(
+    s: &NodeState,
+    id: &str,
+    v: Option<&UserView>,
+    viewer: Option<&str>,
+    is_owner: bool,
+    nexus_ok: bool,
+) -> PersonCard {
+    let local = if is_owner {
+        viewer.and_then(|vkey| local_follow(s, vkey, id))
+    } else {
+        None
+    };
+    let follow_known = local.is_some() || nexus_ok;
+    let following = local
+        .or_else(|| {
+            nexus_ok
+                .then(|| v.and_then(|u| u.relationship.as_ref()).map(|r| r.following))
+                .flatten()
+        })
+        .unwrap_or(false);
     PersonCard {
         id: id.to_string(),
         name: v
@@ -198,12 +389,126 @@ fn card(s: &NodeState, id: &str, v: Option<&UserView>, me: Option<&str>) -> Pers
         avatar: v
             .filter(|u| u.details.image.is_some())
             .map(|_| format!("/v1/profiles/{id}/avatar")),
-        you: me == Some(id),
-        following: local_follow(s, id)
-            .or_else(|| v.and_then(|u| u.relationship.as_ref()).map(|r| r.following))
-            .unwrap_or(false),
+        you: viewer == Some(id),
+        following,
         known: v.is_some(),
+        follow_known,
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct CardsLookup {
+    pub cards: HashMap<String, PersonCard>,
+    pub error: Option<String>,
+}
+
+/// Viewer-scoped card + follow resolution: distinguishes `Following` / `NotFollowing` from
+/// `Unknown` (`error: Some(...)`, `follow_known: false`, never cached) when Nexus fails, times out,
+/// or is unconfigured (Rule 1).
+pub(crate) async fn cards_for_viewer_checked(
+    s: &NodeState,
+    ids: &[String],
+    viewer: Option<&str>,
+) -> CardsLookup {
+    let ids: Vec<String> = ids
+        .iter()
+        .filter(|id| valid_id(id))
+        .cloned()
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return CardsLookup {
+            cards: HashMap::new(),
+            error: None,
+        };
+    }
+    let owner_key = me(s);
+    let is_owner = viewer.is_some() && viewer == owner_key.as_deref();
+    let viewer_key = viewer.map(|k| k.trim_start_matches("pubky").to_string());
+    let mut cached_views: HashMap<String, Option<UserView>> = HashMap::new();
+    let mut missing = Vec::new();
+    if is_owner {
+        let cache = s.profile_cache.lock().expect("profiles");
+        for id in &ids {
+            match cache.get(&(viewer_key.clone(), id.clone())) {
+                Some((at, v)) if at.elapsed() < PROFILE_TTL => {
+                    cached_views.insert(id.clone(), v.clone());
+                }
+                _ => missing.push(id.clone()),
+            }
+        }
+    } else {
+        missing = ids.clone();
+    }
+
+    let mut error = None;
+    let nexus_ok = if missing.is_empty() {
+        true
+    } else {
+        match s.discovery() {
+            Some(d) => {
+                match tokio::time::timeout(Duration::from_secs(4), d.nexus().users_by_ids(&missing, viewer))
+                    .await
+                {
+                    Ok(Ok(got)) => {
+                        clear_nexus_failed(s);
+                        let by_id: HashMap<String, UserView> =
+                            got.into_iter().map(|u| (u.details.id.clone(), u)).collect();
+                        if is_owner {
+                            let mut cache = s.profile_cache.lock().expect("profiles");
+                            for id in &missing {
+                                if let Some(v) = by_id.get(id) {
+                                    cache.insert(
+                                        (viewer_key.clone(), id.clone()),
+                                        (Instant::now(), Some(v.clone())),
+                                    );
+                                }
+                            }
+                        }
+                        for id in missing {
+                            cached_views.insert(id.clone(), by_id.get(&id).cloned());
+                        }
+                        true
+                    }
+                    Ok(Err(e)) => {
+                        mark_nexus_failed(s);
+                        tracing::warn!("nexus users_by_ids failed: {e}");
+                        error = Some("Pubky did not answer.".into());
+                        false
+                    }
+                    Err(_) => {
+                        mark_nexus_failed(s);
+                        error = Some("Pubky did not answer in time.".into());
+                        false
+                    }
+                }
+            }
+            None => {
+                error = Some("Set the upstream contact in Settings to load profiles from Pubky.".into());
+                false
+            }
+        }
+    };
+
+    let cards = ids
+        .into_iter()
+        .map(|id| {
+            let v = cached_views.get(&id).and_then(|o| o.as_ref());
+            let c = card_for_user(s, &id, v, viewer, is_owner, nexus_ok || v.is_some());
+            (id, c)
+        })
+        .collect();
+    CardsLookup { cards, error }
+}
+
+#[cfg(test)]
+pub(crate) async fn cards_for_viewer(
+    s: &NodeState,
+    ids: &[String],
+    viewer: Option<&str>,
+) -> HashMap<String, PersonCard> {
+    cards_for_viewer_checked(s, ids, viewer).await.cards
 }
 
 /// The cards of these people (cached, else one Nexus call), for those it knows.
@@ -238,11 +543,20 @@ pub(crate) async fn list(
         }
     }
     ids.truncate(50);
-    let found = views(&s, &ids).await;
+    let (found, from_cache, nexus_ok) = views_from(&s, &ids, true).await;
     let me = me(&s);
     Ok(Json(
         ids.iter()
-            .map(|id| card(&s, id, found.get(id).and_then(|v| v.as_ref()), me.as_deref()))
+            .map(|id| {
+                card_for_user(
+                    &s,
+                    id,
+                    found.get(id).and_then(|v| v.as_ref()),
+                    me.as_deref(),
+                    true,
+                    nexus_ok || from_cache.contains(id),
+                )
+            })
             .collect(),
     ))
 }
@@ -254,32 +568,85 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
     }
     let me = me(&s);
     let d = s.discovery();
-    // One profile with the viewer's relationship (fresh: the follow button needs it)
-    let view = match &d {
+    // One profile with the viewer's relationship (fresh: the follow button needs it); distinguish
+    // NotFound from failed/timed-out Nexus so failures never cache or report `follow_known: true`.
+    // The Person page always asks Nexus even inside the 30 s list cooldown (`f M3`).
+    let (nexus_view, nexus_ok) = match &d {
         Some(d) => {
             match tokio::time::timeout(Duration::from_secs(5), d.nexus().user(&id, me.as_deref())).await {
-                Ok(Ok(v)) => Some(v),
-                _ => None,
+                Ok(Ok(v)) => {
+                    clear_nexus_failed(&s);
+                    (Some(v), true)
+                }
+                Ok(Err(NexusError::NotFound)) => {
+                    clear_nexus_failed(&s);
+                    (None, true)
+                }
+                Ok(Err(_)) | Err(_) => {
+                    mark_nexus_failed(&s);
+                    (None, false)
+                }
             }
         }
-        None => None,
+        None => (None, false),
     };
     // Not on Nexus yet: their own profile.json, straight from their homeserver
-    let view = match view {
-        Some(v) => Some(v),
+    let view = match nexus_view.as_ref() {
+        Some(v) => Some(v.clone()),
         None => profile_from_homeserver(&s, &id).await,
     };
-    if let Some(v) = &view {
-        profiles()
-            .lock()
-            .expect("profiles")
-            .insert(id.clone(), (Instant::now(), Some(v.clone())));
+    if nexus_ok {
+        if let Some(v) = &nexus_view {
+            s.profile_cache
+                .lock()
+                .expect("profiles")
+                .insert((me.clone(), id.clone()), (Instant::now(), Some(v.clone())));
+        }
     }
     let mut pg = PersonPage {
-        card: card(&s, &id, view.as_ref(), me.as_deref()),
+        card: card_for_user(&s, &id, view.as_ref(), me.as_deref(), true, nexus_ok),
         profile_url: format!("https://pubky.app/profile/{id}"),
         ..Default::default()
     };
+    let is_listener = matches!(
+        crate::accounts::asking(),
+        crate::accounts::Who::Listener(_) | crate::accounts::Who::ListenerOnNode(_)
+    );
+    // When Nexus didn't answer, returned NotFound, or no contact is set, check the owner's own
+    // homeserver for a follow file (v1 or legacy path) only when the owner is asking (`f N3`, `f L1`).
+    if !is_listener
+        && (!pg.card.follow_known || nexus_view.is_none())
+        && pg.card.id != me.as_deref().unwrap_or("")
+    {
+        #[cfg(test)]
+        let mock_hs: Option<Option<bool>> = MOCK_FOLLOW_FILES
+            .try_with(|m| {
+                let guard = m.lock().expect("mock follow hs");
+                guard.as_ref().map(|set| set.contains(&id))
+            })
+            .ok();
+        #[cfg(not(test))]
+        let mock_hs: Option<Option<bool>> = None;
+        let hs_ans = match mock_hs {
+            Some(ans) => ans,
+            None => match s.sync_handle() {
+                Some(sync) => follow_on_homeserver(&sync, &id).await,
+                None => None,
+            },
+        };
+        let has_session = mock_hs.is_some() || s.sync_handle().is_some();
+        match hs_ans {
+            Some(hs_on) => {
+                pg.card.follow_known = true;
+                pg.card.following = hs_on;
+            }
+            None if has_session => {
+                pg.card.follow_known =
+                    card_for_user(&s, &id, view.as_ref(), me.as_deref(), true, false).follow_known;
+            }
+            None => {}
+        }
+    }
     if let Some(v) = &view {
         pg.bio = v.details.bio.clone().filter(|b| !b.trim().is_empty());
         pg.status = v.details.status.clone().filter(|b| !b.trim().is_empty());
@@ -295,25 +662,65 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
         pg.following_count = v.counts.following;
     }
     // Their music: what they tagged, through Pinakes
-    if let Some(d) = &d {
-        let q = pm_pubky::pinakes::SearchQuery {
-            author: Some(id.clone()),
-            collapse: Some("group".into()),
-            facet: Some("tags".into()),
-            sort: Some("recent".into()),
-            limit: Some(40),
-            ..Default::default()
-        };
-        if let Ok(Ok(r)) = tokio::time::timeout(Duration::from_secs(5), d.pinakes().search(&q)).await {
-            pg.tags = r
-                .facets
-                .as_ref()
-                .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
-                .unwrap_or_default();
-            pg.tagged = r.items.iter().filter_map(crate::search::card_hit).collect();
+    match &d {
+        Some(d) => {
+            let q = pm_pubky::pinakes::SearchQuery {
+                author: Some(id.clone()),
+                collapse: Some("group".into()),
+                facet: Some("tags".into()),
+                sort: Some("recent".into()),
+                limit: Some(40),
+                ..Default::default()
+            };
+            match tokio::time::timeout(Duration::from_secs(5), d.pinakes().search(&q)).await {
+                Ok(Ok(r)) => {
+                    pg.tags = r
+                        .facets
+                        .as_ref()
+                        .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
+                        .unwrap_or_default();
+                    pg.tagged = r.items.iter().filter_map(crate::search::card_hit).collect();
+                }
+                Ok(Err(e)) => {
+                    pg.tagged_error = Some(crate::home::clean_pinakes_err("person tagged lookup", &e));
+                }
+                Err(_) => pg.tagged_error = Some("Pubky did not answer in time.".into()),
+            }
+        }
+        None => {
+            pg.tagged_error = Some(if is_listener {
+                OWNER_MUST_SET_CONTACT.into()
+            } else {
+                "Set the upstream contact in Settings to load tags from Pubky.".into()
+            });
         }
     }
     Ok(Json(pg))
+}
+
+async fn follow_on_homeserver(sync: &crate::sync::PubkySync, id: &str) -> Option<bool> {
+    use pubky_social_specs::traits::HasIdPath;
+    let v1_path = pubky_social_specs::PubkySocialFollow::create_path(id);
+    let legacy_path = format!("/pub/pubky.app/follows/{id}");
+    let hs = sync.homeserver();
+    for path in [&v1_path, &legacy_path] {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            hs.get_bytes(
+                sync.z32(),
+                path,
+                pm_pubky::Visibility::Public,
+                Some(sync.session()),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(_)) => return Some(true),
+            Ok(Err(e)) if e.is_not_found() => continue,
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+    Some(false)
 }
 
 /// Where a person's profile is, newest spec first.
@@ -322,6 +729,9 @@ const PROFILE_PATHS: [&str; 2] = ["/pub/social/v1/profile.json", "/pub/pubky.app
 /// A person Nexus doesn't know yet: their profile read from their homeserver, the social v1 one
 /// first, then the older pubky.app one (both have `name`, `bio`, `status`, `links`).
 async fn profile_from_homeserver(s: &NodeState, id: &str) -> Option<UserView> {
+    #[cfg(test)]
+    s.hs_profile_reads
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let h = s.homeserver().ok()?;
     let mut found = None;
     for path in PROFILE_PATHS {
@@ -455,6 +865,7 @@ pub(crate) async fn login_face(s: &NodeState, key: &str, from: FaceFrom) -> Logi
     let found = tokio::time::timeout(Duration::from_secs(6), async {
         let v = views_from(s, std::slice::from_ref(&id), from == FaceFrom::Owner)
             .await
+            .0
             .remove(&id)
             .flatten();
         let name = v
@@ -515,6 +926,41 @@ async fn set_follow(s: &NodeState, id: &str, on: bool) -> ApiResult<Followed> {
     if !valid_id(id) {
         return Err(ApiError::bad_request("that isn't a Pubky key"));
     }
+    #[cfg(test)]
+    if let Ok(mock) = MOCK_FOLLOW_FILES.try_with(|m| m.clone()) {
+        let owner = me(s).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "Sign in with Pubky first (Settings › Accounts)",
+            )
+        })?;
+        let owner_key = crate::sync::raw_key(&owner);
+        if owner_key == id {
+            return Err(ApiError::bad_request("that's you"));
+        }
+        {
+            let mut guard = mock.lock().expect("mock follow hs");
+            let set = guard.get_or_insert_with(std::collections::HashSet::new);
+            if on {
+                set.insert(id.to_string());
+            } else {
+                set.remove(id);
+            }
+        }
+        s.library.lock().expect("library poisoned").set_setting(
+            &format!("{FOLLOW_KEY}{owner_key}.{id}"),
+            &format!("{}:{}", if on { 1 } else { 0 }, pm_library::db::now_unix()),
+        )?;
+        s.profile_cache
+            .lock()
+            .expect("profiles")
+            .remove(&(Some(owner_key.to_string()), id.to_string()));
+        crate::home::invalidate_caller(s, None, &["following", "new-collections", "similar-people"]);
+        return Ok(Json(Followed {
+            id: id.to_string(),
+            following: on,
+        }));
+    }
     let sync = s.sync_handle().ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
@@ -570,14 +1016,37 @@ async fn set_follow(s: &NodeState, id: &str, on: bool) -> ApiResult<Followed> {
             format!("Your homeserver didn't take it: {e}"),
         )
     })?;
-    s.library.lock().expect("library poisoned").set_setting(
-        &format!("{FOLLOW_KEY}{id}"),
-        &format!("{}:{}", if on { 1 } else { 0 }, pm_library::db::now_unix()),
-    )?;
+    let owner_key = crate::sync::raw_key(sync.z32());
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        lib.set_setting(
+            &format!("{FOLLOW_KEY}{owner_key}.{id}"),
+            &format!("{}:{}", if on { 1 } else { 0 }, pm_library::db::now_unix()),
+        )?;
+        // Prune expired or legacy pre-viewer follow notes (`f L-h`).
+        if let Ok(entries) = lib.settings_with_prefix(FOLLOW_KEY) {
+            for (k, val) in entries {
+                let tail = k.strip_prefix(FOLLOW_KEY).unwrap_or("");
+                if !tail.contains('.') || parse_follow_val(&val).is_none() {
+                    let _ = lib.delete_setting(&k);
+                }
+            }
+        }
+    }
+    s.profile_cache
+        .lock()
+        .expect("profiles")
+        .remove(&(Some(owner_key.to_string()), id.to_string()));
+    crate::home::invalidate_caller(s, None, &["following", "new-collections", "similar-people"]);
     Ok(Json(Followed {
         id: id.to_string(),
         following: on,
     }))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static MOCK_FOLLOW_FILES: std::sync::Arc<std::sync::Mutex<Option<std::collections::HashSet<String>>>>;
 }
 
 #[cfg(test)]
@@ -593,5 +1062,407 @@ mod tests {
         ));
         assert!(!valid_id("../etc"));
         assert_eq!(short(k), "gujx…xexo");
+    }
+
+    #[tokio::test]
+    async fn page_reports_tagged_error_when_pinakes_fails() {
+        use axum::routing::get;
+        const K: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = axum::Router::new()
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "details": {"id": K, "name": "Ada", "links": []},
+                        "counts": {"followers": 1, "following": 2}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async { (StatusCode::BAD_GATEWAY, "pinakes down") }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        let Json(pg) = page(State(s), Path(K.into())).await.unwrap();
+        assert_eq!(pg.card.name, "Ada");
+        assert!(pg.card.follow_known);
+        assert!(pg.tagged.is_empty());
+        assert!(pg.tagged_error.is_some(), "{pg:?}");
+        // Status 502 must never be reported as "Pubky is busy (429)" even if MBID has 429 (`f L-e`)
+        assert!(
+            !pg.tagged_error.as_deref().unwrap_or("").contains("429"),
+            "{pg:?}"
+        );
+        // HTTP 429 IS reported via typed RateLimited variant (`g N5`)
+        let rate_err = pm_pubky::pinakes::PinakesError::RateLimited { retry_after: None };
+        assert!(crate::home::clean_pinakes_err("rate", &rate_err).contains("429"));
+
+        // Without upstream contact set, tagged_error is reported cleanly (`g N7`),
+        // listener sees owner-must-set wording, follow_known is false (never cached), and list answers fast (`f N4`).
+        let dir2 = tempfile::tempdir().unwrap();
+        let s2 =
+            crate::tests::state_with(dir2.path(), None, pm_pubky::config::PmPubkyConfig::default()).await;
+        let Json(pg2) = crate::accounts::ASKING
+            .scope(crate::accounts::Who::Owner, async {
+                page(State(s2.clone()), Path(K.into())).await
+            })
+            .await
+            .unwrap();
+        assert!(
+            pg2.tagged_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Settings")),
+            "{pg2:?}"
+        );
+        assert!(!pg2.card.follow_known, "{pg2:?}");
+        assert!(s2.profile_cache.lock().unwrap().is_empty());
+
+        let Json(pg2_l) = crate::accounts::ASKING
+            .scope(
+                crate::accounts::Who::Listener("rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo".into()),
+                async { page(State(s2.clone()), Path(K.into())).await },
+            )
+            .await
+            .unwrap();
+        assert!(
+            pg2_l
+                .tagged_error
+                .as_deref()
+                .is_some_and(|e| e.contains("node’s owner")),
+            "listener gets owner-contact message: {pg2_l:?}"
+        );
+        let hs_before = s2.hs_profile_reads.load(std::sync::atomic::Ordering::SeqCst);
+        let Json(fast_list) = list(State(s2.clone()), Query(PeopleQuery { ids: K.into() }))
+            .await
+            .unwrap();
+        assert_eq!(fast_list.len(), 1);
+        assert!(!fast_list[0].follow_known);
+        assert_eq!(
+            s2.hs_profile_reads.load(std::sync::atomic::Ordering::SeqCst),
+            hs_before,
+            "without upstream contact, list does 0 homeserver profile reads (`f N4`)"
+        );
+    }
+
+    #[tokio::test]
+    async fn nexus_hang_skips_lists_for_30s_but_person_page_asks_and_clears() {
+        use axum::routing::{get, post};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        const K: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const K2: &str = "ogjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let hang_by_ids = Arc::new(AtomicBool::new(true));
+        let by_ids_hits = Arc::new(AtomicUsize::new(0));
+        let user_hits = Arc::new(AtomicUsize::new(0));
+        let h1 = hang_by_ids.clone();
+        let c1 = by_ids_hits.clone();
+        let c2 = user_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = axum::Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(move |Json(b): Json<serde_json::Value>| {
+                    let hang = h1.clone();
+                    let hits = c1.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if hang.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
+                        let ids: Vec<String> =
+                            serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
+                        let list: Vec<_> = ids
+                            .into_iter()
+                            .map(|id| {
+                                serde_json::json!({
+                                    "details": {"id": id, "name": "Ada", "links": []},
+                                    "relationship": {"following": true, "followed_by": false}
+                                })
+                            })
+                            .collect();
+                        Json(list)
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get(move || {
+                    let hits = c2.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "details": {"id": K, "name": "Ada", "links": []},
+                            "relationship": {"following": true, "followed_by": false},
+                            "counts": {"followers": 1, "following": 2}
+                        }))
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
+
+        // Three list calls (+ presence known_cards + Ring login_face) while Nexus hangs: hits Nexus ONCE (`f M3`)
+        let Json(l1) = list(State(s.clone()), Query(PeopleQuery { ids: K.into() }))
+            .await
+            .unwrap();
+        assert!(!l1[0].follow_known);
+        let Json(l2) = list(State(s.clone()), Query(PeopleQuery { ids: K.into() }))
+            .await
+            .unwrap();
+        assert!(!l2[0].follow_known);
+        let Json(l3) = list(State(s.clone()), Query(PeopleQuery { ids: K.into() }))
+            .await
+            .unwrap();
+        assert!(!l3[0].follow_known);
+        let _ = known_cards(&s, &[K2.into()]).await;
+        let _ = login_face(&s, K2, FaceFrom::Nexus).await;
+        assert_eq!(
+            by_ids_hits.load(Ordering::SeqCst),
+            1,
+            "list, presence, and Ring login while Nexus hangs make only 1 Nexus request"
+        );
+
+        // Person page asks anyway and its answer clears the mark
+        let Json(pg) = page(State(s.clone()), Path(K.into())).await.unwrap();
+        assert_eq!(
+            user_hits.load(Ordering::SeqCst),
+            1,
+            "person page still asks Nexus"
+        );
+        assert!(pg.card.follow_known && pg.card.following);
+        assert!(
+            s.nexus_failed_at.lock().unwrap().is_none(),
+            "person page answer clears nexus_failed_at"
+        );
+
+        // Changing contact also clears nexus_failed_at so a new key asks Nexus again
+        hang_by_ids.store(false, Ordering::SeqCst);
+        *s.nexus_failed_at.lock().unwrap() = Some(Instant::now());
+        s.set_contact("new@example.org").unwrap();
+        let Json(l4) = list(State(s.clone()), Query(PeopleQuery { ids: K2.into() }))
+            .await
+            .unwrap();
+        assert!(l4[0].follow_known && l4[0].following);
+        assert_eq!(by_ids_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn nexus_failure_marks_follow_unknown_and_does_not_poison_cache() {
+        use axum::routing::{get, post};
+        const K: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const K2: &str = "ogjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let d1 = down.clone();
+        let d2 = down.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = axum::Router::new()
+            .route(
+                "/nexus/v0/user/{id}",
+                get(move || {
+                    let down = d1.clone();
+                    async move {
+                        if down.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Err((StatusCode::BAD_GATEWAY, "down"));
+                        }
+                        Ok(Json(serde_json::json!({
+                            "details": {"id": K, "name": "Ada", "links": []},
+                            "relationship": {"following": true, "followed_by": false},
+                            "counts": {"followers": 1, "following": 2}
+                        })))
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(move |Json(b): Json<serde_json::Value>| {
+                    let down = d2.clone();
+                    async move {
+                        if down.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Err((StatusCode::BAD_GATEWAY, "down"));
+                        }
+                        let ids: Vec<String> =
+                            serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
+                        let list: Vec<_> = ids
+                            .into_iter()
+                            .map(|id| {
+                                serde_json::json!({
+                                    "details": {"id": id, "name": "Ada", "links": []},
+                                    "relationship": {"following": true, "followed_by": false}
+                                })
+                            })
+                            .collect();
+                        Ok(Json(list))
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
+
+        let Json(cards_down) = list(State(s.clone()), Query(PeopleQuery { ids: K.into() }))
+            .await
+            .unwrap();
+        assert!(!cards_down[0].follow_known, "{cards_down:?}");
+        assert!(s.profile_cache.lock().unwrap().is_empty());
+        let Json(pg_down) = page(State(s.clone()), Path(K.into())).await.unwrap();
+        assert!(!pg_down.card.follow_known, "{pg_down:?}");
+        assert!(s.profile_cache.lock().unwrap().is_empty());
+
+        down.store(false, std::sync::atomic::Ordering::SeqCst);
+        // Person page always asks Nexus even within 30s and clears the failure mark
+        let Json(pg_ok) = page(State(s.clone()), Path(K.into())).await.unwrap();
+        assert!(pg_ok.card.follow_known && pg_ok.card.following, "{pg_ok:?}");
+        let Json(cards_ok) = list(State(s.clone()), Query(PeopleQuery { ids: K2.into() }))
+            .await
+            .unwrap();
+        assert!(cards_ok[0].follow_known && cards_ok[0].following, "{cards_ok:?}");
+    }
+
+    #[tokio::test]
+    async fn a_person_nexus_does_not_know_is_still_followed() {
+        use axum::{http::StatusCode, routing::get, Json, Router};
+        use std::collections::HashSet;
+
+        const K: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const OWNER: &str = "ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({"error": "User not found"})),
+                    )
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                axum::routing::post(|| async { Json(Vec::<serde_json::Value>::new()) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-tok"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(OWNER));
+
+        let mock_hs = Arc::new(std::sync::Mutex::new(Some(HashSet::from([K.to_string()]))));
+        MOCK_FOLLOW_FILES
+            .scope(mock_hs.clone(), async {
+                // Nexus answers 404, no local FOLLOW_KEY note, follow file is on owner's homeserver -> following true
+                let Json(pg_followed) = page(State(s.clone()), Path(K.into())).await.unwrap();
+                assert!(pg_followed.card.follow_known, "{pg_followed:?}");
+                assert!(
+                    pg_followed.card.following,
+                    "Nexus 404 must still read owner's homeserver follow file: {pg_followed:?}"
+                );
+
+                // Unfollow removes the follow file -> following false
+                let Json(unf) = unfollow(State(s.clone()), Path(K.into())).await.unwrap();
+                assert!(!unf.following, "{unf:?}");
+                s.library
+                    .lock()
+                    .unwrap()
+                    .delete_setting(&format!("{FOLLOW_KEY}{OWNER}.{K}"))
+                    .unwrap();
+                let Json(pg_unfollowed) = page(State(s.clone()), Path(K.into())).await.unwrap();
+                assert!(pg_unfollowed.card.follow_known, "{pg_unfollowed:?}");
+                assert!(
+                    !pg_unfollowed.card.following,
+                    "after Unfollow, homeserver check reports following=false: {pg_unfollowed:?}"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_person_nexus_does_not_know_and_no_homeserver_answer_is_not_known() {
+        use axum::{http::StatusCode, routing::get, Json, Router};
+
+        const K: &str = "cgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const OWNER: &str = "ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({"error": "User not found"})),
+                    )
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                axum::routing::post(|| async { Json(Vec::<serde_json::Value>::new()) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-tok"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(OWNER));
+
+        let no_hs = Arc::new(std::sync::Mutex::new(None));
+        MOCK_FOLLOW_FILES
+            .scope(no_hs, async {
+                let Json(pg) = page(State(s.clone()), Path(K.into())).await.unwrap();
+                assert!(
+                    !pg.card.follow_known,
+                    "Nexus 404 + no homeserver answer must report follow_known=false: {pg:?}"
+                );
+                assert!(!pg.card.following, "{pg:?}");
+            })
+            .await;
     }
 }

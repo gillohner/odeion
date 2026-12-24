@@ -54,8 +54,8 @@ async fn the_log_in_screen_gets_names_and_small_pictures_inline() {
         }))
         .unwrap()
     };
-    profiles::cache_view(ALICE, Some(view(ALICE, "Alice")));
-    profiles::cache_view(BOB, Some(view(BOB, "Bob")));
+    profiles::cache_view(&s, ALICE, Some(view(ALICE, "Alice")));
+    profiles::cache_view(&s, BOB, Some(view(BOB, "Bob")));
     let people = s.art_dir.join("people");
     std::fs::create_dir_all(&people).unwrap();
     let png = |n: usize| {
@@ -520,10 +520,13 @@ async fn health_is_the_owners_view_whoever_asks_first() {
 /// sign-ins (per-person follow-up, Claude low 4).
 #[tokio::test]
 async fn home_sections_are_cached_per_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::tests::state(dir.path(), None).await;
     let q = home::HomeQuery::default();
     let key =
-        |who: accounts::Who| accounts::ASKING.sync_scope(who, || home::section_key("trending-songs", &q));
+        |who: accounts::Who| accounts::ASKING.sync_scope(who, || home::section_key(&s, "trending-songs", &q));
     let anna = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    let bob = "ubepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
     assert_ne!(
         key(accounts::Who::Owner),
         key(accounts::Who::Listener(anna.into()))
@@ -531,6 +534,10 @@ async fn home_sections_are_cached_per_person() {
     assert_ne!(
         key(accounts::Who::Nobody),
         key(accounts::Who::Listener(anna.into()))
+    );
+    assert_ne!(
+        key(accounts::Who::Listener(anna.into())),
+        key(accounts::Who::Listener(bob.into()))
     );
 }
 

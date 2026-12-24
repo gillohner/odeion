@@ -328,6 +328,7 @@
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
   const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz' };
+  const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));
   const humanError = (raw, path = '') => {
     const text = String(raw || '');
     // ("your homeserver: …" is the person's own; "their homeserver: …" is the one of whoever shared it)
@@ -340,7 +341,7 @@
     if (/answered 401|unauthori[sz]ed|invalid[_ ]token|token (has )?expired/i.test(text)) return `${who} wants you to sign in again${where}.`;
     if (/answered 403|forbidden/i.test(text)) return `${who} refused this request (your plan or region may not include it)${where}.`;
     if (/answered 404|not found/i.test(text) && /answered/.test(text)) return `${who} doesn't have this any more.`;
-    if (/answered 429|rate.?limit|too many requests/i.test(text)) return `${who} is busy; try again in a minute.`;
+    if (/answered 429|rate.?limit|too many requests|Pubky is busy \(429\)/i.test(text)) return `${svcKey || !/\bpubky\b/i.test(text) ? who : 'Pubky'} is busy; try again in a minute.`;
     if (/answered 5\d\d|bad gateway|service unavailable/i.test(text)) return `${who} isn't answering right now; try again later.`;
     if (/timed? ?out|deadline/i.test(text)) return `${who} took too long to answer; try again.`;
     if (/error sending request|connection refused|dns error|could not resolve/i.test(text)) return `Couldn't reach ${who.replace(/^(The|Your|Their) /, (w) => w.toLowerCase())}; check the node's internet connection.`;

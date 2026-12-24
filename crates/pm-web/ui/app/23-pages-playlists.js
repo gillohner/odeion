@@ -128,11 +128,11 @@
             };
           };
           $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyOpen(el, open); });
-          const keyAct = (el) => {
+          const keyAct = (el, fn) => {
             el.onkeydown = (e) => {
               if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); el.click(); }
-              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); e.stopPropagation(); el.click(); }
+              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
+              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
             };
           };
           $$('[data-plplay]', main).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
@@ -205,6 +205,7 @@
                   const cur = Array.isArray(state.followedCache) ? state.followedCache : list;
                   const next = cur.filter((x) => x.link !== link);
                   state.followedCache = next;
+                  homeCache.clear();
                   toast(`Unfollowed “${f.name || 'collection'}”`);
                   const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
                   renderFollowed(next, null, had ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
@@ -301,6 +302,7 @@
           };
           const sh = await readShared();
           if (!live()) return;
+          let curPg = pg;
           state.itemTitle = pg.name;
           const links = (pg.links || []).map((l) => { const u = /^https?:\/\//i.test(l.url || '') ? webUrl(l.url) : ''; return u ? `<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${icon('external')} ${esc(l.title || l.url.replace(/^https?:\/\//, ''))}</a>` : ''; }).join('');
           const profUrl = webUrl(pg.profile_url);
@@ -318,24 +320,150 @@
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
           // homeserver, or neither answered); its counts are the node's zeros, so it says so instead
+          const taggedHtml = (page) => {
+            const list = page.tagged || [];
+            if (list.length) {
+              return `<div class="section-head"><h3>Recently tagged</h3></div><div class="list">${list.map((h, k) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>`;
+            }
+            if (page.tagged_error) {
+              const noContact = /contact|settings/i.test(page.tagged_error);
+              const errLine = noContact
+                ? esc(page.tagged_error)
+                : `<span title="${esc(page.tagged_error)}">${isBusyError(page.tagged_error) ? 'Pubky is busy. Wait a minute.' : 'Pubky did not answer.'}</span> <button type="button" class="btn sm again" id="ptagretry">Try again</button>`;
+              return `<div class="section-head"><h3>Recently tagged</h3></div><div class="notice warn small retry" role="status">${errLine}</div>`;
+            }
+            return '<div class="section-head"><h3>Recently tagged</h3></div><p class="muted small">Nothing tagged on Pubky yet.</p>';
+          };
+          const followAreaHtml = (page) => {
+            const noContact = /contact|settings/i.test(page.tagged_error || '');
+            const hideFollowNote = state.pubkyUser === null && noContact;
+            const pUrl = webUrl(page.profile_url || curPg.profile_url);
+            return `<div class="actions" style="margin-top:12px">${page.you || !can('owner_music') ? '' : `<button class="btn ${page.follow_known !== false && page.following ? '' : 'primary'}" id="pfollow" aria-pressed="${page.follow_known !== false && !!page.following}">${page.follow_known !== false && page.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${pUrl ? `<a class="btn ghost" href="${esc(pUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>${!page.you && can('owner_music') && page.follow_known === false && !hideFollowNote ? '<p class="muted small" id="pfollowNote" role="status">Could not check whether you follow them. <button type="button" class="btn sm again" id="pfollowRetry">Try again</button></p>' : ''}`;
+          };
+          let drawTagsSec = () => {};
+          const applyPersonRetry = async (next) => {
+            if (!next) return false;
+            const hasProfile = curPg.known !== false;
+            const poorerHero = (next.known === false && hasProfile)
+              || (next.follow_known === false && hasProfile && (
+                (!next.avatar && !!curPg.avatar)
+                || (Number(next.followers || 0) === 0 && Number(curPg.followers || 0) > 0)
+                || (Number(next.following_count || 0) === 0 && Number(curPg.following_count || 0) > 0)
+                || (!next.bio && !!curPg.bio)
+              ));
+            const betterHero = !poorerHero && (
+              (curPg.known === false && next.known !== false)
+              || (next.name && next.name !== curPg.name)
+              || ((next.avatar || null) !== (curPg.avatar || null))
+              || Number(next.followers || 0) !== Number(curPg.followers || 0)
+              || Number(next.following_count || 0) !== Number(curPg.following_count || 0)
+            );
+            if (betterHero) {
+              await render();
+              return true;
+            }
+            if (next.follow_known !== false || curPg.follow_known === false) {
+              curPg = { ...curPg, following: next.following, follow_known: next.follow_known, profile_url: next.profile_url || curPg.profile_url, name: next.name || curPg.name, you: next.you };
+              drawFollowArea(curPg);
+            }
+            if (!next.tagged_error || !!curPg.tagged_error) {
+              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+              drawTagsSec(curPg);
+            }
+            return false;
+          };
+          const drawFollowArea = (page) => {
+            const box = $('#pfollowArea', main);
+            if (!box || !live()) return;
+            if (state.pubkyUser === undefined && !page.you && can('owner_music') && page.follow_known === false && /contact|settings/i.test(page.tagged_error || '')) {
+              pubkyKnown(() => !live()).then(() => { if (live() && curPg.follow_known === false) drawFollowArea(curPg); });
+            }
+            box.innerHTML = followAreaHtml(page);
+            const fb = $('#pfollow', box);
+            if (fb) fb.onclick = async () => {
+              const on = fb.getAttribute('aria-pressed') !== 'true';
+              const who = curPg.name || pg.name || shortKey(pid);
+              try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); homeCache.clear(); toast(on ? `Following ${who}` : `Not following ${who} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
+            };
+            const fr = $('#pfollowRetry', box);
+            if (fr) fr.onclick = async () => {
+              const had = box.contains(document.activeElement);
+              const act = had ? trackAct() : null;
+              let next;
+              try { next = await api('GET', `/profiles/${pid}`); } catch { /* stay unknown */ } finally { if (act) act.stop(); }
+              if (!live() || !box.isConnected) return;
+              const rerendered = next ? await applyPersonRetry(next) : false;
+              if (had && !(act && act.acted()) && lostFocus()) {
+                const to = $('#pfollowRetry', main) || $('#pfollow', main) || (rerendered ? $('[data-back]', main) : null);
+                if (to) to.focus({ preventScroll: true });
+              }
+            };
+          };
           main.innerHTML = backBtn('home', 'Home')
             + `<div class="hero person"><div class="art ${pg.avatar ? 'round' : 'placeholder'} monogram" style="background:linear-gradient(135deg, hsl(${hue(pid)} 35% 34%), hsl(${hue(pid)} 35% 20%));border-radius:50%" aria-hidden="true"><span>${esc(initials(pg.name))}</span>${pg.avatar ? heroImg(pg.avatar, true) : ''}</div><div><div class="eyebrow">${['Person on Pubky', pg.you ? 'you' : '', pg.followed_by ? 'follows you' : ''].filter(Boolean).join(' · ')}</div><h1>${esc(pg.name)}</h1><p class="sub">${keyHtml(pid)}</p>${pg.status ? `<p class="muted">${esc(pg.status)}</p>` : ''}${pg.bio ? `<p class="blurb">${esc(pg.bio)}</p>` : ''}
-              <div class="actions" style="margin-top:12px">${pg.you || !can('owner_music') ? '' : `<button class="btn ${pg.following ? '' : 'primary'}" id="pfollow" aria-pressed="${!!pg.following}">${pg.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${profUrl ? `<a class="btn ghost" href="${esc(profUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>
+              <div id="pfollowArea">${followAreaHtml(pg)}</div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
-            + `<section class="section"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => `<button class="chip" data-ptag="${esc(l)}">#${esc(l)} <span class="muted">${c}</span></button>`).join('')}</div>` : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
-            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => { const t = taggedTargets[k]; const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div></section>` : '')
-            + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`;
+            + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`
+            + `<section class="section" id="ptags"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
+            + `<section class="section" id="ptaggedSec">${taggedHtml(pg)}</section>`;
           $('[data-back]', main).onclick = () => goBack('home');
-          $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
-          $$('[data-ptagged]', main).forEach((r) => r.onclick = () => { const t = taggedTargets[Number(r.dataset.ptagged)]; if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); });
+          const bindTagsAndTagged = (page) => {
+            const list = page.tagged || [];
+            $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
+            $$('[data-ptagged]', main).forEach((r) => { const open = () => { const h = list[Number(r.dataset.ptagged)]; const t = taggedTarget(h); if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); }; r.onclick = open; keyAct(r, open); });
+            const tagRetry = $('#ptagretry', main);
+            if (tagRetry) tagRetry.onclick = async () => {
+              const sec = $('#ptaggedSec', main);
+              const had = sec && sec.contains(document.activeElement);
+              const act = had ? trackAct() : null;
+              let next; let retryErr = null;
+              try { next = await api('GET', `/profiles/${pid}`); } catch (e) { retryErr = e.message; } finally { if (act) act.stop(); }
+              if (!live() || !sec || !sec.isConnected) return;
+              if (next) {
+                const rerendered = await applyPersonRetry(next);
+                if (had && !(act && act.acted()) && lostFocus()) {
+                  const secNow = $('#ptaggedSec', main);
+                  const b = next.tagged_error && secNow && $('#ptagretry', secNow);
+                  if (b) b.focus({ preventScroll: true });
+                  else if (secNow) {
+                    const mark = !secNow.hasAttribute('tabindex');
+                    const unmark = () => { secNow.removeAttribute('tabindex'); delete secNow.dataset.navfocus; };
+                    if (mark) { secNow.setAttribute('tabindex', '-1'); secNow.dataset.navfocus = ''; secNow.addEventListener('blur', unmark, { once: true }); }
+                    secNow.focus({ preventScroll: true });
+                    if (mark && document.activeElement !== secNow) { secNow.removeEventListener('blur', unmark); unmark(); }
+                  } else if (rerendered) {
+                    const back = $('[data-back]', main); if (back) back.focus({ preventScroll: true });
+                  }
+                }
+                return;
+              }
+              curPg = { ...curPg, tagged: [], tagged_error: retryErr || 'Pubky did not answer.' };
+              drawTagsSec(curPg);
+              if (had && !(act && act.acted()) && lostFocus()) {
+                const b = $('#ptagretry', sec);
+                if (b) b.focus({ preventScroll: true });
+              }
+            };
+          };
+          drawTagsSec = (page) => {
+            const tagsSec = $('#ptags', main);
+            if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(page.tags || []).length ? `<div class="chips">${page.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : page.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}`;
+            const sec = $('#ptaggedSec', main);
+            if (sec) {
+              sec.innerHTML = taggedHtml(page);
+              bindTagsAndTagged(page);
+            }
+          };
+          bindTagsAndTagged(pg);
           const trackAct = () => {
             let acted = false; const ctl = new AbortController();
             const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; // (a key still held is not a new press)
             for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
             return { acted: () => acted, stop: () => ctl.abort() };
           };
+          const personKeyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(e); } }; };
           const bindShared = (sec) => {
-            $$('[data-pshared]', sec).forEach((r) => r.onclick = () => setView('shared', { user: pid, id: r.dataset.pshared }));
+            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; personKeyAct(r, open); });
             const retry = $('#pshretry', sec);
             if (retry) retry.onclick = async () => {
               const had = sec.contains(document.activeElement);
@@ -359,12 +487,7 @@
             };
           };
           bindShared($('#pshared', main));
-          const fb = $('#pfollow');
-          if (fb) fb.onclick = async () => {
-            const on = fb.getAttribute('aria-pressed') !== 'true';
-            const who = pg.name || shortKey(pid);
-            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${who}` : `Not following ${who} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
-          };
+          drawFollowArea(pg);
           state.drawnPage = pageKey; if (place) place();
           break;
         }
@@ -458,6 +581,7 @@
                   state.followedGen = (state.followedGen || 0) + 1;
                   state.followedReq = null;
                   state.followedCache = Array.isArray(state.followedCache) ? state.followedCache.filter((x) => x.link !== shLink) : null;
+                  homeCache.clear();
                   toast('Unfollowed collection');
                   ubox.remove();
                   if (had && lostFocus()) { const back = $('[data-back]', main); if (back) back.focus({ preventScroll: true }); }
@@ -521,6 +645,7 @@
                 state.followedGen = (state.followedGen || 0) + 1;
                 state.followedReq = null;
                 state.followedCache = null;
+                homeCache.clear();
                 shf.setAttribute('aria-pressed', String(isFollowed));
                 shf.className = `btn ${isFollowed ? '' : 'primary'}`;
                 shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;

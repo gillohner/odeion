@@ -85,6 +85,23 @@ const notes = (page) => page.$$eval('.snote', (els) => els.map((e) => ({ text: e
       } finally { await context.close(); }
     });
   }
+  await check("Pubky search is busy keeps the node's words", async () => {
+    const busyBody = [
+      { source: 'library', status: 'ok', hits: [hit], counts: [] },
+      { source: 'pubky', status: 'error', error: 'Pubky search is busy: try again in a few seconds.', hits: [], counts: [] },
+    ].map((l) => JSON.stringify(l)).join('\n') + '\n';
+    const run = await fx.create(browser, 1280, { role: 'owner', mobile: false });
+    try {
+      await run.context.route(/\/v1\/search\?/, (route) => route.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library,pubky' }, body: busyBody }));
+      await fx.go(run.page, '/search?q=Journey');
+      await run.page.waitForFunction(() => document.querySelectorAll('.snote').length === 1);
+      const [note] = await notes(run.page);
+      assert.match(note.text, /Pubky search is busy: try again in a few seconds/);
+      assert.doesNotMatch(note.text, /is busy; try again in a minute/);
+      assert.ok(note.retry && !note.contact);
+      assert.deepEqual(run.state.errors, [], 'no page errors');
+    } finally { await run.context.close(); }
+  });
   await browser.close();
   if (fails) { console.log(`${fails} FAIL`); process.exit(1); }
   console.log('all passed');

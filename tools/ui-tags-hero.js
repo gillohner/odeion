@@ -425,7 +425,43 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       assert.equal(await bgOf(page.locator('[data-mytag]').first()), tagRgba(tagColour('frenchcore'), 0.3));
       if (width < 1100) assert.ok((await page.locator('[data-mytag]').first().boundingBox()).height >= (width < 600 ? 44 : 40));
 
+      // Change 3: a name that was missing during an outage is asked again at the next draw (one request per draw, no loop)
+      await page.unroute(/\/v1\/profiles\?ids=/);
+      const outageKey = 'zgtx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo';
+      let outage = true;
+      let profileCalls = 0;
+      await page.route(/\/v1\/profiles\?ids=/, (r) => {
+        const ids = new URL(r.request().url()).searchParams.get('ids').split(',');
+        if (ids.includes(outageKey)) profileCalls++;
+        return r.fulfill({
+          json: ids.map((id) => (id === outageKey && outage
+            ? { id, name: id.slice(0, 4) + '…' + id.slice(-4), known: false, follow_known: false }
+            : { id, name: id === outageKey ? 'Recovered Name' : id.slice(0, 4), known: true, follow_known: true })),
+        });
+      });
+      const outageUri = 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222';
+      pages['song/lib-99'] = item('song', 'lib-99', { title: 'Outage Song', target: { track_id: 99 }, uri: outageUri, song_uri: outageUri, on_pubky: { uri: outageUri, indexed: true, tags: [['acid', 1]], taggers: 1, faces: { acid: [outageKey] } } });
+      own['track:99'] = [];
+      uris['track:99'] = outageUri;
+      profileCalls = 0;
+      await go('/song/lib-99');
+      await chip('song', 'acid').locator('.tagfaces').waitFor();
+      await sleep(300);
+      assert.equal(profileCalls, 1, 'a name that was missing during an outage makes one request per draw, no loop');
+      outage = false;
+      profileCalls = 0;
+      await page.locator('#iartist').click();
+      await page.locator('#main h1').filter({ hasText: 'Various' }).waitFor();
+      await page.goBack();
+      await chip('song', 'acid').locator('.tagfaces').waitFor();
+      await sleep(300);
+      await chip('song', 'acid').locator('.tagfaces').click();
+      const recMenu = (await page.locator('.popover.menu').innerText()).replace(/\s+/g, ' ');
+      assert.match(recMenu, /Recovered Name/, 'a name that was missing during an outage is asked again at the next draw');
+      assert.equal(profileCalls, 1, 'asks once on the next draw once recovered');
+      await page.keyboard.press('Escape');
       assert.deepEqual(errors, []);
+
       await ctx.close();
       console.log(`ok ${width}: tags in the hero, two scopes, pubky.app chips and faces, overflow, states, unmatched, listener, other pages`);
     }

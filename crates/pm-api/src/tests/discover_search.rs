@@ -1260,7 +1260,9 @@ async fn home_sections_answer_items_reasons_or_their_own_error() {
         "a failing section is still a 200 with its own error"
     );
     assert!(
-        artists["error"].as_str().unwrap().contains("index rebuilding"),
+        artists["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Pubky did not answer") && !e.contains("127.0.0.1")),
         "{artists}"
     );
     let (_, following) = call(&app, "GET", "/v1/home/following", None).await;
@@ -2059,6 +2061,7 @@ async fn a_network_smart_playlist_is_a_music_feed() {
         eprintln!("PM_TESTNET not set; skipping");
         return;
     }
+    let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
     let pubky = pubky::Pubky::testnet().unwrap();
     let signer = pubky.signer(pubky::Keypair::random());
     let hs = pubky::PublicKey::try_from("8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo").unwrap();
@@ -4719,6 +4722,1080 @@ async fn owner_collection_tag_requires_public_and_make_private_or_delete_removes
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn home_people_rows_and_discover_explore_work_for_owner_and_listener() {
+    let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+    const BEN: &str = "dgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    const LISTENER: &str = "rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    const SONG_URI: &str = "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+
+    let ben_zed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ben_zed_c = ben_zed.clone();
+    let owner_fol_ben = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let owner_fol_ben_c = owner_fol_ben.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(
+                |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    if q.get("facet").map(String::as_str) == Some("tags") {
+                        return Json(serde_json::json!({
+                            "items": [],
+                            "facets": {"tags": [{"label": "dub", "count": 5}]}
+                        }));
+                    }
+                    if q.get("tags").map(String::as_str) == Some("dub") {
+                        return Json(serde_json::json!({
+                            "items": [{
+                                "id": "c1",
+                                "uri": SONG_URI,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "King Tubby",
+                                "artist": "Augustus Pablo"
+                            }]
+                        }));
+                    }
+                    if q.get("tags").map(String::as_str) == Some("ambient") {
+                        return Json(serde_json::json!({
+                            "items": [{
+                                "id": "c2",
+                                "uri": "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Ambient Tide",
+                                "artist": "Brian Eno"
+                            }]
+                        }));
+                    }
+                    Json(serde_json::json!({"items": []}))
+                },
+            ),
+        )
+        .route(
+            "/nexus/v0/resource/by-uri",
+            get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                let tagger = if q.get("uri").is_some_and(|u| u.contains("22222222")) {
+                    "pgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"
+                } else {
+                    BEN
+                };
+                let label = if tagger == BEN { "dub" } else { "ambient" };
+                Json(serde_json::json!({
+                    "resource": {"id": "r1", "uri": SONG_URI},
+                    "tags": [{"label": label, "taggers": [tagger], "taggers_count": 1}]
+                }))
+            }),
+        )
+        .route(
+            "/nexus/v0/user/{id}",
+            get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                Json(serde_json::json!({
+                    "details": {"id": id, "name": "Viewer", "links": []},
+                    "counts": {"followers": 0, "following": 1}
+                }))
+            }),
+        )
+        .route(
+            "/nexus/v0/stream/users/by_ids",
+            post({
+                let bz = ben_zed_c.clone();
+                let ofb = owner_fol_ben_c.clone();
+                move |Json(b): Json<serde_json::Value>| {
+                    let bz = bz.clone();
+                    let ofb = ofb.clone();
+                    async move {
+                        let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                        let viewer = b.get("viewer_id").and_then(|v| v.as_str());
+                        let rel = matches!(viewer, Some(v) if v == LISTENER || v == "xgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo")
+                            || (ofb.load(std::sync::atomic::Ordering::SeqCst)
+                                && viewer == Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
+                        let list: Vec<_> = ids
+                            .into_iter()
+                            .filter_map(|i| {
+                                if i == BEN {
+                                    let bname = if bz.load(std::sync::atomic::Ordering::SeqCst) {
+                                        "Zed"
+                                    } else {
+                                        "Ben"
+                                    };
+                                    Some(serde_json::json!({
+                                        "details": {"id": BEN, "name": bname, "links": []},
+                                        "relationship": {"following": rel, "followed_by": false}
+                                    }))
+                                } else if i == "pgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo" {
+                                    Some(serde_json::json!({"details": {"id": i, "name": "Tom", "links": []}}))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        Json(list)
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("owner-tok"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let app = router(s.clone());
+    let get_auth = |uri: &'static str, tok: &str| {
+        let app = app.clone();
+        let hdr = format!("Bearer {tok}");
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(uri)
+                        .header("authorization", hdr)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let st = resp.status();
+            let bytes = http_body_util::BodyExt::collect(resp.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            (st, v)
+        }
+    };
+
+    // Without real tags or identity (only D3 empty state), similar-people asks to sign in / tag
+    let (st, sim_empty) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim_empty}");
+    assert_eq!(sim_empty["needs"], "pubky");
+
+    // Even with unsynced or published local tags, unsigned-in owner gets needs=pubky so they never recommend themselves
+    s.library
+        .lock()
+        .unwrap()
+        .add_tag("0035WKVKQDHSM", SONG_URI, "dub", 1)
+        .unwrap();
+    let (st, sim_signed_out) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim_signed_out}");
+    assert_eq!(sim_signed_out["needs"], "pubky", "{sim_signed_out}");
+
+    // Unsynced tag does not find Ben once signed in; once marked synced, owner finds Ben and cache clears via set_sync
+    const OWNER: &str = "ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    s.set_test_owner(Some(OWNER));
+    let (st, sim_unsynced) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim_unsynced}");
+    assert!(
+        sim_unsynced["people"].as_array().is_none_or(|a| a.is_empty()),
+        "unsynced tag must not leak to taste query: {sim_unsynced}"
+    );
+
+    s.library
+        .lock()
+        .unwrap()
+        .mark_tag_synced("0035WKVKQDHSM", 10)
+        .unwrap();
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    let (st, sim) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{sim}");
+    assert_eq!(sim["people"][0]["name"], "Ben", "{sim}");
+    assert_eq!(sim["people"][0]["reason"], "Tagged #dub too");
+
+    // Deleting the owner's tag invalidates their similar-people cache immediately (Rule 5 / f M3)
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/v1/tags?label=dub")
+                .header("authorization", "Bearer owner-tok")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let (st, sim_after_del) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        sim_after_del["people"].as_array().is_none_or(|a| a.is_empty()),
+        "tag delete must invalidate home cache: {sim_after_del}"
+    );
+    s.library
+        .lock()
+        .unwrap()
+        .add_tag("0035WKVKQDHSM", SONG_URI, "dub", 1)
+        .unwrap();
+    s.library
+        .lock()
+        .unwrap()
+        .mark_tag_synced("0035WKVKQDHSM", 10)
+        .unwrap();
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+
+    let (st, cols) = get_auth("/v1/home/new-collections", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{cols}");
+    assert!(cols["collections"].as_array().is_none_or(|a| a.is_empty()));
+    assert!(cols["note"].as_str().unwrap().contains("Share a collection"));
+
+    // Owner sees all four Discover sections at /v1/discover/explore and /v1/discover/explore/{section}
+    let (st, exp_owner) = get_auth("/v1/discover/explore", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{exp_owner}");
+    assert_eq!(exp_owner["tags"]["tags"][0][0], "dub");
+    assert_eq!(exp_owner["people"]["people"][0]["name"], "Ben");
+    let (st, exp_tags) = get_auth("/v1/discover/explore/tags", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{exp_tags}");
+    assert_eq!(exp_tags["tags"][0][0], "dub");
+    let (st, exp_bad) = get_auth("/v1/discover/explore/nope", "owner-tok").await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{exp_bad}");
+
+    // Owner's private bookmark is a collection by BEN (whom BOTH listeners follow in Nexus!)
+    // so if owner's bookmarks ever leaked into listener's row, "Secret Mix" would appear and fail (`t 6`).
+    let owner_secret_col = format!(
+        "pubky://{BEN}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_540_850_000_000)
+    );
+    s.library
+        .lock()
+        .unwrap()
+        .add_bookmark("bm-owner-secret", &owner_secret_col, 1)
+        .unwrap();
+
+    // Listener sees public tags & collections, never owner's taste profile/tags/bookmarks
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [
+                {"key": LISTENER, "access": "music", "music_enabled": true, "added_at": 1}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    let l_tok = crate::accounts::mint(&s, LISTENER).unwrap();
+    let (st, exp_listener) = get_auth("/v1/discover/explore", &l_tok).await;
+    assert_eq!(st, StatusCode::OK, "{exp_listener}");
+    assert_eq!(exp_listener["tags"]["tags"][0][0], "dub");
+    assert!(exp_listener["people"]["people"]
+        .as_array()
+        .is_none_or(|a| a.is_empty()));
+    let (st, exp_l_fol) = get_auth("/v1/discover/explore/following", &l_tok).await;
+    assert_eq!(st, StatusCode::OK, "{exp_l_fol}");
+    assert!(exp_l_fol["collections"].as_array().is_none_or(|a| a.is_empty()));
+    let (st, exp_l_people) = get_auth("/v1/discover/explore/similar-people", &l_tok).await;
+    assert_eq!(st, StatusCode::OK, "{exp_l_people}");
+    assert!(exp_l_people["people"].as_array().is_none_or(|a| a.is_empty()));
+
+    // Ask as OWNER right before the swap, swap through set_sync to OWNER_TWO, ask as B, then swap back
+    // to OWNER with a changed Nexus answer so missing clears or missing owner key in cache fails (`t 1`).
+    let (st, pre_a) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{pre_a}");
+    assert_eq!(pre_a["people"][0]["name"], "Ben", "{pre_a}");
+    assert!(
+        !pre_a["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Tom"),
+        "{pre_a}"
+    );
+
+    // 1) Owner key in Home cache key (`caller_key_tag`): swap ONLY with `set_test_owner`, no `set_sync`.
+    // 2) `set_sync` clears Home cache & profile_cache without any manual clear (`t 1`).
+    const OWNER_TWO: &str = "zgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    const SONG_TWO: &str = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+    s.library
+        .lock()
+        .unwrap()
+        .add_tag("0035WKVKQDHSN", SONG_TWO, "ambient", 2)
+        .unwrap();
+    s.library
+        .lock()
+        .unwrap()
+        .mark_tag_synced("0035WKVKQDHSN", 11)
+        .unwrap();
+    s.set_test_owner(Some(OWNER_TWO));
+    let (st, exp_two_no_sync) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{exp_two_no_sync}");
+    assert!(
+        exp_two_no_sync["people"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["name"] == "Tom")),
+        "owner key in cache key isolates OWNER_TWO without set_sync: {exp_two_no_sync}"
+    );
+    s.set_test_owner(Some(OWNER));
+    let (st, cached_a) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{cached_a}");
+    assert_eq!(cached_a["people"][0]["name"], "Ben", "{cached_a}");
+
+    // Now swap back via set_sync(None) while Nexus answers "Zed", with NO manual profile_cache clear:
+    // proves set_sync clears BOTH Home cache and profile_cache.
+    ben_zed.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.set_test_owner(Some(OWNER));
+    s.set_sync(None);
+    let (st, post_a) = get_auth("/v1/home/similar-people", "owner-tok").await;
+    assert_eq!(st, StatusCode::OK, "{post_a}");
+    assert!(
+        post_a["people"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["name"] == "Zed")),
+        "swapping via set_sync sees changed Nexus answer without manual cache clear: {post_a}"
+    );
+    ben_zed.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Owner bookmark + listener isolation across two listeners via HTTP /v1/bookmarks and /v1/home/following (t 5, t 7)
+    const LISTENER_TWO: &str = "xgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [
+                {"key": LISTENER, "access": "music", "music_enabled": true, "added_at": 1},
+                {"key": LISTENER_TWO, "access": "music", "music_enabled": true, "added_at": 2}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+    let l1_col = format!(
+        "pubky://{BEN}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_540_860_000_000)
+    );
+    let l2_col = format!(
+        "pubky://{BEN}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(1_792_540_870_000_000)
+    );
+    struct TwoListenersHs {
+        l1: String,
+        l1_col: String,
+        l2: String,
+        l2_col: String,
+    }
+    #[async_trait::async_trait]
+    impl crate::personal::PersonalHomeserver for TwoListenersHs {
+        fn connected(&self, key: &str) -> bool {
+            key == self.l1 || key == self.l2
+        }
+        async fn disconnect(&self, _key: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn bookmarks(
+            &self,
+            key: &str,
+            _known: &[(String, i64)],
+        ) -> Result<Vec<(String, i64)>, crate::personal::PersonalError> {
+            if key == self.l1 {
+                Ok(vec![(self.l1_col.clone(), 1)])
+            } else if key == self.l2 {
+                Ok(vec![(self.l2_col.clone(), 1)])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        async fn put_bookmark(
+            &self,
+            _k: &str,
+            _u: &str,
+            _a: i64,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn delete_bookmark(&self, _k: &str, _u: &str) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            _k: &str,
+            _d: &str,
+            _e: bool,
+        ) -> Result<Vec<String>, crate::personal::PersonalError> {
+            Ok(Vec::new())
+        }
+        async fn read(&self, _k: &str, _p: &str) -> Result<Option<Vec<u8>>, crate::personal::PersonalError> {
+            Ok(None)
+        }
+        async fn write(
+            &self,
+            _k: &str,
+            _p: &str,
+            _b: &serde_json::Value,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn remove(&self, _k: &str, _p: &str) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+    }
+    s.set_personal_homeserver(Arc::new(TwoListenersHs {
+        l1: LISTENER.into(),
+        l1_col: l1_col.clone(),
+        l2: LISTENER_TWO.into(),
+        l2_col: l2_col.clone(),
+    }));
+    crate::home::invalidate_all();
+    // Follow Ben in owner settings & fill owner following cache before testing mutation invalidation (t 5)
+    let bm_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/bookmarks")
+                .header("authorization", "Bearer owner-tok")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"uri": owner_secret_col}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(bm_resp.status().is_success(), "{:?}", bm_resp.status());
+    let l1_tok = crate::accounts::mint(&s, LISTENER).unwrap();
+    let l2_tok = crate::accounts::mint(&s, LISTENER_TWO).unwrap();
+    let (l1_id, l2_id) = (l1_col.clone(), l2_col.clone());
+    let reader = Arc::new(
+        move |_k: &str, id: &str| -> Result<pm_pubky::schemas::Playlist, ApiError> {
+            let name = if id == l1_id.rsplit('/').next().unwrap_or("") {
+                "L1 Mix"
+            } else if id == l2_id.rsplit('/').next().unwrap_or("") {
+                "L2 Mix"
+            } else {
+                "Secret Mix"
+            };
+            let mut p = pm_pubky::schemas::Playlist::new(name, None, None, Vec::new());
+            p.updated_at = 100;
+            Ok(p)
+        },
+    );
+    let l1_exp = crate::shared::MOCK_READ_ONE
+        .scope(
+            reader.clone(),
+            get_auth("/v1/discover/explore/following", &l1_tok),
+        )
+        .await;
+    assert_eq!(l1_exp.0, StatusCode::OK, "{}", l1_exp.1);
+    assert!(
+        l1_exp.1["collections"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c["name"] == "L1 Mix")),
+        "listener 1 sees own followed bookmarked collection: {}",
+        l1_exp.1
+    );
+    assert!(l1_exp.1["collections"].as_array().is_none_or(|a| a
+        .iter()
+        .all(|c| c["name"] != "Secret Mix" && c["name"] != "L2 Mix")));
+    let l2_exp = crate::shared::MOCK_READ_ONE
+        .scope(
+            reader.clone(),
+            get_auth("/v1/discover/explore/following", &l2_tok),
+        )
+        .await;
+    assert_eq!(l2_exp.0, StatusCode::OK, "{}", l2_exp.1);
+    assert!(
+        l2_exp.1["collections"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c["name"] == "L2 Mix")),
+        "listener 2 sees own followed bookmarked collection: {}",
+        l2_exp.1
+    );
+    assert!(l2_exp.1["collections"].as_array().is_none_or(|a| a
+        .iter()
+        .all(|c| c["name"] != "Secret Mix" && c["name"] != "L1 Mix")));
+
+    // Table test (`t 2`): bookmark put/delete, tag put/delete/bulk/rename/merge (owner & listener), and sync
+    // each clear ONLY the caller's cached Home rows while keeping another listener's cached row intact.
+    {
+        struct RouteMutHs {
+            files: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+            bms: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, i64)>>>,
+        }
+        #[async_trait::async_trait]
+        impl crate::personal::PersonalHomeserver for RouteMutHs {
+            fn connected(&self, _key: &str) -> bool {
+                true
+            }
+            async fn disconnect(&self, _key: &str) -> Result<(), String> {
+                Ok(())
+            }
+            async fn bookmarks(
+                &self,
+                key: &str,
+                _known: &[(String, i64)],
+            ) -> Result<Vec<(String, i64)>, crate::personal::PersonalError> {
+                Ok(self.bms.lock().unwrap().get(key).cloned().unwrap_or_default())
+            }
+            async fn put_bookmark(
+                &self,
+                key: &str,
+                uri: &str,
+                at: i64,
+            ) -> Result<(), crate::personal::PersonalError> {
+                let mut g = self.bms.lock().unwrap();
+                let list = g.entry(key.to_string()).or_default();
+                list.retain(|(u, _)| u != uri);
+                list.push((uri.to_string(), at));
+                Ok(())
+            }
+            async fn delete_bookmark(
+                &self,
+                key: &str,
+                uri: &str,
+            ) -> Result<(), crate::personal::PersonalError> {
+                let mut g = self.bms.lock().unwrap();
+                if let Some(list) = g.get_mut(key) {
+                    list.retain(|(u, _)| u != uri);
+                }
+                Ok(())
+            }
+            async fn list(
+                &self,
+                key: &str,
+                dir: &str,
+                _expected: bool,
+            ) -> Result<Vec<String>, crate::personal::PersonalError> {
+                let prefix = format!("{key}:{dir}");
+                Ok(self
+                    .files
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .map(|k| k[key.len() + 1..].to_string())
+                    .collect())
+            }
+            async fn read(
+                &self,
+                key: &str,
+                path: &str,
+            ) -> Result<Option<Vec<u8>>, crate::personal::PersonalError> {
+                Ok(self.files.lock().unwrap().get(&format!("{key}:{path}")).cloned())
+            }
+            async fn write(
+                &self,
+                key: &str,
+                path: &str,
+                body: &serde_json::Value,
+            ) -> Result<(), crate::personal::PersonalError> {
+                self.files
+                    .lock()
+                    .unwrap()
+                    .insert(format!("{key}:{path}"), serde_json::to_vec(body).unwrap());
+                Ok(())
+            }
+            async fn remove(&self, key: &str, path: &str) -> Result<(), crate::personal::PersonalError> {
+                self.files.lock().unwrap().remove(&format!("{key}:{path}"));
+                Ok(())
+            }
+        }
+
+        let rm_hs = Arc::new(RouteMutHs {
+            files: Default::default(),
+            bms: Default::default(),
+        });
+        let ben_new_bm = format!(
+            "pubky://{BEN}/pub/social/v1/posts/{}",
+            pm_pubky::ids::timestamp_id(1_792_540_880_000_000)
+        );
+        rm_hs
+            .bms
+            .lock()
+            .unwrap()
+            .insert(LISTENER.into(), vec![(l1_col.clone(), 1)]);
+        rm_hs
+            .bms
+            .lock()
+            .unwrap()
+            .insert(LISTENER_TWO.into(), vec![(l2_col.clone(), 1)]);
+        s.set_personal_homeserver(rm_hs.clone());
+        s.set_test_owner(Some(OWNER));
+        let owner_hs = Arc::new(crate::sync::FakeOwnerHs::new(OWNER));
+        s.set_owner_hs(owner_hs.clone());
+        owner_fol_ben.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.profile_cache.lock().unwrap().clear();
+        crate::home::invalidate_all();
+
+        let call_tok = |m: &'static str, uri: String, tok: &str, body: Option<serde_json::Value>| {
+            let app = app.clone();
+            let tok = tok.to_string();
+            async move {
+                let mut req = Request::builder()
+                    .method(m)
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {tok}"));
+                let body = match body {
+                    Some(v) => {
+                        req = req.header("content-type", "application/json");
+                        Body::from(v.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let resp = app.oneshot(req.body(body).unwrap()).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                (st, v)
+            }
+        };
+
+        // Prime LISTENER_TWO cache so every owner/listener1 mutation must leave LISTENER_TWO intact
+        let l2_prime = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), &l2_tok, None),
+            )
+            .await;
+        assert!(l2_prime.1["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "L2 Mix"));
+
+        // Owner bookmarks: PUT then DELETE
+        let o_b0 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), "owner-tok", None),
+            )
+            .await;
+        let n0 = o_b0.1["collections"].as_array().map(|a| a.len()).unwrap_or(0);
+        assert_eq!(
+            call_tok(
+                "PUT",
+                "/v1/bookmarks".into(),
+                "owner-tok",
+                Some(serde_json::json!({"uri": ben_new_bm}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let o_b1 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), "owner-tok", None),
+            )
+            .await;
+        assert!(
+            o_b1.1["collections"].as_array().unwrap().len() > n0,
+            "owner bookmark PUT invalidates following"
+        );
+        let enc_bm = ben_new_bm.replace(':', "%3A").replace('/', "%2F");
+        assert_eq!(
+            call_tok("DELETE", format!("/v1/bookmarks?uri={enc_bm}"), "owner-tok", None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let o_b2 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), "owner-tok", None),
+            )
+            .await;
+        assert_eq!(
+            o_b2.1["collections"].as_array().map(|a| a.len()).unwrap_or(0),
+            n0,
+            "owner bookmark DELETE invalidates following"
+        );
+
+        // Listener 1 bookmarks: PUT & DELETE
+        rm_hs.bms.lock().unwrap().insert(LISTENER_TWO.into(), Vec::new()); // if L2 cache dropped, it would lose "L2 Mix"!
+        let l1_b0 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), &l1_tok, None),
+            )
+            .await;
+        assert_eq!(l1_b0.1["collections"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            call_tok(
+                "PUT",
+                "/v1/bookmarks".into(),
+                &l1_tok,
+                Some(serde_json::json!({"uri": ben_new_bm}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let l1_b1 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), &l1_tok, None),
+            )
+            .await;
+        assert_eq!(
+            l1_b1.1["collections"].as_array().unwrap().len(),
+            2,
+            "listener bookmark PUT invalidates caller"
+        );
+        assert_eq!(
+            call_tok("DELETE", format!("/v1/bookmarks?uri={enc_bm}"), &l1_tok, None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let l1_b2 = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), &l1_tok, None),
+            )
+            .await;
+        assert_eq!(
+            l1_b2.1["collections"].as_array().unwrap().len(),
+            1,
+            "listener bookmark DELETE invalidates caller"
+        );
+
+        // L2 still kept its cached "L2 Mix" even though rm_hs.bms now returns [] for LISTENER_TWO!
+        let l2_kept = crate::shared::MOCK_READ_ONE
+            .scope(
+                reader.clone(),
+                call_tok("GET", "/v1/discover/explore/following".into(), &l2_tok, None),
+            )
+            .await;
+        assert!(
+            l2_kept.1["collections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "L2 Mix"),
+            "LISTENER_TWO cache stayed intact across owner & L1 mutations: {}",
+            l2_kept.1
+        );
+
+        // Owner tag put / rename / merge / delete & sync
+        crate::home::invalidate_all();
+        assert_eq!(
+            call_tok("DELETE", "/v1/tags?label=ambient".into(), "owner-tok", None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call_tok("DELETE", "/v1/tags?label=dub".into(), "owner-tok", None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert!(
+            call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+                .await
+                .1["people"]
+                .as_array()
+                .is_none_or(|a| a.is_empty())
+        );
+        assert_eq!(
+            call_tok(
+                "PUT",
+                "/v1/tags".into(),
+                "owner-tok",
+                Some(serde_json::json!({"uri": SONG_URI, "label": "dub"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let tags_to_sync = s.library.lock().unwrap().list_tags(Some(SONG_URI)).unwrap();
+        {
+            let lib = s.library.lock().unwrap();
+            for t in tags_to_sync.iter().filter(|t| t.label == "dub") {
+                lib.mark_tag_synced(&t.id, 10).unwrap();
+            }
+        }
+        assert_eq!(
+            call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+                .await
+                .1["people"][0]["name"],
+            "Ben"
+        );
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/rename".into(),
+                "owner-tok",
+                Some(serde_json::json!({"from": "dub", "to": "other"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert!(
+            call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+                .await
+                .1["people"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "owner rename invalidates cache"
+        );
+        // Prime with synced "dub" -> merge INTO "other" -> cache drops immediately without manual invalidation!
+        let mut rep_merge = crate::SyncReport::default();
+        crate::sync::sync_posts_and_tags(
+            owner_hs.as_ref(),
+            &s.library,
+            true,
+            false,
+            false,
+            None,
+            None,
+            &mut rep_merge,
+        )
+        .await
+        .unwrap();
+        // Now "other" was synced from rename; add synced "dub" back via PUT + sync, prime cache, then merge "dub" -> "other"
+        assert_eq!(
+            call_tok(
+                "PUT",
+                "/v1/tags".into(),
+                "owner-tok",
+                Some(serde_json::json!({"uri": SONG_URI, "label": "dub"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        crate::sync::sync_posts_and_tags(
+            owner_hs.as_ref(),
+            &s.library,
+            true,
+            false,
+            false,
+            None,
+            None,
+            &mut rep_merge,
+        )
+        .await
+        .unwrap();
+        crate::home::invalidate_owner_sections(OWNER, &["following", "similar-people", "yours"]);
+        let before_merge = call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+            .await
+            .1;
+        assert_eq!(before_merge["people"][0]["name"], "Ben");
+        assert_eq!(before_merge["people"][0]["reason"], "Tagged #dub too");
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/merge".into(),
+                "owner-tok",
+                Some(serde_json::json!({"sources": ["dub"], "to": "other"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let after_merge = call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+            .await
+            .1;
+        assert_ne!(
+            after_merge["people"][0]["reason"], "Tagged #dub too",
+            "owner merge invalidates cache immediately without waiting for sync: {after_merge}"
+        );
+
+        // Owner POST /v1/tags/bulk invalidates owner's cached Home rows (`tags.rs:599`, `t 11`)
+        let bulk_tid = {
+            let lib = s.library.lock().unwrap();
+            let mut tr = crate::tests::untagged_track(dir.path().join("bulk.flac"), "Bulk Dub", "Art");
+            tr.canonical = Some((
+                pm_model::MusicUri::parse(SONG_URI).unwrap(),
+                pm_model::Confidence::ConfirmedByUser,
+            ));
+            lib.upsert_track(&tr).unwrap().0
+        };
+        assert_eq!(
+            call_tok("DELETE", "/v1/tags?label=other".into(), "owner-tok", None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert!(
+            call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+                .await
+                .1["people"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "prime empty owner similar-people before bulk tag"
+        );
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/tracks".into(),
+                "owner-tok",
+                Some(serde_json::json!({"label": "dub", "track_ids": [bulk_tid]}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        {
+            let lib = s.library.lock().unwrap();
+            for t in lib.list_tags(Some(SONG_URI)).unwrap() {
+                if t.label == "dub" {
+                    lib.mark_tag_synced(&t.id, 12).unwrap();
+                }
+            }
+        }
+        assert_eq!(
+            call_tok("GET", "/v1/home/similar-people".into(), "owner-tok", None)
+                .await
+                .1["people"][0]["name"],
+            "Ben",
+            "owner bulk tagging invalidated cached empty similar-people row"
+        );
+
+        // Note: real `PubkySync::sync` cache invalidation is verified in `testnet_sync.rs`.
+
+        // Listener tag PUT, bulk, rename, merge, delete all clear listener's similar-people cache
+        let enc_song = SONG_URI.replace(':', "%3A").replace('/', "%2F");
+        assert!(
+            call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+                .await
+                .1["people"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "prime empty listener similar-people before listener bulk tag"
+        );
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/tracks".into(),
+                &l1_tok,
+                Some(serde_json::json!({"label": "dub", "track_ids": [bulk_tid]}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+                .await
+                .1["people"][0]["name"],
+            "Ben",
+            "listener bulk tagging invalidated cached similar-people row"
+        );
+        assert_eq!(
+            call_tok(
+                "DELETE",
+                format!("/v1/tags?uri={enc_song}&label=dub"),
+                &l1_tok,
+                None
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call_tok(
+                "PUT",
+                "/v1/tags".into(),
+                &l1_tok,
+                Some(serde_json::json!({"uri": SONG_URI, "label": "dub"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+                .await
+                .1["people"][0]["name"],
+            "Ben"
+        );
+        let l1_before_ren = call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+            .await
+            .1;
+        assert_eq!(l1_before_ren["people"][0]["reason"], "Tagged #dub too");
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/rename".into(),
+                &l1_tok,
+                Some(serde_json::json!({"from": "dub", "to": "renamedl1"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let l1_after_ren = call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+            .await
+            .1;
+        assert_ne!(
+            l1_after_ren["people"][0]["reason"], "Tagged #dub too",
+            "listener rename invalidates cache: {l1_after_ren}"
+        );
+        assert_eq!(
+            call_tok(
+                "POST",
+                "/v1/tags/merge".into(),
+                &l1_tok,
+                Some(serde_json::json!({"sources": ["renamedl1"], "to": "dub"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let l1_after_merge = call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+            .await
+            .1;
+        assert_eq!(
+            l1_after_merge["people"][0]["reason"], "Tagged #dub too",
+            "listener merge invalidates cache: {l1_after_merge}"
+        );
+        assert_eq!(
+            call_tok(
+                "DELETE",
+                format!("/v1/tags?uri={enc_song}&label=dub"),
+                &l1_tok,
+                None
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert!(
+            call_tok("GET", "/v1/discover/explore/similar-people".into(), &l1_tok, None)
+                .await
+                .1["people"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "listener single tag delete invalidates cache"
+        );
+    }
+
+    // Party guest and app passwords cannot open /v1/discover/explore or /v1/discover/explore/{section}
+    let guest = crate::accounts::Caller {
+        role: crate::accounts::Role::Guest,
+        key: None,
+    };
+    assert!(crate::access::decide_path(&s, &guest, &axum::http::Method::GET, "/discover/explore").is_some());
+    assert!(
+        crate::access::decide_path(&s, &guest, &axum::http::Method::GET, "/discover/explore/tags").is_some()
+    );
+    let app_caller = crate::accounts::Caller {
+        role: crate::accounts::Role::App,
+        key: None,
+    };
+    assert!(
+        crate::access::decide_path(&s, &app_caller, &axum::http::Method::GET, "/discover/explore").is_some()
+    );
+    assert!(crate::access::decide_path(
+        &s,
+        &app_caller,
+        &axum::http::Method::GET,
+        "/discover/explore/tags"
+    )
+    .is_some());
 }
 
 #[tokio::test]

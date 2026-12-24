@@ -418,6 +418,7 @@ async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result
         res
     };
     crate::shared::invalidate_following_cache(s, None);
+    crate::home::invalidate_caller(s, None, &["following"]);
     s.notify_library();
     Ok(Json(BookmarkChanged::new(uri, on)).into_response())
 }

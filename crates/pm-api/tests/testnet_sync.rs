@@ -2155,8 +2155,125 @@ async fn profiles_and_follows_are_social_v1() {
         )
         .await
         .unwrap();
+
+    // Local stand-in for Pinakes & Nexus so the test never queries mainnet servers
+    use axum::{extract::Query, routing::get, Json, Router};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let synced_ready = Arc::new(AtomicBool::new(false));
+    let fol_ready = Arc::new(AtomicBool::new(false));
+    let nexus_known = Arc::new(AtomicBool::new(false));
+    let sr = synced_ready.clone();
+    let fr = fol_ready.clone();
+    let fr2 = fol_ready.clone();
+    let nk = nexus_known.clone();
+    let tk = their_key.clone();
+    let mz = my_z32.clone();
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = mock_listener.local_addr().unwrap().port();
+    let mock_app = Router::new()
+        .route(
+            "/v1/search",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let sr = sr.clone();
+                let fr = fr.clone();
+                let mz = mz.clone();
+                async move {
+                    if q.get("author").map(String::as_str) == Some(mz.as_str()) {
+                        if sr.load(Ordering::SeqCst) {
+                            return Json(serde_json::json!({
+                                "items": [{
+                                    "id": "s1",
+                                    "uri": "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Synced Testnet Song"
+                                }]
+                            }));
+                        }
+                        return Json(serde_json::json!({"items": []}));
+                    }
+                    if q.get("reach").map(String::as_str) == Some("following")
+                        && q.get("type").map(String::as_str) != Some("MusicPlaylist")
+                        && fr.load(Ordering::SeqCst)
+                    {
+                        return Json(serde_json::json!({
+                            "items": [{
+                                "id": "f1",
+                                "uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Followed Testnet Pick"
+                            }]
+                        }));
+                    }
+                    Json(serde_json::json!({"items": []}))
+                }
+            }),
+        )
+        .route(
+            "/nexus/v0/user/{id}",
+            get(move || {
+                use axum::response::IntoResponse;
+                let fr = fr2.clone();
+                let nk = nk.clone();
+                let tk = tk.clone();
+                async move {
+                    if !nk.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({"error": "User not found"})),
+                        )
+                            .into_response();
+                    }
+                    let cnt = if fr.load(Ordering::SeqCst) { 1 } else { 0 };
+                    Json(serde_json::json!({
+                        "details": {"id": tk, "name": "Them", "links": []},
+                        "counts": {"followers": 0, "following": cnt}
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(mock_listener, mock_app).await.unwrap() });
+
+    let node_with_mock = |d: &std::path::Path, name: &str| {
+        let db = d.join(format!("{name}.sqlite"));
+        NodeState::new(
+            NodeSettings {
+                name: name.into(),
+                version: "0".into(),
+                db_path: db.clone(),
+                scan_folders: vec![],
+                art_dir: d.join("art"),
+                mirror_dir: d.join("homeserver"),
+                pipeline: PipelineConfig::default(),
+                token: None,
+                subsonic_user: "pubky".into(),
+                pubky: pm_pubky::PmPubkyConfig {
+                    network: pm_pubky::config::Network::Testnet,
+                    pinakes_base: format!("http://127.0.0.1:{mock_port}"),
+                    nexus_base: format!("http://127.0.0.1:{mock_port}/nexus"),
+                    ..Default::default()
+                },
+                public_url: "http://127.0.0.1:7788".into(),
+                upnp: false,
+                cast: false,
+                slimproto_port: 0,
+                session_secret_path: None,
+                tidal: Default::default(),
+                spotify: Default::default(),
+                acoustid_key: String::new(),
+                jamendo: Default::default(),
+            },
+            Library::open(&db).unwrap(),
+            OutputRegistry::new(),
+        )
+    };
+
     let dir = tempfile::tempdir().unwrap();
-    let n = node(dir.path(), "n");
+    let n = node_with_mock(dir.path(), "n");
     let app = router(n.clone());
     n.set_sync(Some(Arc::new(PubkySync::from_session(homeserver.clone(), me))));
     let (st, pg) = call(&app, "GET", &format!("/v1/profiles/{their_key}"), None).await;
@@ -2178,6 +2295,27 @@ async fn profiles_and_follows_are_social_v1() {
         .await
         .unwrap();
     assert_eq!(old_follows, [format!("/pub/pubky.app/follows/{their_key}")]);
+
+    // Person page reads owner's own homeserver follow file when no contact is configured (`f N3`),
+    // even when local follow note is expired/absent.
+    n.library
+        .lock()
+        .unwrap()
+        .delete_setting(&format!("profiles.follow.{my_z32}.{their_key}"))
+        .unwrap();
+    let (st, pg_hs_true) = call(&app, "GET", &format!("/v1/profiles/{their_key}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{pg_hs_true}");
+    assert_ne!(
+        pg_hs_true["follow_known"].as_bool(),
+        Some(false),
+        "Person page reads homeserver follow file when Nexus unavailable: {pg_hs_true}"
+    );
+    assert_eq!(
+        pg_hs_true["following"].as_bool(),
+        Some(true),
+        "Person page reads homeserver follow file when Nexus unavailable: {pg_hs_true}"
+    );
+
     let (st, _) = call(&app, "DELETE", &format!("/v1/profiles/{their_key}/follow"), None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(homeserver
@@ -2190,6 +2328,91 @@ async fn profiles_and_follows_are_social_v1() {
         .await
         .unwrap()
         .is_empty());
+    n.library
+        .lock()
+        .unwrap()
+        .delete_setting(&format!("profiles.follow.{my_z32}.{their_key}"))
+        .unwrap();
+    let (st, pg_hs_false) = call(&app, "GET", &format!("/v1/profiles/{their_key}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{pg_hs_false}");
+    assert_ne!(
+        pg_hs_false["follow_known"].as_bool(),
+        Some(false),
+        "Person page reports follow_known!=false, following=false once removed: {pg_hs_false}"
+    );
+    assert_eq!(
+        pg_hs_false["following"].as_bool(),
+        Some(false),
+        "Person page reports follow_known=true, following=false once removed: {pg_hs_false}"
+    );
+
+    // Home cache invalidation via real `PubkySync::sync` (`t 2`) and Follow / Unfollow (`t 11`)
+    {
+        nexus_known.store(true, Ordering::SeqCst);
+        let session_h = n.sync_handle().unwrap().session().clone();
+        n.set_sync(None);
+        let dir_h = tempfile::tempdir().unwrap();
+        let nh = node_with_mock(dir_h.path(), "nh");
+        let sync_h = Arc::new(PubkySync::from_session(homeserver.clone(), session_h.clone()));
+        nh.set_sync(Some(sync_h.clone()));
+        nh.set_contact("test@example.org").unwrap();
+        let app_h = router(nh.clone());
+
+        // Sync (`t 2`): prime `yours`, write tag on homeserver, verify cache stays before sync, sync, see new row
+        let (st, y0) = call(&app_h, "GET", "/v1/home/yours", None).await;
+        assert_eq!(st, StatusCode::OK, "{y0}");
+        assert!(y0["items"].as_array().is_none_or(|a| a.is_empty()), "{y0}");
+
+        let (tag_obj, _tag_id, tag_path) = v1::music_tag(
+            "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
+            "dub",
+            pm_pubky::ids::now_micros(),
+        )
+        .unwrap();
+        homeserver
+            .write_object(&session_h, &tag_path, &tag_obj)
+            .await
+            .unwrap();
+        synced_ready.store(true, Ordering::SeqCst);
+        let (_, y_cached) = call(&app_h, "GET", "/v1/home/yours", None).await;
+        assert!(
+            y_cached["items"].as_array().is_none_or(|a| a.is_empty()),
+            "cached yours row stays empty until PubkySync::sync runs: {y_cached}"
+        );
+        let rep = sync_h.sync(&nh.library).await.unwrap();
+        assert!(rep.pulled > 0, "sync must pull the homeserver tag: {rep:?}");
+        let (_, y1) = call(&app_h, "GET", "/v1/home/yours", None).await;
+        assert_eq!(
+            y1["items"][0]["title"], "Synced Testnet Song",
+            "PubkySync::sync invalidated cached yours row: {y1}"
+        );
+
+        // Follow & Unfollow (`t 11`): prime `following`, follow, check row, unfollow, check row
+        let (_, f0) = call(&app_h, "GET", "/v1/home/following", None).await;
+        assert!(f0["items"].as_array().is_none_or(|a| a.is_empty()), "{f0}");
+        fol_ready.store(true, Ordering::SeqCst);
+        let (st, _) = call(&app_h, "PUT", &format!("/v1/profiles/{their_key}/follow"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, f1) = call(&app_h, "GET", "/v1/home/following", None).await;
+        assert_eq!(
+            f1["items"][0]["title"], "Followed Testnet Pick",
+            "follow invalidated following cache: {f1}"
+        );
+        fol_ready.store(false, Ordering::SeqCst);
+        let (st, _) = call(
+            &app_h,
+            "DELETE",
+            &format!("/v1/profiles/{their_key}/follow"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, f2) = call(&app_h, "GET", "/v1/home/following", None).await;
+        assert!(
+            f2["items"].as_array().is_none_or(|a| a.is_empty()),
+            "unfollow invalidated following cache: {f2}"
+        );
+    }
 }
 
 /// What pubky-social-migrator does with a person's `/pub/pubky.app/` objects: each to v1 with the

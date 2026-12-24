@@ -9,7 +9,7 @@
           const sec = (name, title, opts = {}) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:' + name, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${name}" ${homeCount('s:' + name, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, opts.h || 160)}px"></div></div></section>`;
           await pubkyUser();
           // Rows you can hide and reorder (UX review #10): your own layout (Settings › You › Home), over the node's
-          const HOME_ROWS = [...SVC_HOME_ROWS.map(([k, t]) => [k, t]), ['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['following', 'From people you follow', { h: 120 }], ['tags', 'Tags people use for music', { h: 60 }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
+          const HOME_ROWS = [...SVC_HOME_ROWS.map(([k, t]) => [k, t]), ['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['following', 'From people you follow', { h: 120 }], ['new-collections', 'New collections', { h: 140 }], ['tags', 'Tags to explore', { h: 60 }], ['similar-people', 'People with similar taste', { h: 120 }], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
           // Your Home (Settings › You): your own layout where you set one, else the node's default
           if (!state.homeLayout) {
             const lay = await api('GET', '/me/prefs').then((p) => (p.home_layout && p.home_layout.value) || { order: [], hidden: [] }).catch(() => api('GET', '/home/layout').catch(() => ({ order: [], hidden: [] })));
@@ -124,9 +124,9 @@
               if (said) { el.innerHTML = ''; sect.hidden = true; continue; }
               said = true; const k = sect.id.slice(2);
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
-              retryOn(el, (kept) => { const h = kept ? holdFocus(el) : null; holdRow(el); loadLocal(kept ? k : null, h); });
+              retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? { ...kept, k } : null); });
             }
-          }).then(() => { if (hold && here()) { const next = $(`#h-${kept} .hbody`) || $('#h-played .hbody'); hold('[data-hretry]', next ? next.closest('.section') || next : null); } });
+          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody'), kept); });
           loadLocal(null);
           // ListenBrainz's picks for the user, when connected (Settings › ListenBrainz).
           api('GET', '/listenbrainz').then(async (lb) => {
@@ -143,7 +143,7 @@
           // them) says it once, with one Try again that asks every failed row again; the others wait,
           // hidden and emptied, as the library's rows do. Failures that come while that Try again still
           // asks are drawn once all its rows answered (the line doesn't hop between rows meanwhile)
-          const PUBKY_ROWS = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
+          const PUBKY_ROWS = ['following', 'new-collections', 'tags', 'similar-people', 'trending-songs', 'trending-albums', 'trending-artists', 'concerts', 'podcasts', 'yours', 'new'];
           const pubkyFail = new Map(); // (row → the node's reason)
           let pubkyAsking = 0;
           const failLine = () => {
@@ -192,14 +192,12 @@
           };
           const askAgain = (kept) => {
             const names = [...pubkyFail.keys()]; const lead = failLine(); pubkyFail.clear();
-            const hold = kept && lead ? holdFocus(lead) : null;
             if (lead) holdRow(lead);
             pubkyAsking++;
             Promise.all(names.map((n) => loadPubky(n).catch((e) => console.error(e)))).then(() => {
               pubkyAsking--; if (pubkyAsking) return;
               const line = failLine();
-              const next = line || (lead && lead.isConnected ? lead : null);
-              if (hold && here()) hold('[data-hretry]', next ? next.closest('.section') || next : null);
+              if (kept) focusRetry(line || (lead && lead.isConnected ? lead : null), kept);
             });
           };
           const loadPubky = (name) => loadHomeSection(name, name.startsWith('trending') ? win : null).then((sc) => {
@@ -210,13 +208,14 @@
               pubkyFail.delete(name); homeCount('f:' + name, 0);
               saveCityDraft(el);
               el.innerHTML = homeBody(sc, name, false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
+              if (sc.partial) retryOn(el, (kept) => { holdRow(el); loadPubky(name).then(() => { const box = $(`#h-${name} .hbody`); if (box) focusRetry(box, kept); }); });
               // A Trending row that didn't answer on This week shows its error and Try again only
               // (failLine): its window chips (they ask the whole Home again) come back once it
               // answers. On another window they stay, the way back to This week. The next visit's
               // placeholder draws them as they were last (a row failing again doesn't move the rows below)
               const wins = $(`#h-${name} .section-head .chips.win`);
               if (wins) { wins.hidden = false; homeCount('w:' + name, 1); }
-              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20);
+              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20 || (sc.collections && sc.collections.length > 8) || (sc.people && sc.people.length > 8));
               // Its height and its See all for the next visit's placeholder (these rows mix songs,
               // covers and events; See all can take the header a second line)
               homeCount('h:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:' + name, see.hidden ? 0 : 1);
@@ -1007,7 +1006,16 @@
           if (!a.q) {
             $('#sprog').hidden = true; searchKeys.reset();
             search.setAttribute('aria-expanded', 'false'); search.removeAttribute('aria-controls');
-            main.innerHTML = emptyState('compass', 'Discover', phoneMode() ? 'Type in the box above: your music services at once. Paste a link to open it.' : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.'); break;
+            const hint = phoneMode()
+              ? 'Type in the box above: your music services at once. Paste a link to open it.'
+              : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
+            if (phoneMode()) {
+              main.innerHTML = emptyState('compass', 'Discover', hint);
+            } else {
+              main.innerHTML = pageHead('Discover') + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
+              await renderExplore($('#sexplore', main), api);
+            }
+            break;
           }
           const scope = a.in || 'everywhere'; state.searchScope = scope;
           if (search.value.trim() !== a.q) search.value = a.q;
