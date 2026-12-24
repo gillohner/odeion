@@ -202,7 +202,7 @@
           bindSongRows($('#shsongs'), songs, {});
           $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
           if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; if (state.playlists.length && d.summary) state.playlists = [d.summary, ...state.playlists.filter((p) => p.id !== d.summary.id)]; toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); clearPlPf(); if (state.playlists.length && d.summary) state.playlists = [d.summary, ...state.playlists.filter((p) => p.id !== d.summary.id)]; toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
           const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
           break;
@@ -245,7 +245,13 @@
           const mine = isListener();
           // (prev: the answer before, for a song the next one leaves out)
           const prevPf = () => (state.plPf && state.plPf.id === plId ? state.plPf.data || state.plPf.prev : null);
-          const askPf = () => api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`).then((x) => { state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; return x; }).catch(() => { state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; return null; });
+          const askPf = () => {
+            const seq = state.plPfSeq = (state.plPfSeq || 0) + 1;
+            const staleAns = () => seq <= (state.plPfAns || 0);
+            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`)
+              .then((x) => { if (!staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; } return x; })
+              .catch(() => { if (seq === state.plPfSeq && !staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; } return null; });
+          };
           let pfP = mine ? Promise.resolve(null) : cachedPf ? Promise.resolve(cachedPf) : pfFailed ? Promise.resolve(null) : askPf();
           let d;
           try { d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone); } catch (e) {
@@ -301,6 +307,7 @@
           // changed under the read, a song moved or put in by another device)
           const pfReadAgain = !!pf && pfAfterRead && !fitsList(pf);
           const pfPending = pf === undefined;
+          const pfSeq = state.plPfSeq;
           // (the mark holds for the one read after it: an answer drawn otherwise loses it, so a list
           // moved again later asks for where its songs play again)
           // (reread: the list this answer was checked against, its songs' uris)
@@ -319,7 +326,7 @@
           // places the node no longer has. The read it asks for ends the hold, plWrite. All this also when a
           // newer draw came meanwhile, but only with the rows on screen: where that draw ended in Try again,
           // or in a collection that is gone, that stays)
-          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; const rows = here && !!$('#plsongs', main); if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (rows && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (rows) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
+          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; const rows = here && !!$('#plsongs', main); if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (rows && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (rows && (x || pfSeq === state.plPfSeq)) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
           state.itemTitle = d.summary.name;
           // Each song as it plays here: the library file, a service, or unavailable (play_from.rs).
           // (a song listed twice: its k-th copy takes the earlier answer's k-th copy, each place its own pin)
@@ -437,7 +444,7 @@
               navCtl.signal.addEventListener('abort', () => { ctl.abort(); if (state.plPfRetry === r) state.plPfRetry = null; }, { once: true, signal: ctl.signal });
             }
             state.plPfRetry = r;
-            state.plPf = null;
+            clearPlPf();
             render();
           };
           // A change by place still waiting for a read made after it holds this list too (plWrite),
@@ -452,12 +459,12 @@
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
             const done = await whichSong(d.local_tracks[k]); if (!done) return;
-            toast(`Identified: ${songTitle(done)}`); state.plPf = null;
+            toast(`Identified: ${songTitle(done)}`); clearPlPf();
             if (state.view !== 'playlist' || state.viewArg !== plId) return;
             const at = document.activeElement; // (the ⋯ the dialog gave the focus back to; not where they went since)
             const uri = trackHasId(done) && at && at.matches(`#pllocal [data-smore="${k}"]`) ? uriOf('song', trackPageId(done)) : null;
@@ -553,7 +560,7 @@
           $$('[data-rm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); const k = Number(b.dataset.rm); const hid = new Set($$('#plsongs [data-srow].filtered', main).map((row) => Number(row.dataset.srow))); const kb = document.activeElement === b; const menu = !kb && viaMenu(b);
             const onward = () => (localKeys.length ? plSongFocus('pllocal', localKeys, 0, PL_MORE) : null);
             const next = kb ? plNextFocus('plsongs', keys, k, 'button[data-rm]', undefined, hid) || onward() : menu ? plNextFocus('plsongs', keys, k, 'button[data-smore]', 'button[data-cmore]', hid) || onward() : null;
-            return plWrite(plId, async (signal) => { await api('DELETE', `/playlists/${d.summary.id}/items/${b.dataset.rm}`, undefined, { signal }); state.plPf = null; }, next); });
+            return plWrite(plId, async (signal) => { await api('DELETE', `/playlists/${d.summary.id}/items/${b.dataset.rm}`, undefined, { signal }); clearPlPf(); }, next); });
           // A held Enter or Space acts once: the focus handed on to the next song's × or ⋯ (either
           // box) doesn't go on removing songs or open that song's menu (as Identify's Bring back all;
           // a menu or dialog it opens ignores the repeats itself)
@@ -561,11 +568,11 @@
           // (pressed from the keyboard, the focus follows the song to its new place, so a second
           // press moves it on rather than moving the song that took its place back; not when the
           // focus went elsewhere while the move was saved; the list that ends the hold takes it there, heldFocus)
-          const pmove = (i2, j2) => { const uris = d.playlist.items.map((it) => it.uri); if (j2 < 0 || j2 >= uris.length) return; const [u] = uris.splice(i2, 1); uris.splice(j2, 0, u); const from = document.activeElement; const had = from && from.matches('#plsongs [data-pup], #plsongs [data-pdown]') ? (j2 < i2 ? 'pup' : 'pdown') : null; const other = had === 'pup' ? 'pdown' : 'pup'; return plWrite(plId, async (signal) => { await api('PUT', `/playlists/${d.summary.id}`, { uris }, { signal }); state.plPf = null; }, had ? plSongFocus('plsongs', uris, j2, `button[data-${had}]`, `button[data-${other}]`) : null); };
+          const pmove = (i2, j2) => { const uris = d.playlist.items.map((it) => it.uri); if (j2 < 0 || j2 >= uris.length) return; const [u] = uris.splice(i2, 1); uris.splice(j2, 0, u); const from = document.activeElement; const had = from && from.matches('#plsongs [data-pup], #plsongs [data-pdown]') ? (j2 < i2 ? 'pup' : 'pdown') : null; const other = had === 'pup' ? 'pdown' : 'pup'; return plWrite(plId, async (signal) => { await api('PUT', `/playlists/${d.summary.id}`, { uris }, { signal }); clearPlPf(); }, had ? plSongFocus('plsongs', uris, j2, `button[data-${had}]`, `button[data-${other}]`) : null); };
           $$('[data-pup]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); pmove(Number(b.dataset.pup), Number(b.dataset.pup) - 1); });
           $$('[data-pdown]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); pmove(Number(b.dataset.pdown), Number(b.dataset.pdown) + 1); });
           // Source chip → every source this song has here, plus Auto; picking one pins it.
-          const pin = (k, body, msg) => plWrite(plId, async (signal) => { await api('PUT', `/playlists/${d.summary.id}/items/${k}/source`, body, { signal }); state.plPf = null; toast(msg); });
+          const pin = (k, body, msg) => plWrite(plId, async (signal) => { await api('PUT', `/playlists/${d.summary.id}/items/${k}/source`, body, { signal }); clearPlPf(); toast(msg); });
           $$('[data-psrc]', main).forEach((b) => b.onclick = (e) => {
             e.stopPropagation(); const k = Number(b.dataset.psrc); const t = songs[k]; const pinnedNow = t.pinned || t.pinLost;
             const opts = rankSvc([...(t.sources || [])], (x) => x.service).sort((a, b) => (b.available ? 1 : 0) - (a.available ? 1 : 0)).map((x) => ({ label: x.name, note: x.available ? x.label.replace(/^[^·]*·\s*/, '') || null : x.mode === 'preview' ? '30 s previews only' : 'not connected', svc: x.service, on: t.pinned && x.chosen, disabled: !x.available, run: () => pin(k, { service: x.service, uri: x.url || null }, `Pinned to ${x.name}`) }));

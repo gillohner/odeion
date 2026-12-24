@@ -6,6 +6,9 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Importing a playlist from a service asks at most once and stays on that page.** Pressing Import again or leaving the page while your play order is still being read no longer opens a second dialog or opens it on the next page. Test: `tools/ui-phone-sources-and-bulk-tag.js`.
+- **A collection keeps where its songs play from when an older lookup fails late.** A slow play-from request that fails after a newer one already answered no longer replaces the source chips with *Try again* for 30 seconds. Test: `tools/ui-playlist-filter-remove-focus.js`.
+- **Fixture page runs stop a hung page after 10 minutes** instead of holding the job until its full timeout, keeping the page's output so far. Checks: `tools/ui-fixtures-run-check.js`.
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.
