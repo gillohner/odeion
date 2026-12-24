@@ -123,7 +123,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
     // ---- keyboard: × and a picked tag leave the focus where the user is ----
     {
       const { page, context, state } = await open(browser, w, '/tag/music,live,track', (l) => ({ body: { items: [item('On ' + l.join(' and '))], tags: [] } }));
-      const focus = () => page.evaluate(() => { const a = document.activeElement; return a === document.body ? 'body' : a.dataset.tagRm ? 'x:' + a.dataset.tagRm : a.dataset.tagSolo ? 'tag:' + a.dataset.tagSolo : a.matches('.page-head h2') ? 'heading:' + a.textContent.trim() : a.tagName; });
+      const focus = () => page.evaluate(() => { const a = document.activeElement; return a === document.body ? 'body' : a.dataset.tagRm ? 'x:' + a.dataset.tagRm : a.dataset.tagSolo ? 'tag:' + a.dataset.tagSolo : a.matches('.page-head h2') ? 'heading:' + a.textContent.trim() + (a.hasAttribute('data-navfocus') ? ':quiet' : ':ring') : a.tagName; });
       const press = async (sel, path) => { await page.focus(sel); await page.keyboard.press('Enter'); await until(page, (p) => decodeURIComponent(location.pathname) === p && !document.querySelector('#tagbody .skeleton'), path); await sleep(100); return focus(); };
       const mid = await press('[data-tag-rm="live"]', '/tag/music,track');
       check(mid === 'x:track', `${w}: Enter on a middle × moves focus to the next × (${mid})`);
@@ -131,12 +131,12 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const back = await focus();
       check(back === 'tag:track', `${w}: Shift+Tab from there goes to its tag, not the top of the page (${back})`);
       const last = await press('[data-tag-rm="track"]', '/tag/music');
-      check(last.startsWith('heading:'), `${w}: Enter on × with two tags left: focus on the heading (${last})`);
+      check(last.startsWith('heading:') && last.endsWith(':quiet'), `${w}: Enter on × with two tags left: focus on the heading without ring (${last})`);
       await fx.go(page, '/tag/music,live,track'); await page.waitForSelector('[data-tag-rm="track"]');
       const end = await press('[data-tag-rm="track"]', '/tag/music,live');
       check(end === 'x:live', `${w}: Enter on the last × moves focus to the one before (${end})`);
       const solo = await press('[data-tag-solo="live"]', '/tag/live');
-      check(solo.startsWith('heading:') && /#live/.test(solo), `${w}: Enter on a picked tag: focus on the heading of its page (${solo})`);
+      check(solo.startsWith('heading:') && /#live/.test(solo) && solo.endsWith(':quiet'), `${w}: Enter on a picked tag: focus on the heading of its page without ring (${solo})`);
       // A click on × keeps the same place too
       await fx.go(page, '/tag/music,live,track'); await page.waitForSelector('[data-tag-rm="music"]');
       await page.click('[data-tag-rm="music"]'); await until(page, () => location.pathname.endsWith('/tag/live,track') && !document.querySelector('#tagbody .skeleton'));
@@ -155,23 +155,41 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const focusOn = (sel) => page.evaluate((q) => !!document.activeElement && document.activeElement.matches(q), sel);
       await until(page, () => document.querySelector('#tagbody [data-hretry]'));
       check(asked.length === 1 && /Pubky did not answer/.test((await read(page)).body), `${w}: an error from Pubky: Try again (${asked.length} asked)`);
-      // Fails again: asked once more, under a placeholder, the picked tags stay; a new Try again
+      // Fails again: asked once more, under a placeholder, the picked tags stay; a held repeat Enter
+      // doesn't cancel focus restoration onto the new Try again
       plan = { status: 502, body: { error: PINAKES }, wait: 600 };
       await press('#tagbody [data-hretry]');
       const held = await until(page, () => !!document.querySelector('#tagbody .skeleton'), null, 500);
+      await page.evaluate(() => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true })));
       const mid = await read(page);
       check(!!held && mid.del.join() === 'music,live', `${w}: Try again: a placeholder while Pubky is asked again, the picked tags stay (${mid.del.join()})`);
       await until(page, () => document.querySelector('#tagbody [data-hretry]') && !document.querySelector('#tagbody .skeleton'));
       check(asked.length === 2 && (await read(page)).path === '/tag/music,live', `${w}: failing again: asked once more on the same page, Try again again (${asked.length} asked)`);
       if (keys) check(await focusOn('#tagbody [data-hretry]'), `${w}: failing again, the keyboard is on the new Try again`);
-      // Answers: the songs and Also tagged are drawn, no Try again left
+      // Answers: the songs and Also tagged are drawn, no Try again left, #tagbody keeps data-navfocus
       plan = { body: { items: [item('On music and live')], tags: CO } };
       await press('#tagbody [data-hretry]');
       await until(page, () => /On music and live/.test(document.querySelector('#tagbody').textContent));
       const ok = await read(page);
       check(asked.length === 3 && !(await page.locator('#tagbody [data-hretry]').count()) && ok.add.join() === 'a-rather-long-tag-label-that-has-to-wrap,track,dracula' && fits(ok), `${w}: Try again draws the answer and its Also tagged (${ok.add.join()}, ${asked.length} asked)`);
-      if (keys) check(await focusOn('#tagbody'), `${w}: answered, the keyboard is on the tag page's results`);
+      if (keys) check(await focusOn('#tagbody[data-navfocus]'), `${w}: answered, the keyboard is on #tagbody without ring`);
       await page.screenshot({ path: path.join(SHOTS, `retry-answered-${w}.png`) });
+      // Clicking non-focusable space outside #main while Try again is in flight keeps focus on body instead of pulling it back
+      if (keys) {
+        await fx.go(page, '/tag/music,live'); plan = { status: 502, body: { error: PINAKES } };
+        await until(page, () => document.querySelector('#tagbody [data-hretry]'));
+        plan = { body: { items: [item('Moved away')], tags: CO }, wait: 500 };
+        await press('#tagbody [data-hretry]');
+        const emptyBox = await page.evaluate(() => {
+          const takes = 'button, a[href], input, select, textarea, label, summary, [tabindex], [contenteditable], #main, dialog';
+          for (let y = 4; y < innerHeight; y += 12) for (let x = 4; x < innerWidth; x += 12) { const el = document.elementFromPoint(x, y); if (el && !el.closest(takes)) return { x, y }; }
+          return null;
+        });
+        check(!!emptyBox, `${w}: found empty space outside #main to click`);
+        if (emptyBox) await page.mouse.click(emptyBox.x, emptyBox.y);
+        await until(page, () => /Moved away/.test(document.querySelector('#tagbody').textContent));
+        check(await page.evaluate(() => document.activeElement === document.body), `${w}: clicking empty space outside #main while Try again loads keeps focus on body`);
+      }
       if (ok.add.includes('track')) { await page.click('[data-tag-add="track"]'); await until(page, () => location.pathname.endsWith('/tag/music,live,track')); }
       check(asked[asked.length - 1] === 'music,live,track', `${w}: an Also tagged chip drawn by Try again narrows the page (${asked[asked.length - 1]})`);
       // A late answer for a page since left draws nothing there

@@ -64,7 +64,10 @@
           const live = () => gen === state.pageGen && state.view === 'person' && state.viewArg === pid;
           const pageKey = `person:${pid}`; const again = redrawing(pageKey);
           if (!again) loading();
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { if (!live()) return; const had = main.contains(document.activeElement) && document.activeElement !== main; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if (had && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          const had = main.contains(document.activeElement) && document.activeElement !== main;
+          const act = watchAct(had);
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if (had && !act.acted() && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          act.stop();
           if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
           const readShared = async () => {
