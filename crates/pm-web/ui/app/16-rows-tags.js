@@ -205,6 +205,21 @@
     const t = e.target; const own = t.closest && t.closest('a, button, input'); const menuTakes = !menuEl.hidden && !menuEl.contains(t);
     clickWas = clickLast; clickLast = menuTakes || (own && !own.matches('[data-act="play"], [data-splay], .src-tracks [data-aplay]')) ? '' : rowSpot(t);
   }, true);
+  const trackRowFor = (tid, idx) => (idx != null && document.querySelector(`.track[data-tid="${tid}"][data-i="${CSS.escape(String(idx))}"]`)) || document.querySelector(`.track[data-tid="${tid}"]`);
+  const focusableEl = (el) => !!(el && el.isConnected && shown(el) && el.tabIndex >= 0);
+  // Run fn (which may open choiceDialog) and report whether focus can safely return on the same page
+  const runIdentify = async (had, fn) => {
+    const gen = navGen; let acted = false;
+    const mine = (e) => { if (!e.repeat && !(e.target && e.target.closest && e.target.closest('dialog[open]'))) acted = true; };
+    const evs = ['pointerdown', 'keydown'];
+    evs.forEach((ev) => document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal }));
+    try {
+      const done = await fn();
+      return { done, keepFocus: gen === navGen && !acted && had };
+    } finally {
+      evs.forEach((ev) => document.removeEventListener(ev, mine, { capture: true }));
+    }
+  };
   const bindTrackRows = (container, pageLists) => {
     rowLists = pageLists; if (rowsBound) return; rowsBound = true;
     // A song row's second click of a double click selects no word of it (the first one plays). This
@@ -273,6 +288,34 @@
         catch (er) { toast(er.message, 'error'); }
       }
     });
+  };
+  // Artist releases Try again sets `refresh = 1` (triggering loading()), so restore keyboard focus
+  // once the latest draw settles unless the user acted elsewhere or navigated away.
+  const wireRelRetry = (rr, resetTries = true) => {
+    if (!rr) return;
+    rr.onclick = () => {
+      const had = document.activeElement === rr; const gen = navGen;
+      let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
+      if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal });
+      const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+      if (resetTries) state.viewArg.tries = 0;
+      state.viewArg.refresh = 1;
+      render();
+      let drawing = lastDrawing;
+      const finish = async () => {
+        try {
+          while (gen === navGen && drawing && drawing !== lastDrawing) {
+            drawing = lastDrawing;
+            await drawing.done.catch(() => {});
+          }
+          if (!had || acted || gen !== navGen || !lostFocus()) return;
+          const to = $('#irelretry', main) || [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main);
+          if (to) { if (to.tagName === 'H3') focusPage(to); else to.focus({ preventScroll: true }); }
+          else focusPage();
+        } finally { clear(); }
+      };
+      Promise.resolve(drawing && drawing.done).then(finish, finish);
+    };
   };
   const fmtOf = (id) => (state.formats && state.formats.get(id)) || null;
   const fmtBadge = (id) => { const f = fmtOf(id); return f ? `<span class="fmt ${f.dsd || f.hi_res ? 'hi' : f.lossless ? '' : 'lossy'}" title="Best file on this album">${esc(f.label)}</span>` : ''; };
@@ -598,6 +641,18 @@
       }
     }
   };
+  const visIn = (box, sel) => [...box.querySelectorAll(sel)].find(shown) || null;
+  const heroTagFallback = (box, scope, pubFirst = false) => {
+    const first = pubFirst ? `[data-htag-pubretry="${scope}"]` : `[data-htag-retry="${scope}"]`;
+    const second = pubFirst ? `[data-htag-retry="${scope}"]` : `[data-htag-pubretry="${scope}"]`;
+    const open = `.tgroup[data-tag-scope="${scope}"] [data-htag-open]`;
+    const add = `input[data-htag-add="${scope}"]`;
+    return visIn(box, first)
+      || visIn(box, second)
+      || visIn(box, `[data-htag-plus="${scope}"]`)
+      || visIn(box, pubFirst ? open : add)
+      || visIn(box, pubFirst ? add : open);
+  };
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
     const del = (ref, label) => api('DELETE', `/tags?${qsOf({ ...ref, label })}`);
@@ -660,7 +715,7 @@
           if (heroRetrying.get(rk) === mark) heroRetrying.delete(rk);
           if (gen !== navGen || !had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
           // (the page itself failed to read this time: its own Try again)
-          const nb = $('#htags'); const to = nb ? nb.querySelector(`[data-htag-retry="${scope}"]`) || nb.querySelector(`[data-htag-pubretry="${scope}"]`) || nb.querySelector(`[data-htag-plus="${scope}"]`) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
+          const nb = $('#htags'); const to = nb ? heroTagFallback(nb, scope) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
           if (to) to.focus({ preventScroll: true });
         };
         render();
@@ -739,10 +794,7 @@
       const more = fbSel && box.querySelector(`[data-htag-more="${fbScope}"]`);
       const to = (want && shown(want) && want)
         || (more && shown(more) && more)
-        || (fbPub && box.querySelector(`[data-htag-pubretry="${fbScope}"]`))
-        || box.querySelector(`[data-htag-retry="${fbScope}"]`)
-        || box.querySelector(`[data-htag-plus="${fbScope}"]`)
-        || (fbPub && [...box.querySelectorAll(`.tgroup[data-tag-scope="${fbScope}"] [data-htag-open]`)].find(shown));
+        || heroTagFallback(box, fbScope, fbPub);
       // (nothing to press in it now, a listener's group with no tags: the group itself, no ring; else the tags)
       const gr = to || !fbPub ? null : box.querySelector(`.tgroup[data-tag-scope="${fbScope}"]`) || box;
       if (gr) { gr.setAttribute('tabindex', '-1'); gr.dataset.navfocus = ''; gr.addEventListener('blur', () => { gr.removeAttribute('tabindex'); delete gr.dataset.navfocus; }, { once: true }); }

@@ -657,7 +657,7 @@
           if (!again) loading();
           let pg;
           try { pg = await api('GET', `/item/artist/${encodeURIComponent(id)}${refresh}`); }
-          catch (e) { if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = `<div class="pagebar">${backBtn(`item:artist:${id}`, 'Artist')}</div><div class="notice retry">${esc(e.message)} <button class="btn sm" id="irelretry">Try again</button></div>`; $('[data-back]', main).onclick = () => goBack(`item:artist:${id}`); $('#irelretry', main).onclick = () => { state.viewArg.refresh = 1; render(); }; break; }
+          catch (e) { if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = `<div class="pagebar">${backBtn(`item:artist:${id}`, 'Artist')}</div><div class="notice retry">${esc(e.message)} <button class="btn sm" id="irelretry">Try again</button></div>`; $('[data-back]', main).onclick = () => goBack(`item:artist:${id}`); wireRelRetry($('#irelretry', main), false); break; }
           if (!live()) return;
           pg.albums = pg.albums || [];
           const g = relGroups(pg.albums); const list = g[key];
@@ -677,7 +677,7 @@
           $('[data-back]', main).onclick = () => goBack(`item:artist:${id}`);
           bindItemTiles($('#ialbums', main), shown, 'album');
           $$('[data-relpage]', main).forEach((b) => b.onclick = () => setView('releases', { id, section, page: page + (b.dataset.relpage === 'next' ? 1 : -1) }, 'replace'));
-          { const rr = $('#irelretry', main); if (rr) rr.onclick = () => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); }; }
+          wireRelRetry($('#irelretry', main));
           state.drawnPage = pageKey; if (place) place();
           if (pg.pending && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
           break;

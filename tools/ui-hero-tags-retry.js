@@ -376,6 +376,29 @@ async function runFold(browser, width) {
   await ctx.context.close();
 }
 
+// Recovery with an open tag draft restores focus to the visible draft input instead of hidden +
+async function runDraftRecovery(browser, width) {
+  const where = `song ${width}px, open draft recovery`;
+  const ctx = await setup(browser, width, 'song', 'lib-1', 200);
+  const { page, state } = ctx;
+  await page.click(`${GROUP} [data-htag-plus="song"]`);
+  await page.waitForSelector(`${GROUP} input[data-htag-add="song"]`);
+  await page.fill(`${GROUP} input[data-htag-add="song"]`, 'keepdraft');
+  await page.click('#iartist');
+  await page.waitForFunction(() => /\/artist\//.test(location.pathname));
+  ctx.tagsStatus = 500;
+  await page.goBack();
+  await page.waitForSelector(`${GROUP} [data-htag-retry="song"]`);
+  ctx.tagsStatus = 200;
+  await page.focus(`${GROUP} [data-htag-retry="song"]`);
+  await page.keyboard.press('Enter');
+  check(await focusOn(page, `${GROUP} input[data-htag-add="song"]`), `${where}: Try again with open draft focuses input[data-htag-add] (${(await groupState(page))?.focus})`);
+  const val = await page.evaluate(() => document.querySelector('#htags input[data-htag-add="song"]')?.value || '');
+  check(val === 'keepdraft', `${where}: draft value preserved (${JSON.stringify(val)})`);
+  check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+  await ctx.context.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -388,6 +411,7 @@ async function runFold(browser, width) {
     await runQuietRedraw(browser, 412);
     await runLeave(browser, 412);
     for (const w of [360, 1280]) await runFold(browser, w);
+    await runDraftRecovery(browser, 1280);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

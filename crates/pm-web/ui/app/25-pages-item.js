@@ -227,7 +227,7 @@
             if (bk && bk.textContent.trim() === String(pg.title || '').trim()) bk.lastChild.textContent = ' Back'; }
           const ig = $('#iglobal'); if (ig) ig.onclick = inAppClick(() => setView('item', { kind, id: idOf(pg.song_uri) }));
           if ($('#isongs')) { bindSongRows($('#isongs'), songs, { plays_from: pf, fallback }); enableSelect($('#isongs'), songs, { plays_from: pf, fallback }); }
-          if (kind === 'artist') { bindRelSections($('#ialbums'), pg, id); const rr = $('#irelretry', main); if (rr) rr.onclick = () => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); }; }
+          if (kind === 'artist') { bindRelSections($('#ialbums'), pg, id); wireRelRetry($('#irelretry', main)); }
           else if (kind === 'song' && pg.albums.length) bindItemTiles($('#ialbums'), pg.albums, 'album');
           // Related items and concerts come after the page (each outside call has a time budget)
           api('GET', `/item/${kind}/${encodeURIComponent(id)}/extras`).then((ex) => {
