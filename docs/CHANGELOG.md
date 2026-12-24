@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **My music shows *Try again* right away when a retry after reconnecting fails,** instead of waiting on *Still loading…*, and stops repeating after you sign out. Test: `tools/ui-copy-jobs-retry.js`.
+
 - **Posting or deleting a comment keeps the keyboard's place.** After a comment it is in the comment box again (on a phone, after a tap, on the heading, so the keyboard stays down). After deleting, it is on the next comment, or in the box when none is left, and *No comments yet* or *No replies yet* comes back. If the comments can't be read again, it is on Try again. Test: `tools/ui-comments-focus.js`.
 - **Dialogs keep what you typed when saving fails.** *Post about this*, *Edit tags*, *Rename album*, *Rename collection*, the collection's description and *Add a folder* stay open until the node has saved. A post, a name or a folder left empty says so and puts you back in the field. *Add a folder* that you cancelled no longer opens Node library later. Test: `tools/ui-dialog-submit-and-search-keys.js`.
 - **In Search, the up arrow from the search box goes to the last result.** The highlight goes when you leave the box, and typing with an input method (Japanese, Chinese) no longer moves it. Test: `tools/ui-dialog-submit-and-search-keys.js`.

@@ -157,7 +157,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(writeLog.some((w) => w.op === 'del' && w.label === 'hypnotic'), `${at}: X button removed tag via DELETE /tags`);
       await page.keyboard.press('Escape');
 
-      // Song row menu -> Tag… -> one-tap suggestion
+      // Song row menu -> Tag… -> one-tap suggestion (slow PUT keeps focus on chip with aria-disabled/aria-busy,
+      // moving focus to #tdinput while saving keeps it there, and held/IME Enter on #tdinput submits nothing)
       await fx.go(page, '/tracks');
       await page.waitForSelector('#tracklist .track');
       await page.locator('[data-act="more"]').first().click({ force: true });
@@ -165,8 +166,40 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).count() > 0, `${at}: song row menu offers Tag…`);
       await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
       await page.waitForSelector('.tagdialog [data-tsugg="late-night"]');
-      await page.click('.tagdialog [data-tsugg="late-night"]');
+      let releasePut = null;
+      await page.route('**/v1/tags', async (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        await new Promise((r) => { releasePut = r; });
+        return route.fallback();
+      }, { times: 1 });
+      await page.locator('.tagdialog [data-tsugg="late-night"]').focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="late-night"]')?.getAttribute('aria-busy') === 'true');
+      const midSave = await page.evaluate(() => {
+        const b = document.querySelector('.tagdialog [data-tsugg="late-night"]');
+        return { active: document.activeElement === b, ariaDis: b?.getAttribute('aria-disabled'), disabled: !!b?.disabled };
+      });
+      check(midSave.active && midSave.ariaDis === 'true' && !midSave.disabled, `${at}: suggestion keeps focus with aria-disabled while PUT /tags is in flight (${JSON.stringify(midSave)})`);
+      await page.focus('#tdinput');
+      releasePut();
       await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
+      check(await page.evaluate(() => document.activeElement?.id === 'tdinput'), `${at}: moving focus to #tdinput while saving keeps focus there`);
+      const prevented = await page.evaluate(() => {
+        const inp = document.querySelector('#tdinput');
+        const send = (extra) => { const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...extra }); inp.dispatchEvent(e); return e.defaultPrevented; };
+        return { rep: send({ repeat: true }), ime: send({ isComposing: true }), k229: send({ keyCode: 229 }) };
+      });
+      check(prevented.rep && prevented.ime && prevented.k229, `${at}: #tdinput blocks held Enter and IME Enter (${JSON.stringify(prevented)})`);
+      const putsBeforeHeld = writeLog.filter((w) => w.op === 'put').length;
+      await page.fill('#tdinput', 'held-once');
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await page.waitForTimeout(150);
+      await page.keyboard.up('Enter');
+      await page.waitForSelector('.tagdialog [data-tdopen="held-once"]');
+      check(writeLog.filter((w) => w.op === 'put').length === putsBeforeHeld + 1, `${at}: held Enter on #tdinput submits once`);
+      await page.click('[data-tdrm="held-once"]');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdopen="held-once"]'));
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…
