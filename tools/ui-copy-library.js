@@ -33,7 +33,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
     for (const [w, h] of [[1280, 900], [390, 844]]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: 'en-US', reducedMotion: 'reduce' });
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
-      const log = []; const slow = { tree: 0, music: 0, dry: 0 }; let dryDone = 0; const holdDry = []; let paged = true; const musicAsks = []; let jobs500 = 0;
+      const log = []; const slow = { tree: 0, music: 0, dry: 0 }; const holdDry = []; let paged = true; const musicAsks = []; let jobs500 = 0;
       const job = { current: null, queued: [], last: null };
       let sock = null; let wsDown = false;
       await ctx.routeWebSocket(/\/v1\/events/, (ws) => { if (wsDown) { ws.close(); return; } ws.connectToServer(); sock = ws; });
@@ -50,7 +50,6 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
         const b = r.request().postDataJSON(); log.push(b);
         if (b.dry_run && slow.dry) await sleep(slow.dry);
         if (b.dry_run && holdDry.length) await holdDry.shift();
-        if (b.dry_run) dryDone++;
         const paths = b.paths || []; const files = b.all ? ARTISTS * 10 + 40 : filesOf(paths);
         const huge = paths.some((p) => p.startsWith('/mnt/share'));
         if (b.dry_run) return r.fulfill({ status: huge ? 507 : 200, json: huge ? { error: 'Not enough space on your homeserver: 12.0 GB needed, 3.0 GB free.', total: files, bytes_total: files * 300e6, needed_bytes: 12e9, free_bytes: 3e9 } : { total: files, bytes_total: files * 30e6, skipped: Math.floor(files / 4), needed_bytes: files * 22e6, free_bytes: 120e9 } });
@@ -181,14 +180,14 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       let releaseFirst, releaseSecond;
       holdDry.push(new Promise((res) => { releaseFirst = res; }), new Promise((res) => { releaseSecond = res; }));
       const oldDry = log.length;
-      const beforeDone = dryDone;
       await p.click(`.ctrow[data-cpath="/music/${artist(5)}"]`);
       await until(async () => log.slice(oldDry).filter((b) => b.dry_run).length >= 1, 5000);
       await p.click(`.ctrow[data-cpath="/music/${artist(5)}"]`);
       await until(async () => log.slice(oldDry).filter((b) => b.dry_run).length >= 2, 5000);
+      const older = p.waitForResponse((x) => /\/v1\/pubky\/files\/upload$/.test(x.url()), { timeout: 5000 });
       releaseFirst();
-      await until(async () => dryDone > beforeDone, 5000);
-      await sleep(50);
+      await (await older).finished();
+      await sleep(100); // (it is in the page: time to act on it)
       check(await p.isDisabled('#copygo'), `${W} an answer for an older selection doesn't turn Copy on`);
       releaseSecond();
       check(await until(async () => !(await p.isDisabled('#copygo')), 5000), `${W} the current one does`);

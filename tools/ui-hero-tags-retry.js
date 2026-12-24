@@ -170,8 +170,8 @@ async function run(browser, width, kind, id) {
   check(!!s && s.plus, `${where}: read now: the group has its + (${s && s.text})`);
   check(!!s && /data-htag-plus/.test(s.focus), `${where}: the focus stays on the + after Pubky's answer (${s && s.focus})`);
   await page.screenshot({ path: path.join(SHOTS, `read-${kind}-${width}.png`) });
-  // If the item read itself fails while Enter is still held on Try again (#htags goes away, so only
-  // place() can restore focus), key repeats must not cancel place() onto the page's Try again
+  // If the item read itself fails while Enter is still held on Try again (#htags goes away), the key's
+  // repeats don't count as going elsewhere: the focus is on the page's Try again
   if (kind === 'song' && width === 1280) {
     ctx.tagsStatus = 500;
     await fx.go(page, `/${kind}/${id}`);
@@ -323,7 +323,8 @@ async function runLeave(browser, width) {
   const before = await page.evaluate(() => window.__caps());
   await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
   const mine = (await page.evaluate(() => window.__caps())).filter((k) => !before.includes(k));
-  check(mine.length === 2, `${where}: Try again listens for a click or key meanwhile (${mine.join(', ')})`);
+  // (two of its own, and two of the page being drawn again, whose read is this one)
+  check(mine.length === 4, `${where}: Try again listens for a click or key meanwhile (${mine.join(', ')})`);
   // (looked at in the same task as the click that opens the artist: the page's own clean-up of them
   // after its answer comes later, on a 100 ms timer)
   const songH1 = await page.evaluate(() => document.querySelector('#main .item-hero h1')?.textContent.trim() || null);

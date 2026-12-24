@@ -284,13 +284,17 @@ const armGate = (sim, kind) => {
 
     // Stale poll started before Cancel of j2 must not resurrect j2
     sim.stalePollAsked = false; sim.stalePollServed = false;
+    const pollGet = (x) => x.method() === 'GET' && new URL(x.url()).pathname === '/v1/sources/downloads';
+    const heldAsk = p.waitForRequest(pollGet, { timeout: 10000 });
     sim.holdNextGet = true;
+    const heldPoll = await heldAsk;
     check(!!(await until(() => sim.stalePollAsked)), `${at} svcdl: held poll actually arrived before Cancel`);
     await p.focus('[data-svcdlcancel="j2"]');
     await p.keyboard.press('Enter');
     check(!!(await until(() => p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')))), `${at} svcdl: j2 cleared immediately on Cancel`);
+    const heldIn = p.waitForResponse((x) => x.request() === heldPoll, { timeout: 8000 }).then((x) => x.finished()).then(() => true, () => false);
     if (sim.stalePollHold) sim.stalePollHold();
-    check(!!(await until(() => sim.stalePollServed)), `${at} svcdl: held stale poll actually answered`);
+    check(await heldIn && !!(await until(() => sim.stalePollServed)), `${at} svcdl: held stale poll actually answered`);
     await sleep(100);
     check(await p.evaluate(() => !document.querySelector('[data-svcdljob="j2"]')), `${at} svcdl: stale poll does not resurrect cancelled j2`);
 
@@ -359,6 +363,7 @@ const armGate = (sim, kind) => {
       await p.evaluate(() => { window.__markMenuRow = document.querySelector('[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]'); });
       Object.assign(sim.jobs[0], { state: 'done', done: 1 });
       const sawToast = await until(() => p.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Downloaded/.test(t.textContent))));
+      await sleep(400); // (time enough for a redraw that didn't wait)
       const stayedOpen = await p.evaluate(() => !document.querySelector('.popover.menu')?.hidden && !!window.__markMenuRow?.isConnected);
       check(!!sawToast && stayedOpen && sim.offlineReads === readsBeforeDone, `${at} svcdl: My songs waits to redraw while row menu is open (${sawToast}, ${stayedOpen}, ${sim.offlineReads - readsBeforeDone} reads)`);
       await p.screenshot({ path: path.join(SHOTS, `after-svcdl-menu-${w}.png`) });

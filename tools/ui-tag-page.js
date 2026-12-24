@@ -27,7 +27,7 @@ const item = (t) => ({ kind: 'other', title: t, name: t, description: 'A fixture
 const CO = [['live', 4], ['a-rather-long-tag-label-that-has-to-wrap', 3], ['track', 2], ['dracula', 2]];
 
 // One page; `answer(labels)` gives { status, body, wait, hold } for a /home/tag request, each of which is counted.
-// `hold`: the answer waits until the test calls release() (at most 10 s), so "still loading" is read before it
+// `until`: the answer waits for that promise. `hold`: the answer waits until the test calls release() (at most 10 s), so "still loading" is read before it
 // arrives however slow the page load is (a fixed wait raced a slow CI runner's first page).
 const open = async (browser, w, url, answer) => {
   const { page, context, state } = await fx.create(browser, w, { touch: w < 1025 });
@@ -37,6 +37,7 @@ const open = async (browser, w, url, answer) => {
     const labels = new URL(r.request().url()).searchParams.get('labels'); asked.push(labels);
     const a = answer(labels.split(','));
     if (a.hold) await Promise.race([gate, sleep(10000)]);
+    if (a.until) await Promise.race([a.until, sleep(10000)]);
     if (a.wait) await sleep(a.wait);
     r.fulfill({ status: a.status || 200, contentType: 'application/json', body: JSON.stringify(a.body) }).catch(() => {});
   });
@@ -178,7 +179,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       if (keys) {
         await fx.go(page, '/tag/music,live'); plan = { status: 502, body: { error: PINAKES } };
         await until(page, () => document.querySelector('#tagbody [data-hretry]'));
-        plan = { body: { items: [item('Moved away')], tags: CO }, wait: 500 };
+        let answer; plan = { body: { items: [item('Moved away')], tags: CO }, until: new Promise((res) => { answer = res; }) };
         await press('#tagbody [data-hretry]');
         const emptyBox = await page.evaluate(() => {
           const takes = 'button, a[href], input, select, textarea, label, summary, [tabindex], [contenteditable], #main, dialog';
@@ -187,6 +188,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         });
         check(!!emptyBox, `${w}: found empty space outside #main to click`);
         if (emptyBox) await page.mouse.click(emptyBox.x, emptyBox.y);
+        check(await page.evaluate(() => !!document.querySelector('#tagbody .skeleton') && document.activeElement === document.body), `${w}: the click is before the answer`);
+        answer();
         await until(page, () => /Moved away/.test(document.querySelector('#tagbody').textContent));
         check(await page.evaluate(() => document.activeElement === document.body), `${w}: clicking empty space outside #main while Try again loads keeps focus on body`);
       }

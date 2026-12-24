@@ -261,6 +261,24 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         profileStatus = 200;
         await page.keyboard.press('Enter');
         await page.waitForSelector('[data-pshared]');
+        // (the keyboard went on to the next control meanwhile: that one goes with the page, too)
+        {
+          let go; followRefetchGate = new Promise((res) => { go = res; }); profileStatus = 502;
+          const calls = profileCalls;
+          await page.focus('#pfollow');
+          await page.keyboard.press('Enter');
+          await until(async () => profileCalls > calls);
+          await page.keyboard.press('Tab');
+          const onNext = await page.evaluate(() => { const a = document.activeElement; return !!a && a.id !== 'pfollow' && a.id !== 'main' && document.querySelector('#main').contains(a); });
+          go(); followRefetchGate = null;
+          await until(() => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]')));
+          const onRetry = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')), 2000);
+          check(onNext && !!onRetry, `${tag}: Tab to the next control during a failing Follow redraw: the focus goes to Try again (${onNext}, ${onRetry})`);
+          profileStatus = 200;
+          await page.focus('[data-failed] [data-retry]');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('[data-pshared]');
+        }
 
         // Enter on [data-pshared] opens /shared/<pk>/<id>
         await page.focus('#pshared [data-pshared]');

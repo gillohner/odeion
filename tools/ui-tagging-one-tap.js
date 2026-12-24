@@ -369,6 +369,32 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(await page.waitForSelector('.tagdialog [data-tdopen="mine"]', { timeout: 8000 }).then(() => true, () => false) && await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdconnect]'), null, { timeout: 5000 }).then(() => true, () => false), 'listener: approved while tagging, the tag is there and nothing asks to connect again');
       await context.close();
     }
+
+    // 4. A listener's collection with an album and a link, both picked: the album is tagged, the link can't be
+    {
+      const REL = 'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555'; const PAGE = 'https://example.com/liner-notes';
+      const sum = { ...fx.summary, id: 'm1', name: 'Mine', items: 2 };
+      const { context, page } = await fx.create(browser, 1280, { role: 'listener', zone: 'kitchen', tracks: [fx.track], fixtures: { '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null } }, '/zones': { body: zones }, '/outputs': { body: outputs },
+        '/playlists/m1': { body: { summary: sum, playlist: { ...sum, items: [{ uri: REL }, { uri: PAGE }] }, tracks: [null, null], entries: [{ kind: 'album', uri: REL, album: { id: 7, title: 'Journey', album_artist: 'Sefa', tracks: 2 } }, { kind: 'link', uri: PAGE }], local_tracks: [] } },
+        '/playlists/m1/play-from': { body: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: REL, plays_from: null, sources: [] }, { index: 1, uri: PAGE, plays_from: null, sources: [] }] } } } });
+      const puts = [];
+      await page.route(/\/v1\/tags(\?|$)/, (r) => { if (r.request().method() !== 'PUT') return r.fulfill({ json: { tags: [], homeserver: { connected: true, lost: false, pending: 0, stale: false } } }); puts.push(r.request().postDataJSON()); return r.fulfill({ json: { uri: REL, label: 'mine', tagged: true } }); });
+      await fx.go(page, '/playlist/m1');
+      await page.click('#plsongs [data-selstart]'); await page.click('.selbar [data-sel="all"]'); await page.click('.selbar [data-sel="tag"]');
+      const opened = await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 }).then(() => true, () => false);
+      if (opened) { await page.fill('#tdinput', 'mine'); await page.click('#tdadd'); }
+      const closed = await page.waitForFunction(() => !document.querySelector('.tagdialog') && !document.querySelector('.selbar'), null, { timeout: 5000 }).then(() => true, () => false);
+      check(opened && closed && puts.length === 1 && puts[0].uri === REL && puts[0].label === 'mine', `listener: an album and a link picked in a collection: the album gets the tag, Select ends (${opened}, ${closed}, ${JSON.stringify(puts)})`);
+      // The whole collection from its menu: the same
+      puts.length = 0;
+      await fx.go(page, '/playlist/m1');
+      await page.click('#plmore'); await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 });
+      await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
+      const done = await page.waitForFunction(() => !document.querySelector('.tagdialog'), null, { timeout: 5000 }).then(() => true, () => false);
+      check(done && puts.length === 1 && puts[0].uri === REL, `listener: Tag… in the collection's menu leaves the link out (${done}, ${JSON.stringify(puts)})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

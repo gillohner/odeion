@@ -24,6 +24,7 @@ function songWithVersion(vTrackId = 2) {
     versions: [
       { page: null, source: 'library', id: String(vTrackId), label: 'Extended mix · Your library', url: '', uri: `track:${vTrackId}` },
     ],
+    also_on: [{ page: null, source: 'library', id: String(vTrackId), label: 'Your library · FLAC', url: '', uri: `track:${vTrackId}` }],
   };
 }
 
@@ -87,6 +88,23 @@ async function runWidth(browser, w) {
       await until(() => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]')));
       const activeAfterClick = await page.evaluate(() => document.activeElement === document.body);
       check(activeAfterClick, `${w}: user click during slow failing redraw prevents focus hijack to Try again`);
+
+      // The keyboard went on to another control of the page meanwhile: the failure takes that one away
+      // too, so the focus goes to Try again as well, not to the top of the page
+      itemRes.gate = null; itemRes.status = 200; itemRes.body = songWithVersion(2);
+      await fx.go(page, '/song/lib-1');
+      await page.waitForSelector('#ifav');
+      itemRes.gate = new Promise((res) => { releaseItem = res; }); itemRes.status = 500; itemRes.body = { error: 'node busy' };
+      const pressedBefore = await page.evaluate(() => document.querySelector('#ifav').getAttribute('aria-pressed'));
+      await page.focus('#ifav');
+      await page.keyboard.press('Enter');
+      await until(() => page.evaluate((b) => document.querySelector('#ifav')?.getAttribute('aria-pressed') !== b, pressedBefore));
+      await page.keyboard.press('Tab');
+      const onNext = await page.evaluate(() => { const a = document.activeElement; return !!a && a.id !== 'ifav' && document.querySelector('#main').contains(a) && a.id !== 'main'; });
+      releaseItem();
+      await until(() => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]')));
+      const tabbed = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')), 2000);
+      check(onNext && !!tabbed, `${w}: Tab to the next control during a failing redraw: the focus goes to Try again (${onNext}, ${tabbed})`);
       check(state.errors.length === 0, `${w}: no page errors during redraw failure checks`);
     } finally {
       await context.close();
@@ -158,7 +176,9 @@ async function runWidth(browser, w) {
       await until(() => Promise.resolve(!!releaseTrack2));
       await page.click('#iplay');
       await until(() => page.evaluate(() => /\/library\/tracks\/1\/file/.test(document.querySelector('audio')?.getAttribute('src') || '')));
+      const lateIn = page.waitForResponse((x) => new URL(x.url()).pathname === '/v1/library/tracks/2', { timeout: 5000 });
       releaseTrack2();
+      await (await lateIn).finished();
       await sleep(200);
       const staleToast = await page.evaluate(() => document.querySelector('#toast.show')?.textContent.trim() || '');
       const staleSpin = await page.evaluate(() => document.querySelector('[data-vplay="0"]')?.classList.contains('starting'));
@@ -188,6 +208,11 @@ async function runWidth(browser, w) {
       const spinDuringLoad = await page.evaluate(() => document.querySelector('[data-vplay="0"]')?.classList.contains('starting'));
       check(!!spinDuringLoad, `${w}: >1.5 s version fetch preserves .starting on [data-vplay] during zone load`);
       if (w === 1280) await page.screenshot({ path: path.join(SHOTS, `song-version-starting-${w}.png`) });
+
+      // "Starting on Kitchen…" names the song: a version by its own name, the same song elsewhere by the page's
+      const naming = async (sel) => { releaseTrack2 = null; track2Mode = 'slow-switch'; const n = zoneQueueTrackIds.length; await page.click(sel); await until(() => Promise.resolve(!!releaseTrack2)); const t = await until(() => page.evaluate(() => (/Starting on Kitchen/.test(document.querySelector('.np-title')?.textContent || '') ? document.querySelector('.np-sub')?.textContent.trim() || '-' : null)), 3000); releaseTrack2(); await until(() => Promise.resolve(zoneQueueTrackIds.length > n)); return t; };
+      const vName = await naming('[data-vplay="0"]'); const aName = await naming('[data-aplay="0"]');
+      check(vName === 'Extended mix' && aName === track1.title, `${w}: Starting… names the version, and the page's song for Also on (${vName} / ${aName})`);
 
       // Superseding on speaker zone + switching to This browser mid-fetch: #iplay queues last on Kitchen and audio does not switch to track 2
       track2Mode = 'slow-switch';

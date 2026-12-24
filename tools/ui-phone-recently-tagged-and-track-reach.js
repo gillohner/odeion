@@ -16,6 +16,9 @@ fs.mkdirSync(SHOTS, { recursive: true });
 
 let passed = 0; let failed = 0;
 const check = (ok, what) => { if (ok) { passed++; console.log(`ok   ${what}`); } else { failed++; console.log(`FAIL ${what}`); } };
+// (Android WebView's text zoom; the page has no rem sizes a root font size would change)
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return null; await sleep(40); } };
 
@@ -84,7 +87,7 @@ async function measureBtnReach(page, sel) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     // 1. Person Recently tagged across phone widths, zoom, Android stub, Layout > Phone, and desktop
     const personCfgs = [
@@ -117,14 +120,19 @@ async function measureBtnReach(page, sel) {
         await fx.go(page, `/person/${PID}`);
         await page.waitForSelector('[data-ptagged="0"]');
         if (cfg.zoom > 1) {
-          await page.evaluate((z) => { document.documentElement.style.fontSize = `${16 * z}px`; }, cfg.zoom);
+          const nameH = () => page.evaluate(() => document.querySelector('[data-ptagged="0"] .name').getBoundingClientRect().height);
+          const h1 = await nameH();
+          await textZoom(page, cfg.zoom);
+          const grown = await until(async () => (await nameH()) >= h1 * 1.6, 3000);
+          check(!!grown, `${cfg.name}: the text is really larger (${h1} -> ${await nameH()} px)`);
         }
         // Scroll Recently tagged into view so lazy images trigger and settle
         await page.locator('[data-ptagged="3"]').scrollIntoViewIfNeeded();
         await until(() => page.evaluate(() => {
           const r0 = document.querySelector('[data-ptagged="0"]');
           const r2 = document.querySelector('[data-ptagged="2"] img.thumb');
-          return r0 && !r0.querySelector('img') && r2 && r2.classList.contains('loaded');
+          const r1 = document.querySelector('[data-ptagged="1"]');
+          return r0 && !r0.querySelector('img') && r1 && !r1.querySelector('img') && r2 && r2.classList.contains('loaded');
         }));
 
         const res = await page.evaluate(() => {

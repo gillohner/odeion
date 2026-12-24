@@ -3391,9 +3391,6 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      baseline is its bottom edge: it goes down the same 13 px). Buttons next to it keep their own
      taps (they are positioned, so they sit above it) */
   .list-row > .row-actions:not(.q-actions) .icon-btn::before { inset: -4px; }
-  /* (on phones the buttons sit 4 px apart so .grow keeps 150 px at 360 px; share the 4 px gap half and half so More never steals Play's right half) */
-  html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:first-child:not(:last-child)::before { inset: -4px -2px -4px -4px; }
-  html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:last-child:not(:first-child)::before { inset: -4px -4px -4px -2px; }
   html[data-shell="phone"] .srow .q-actions .icon-btn::before { inset: -4px; }
 }
 /* On a phone a slider (volume, seek) is a 44 px tall touch instead of an 18 px strip, on both
@@ -3622,7 +3619,9 @@ html[data-shell="phone"] .section-head > .btn.selstart { position: relative; z-i
 /* Select on a phone is already 50 px tall (line-height 48 px): drop .btn.sm's extra -8 px reach
    so it never covers Song 1's ⋯ or #pfretry below it, and leave room above .pfnote and the source chips when Select shows. */
 html[data-shell="phone"] .section-head > .btn.selstart::before { content: none; }
-html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + :is(.pfnote, .plsummary) { margin-top: var(--sp-5); }
+html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + .pfnote { margin-top: var(--sp-5); }
+/* (the source chips filter the list down to one row and Select hides: the room stays, or the rows would jump) */
+html[data-shell="phone"] .section-head:has(> .btn.selstart) + .plsummary { margin-top: var(--sp-5); }
 
 /* Album page (phones): a compact header (the cover beside the title, artist and source), Play and
    Shuffle, then three icon buttons of one kind; "Not matched · Match" as one small row under them */

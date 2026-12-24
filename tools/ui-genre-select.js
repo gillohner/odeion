@@ -202,50 +202,37 @@ const genreBody = (ts, suffix = '') => ({
 
           await page.screenshot({ path: path.join(SHOTS, `genre-select-${width}.png`) });
 
-          // Tag… edge cases: empty submit warns and keeps Select open; all-failing PUT /tags keeps
-          // Select open with its checkboxes and error toast (never "Tagged 0 songs"); partial failure
-          // reports the error alongside the tagged count
+          // Tag… that fails: an empty name sends nothing, a failure is said in the dialog and Select
+          // keeps its ticks behind it; when only some fail, the toast says how many
           if (width === 1280) {
+            const bar = () => page.evaluate(() => ({ dlg: !!document.querySelector('dialog[open]'), c: document.querySelector('.selbar .selcount')?.textContent?.trim() || '', msg: document.querySelector('#tdmsg')?.textContent?.trim() || '', focusSel: document.activeElement?.dataset?.sel || null }));
             await page.focus('.selbar [data-sel="tag"]');
             await page.keyboard.press('Enter');
-            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
+            await page.waitForSelector('#tdinput', { timeout: 3000 });
+            await page.focus('#tdinput');
             await page.keyboard.press('Enter');
-            await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
-            const emptyState = await page.evaluate(() => ({
-              bar: !!document.querySelector('.selbar'),
-              c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
-              toast: document.querySelector('#toast')?.textContent || '',
-              err: document.querySelector('#toast')?.classList.contains('error'),
-              focusSel: document.activeElement?.dataset?.sel || null,
-            }));
-            check(emptyState.bar && emptyState.c === '2 songs selected' && /Type a tag first/i.test(emptyState.toast) && emptyState.err && emptyState.focusSel === 'tag', `${at}: empty Tag… submit warns and keeps Select open + focus (${JSON.stringify(emptyState)})`);
+            const empty = await bar();
+            check(empty.dlg && tagged.length === 0, `${at}: Tag… with no name sends nothing and stays open (${JSON.stringify(empty)}, ${tagged.length} sent)`);
 
             tagMode = 'failAll';
+            await page.fill('#tdinput', 'late-night');
             await page.keyboard.press('Enter');
-            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
-            await page.fill('dialog[open] input', 'late-night');
-            await page.keyboard.press('Enter');
-            await page.waitForFunction(() => !document.querySelector('dialog[open]') && /homeserver unavailable/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
-            const failState = await page.evaluate(() => ({
-              bar: !!document.querySelector('.selbar'),
-              c: document.querySelector('.selbar .selcount')?.textContent?.trim(),
-              toast: document.querySelector('#toast')?.textContent || '',
-              err: document.querySelector('#toast')?.classList.contains('error'),
-              focusSel: document.activeElement?.dataset?.sel || null,
-            }));
-            check(failState.bar && failState.c === '2 songs selected' && !/Tagged 0/.test(failState.toast) && failState.err && failState.focusSel === 'tag', `${at}: failed PUT /tags keeps Select open with error toast and focus (${JSON.stringify(failState)})`);
+            await page.waitForFunction(() => /homeserver unavailable/i.test(document.querySelector('#tdmsg')?.textContent || ''), null, { timeout: 3000 });
+            const allFailed = await bar();
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
+            const after = await bar();
+            check(allFailed.dlg && after.c === '2 songs selected' && after.focusSel === 'tag', `${at}: failed Tag… says so in the dialog; closed, Select has its ticks and the keyboard is on Tag… (${JSON.stringify([allFailed, after])})`);
 
             tagMode = 'failSecond';
             await page.keyboard.press('Enter');
-            await page.waitForSelector('dialog[open] input', { timeout: 3000 });
-            await page.fill('dialog[open] input', 'late-night');
+            await page.waitForSelector('#tdinput', { timeout: 3000 });
+            await page.fill('#tdinput', 'late-night');
+            await page.focus('#tdinput');
             await page.keyboard.press('Enter');
             await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
-            const partState = await page.evaluate(() => ({
-              toast: document.querySelector('#toast')?.textContent || '',
-              err: document.querySelector('#toast')?.classList.contains('error'),
-            }));
-            check(tagged.length === 1 && /Tagged 1 song #late-night; 1 song failed \(The service is busy/.test(partState.toast) && partState.err, `${at}: partial Tag… failure reports tagged + failed (${JSON.stringify(partState)})`);
+            const part = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent || '', err: document.querySelector('#toast')?.classList.contains('error') }));
+            check(tagged.length === 1 && /Tagged 1 song #late-night \(1 failed: /.test(part.toast) && part.err, `${at}: Tag… that fails for one song says so (${JSON.stringify(part)})`);
             tagged.length = 0;
             tagMode = 'ok';
 

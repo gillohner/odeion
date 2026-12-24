@@ -158,7 +158,12 @@ const fixtures = {
             const p = document.querySelector('#favother [data-dplay]').getBoundingClientRect();
             return { x: p.left + p.width / 2 + 21, y: p.top + p.height / 2 };
           });
-          await page.mouse.click(pt.x, pt.y);
+          await page.mouse.move(pt.x, pt.y);
+          await page.mouse.down();
+          await page.waitForTimeout(400); // (pressed for longer than the press takes to show)
+          const held = await page.evaluate(({ x, y }) => { const p = document.querySelector('#favother [data-dplay]'); const t = document.elementFromPoint(x, y); return { on: !!t && (t === p || p.contains(t)), active: p.matches(':active') }; }, pt);
+          check(held.active && held.on, `${cfg.name}: held down, Play keeps its reach under the finger (${JSON.stringify(held)})`);
+          await page.mouse.up();
           let askedPlay = false;
           for (let i = 0; i < 40 && !askedPlay; i++) {
             askedPlay = state.hits.slice(hitsBefore).some((h) => h.v === '/discover/play');

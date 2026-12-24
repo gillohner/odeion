@@ -167,12 +167,15 @@
       const q = $('#ppq', d).value.trim();
       const rows = $$('[data-ppi]', d); const newBtn = $('[data-ppnew]', d);
       if (unread() && !q) { const r = $('[data-ppretry]', d); if (r) r.focus(); return; }
-      if (rows.length === 1 && q && ($('.name', rows[0])?.textContent || '').trim().toLowerCase() === q.toLowerCase()) { rows[0].click(); return; }
+      const same = q ? rows.filter((r) => ($('.name', r)?.textContent || '').trim().toLowerCase() === q.toLowerCase()) : [];
+      if (same.length === 1) { same[0].click(); return; }
       if (!rows.length && newBtn) { newBtn.click(); return; }
-      const to = rows[0] || newBtn; if (to) to.focus();
+      const to = same[0] || rows[0] || newBtn; if (to) to.focus();
     };
     showFieldDialog(d, $('#ppq', d), { submit });
   }); };
+  // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
+  const canBeTagged = (rows) => (rows || []).filter((t) => !t.card || t.canTag);
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
@@ -199,7 +202,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, anchorEl, o.fallback) },
       { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, anchorEl, o.fallback) },
       ...(offers('collections') && (byIds || uris.length || o.uri || !(o.songs || []).length) ? [{ label: 'Add to collection…', icon: 'playlist', run: () => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await api('POST', '/playlists', byIds ? { name, track_ids: trackIds } : { name, uris: uris.length ? uris : o.uri ? [o.uri] : [] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”` + (byIds ? stayNote(libSongs) : '')); } catch (e) { toast(e.message, 'error'); } }) }] : []),
-      ...(canTag() && (tagTarget || (o.songs && o.songs.length && o.kind === 'playlist')) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget || o.songs, o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
+      ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } }) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'heart-fill' : 'heart', run: async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav)) render(); } catch (e) { toast(e.message, 'error'); } } }] : []),
@@ -540,7 +543,8 @@
         // Picked cards (web pages, posts) don't play: the songs among the picked ones do
         const songsPicked = picked.filter((t) => !t.card);
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
-        if (what === 'tag' && !songsPicked.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
+        const toTag = canBeTagged(picked);
+        if (what === 'tag' && !toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
         if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
         if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
         if (what === 'playlist') {
@@ -554,7 +558,7 @@
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const didTag = await openTagDialog(songsPicked, countOf(songsPicked.length, 'songs'));
+            const didTag = await openTagDialog(toTag, countOf(toTag.length, 'songs'));
             if (didTag) closeSame(job);
           }, false);
         }

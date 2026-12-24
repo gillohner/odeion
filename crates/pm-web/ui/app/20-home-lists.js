@@ -7,14 +7,9 @@
   const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: it.artist || '' });
   // A Home row that didn't answer has Try again: it asks for that row again in place, under a
   // placeholder of the row's own height (nothing below moves). A keyboard that pressed it stays
-  // with the row: on its new Try again if it fails again, else on the row itself.
+  // with the row (holdFocus): on its new Try again if it fails again, else on the row itself.
   const retryOn = (el, again) => { const b = $('[data-hretry]', el); if (b) b.onclick = () => again(document.activeElement === b); };
   const holdRow = (el) => { el.innerHTML = `<div class="skeleton" style="height:${Math.round(el.offsetHeight)}px"></div>`; };
-  const focusRetry = (el, kept) => {
-    if (!kept || !el || !el.isConnected) return;
-    const b = $('[data-hretry]', el); if (b) { b.focus(); return; }
-    const row = el.closest('.section') || el; row.tabIndex = -1; row.focus({ preventScroll: true });
-  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;

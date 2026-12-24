@@ -64,9 +64,10 @@
           const live = () => gen === state.pageGen && state.view === 'person' && state.viewArg === pid;
           const pageKey = `person:${pid}`; const again = redrawing(pageKey);
           if (!again) loading();
-          const had = main.contains(document.activeElement) && document.activeElement !== main;
-          const act = watchAct(had);
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if (had && !act.acted() && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          // (the keyboard may have gone on to another control of the page meanwhile: that one goes too)
+          const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+          const had = inPage(); const act = watchAct(had);
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
           act.stop();
           if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
@@ -337,7 +338,7 @@
             // A listener's library album shows as itself, in its place; Play and Shuffle play its
             // songs there (listenerSongs), a row's own play skips it as it does any card
             const ea = mine && kind === 'album' && d.entries[k].album;
-            if (ea) return { no: k + 1, card: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
+            if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
             const t = d.tracks[k]; const r = pfAt(k);
             const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
             const lib = r && r.plays_from && r.plays_from.service === 'library';

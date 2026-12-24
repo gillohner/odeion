@@ -11,20 +11,22 @@
           const refresh = state.viewArg.refresh ? '?refresh=1' : ''; delete state.viewArg.refresh;
           const pageKey = `item:${kind}:${id}`; const again = !refresh && redrawing(pageKey);
           if (!again) loading();
-          const hadFocus = again && main.contains(document.activeElement) && document.activeElement !== main;
+          const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+          const hadFocus = again && inPage();
           const act = watchAct(hadFocus);
           let pg; let rk;
           try { [pg, rk] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
           catch (e) {
             act.stop();
-            if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
+            // (the keyboard may have gone on to another control of the page meanwhile: that one goes too)
+            if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold();
             // A library item the node doesn't have (removed or merged by a rescan, an old link or
             // bookmark, or the page open while it went) says so in words, not "no album 7", and
             // offers no Try again: asking again can't bring it back. Back leads on.
             const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
             const back = { artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums'];
             main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>` : failedHtml(e));
-            if (hadFocus && !act.acted() && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); }
+            if ((still || (hadFocus && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); }
             break;
           }
           act.stop();
@@ -334,12 +336,13 @@
           };
           const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
           $('#imore').onclick = (e) => itemMenu(e.currentTarget, { kind, target, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
-          const playVersion = async (v, b, o = {}) => {
+          // (`name`: the version's own, for "Starting…")
+          const playVersion = async (v, b, name, o = {}) => {
             if (v.source === 'library') {
               if (v.uri && v.uri.startsWith('track:')) {
                 { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; }
-                if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playVersion(v, b, o2)); o = { ...o, turn: hereTurn() }; }
-                const rw = readWait(zoneOf(o), (v.label && v.label.split(' · ')[0]) || pg.title || '', o.turn && o.turn.signal);
+                if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playVersion(v, b, name, o2)); o = { ...o, turn: hereTurn() }; }
+                const rw = readWait(zoneOf(o), name || pg.title || '', o.turn && o.turn.signal);
                 try {
                   const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
                   if (!passedOver(o)) rw.keep();
@@ -357,7 +360,7 @@
             if (ytOf(v.url)) return playSourceItems([qOf({ uri: `youtube:video:${ytOf(v.url)}`, title: pg.title }, fallback)], true);
             return discoverPlay({ uri: v.url, page: v.url, title: pg.title, artist: fallback.artist }, null, b);
           };
-          $$('[data-vplay]', main).forEach((b) => b.onclick = () => playVersion(pg.versions[Number(b.dataset.vplay)], b));
+          $$('[data-vplay]', main).forEach((b) => b.onclick = () => { const v = pg.versions[Number(b.dataset.vplay)]; return playVersion(v, b, (v.label || '').split(' · ')[0]); });
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playVersion(pg.also_on[Number(b.dataset.aplay)], b));
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));
           const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); const first = $('a[href], button', rest); if (first) first.focus(); };

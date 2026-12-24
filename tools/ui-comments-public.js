@@ -89,6 +89,9 @@ const described = async (page, loc) => {
           await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
           const label = await sec.locator('[data-creplies]').first().textContent();
           check(label.trim() === '21 replies', `${at}: 20-reply thread increments count after posting a reply ("${label.trim()}")`);
+          await sec.locator('.comment-replies li.comment').nth(19).waitFor(); // (read again after the post: the node lists 20 at most)
+          const after = await sec.locator('[data-creplies]').first().textContent();
+          check(after.trim() === '21 replies', `${at}: and it stays once the replies are listed ("${after.trim()}")`);
           check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }

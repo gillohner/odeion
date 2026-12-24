@@ -164,7 +164,7 @@ async function run(browser, width) {
     check(l.select && l.pressed === 'true' && l.selecting && l.bar, `${at} selecting, then filtered to one row: Select stays shown and pressed, so it can be ended (Select ${l.select} ${l.pressed}, bar ${l.bar})`);
     await page.evaluate(() => document.querySelector('.selbar [data-sel="cancel"]').click());
     if (width === 1280) {
-      // Collection with link cards + song: Tag… uses "links" / "items" nouns and reports skipped rows without uri/track_id
+      // Links in a collection can't be tagged: Tag… says so, and leaves them out of the count with songs
       const sum4 = { ...fx.summary, id: 'c4', name: 'Mixed', items: 3 };
       const u1 = 'https://example.com/liner-notes'; const u2 = 'https://example.com/review'; const u3 = 'track:local-only';
       const tagged = [];
@@ -184,6 +184,13 @@ async function run(browser, width) {
       await page.waitForFunction(() => /links and posts can’t be tagged/i.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 });
       const cardsOnly = await page.evaluate(() => ({ dlg: !!document.querySelector('dialog[open]'), bar: !!document.querySelector('.selbar'), toast: document.querySelector('#toast')?.textContent?.trim() || '' }));
       check(!cardsOnly.dlg && cardsOnly.bar && tagged.length === 0, `${at} link-only Tag… refuses without calling /tags (${cardsOnly.toast})`);
+      await page.click('#plsongs [data-srow="2"] .selbox input');
+      await page.click('.selbar [data-sel="tag"]');
+      await page.waitForSelector('#tdinput', { timeout: 3000 });
+      const withSong = (await page.textContent('dialog[open] h2')).trim();
+      check(withSong === 'Tag 1 song', `${at} two links and a song: Tag… is for the song (${withSong})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 3000 });
       await page.click('.selbar [data-sel="cancel"]');
 
       tagged.length = 0;
@@ -210,7 +217,7 @@ async function run(browser, width) {
       await page.click('dialog[open] .btn.primary');
       await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 3000 });
       const mixedToast = (await page.textContent('#toast')).trim();
-      check(mixedTitle === 'Tag 2 songs' && /Tagged 1 song #notes; 1 song skipped/.test(mixedToast) && tagged.length === 1, `${at} mixed taggable + untaggable song reports skipped (${mixedTitle} / ${mixedToast})`);
+      check(mixedTitle === 'Tag 2 songs' && /Tagged 1 song #notes \(1 not matched yet\)/.test(mixedToast) && tagged.length === 1, `${at} a song without a link is counted apart (${mixedTitle} / ${mixedToast})`);
     }
     check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
   } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }

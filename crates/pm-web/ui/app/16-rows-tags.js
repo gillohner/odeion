@@ -519,7 +519,8 @@
     const done = (pick) => {
       clear();
       if (!active() || !lostFocus() || !heroNow || heroNow.page !== page) return;
-      const nb = $('#htags'); const to = nb && pick && pick(nb);
+      // (the page itself failed to read this time: its own Try again)
+      const nb = $('#htags'); const to = nb ? pick && pick(nb) : [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
       if (to) to.focus({ preventScroll: true });
     };
     return { gen, active, clear, done };
