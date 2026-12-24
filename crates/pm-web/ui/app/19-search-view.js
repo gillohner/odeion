@@ -296,10 +296,20 @@
     else if (saved.kind === 'facet' || saved.kind === 'stag') { const fb = focusableIn(box) || search; fb.focus({ preventScroll: true }); }
     else { const anyHead = $$('.section-head h3', box).find(shown); if (anyHead) focusPage(anyHead); else search.focus({ preventScroll: true }); }
   };
+  const focusAfterFacet = (key) => {
+    const chips = $$('#sresults [data-facet]').filter(shown);
+    const again = (key && chips.find((x) => x.dataset.facet === key)) || chips[0];
+    if (again) { again.focus({ preventScroll: true }); return; }
+    const fb = $('#sbar > [data-sfilters]');
+    if (fb && shown(fb)) fb.focus({ preventScroll: true });
+    else if (keyedLast) search.focus({ preventScroll: true });
+    else if (lostFocus()) focusPage($('.page-head h2', main));
+  };
   const renderSearchBody = (run) => {
     if (!currentSearch(run)) return;
     const chips = $('#scopechips'); const box = $('#sresults'); if (!chips || !box) return;
-    const savedFocus = shownSearch === run ? captureSearchFocus(box, run.lastShown) : null;
+    const sameRun = shownSearch === run;
+    const savedFocus = sameRun ? captureSearchFocus(box, run.lastShown) : null;
     shownSearch = run;
     const scope = run.scope;
     if (!state.sources && !state.sourcesLoading) { state.sourcesLoading = true; api('GET', '/sources').then((l) => { state.sources = l; state.sourcesLoading = false; applySourcesOff(); renderSearchBody(displayedSearch()); }).catch(() => { state.sourcesLoading = false; }); }
@@ -341,7 +351,12 @@
     const exactHit = ['song', 'album', 'artist'].map((k) => byKind[k].find((x) => x.exact && x.id != null)).find(Boolean);
     const top = exactHit || [byKind.artist.find((x) => x.sources.includes('library')), byKind.song.find((x) => x.sources.includes('library')), byKind.artist[0], byKind.album[0], byKind.song[0]].find((x) => x && x.id != null && closeMatch(x, run.q));
     const anyHits = SEARCH_KINDS.some(([k]) => byKind[k].length);
-    const tg = run.tags; if (tg && ((tg.mine || []).length || (tg.others || []).length)) sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${(tg.mine || []).map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${(tg.others || []).map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+    const tg = run.tags;
+    if (tg && ((tg.mine || []).length || (tg.others || []).length)) {
+      const mineLabels = new Set((tg.mine || []).map((t) => t.label));
+      const otherTags = (tg.others || []).filter((l) => !mineLabels.has(l));
+      sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${(tg.mine || []).map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+    }
     // (an exact copy left without a page is listed below, so this would be untrue)
     if (!top && anyHits && !run.q.includes('#') && !['song', 'album', 'artist'].some((k) => byKind[k].some((x) => x.exact))) sections.push('<p class="muted small" id="snomatch">No exact match. The closest results are below.</p>');
     // Under the Kind filter on Artists (Albums) that row is the answer: its tiles open and play as
@@ -401,16 +416,27 @@
     const contactWords = (err) => err.replace(/(?:the )?(?:node's )?upstream contact(?: \(Settings\))?/i, isOwner() ? 'your email or website' : 'an email or website from the node’s owner');
     const notes = problems.length ? `<div class="snotes">${problems.map((src) => { const err = run.answers[src] && run.answers[src].error; const again = !err || /answered 5\d\d|timed? ?out|time-?out|took too long|reach|network|busy|later|didn.t answer|isn.t answering|sending request|refused|dns|connect(ion)? (error|reset|closed)/i.test(err); const told = (!err ? '' : needsContact(err) ? contactWords(err) : short(err, src)).replace(/[.\s·]+$/, ''); const said = again && !needsContact(err) ? told.replace(/[;,]\s*try again(?: later)?$/i, '') : told; const why = said && !said.toLowerCase().includes(srcName(src).toLowerCase()) ? `${srcName(src)}: ${said}` : said; return `<span class="snote" title="${esc(err ? (needsContact(err) ? contactWords(err) : err) : 'still waiting')}">${svcBadge(src)} ${why ? esc(why) : `${esc(srcName(src))} didn’t answer`}${needsContact(err) ? (isOwner() ? ' <button class="btn sm lineact" type="button" data-scontact>Add it</button>' : '') : again ? ` <button class="btn sm again" type="button" data-sretry="${src}">Try again</button>` : ''}</span>`; }).join('')}</div>` : '';
     const nothing = !pendingAny && !SEARCH_KINDS.some(([k]) => byKind[k].length);
+    const anyUnfiltered = SEARCH_KINDS.some(([k]) => allKinds[k].length);
     const nothingAtAll = nothing && !(tg && ((tg.mine || []).length || (tg.others || []).length));
     // Keep Try again attached while late tags/sources redraw the results. Replacing it and restoring
     // focus loses the browser's native Space activation between keydown and keyup.
     let content = $('#scontent', box);
     if (!content) { box.innerHTML = '<div id="scontent"></div>'; content = $('#scontent', box); }
+    const oldTp = $('[data-splaytop]', content);
+    const prevTopIds = run.lastShown && run.lastShown.top ? searchItemIds(run.lastShown.top).ids : [];
+    const sameTop = sameRun && !!top && !topInRow && prevTopIds.length > 0 && searchItemIds(top).ids.some((id) => prevTopIds.includes(id));
+    const keepTpAnchor = !!(sameTop && oldTp && state.startAnchor && state.startAnchor.el === oldTp);
+    const keepTpSpin = !!(sameTop && oldTp && oldTp.classList.contains('starting') && state.starting && state.starting.anchor === oldTp);
     // "Search couldn't finish" comes after the filters too, as a source's line does, so a stream that
     // fails after the library answered doesn't push the filters down (kept across redraws, as Retry is)
     let failure = run.error ? $(':scope > #sfailure', content) : null;
     if (run.error && !failure) { const t = document.createElement('template'); t.innerHTML = '<div class="snotes" id="sfailure"><div class="notice retry" role="status"><div class="row"><span class="grow">Search couldn’t finish.</span><button class="btn sm" data-sretry>Try again</button></div></div></div>'; failure = t.content.firstElementChild; }
-    const rest = (nothingAtAll && !run.error ? emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : (!run.sources.includes(scope) && notSearchedHere(scope) ? `${srcName(scope)} isn’t searched here. Try Everywhere.` : `Nothing on ${srcName(scope)}. Try Everywhere.`)) : sections.join(''));
+    const filterEmpty = nothing && !run.error && nOn > 0 && anyUnfiltered
+      ? emptyState('search', 'Nothing matches these filters', 'Try clearing one or all filters above.', { id: 'sclearfacets', label: 'Clear filters' })
+      : '';
+    const rest = (nothingAtAll && !run.error
+      ? (filterEmpty || emptyState('search', 'Nothing matched', scope === 'everywhere' ? (phoneMode() ? 'Not on your music services.' : 'Not in your library, your services or on Pubky.') : (!run.sources.includes(scope) && notSearchedHere(scope) ? `${srcName(scope)} isn’t searched here. Try Everywhere.` : `Nothing on ${srcName(scope)}. Try Everywhere.`)))
+      : (filterEmpty ? `${filterEmpty}${sections.join('')}` : sections.join('')));
     // A phone's Artists and Albums rows scroll sideways: a late answer redraws them, and Back from a
     // cover's page draws them anew, so each keeps the cover it was swiped to (kept with the search;
     // a late source can put covers before it)
@@ -443,9 +469,10 @@
       const key = b.dataset.facet; const [f, ...rest] = key.split(':'); const v = rest.join(':');
       if (!f) run.facets = {}; else run.facets[f] = run.facets[f] === v ? null : v;
       renderSearchBody(run);
-      const chips = $$('#sresults [data-facet]'); const again = chips.find((x) => x.dataset.facet === key && key) || chips[0];
-      if (again) again.focus(); else search.focus();
+      focusAfterFacet(key);
     });
+    const cf = $('#sclearfacets', box);
+    if (cf) cf.onclick = () => { run.facets = {}; renderSearchBody(run); focusAfterFacet(''); };
     searchKeys.keep(`${run.q}|${run.scope}`);
     $$('[data-stag]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.stag }));
     const sa = $('[data-sallsongs]', box); if (sa) sa.onclick = () => {
@@ -466,7 +493,12 @@
     const openTop = () => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id });
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
     const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
-    const tp = $('[data-splaytop]', box); if (tp) tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) })); };
+    const tp = $('[data-splaytop]', box);
+    if (tp) {
+      if (keepTpAnchor) state.startAnchor.el = tp;
+      if (keepTpSpin) { tp.classList.add('starting'); state.starting.anchor = tp; }
+      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) })); };
+    }
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)
     $$('[data-scontact]', box).forEach((b) => b.onclick = openContact);

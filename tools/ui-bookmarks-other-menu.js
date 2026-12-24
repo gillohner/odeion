@@ -253,6 +253,98 @@ const DESCR = {
         await context.close();
       }
     }
+
+    // 9. Filtered Bookmarks (> 12 items) with focus in #favother: when a library_changed redraw updates #favother
+    // and applyFilter() hides the old index fallback keepPlace() picked, focus recovers cleanly instead of dropping to body
+    {
+      const T = '1280 filtered Bookmarks late #favother redraw:';
+      let otherUris = [TIDAL_TRACK, CONCERT];
+      const manyTracks = Array.from({ length: 13 }, (_, i) => ({ ...fx.track, id: i + 1, title: `Track ${i + 1}` }));
+      let holdDescribe = null;
+      let describeCount = 0;
+      let eventsWs = null;
+      const favBody = () => ({
+        uris: otherUris,
+        albums: [],
+        artists: [],
+        tracks: manyTracks,
+        other: otherUris,
+        homeserver: { connected: true, lost: false, pending: 0, stale: false },
+      });
+      const { page, context, state } = await fx.create(browser, 1280, {
+        tracks: manyTracks,
+        fixtures: {
+          '/playlists': { body: [fx.summary] },
+          '/favourites': { body: favBody() },
+        },
+      });
+      await page.routeWebSocket(/\/v1\/events/, (ws) => {
+        eventsWs = ws;
+        ws.onMessage((m) => {
+          try {
+            const j = JSON.parse(m);
+            if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id }));
+          } catch { /* ignore */ }
+        });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+      });
+      let releaseDescribe = null;
+      let describeWait = null;
+      let resolveDescribeWait = null;
+      await page.route('**/v1/discover/describe', async (route) => {
+        describeCount++;
+        if (describeCount > 1 && holdDescribe) {
+          if (resolveDescribeWait) resolveDescribeWait();
+          await Promise.race([
+            holdDescribe,
+            new Promise((_, rej) => setTimeout(() => rej(new Error('describe hold timed out')), 15000)),
+          ]);
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(otherUris.map((u) => DESCR[u])) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-dmore="1"]');
+        await page.fill('#filter', 'Berlin');
+        await page.waitForFunction(() => document.querySelectorAll('#favother .list-row:not(.filtered)').length === 1);
+        await page.locator('#favother [data-dmore="1"]').focus();
+        holdDescribe = new Promise((res) => { releaseDescribe = res; });
+        describeWait = new Promise((res) => { resolveDescribeWait = res; });
+        otherUris = [TIDAL_TRACK];
+        state.fixtures['/favourites'] = { body: favBody() };
+        eventsWs.send(JSON.stringify({ type: 'library_changed', rev: 1 }));
+        await Promise.race([
+          describeWait,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('second /discover/describe request timed out')), 15000)),
+        ]);
+        releaseDescribe();
+        await page.waitForFunction(() => document.querySelector('#favothersec')?.hidden === true, null, { timeout: 6000 });
+        const recovered = await page.evaluate(() => {
+          const a = document.activeElement;
+          return !!(a && a !== document.body && a.matches('.page-head h2'));
+        });
+        check(recovered, `${T} focus recovers to heading when applyFilter() hides keepPlace()'s fallback row`);
+
+        // Also cover library_changed emptying From other services completely while filtered
+        await page.fill('#filter', '');
+        await page.locator('#favother [data-dmore="0"]').focus();
+        await page.fill('#filter', 'Midnight');
+        await page.locator('#favother [data-dmore="0"]').focus();
+        otherUris = [];
+        state.fixtures['/favourites'] = { body: favBody() };
+        eventsWs.send(JSON.stringify({ type: 'library_changed', rev: 2 }));
+        await page.waitForFunction(() => !document.querySelector('#favothersec'), null, { timeout: 6000 });
+        const recoveredAllGone = await page.evaluate(() => {
+          const a = document.activeElement;
+          return !!(a && a !== document.body && a.matches('.page-head h2'));
+        });
+        check(recoveredAllGone, `${T} focus recovers when library_changed removes the last external bookmark while filtered`);
+        check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
+      } finally {
+        if (releaseDescribe) releaseDescribe();
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

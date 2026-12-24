@@ -79,8 +79,8 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
     for (const [w, android] of [[360, false], [412, false], [360, true], [1280, false]]) {
       const at = `${w}${android ? ' android' : ''}`; const tag = `${w}${android ? '-android' : ''}`;
       const phone = w < 600;
-      const open = async (q, sources, lines) => {
-        const run = await fx.create(browser, w, { mobile: phone, tracks });
+      const open = async (q, sources, lines, fixtures) => {
+        const run = await fx.create(browser, w, { mobile: phone, tracks, ...(fixtures ? { fixtures } : {}) });
         if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
         await streamed(run.context, sources, lines);
         await fx.go(run.page, `/search?q=${encodeURIComponent(q)}`);
@@ -337,6 +337,108 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         }
         check(b.over <= 0, `${at} ${what}: no sideways scroll (${b.over})`);
         await done(run, what);
+      }
+
+      // Narrowing non-empty results down to 0 via facets shows "Nothing matches these filters" + Clear filters
+      if (w === 360 || w === 1280) {
+        const pubCol = { kind: 'playlist', id: 'pl-pub-1', title: 'Alice Rock Picks', subtitle: 'Alice · 4 items', keys: ['pubky:pl1'] };
+        const run = await open('journey', 'library,pubky', [line('library', [songs[0]]), line('pubky', [pubCol])], w === 360 ? { '/search/tags': { body: { mine: [], others: ['ambient'] } } } : undefined);
+        await settle(run.page, '#sresults [data-skind="song"] .srow');
+        const fb = run.page.locator('#sbar > [data-sfilters]');
+        if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
+        await run.page.locator('#sresults [data-facet="kind:song"]').click();
+        await run.page.locator('#sresults [data-facet="service:pubky"]').click();
+        await run.page.waitForSelector('#sclearfacets', { timeout: 6000 });
+        const emptyInfo = await run.page.evaluate(() => {
+          const emp = document.querySelector('#sresults .empty');
+          const stags = document.querySelector('#stags');
+          return {
+            title: emp?.querySelector('h3')?.textContent?.trim() || '',
+            clear: document.querySelector('#sclearfacets')?.textContent?.trim() || '',
+            tags: document.querySelectorAll('#stags [data-stag]').length,
+            gap: emp && stags ? Math.round(stags.getBoundingClientRect().top - emp.getBoundingClientRect().bottom) : null,
+            over: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        check(emptyInfo.title === 'Nothing matches these filters' && emptyInfo.clear === 'Clear filters' && (!phone || (emptyInfo.tags === 1 && emptyInfo.gap >= 28)) && emptyInfo.over <= 0, `${at} empty facet intersection: shows "Nothing matches these filters" with Clear filters (${JSON.stringify(emptyInfo)})`);
+        await run.page.locator('#sclearfacets').focus();
+        await run.page.keyboard.press('Enter');
+        await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
+        const afterClear = await run.page.evaluate(() => ({
+          songs: document.querySelectorAll('#sresults [data-skind="song"] .srow').length,
+          playlists: document.querySelectorAll('#sresults [data-skind="playlist"] [data-sother]').length,
+          focused: !!document.activeElement?.matches('#sresults [data-facet]'),
+        }));
+        check(afterClear.songs === 1 && afterClear.playlists === 1 && afterClear.focused, `${at} Clear filters restores all results and moves focus cleanly (${JSON.stringify(afterClear)})`);
+        if (phone) {
+          await run.page.locator('#sresults [data-facet="kind:song"]').click();
+          await run.page.locator('#sresults [data-facet="service:pubky"]').click();
+          await run.page.waitForSelector('#sclearfacets', { timeout: 6000 });
+          await fb.click();
+          await run.page.locator('#sclearfacets').focus();
+          await run.page.keyboard.press('Enter');
+          await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
+          const fbFocused = await run.page.evaluate(() => !!document.activeElement?.matches('#sbar > [data-sfilters]'));
+          check(fbFocused, `${at} Clear filters with collapsed Filters focuses Filters button`);
+        }
+        await done(run, 'empty facet intersection');
+      }
+
+      // Top result Play spinner survives a late streaming source redraw when Top result stays the same item,
+      // and #stags deduplicates tags listed in both mine and others
+      if (w === 1280) {
+        let releaseItem = null;
+        const run = await fx.create(browser, w, {
+          tracks,
+          fixtures: {
+            '/search/tags': { body: { mine: [{ label: 'rock', count: 5 }], others: ['rock', 'ambient'] } },
+          },
+        });
+        await streamed(run.context, 'library,deezer', [line('library', [{ ...album, exact: true }, ...songs])]);
+        await run.page.route('**/v1/item/album/lib-7', async (route) => {
+          await Promise.race([
+            new Promise((res) => { releaseItem = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('item album read timed out')), 15000)),
+          ]);
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify(fx.itemPage('album', 'lib-7', tracks)) });
+        });
+        await fx.go(run.page, '/search?q=journey');
+        await settle(run.page, '#stop [data-splaytop]');
+        const tagLabels = await run.page.$$eval('#stags [data-stag]', (els) => els.map((e) => e.dataset.stag));
+        check(tagLabels.length === 2 && tagLabels.join() === 'rock,ambient', `${at} #stags deduplicates mine and others (${tagLabels.join(',')})`);
+        await run.page.locator('#stop [data-splaytop]').click();
+        await run.page.waitForSelector('#stop [data-splaytop].starting', { timeout: 4000 });
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', [{ kind: 'playlist', id: 'dz-pl-1', title: 'Journey Mix', subtitle: 'Deezer', keys: ['pl:dz1'] }]));
+        await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
+        const keptSpin = await run.page.evaluate(() => !!document.querySelector('#stop [data-splaytop].starting'));
+        check(keptSpin, `${at} Top result Play keeps .starting spinner across late source redraw`);
+        if (releaseItem) releaseItem();
+        await run.page.waitForFunction(() => !document.querySelector('#stop [data-splaytop].starting'), null, { timeout: 6000 });
+        await done(run, 'Top result Play spinner across redraw');
+      }
+
+      // If a late source promotes a different Top result, the new Play button must NOT inherit .starting
+      if (w === 1280) {
+        let releaseItem = null;
+        const run = await fx.create(browser, w, { tracks });
+        await streamed(run.context, 'library,deezer', [line('library', [album, songs[1]])]);
+        await run.page.route('**/v1/item/album/lib-7', async (route) => {
+          await Promise.race([
+            new Promise((res) => { releaseItem = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('item album read timed out')), 15000)),
+          ]);
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify(fx.itemPage('album', 'lib-7', tracks)) });
+        });
+        await fx.go(run.page, '/search?q=journey');
+        await settle(run.page, '#stop [data-splaytop]');
+        await run.page.locator('#stop [data-splaytop]').click();
+        await run.page.waitForSelector('#stop [data-splaytop].starting', { timeout: 4000 });
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', [{ ...songs[0], id: 'dz-song-1', keys: ['dz:1'], exact: true }]));
+        await run.page.waitForFunction(() => /Song/.test(document.querySelector('#stop .sub')?.textContent || ''), null, { timeout: 6000 });
+        const spunOther = await run.page.evaluate(() => !!document.querySelector('#stop [data-splaytop].starting'));
+        check(!spunOther, `${at} changed Top result does not inherit .starting spinner (${spunOther})`);
+        if (releaseItem) releaseItem();
+        await done(run, 'changed Top result does not inherit spinner');
       }
     }
   } finally {

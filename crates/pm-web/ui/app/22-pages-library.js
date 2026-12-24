@@ -326,6 +326,7 @@
           const favTotal = f.albums.length + f.artists.length + f.tracks.length + f.other.length;
           const oldFilter = again ? $('#filter', main) : null;
           const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
+          const hadFocus = again && main.contains(document.activeElement);
           const place = again ? keepPlace() : null;
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
@@ -375,6 +376,13 @@
             clearOnEsc(fEl, applyFilter, true);
             if (fEl.value.trim()) applyFilter();
           }
+          const focusFavFallback = (extra = []) => {
+            const pick = [...extra, '#favsongs [data-selstart]:not(.selone)', '#favsongs [data-act="more"]', '#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '[data-hsconnect]']
+              .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && getComputedStyle(el).visibility !== 'hidden'))
+              .find(Boolean);
+            if (pick) { pick.focus({ preventScroll: true }); return; }
+            const h = $('.page-head h2', main); if (h) focusPage(h);
+          };
           if (f.tracks.length) {
             enableSelect($('#favsongs', main), trackSelectItems(f.tracks), {
               remove: async (idx) => {
@@ -392,13 +400,7 @@
                   if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
                 }
               },
-              afterRemove: () => {
-                const pick = ['#favsongs [data-selstart]:not(.selone)', '#favsongs [data-act="more"]', '#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '[data-hsconnect]']
-                  .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && getComputedStyle(el).visibility !== 'hidden'))
-                  .find(Boolean);
-                if (pick) { pick.focus({ preventScroll: true }); return; }
-                const h = $('.page-head h2', main); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
-              },
+              afterRemove: () => focusFavFallback(),
             });
           }
           const shownTracks = () => (!fEl || !fEl.value.trim() ? f.tracks : f.tracks.filter((_, k) => !songEls[k]?.[0]?.classList.contains('filtered')));
@@ -409,12 +411,13 @@
             place();
             if (oldFilter && fEl && fEl.value && document.activeElement === fEl) { try { fEl.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection || 'none'); } catch { /* no caret */ } }
           }
+          if (hadFocus && lostFocus()) focusFavFallback();
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
           // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is
           // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
           state.favOther = null;
-          if (f.other.length) state.favOther = describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const back = box.contains(document.activeElement) ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); } });
+          if (f.other.length) state.favOther = describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const hadBox = box.contains(document.activeElement); const back = hadBox ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']); } });
           break;
         }
         case 'albums': {
