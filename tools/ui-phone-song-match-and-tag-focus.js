@@ -59,6 +59,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       let tagsFail = false;
       let tagsAfterPutFail = false;
       let itemFail = false;
+      let linkOnly = false; // (the page has the song's link, its tags none to go on)
       let ownTags = [{ label: 'pendingtag', synced: false, pending: true }];
       let pubExtra = [];
       let candGate = null;
@@ -75,6 +76,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       });
       if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.2.3' }; });
       const page = await context.newPage();
+      page.on('pageerror', (e) => state.errors.push(e.message)); // (a page of its own: fx.create listens on the one it made)
       await page.setViewportSize({ width: cfg.w, height: cfg.h });
 
       await page.route(/\/v1\/me(\?.*)?$/, (r) => r.fulfill({ json: { role, key: null, zones: null } }));
@@ -99,7 +101,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
         return r.fulfill({
           json: {
             kind: 'song', id: 'lib-1', source: 'Your library', source_id: 'library',
-            target: { track_id: 1 }, uri: matched ? CANON : null, song_uri: matched ? CANON : null,
+            target: { track_id: 1 }, uri: matched || linkOnly ? CANON : null, song_uri: matched || linkOnly ? CANON : null,
             title: fx.track.title, artist: { name: 'Sefa, Dr. Peacock', id: 'lib-11' }, album: { name: 'Journey', id: 'lib-7' },
             year: 2024, image: null, plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' },
             total_ms: 240000, songs: [], albums: [], versions: [], also_on: [], open_on: [], connect: [], related: [], concerts: [], about: [], section: 'tracks',
@@ -119,6 +121,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
         if (!matched) return r.fulfill({ json: { uri: null, tags: ownTags, needs_match: false } });
         return r.fulfill({ json: { uri: CANON, tags: ownTags } });
       });
+      await page.route(/\/v1\/reviews(\?.*)?$/, (r) => r.fulfill({ json: { reviews: [] } }));
       await page.route(/\/v1\/discover\/uri(\?.*)?$/, (r) => {
         if (!matched) return r.fulfill({ status: 422, json: { error: 'no canonical identity' } });
         return r.fulfill({ json: { uri: CANON, indexed: true, taggers: 1, tags: [['frenchcore', 2], ...pubExtra], faces: {} } });
@@ -133,7 +136,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       check(over === 0, `${cfg.name}: unmatched song has 0 px overflow (got ${over})`);
       if (cfg.mobile) {
         const mReach = await reach(page, '#hmatch [data-htag-match]');
-        check(mReach.w >= 40 && mReach.h >= 44 && mReach.center && mReach.leftEdge && mReach.rightEdge && mReach.topEdge && mReach.bottomEdge, `${cfg.name}: Match height >= 44 and unobstructed (${JSON.stringify(mReach)})`);
+        check(mReach.w >= 44 && mReach.h >= 44 && mReach.center && mReach.leftEdge && mReach.rightEdge && mReach.topEdge && mReach.bottomEdge, `${cfg.name}: Match height >= 44 and unobstructed (${JSON.stringify(mReach)})`);
       }
 
       // 2. Listener never sees Match
@@ -142,6 +145,15 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       await page.locator('#htags .hnote').waitFor({ timeout: 8000 });
       check((await page.locator('[data-htag-match]').count()) === 0, `${cfg.name}: listener sees no Match button`);
       role = 'owner';
+
+      // 2b. A song with its link, whose tags have none to go on yet (a match the node isn't sure enough of to publish): matched, no Match
+      linkOnly = true;
+      await fx.go(page, '/song/lib-1');
+      await page.locator('#htags .tag-wait').waitFor({ timeout: 8000 });
+      await page.waitForFunction(() => !document.querySelector('#htags .tag-skel'), null, { timeout: 8000 });
+      const says = await page.evaluate(() => document.querySelector('#main').textContent.includes('Not matched to MusicBrainz'));
+      check((await page.locator('[data-htag-match]').count()) === 0 && !says, `${cfg.name}: a matched song has no Match and no "Not matched", whatever its tags say (${says})`);
+      linkOnly = false;
 
       // 3. GET /tags failed + /discover/uri 422 still exposes Match and keeps Try again for owner
       tagsFail = true;
@@ -156,18 +168,29 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       let releaseCand; candGate = new Promise((r) => { releaseCand = r; });
       await page.locator('#hmatch [data-htag-match]').focus();
       await page.keyboard.press('Enter');
-      await sleep(50);
-      await page.locator('#hmatch [data-htag-match]').click({ force: true }).catch(() => {});
-      await sleep(50);
-      check(candCalls === 1, `${cfg.name}: double press during Match fetch fires 1 /candidates call (got ${candCalls})`);
+      const asked = async (n) => { const end = Date.now() + 8000; while (candCalls < n && Date.now() < end) await sleep(25); };
+      await asked(1);
+      // (the page drawn again meanwhile, its tags read again: the new Match waits with the first and asks nothing)
+      await page.evaluate(() => { window.__mb = document.querySelector('#hmatch [data-htag-match]'); });
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => document.querySelector('#stars [data-rate="8"]').click());
+      await page.waitForFunction(() => { const b = document.querySelector('#hmatch [data-htag-match]'); return !!b && b !== window.__mb && b.getAttribute('aria-busy') === 'true'; }, null, { timeout: 8000 });
+      await page.locator('#hmatch [data-htag-match]').click({ force: true });
+      await sleep(100);
+      check(candCalls === 1, `${cfg.name}: pressed again while it waits, on a page drawn again too, Match asks once (got ${candCalls})`);
+      await page.locator('#hmatch [data-htag-match]').focus();
       releaseCand(); candGate = null;
       await page.locator('dialog[open] .choice').first().waitFor({ timeout: 8000 });
       await page.keyboard.press('Escape');
       await page.locator('dialog[open]').waitFor({ state: 'detached', timeout: 8000 });
       check(await page.evaluate(() => !!document.activeElement?.matches('#hmatch [data-htag-match]')), `${cfg.name}: Escape from Which song dialog returns focus to Match`);
 
-      // 5. Confirming suggestion matches song, draws tags, removes Match, moves focus to +
+      // 5. Confirming suggestion matches song, draws tags, removes Match, moves focus to + (also when Match was pressed twice)
+      let release5; candGate = new Promise((r) => { release5 = r; });
       await page.keyboard.press('Enter');
+      await asked(2);
+      await page.keyboard.press('Enter');
+      release5(); candGate = null;
       await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
       await page.keyboard.press('Enter');
       await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
@@ -189,7 +212,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       await page.locator('input[data-htag-add="song"]').fill('hardcore');
       await page.keyboard.press('Enter');
       await page.locator('#htags [data-htag-retry="song"]').waitFor({ timeout: 8000 });
-      await sleep(100);
+      await page.waitForFunction(() => !!document.activeElement?.matches('#htags [data-htag-retry="song"]'), null, { timeout: 8000 }).catch(() => {});
       check(await page.evaluate(() => !!document.activeElement?.matches('#htags [data-htag-retry="song"]')), `${cfg.name}: post-add GET /tags failure with Pubky tags focuses Try again (got ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
       tagsAfterPutFail = false; tagsFail = false; pubExtra = [];
 
@@ -233,9 +256,30 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       itemFail = true;
       await page.keyboard.press('Enter');
       await page.locator('#main [data-failed] [data-retry]').waitFor({ timeout: 8000 });
-      await sleep(100);
+      await page.waitForFunction(() => !!document.activeElement?.matches('#main [data-failed] [data-retry]'), null, { timeout: 8000 }).catch(() => {});
       check(await page.evaluate(() => !!document.activeElement?.matches('#main [data-failed] [data-retry]')), `${cfg.name}: post-match render() failure focuses Try again without TypeError`);
       itemFail = false;
+
+      // 9. Left while MusicBrainz is asked and opened again: the pick says so and that page loses its Match too
+      matched = false;
+      await fx.go(page, '/tracks');
+      const open = () => page.evaluate(() => { history.pushState(null, '', '/song/lib-1'); dispatchEvent(new PopStateEvent('popstate')); });
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      const calls = candCalls; let free; candGate = new Promise((r) => { free = r; });
+      await page.locator('#hmatch [data-htag-match]').click();
+      await asked(calls + 1);
+      await page.goBack();
+      await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
+      await page.goForward();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      const toasted = page.waitForFunction(() => { const t = document.querySelector('#toast').textContent; return /^Identified: /.test(t) && t; }, null, { timeout: 20000 }).then((h) => h.jsonValue(), () => '');
+      free(); candGate = null;
+      await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
+      const gone = await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false);
+      const said = await toasted;
+      check(gone && /^Identified: /.test(said), `${cfg.name}: a match made after leaving and coming back is said, and Match goes (${gone}, "${said}")`);
 
       check(state.errors.length === 0, `${cfg.name}: no page errors (${state.errors.join('; ')})`);
       await context.close();

@@ -3,6 +3,8 @@
 //   * 360 (Android stub), 412 px phones, and 1280 px desktop;
 //   * collection with song + link card: long-press (contextmenu) on [data-card] starts Select and
 //     ticks the card; horizontal touch swipe on [data-card] does not slide the card;
+//   * iOS (no contextmenu): a finger held on the card's words selects it, held on its link it doesn't;
+//     at 820 px with touch a swipe that starts on an artist's name still moves the song's row;
 //   * single-card collection (Select hidden) and shared collection: long-press on [data-card] opens
 //     its [data-cmore] menu;
 //   * Add to collection dialog on phone: opens on h2, ArrowDown moves straight to New collection;
@@ -71,6 +73,9 @@ async function run(browser, width) {
     ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchenZone] }));
   });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  await context.addInitScript(() => {
+    window.__touch = (el, type, x) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: 300, identifier: 1, target: el }] }); el.dispatchEvent(e); };
+  });
   try {
     // 1. Collection with song + card: long-press on card row + swipe guard
     await fx.go(page, '/playlist/c1');
@@ -95,20 +100,27 @@ async function run(browser, width) {
 
       // Horizontal touch swipe on [data-card] must NOT slide the card
       const swipe = await page.evaluate(() => {
-        const row = document.querySelector('#plsongs [data-srow][data-card]');
-        const mk = (x, y) => ({ clientX: x, clientY: y, identifier: 1, target: row });
-        const touch = (type, list) => {
-          const e = new Event(type, { bubbles: true, cancelable: true });
-          Object.defineProperty(e, 'touches', { value: list });
-          return e;
+        const slide = (row) => {
+          window.__touch(row, 'touchstart', 200); window.__touch(row, 'touchmove', 140);
+          const mid = { swiping: row.classList.contains('swiping'), transform: row.style.transform, label: row.dataset.swipeLabel || null };
+          window.__touch(row, 'touchmove', 200); window.__touch(row, 'touchend');
+          return mid;
         };
-        row.dispatchEvent(touch('touchstart', [mk(200, 300)]));
-        row.dispatchEvent(touch('touchmove', [mk(100, 300)]));
-        const mid = { swiping: row.classList.contains('swiping'), transform: row.style.transform, label: row.dataset.swipeLabel || null };
-        row.dispatchEvent(touch('touchend', []));
-        return mid;
+        return { song: slide(document.querySelector('#plsongs [data-srow]:not([data-card])')), card: slide(document.querySelector('#plsongs [data-srow][data-card]')) };
       });
-      check(!swipe.swiping && !swipe.transform && !swipe.label, `${at} horizontal swipe on [data-card] does not slide (${JSON.stringify(swipe)})`);
+      check(swipe.song.swiping && swipe.song.label === 'Add to collection', `${at} the same swipe slides a song's row (${JSON.stringify(swipe.song)})`);
+      check(!swipe.card.swiping && !swipe.card.transform && !swipe.card.label, `${at} horizontal swipe on [data-card] does not slide (${JSON.stringify(swipe.card)})`);
+
+      // A finger held (no contextmenu, as on iOS): on the card's link nothing, on its words Select
+      await page.evaluate(() => window.__touch(document.querySelector('#plsongs [data-srow][data-card] a[href]'), 'touchstart', 200));
+      await page.waitForTimeout(900);
+      const onLink = await page.evaluate(() => { window.__touch(document.querySelector('#plsongs [data-srow][data-card] a[href]'), 'touchend'); return { selecting: !!document.querySelector('.selecting'), menu: !!document.querySelector('.popover.menu:not([hidden])') }; });
+      check(!onLink.selecting && !onLink.menu, `${at} a finger held on a card's link leaves the row alone (${JSON.stringify(onLink)})`);
+      await page.evaluate(() => window.__touch(document.querySelector('#plsongs [data-srow][data-card]'), 'touchstart', 200));
+      const held = await page.waitForFunction(() => { const c = document.querySelector('#plsongs.selecting [data-card] .selbox input'); return !!c && c.checked; }, null, { timeout: 5000 }).then(() => true, () => false);
+      await page.evaluate(() => window.__touch(document.querySelector('#plsongs [data-srow][data-card]'), 'touchend'));
+      check(held, `${at} a finger held on a card starts Select with it ticked`);
+      await page.click('.selbar [data-sel="cancel"]');
 
       // Single-card collection (Select hidden): contextmenu opens [data-cmore] menu
       await fx.go(page, '/playlist/c2');
@@ -176,10 +188,30 @@ async function run(browser, width) {
   }
 }
 
+// The desktop layout on a touch screen: a song's names are links there, and a swipe can start on one
+async function tablet(browser) {
+  const { context, page, state } = await fx.create(browser, 820, { mobile: true, touch: true });
+  try {
+    await fx.go(page, '/tracks');
+    await page.waitForSelector('.track [data-artist-credit]');
+    const r = await page.evaluate(() => {
+      const a = document.querySelector('.track [data-artist-credit]'); const row = a.closest('.track');
+      const touch = (type, x) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: 300, identifier: 1, target: a }] }); a.dispatchEvent(e); };
+      touch('touchstart', 200); touch('touchmove', 260);
+      const mid = { swiping: row.classList.contains('swiping'), label: row.dataset.swipeLabel || null };
+      touch('touchmove', 200); touch('touchend');
+      return mid;
+    });
+    check(r.swiping && r.label === 'Play next', `820 touch: a swipe from the artist's name moves the row (${JSON.stringify(r)})`);
+    check(!state.errors.length, `820 touch: no page errors (${JSON.stringify(state.errors)})`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const w of [360, 412, 1280]) await run(browser, w);
+    await tablet(browser);
   } finally {
     await browser.close();
   }

@@ -40,7 +40,8 @@
     document.addEventListener('touchstart', (e) => {
       if (sw) { clearTimeout(sw.timer); if (sw.on) reset(sw.row); }
       const row = e.target.closest && e.target.closest(ROWS);
-      if (!row || e.touches.length !== 1 || e.target.closest(`${NOT_ROW_PRESS}, [data-qgrip], [draggable="true"]`) || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
+      if (!row || e.touches.length !== 1 || e.target.closest('input, textarea, [data-qgrip], [draggable="true"], :is([data-card], [data-search]) a[href]') || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
+      // (a link's or a search's row has no Play next: it isn't swiped)
       const t = e.touches[0];
       sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
       sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) moreOf(row).click(); } }, 600);

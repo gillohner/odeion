@@ -449,20 +449,11 @@
           $$('[data-focus]', main).forEach((b) => b.onclick = () => { state.focus = b.dataset.focus; return renderSortedList(b, `[data-focus="${b.dataset.focus}"]`); });
           const ls = $('[data-lsort]', main); if (ls) ls.onchange = () => { setListPref('albums', { ...lp, sort: ls.value }); return renderSortedList(ls); };
           const lf = $('[data-lfav]', main); if (lf) lf.onclick = () => { setListPref('albums', { ...lp, fav: !lp.fav }); return renderSortedList(lf, '[data-lfav]'); };
-          // (Try again waits for the bookmarks, also when the page is drawn again meanwhile. Then the focus goes
-          // to the first album, or to the Bookmarks filter when none is there; failing again, back on Try again)
+          // (Try again is busy until the bookmarks are in. Then the focus goes to the first album, or to the
+          // Bookmarks filter when none is there; failing again, back on Try again)
           const fr = $('#albumsfavretry', main);
-          if (fr) {
-            const waiting = () => (favRetrying && favRetrying.gen === navGen ? favRetrying.p : null);
-            const on = waiting(); if (on) busy(fr, () => on);
-            fr.onclick = () => {
-              const now = waiting(); if (now) return now;
-              const job = favRetrying = { gen: navGen };
-              job.p = retryPage(async () => { try { await loadFavourites().catch(() => {}); } finally { if (favRetrying === job) favRetrying = null; } if (job.gen === navGen) await render(); },
-                () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean));
-              return job.p;
-            };
-          }
+          if (fr) fr.onclick = () => { const gen = navGen; return retryPage(async () => { await loadFavourites().catch(() => {}); if (gen === navGen) await render(); },
+            () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean)); };
           const grid = $('#albumgrid');
           if (grid) {
             let stop = () => {};

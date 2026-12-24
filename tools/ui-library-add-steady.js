@@ -314,7 +314,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(state.errors.length === 0, `${at} upload flow has no page errors`);
           await fx.cleanCopy(page);
 
-          // Tag my library: needsText across savePoll, Enter submit, busy/out persistence across savePoll, focus restore, and in-app tagLabels.mine invalidation
+          // Tag my library: an empty field, Enter submit, busy/out persistence across savePoll, focus restore, and in-app tagLabels.mine invalidation
           await fx.go(page, '/song/lib-1');
           await page.waitForSelector('[data-htag-plus="song"]');
           await page.click('[data-htag-plus="song"]');
@@ -332,10 +332,10 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           await page.waitForSelector('#bulktag');
           await page.fill('#bulklabel', '');
-          const emptyDisabled = await page.isDisabled('#bulktag');
           await again();
-          const emptyDisabledAfterRedraw = await page.evaluate(() => ({ val: document.querySelector('#bulklabel')?.value, dis: document.querySelector('#bulktag')?.disabled }));
-          check(emptyDisabled && emptyDisabledAfterRedraw.val === '' && emptyDisabledAfterRedraw.dis, `${at} empty #bulklabel keeps #bulktag disabled including across savePoll (${emptyDisabled}, ${JSON.stringify(emptyDisabledAfterRedraw)})`);
+          await page.click('#bulktag');
+          const empty = await page.evaluate(() => ({ val: document.querySelector('#bulklabel')?.value, on: document.activeElement?.id, said: document.querySelector('#toast')?.textContent || '' }));
+          check(empty.val === '' && empty.on === 'bulklabel' && /Enter a tag/.test(empty.said) && bulkPosts === 0, `${at} an emptied tag stays empty across a redraw, and Tag says so (${JSON.stringify(empty)}, ${bulkPosts})`);
 
           // Enter in #bulklabel submits once; IME composition / keyCode 229 does not submit
           await page.fill('#bulklabel', 'late-night');

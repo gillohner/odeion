@@ -402,8 +402,11 @@
           const seenWas = (f) => { if (!f || f.song == null) return false; const j = plPlaceOf(plKeysOf(f.box), f.song, f.copy); const row = j < 0 ? null : $(`#${f.box} [data-srow="${j}"]`, main); return !!row && row.getClientRects().length > 0 && inSight(row); };
           const rowSeen = seenWas(rowWas); const heldWas = plHolds.get(plId); const heldSeen = !again || (!!heldWas && seenWas(heldWas.from || heldWas.focus));
           // (a source chip with the focus, the chips being read again: it is kept for the draw that has them)
-          const onChip = !!rowWas && rowWas.song == null && /^button\[data-pfilter/.test(rowWas.sel);
-          if (pfPending && onChip) { const c = plChipOf(); if (c) c.act.stop(); state.plFilterFocus = { id: plId, gen: navGen, f: rowWas, act: watchAct() }; }
+          const isChip = (f) => !!f && f.song == null && /^button\[data-pfilter/.test(f.sel); const onChip = isChip(rowWas);
+          const keepChip = (f) => { const c = plChipOf(); if (c) c.act.stop(); state.plFilterFocus = { id: plId, gen: navGen, f, act: watchAct() }; };
+          if (pfPending && onChip) keepChip(rowWas);
+          // (Play with the focus, the last song taken away: it can't be pressed now, on to ⋯)
+          const onPlay = again && !songsHere && !!document.activeElement && document.activeElement.matches('#plplay, [data-sticky-play]');
           const plOwned = !!rowWas && (rowWas.song != null || (!pfPending && onChip));
           const place = again ? keepPlace(plOwned) : null;
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
@@ -490,11 +493,10 @@
           $('#plzone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (isBrowser()) playAll(false); else playPlaylist(d.summary.id); } }))]);
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
-            let saved = null; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)
+            let saved = false; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)
             const here = () => state.view === 'playlist' && state.viewArg === plId;
             const refresh = async () => {
-              // (the list not read again: its name is changed in the one kept, for the sidebar and Add to collection…)
-              await api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => { state.playlists = state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: saved } : p)); });
+              await api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => {});
               if (!here()) return; await render();
               // (a description emptied with its Edit takes its section away, and Edit with it: the
               // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
@@ -508,11 +510,13 @@
               onPick: async ({ text, focusField }) => {
                 if (key === 'name' && !text) { toast('Give the collection a name', 'error'); focusField(); return false; }
                 await api('PUT', `/playlists/${d.summary.id}`, { [key]: text });
-                saved = text; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
+                // (in the kept list too: Add to collection… names it right, also when the list can't be read again)
+                state.playlists = state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: text } : p));
+                saved = true; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
                 if (closed) await refresh(); // (cancelled while it was saved)
               },
             });
-            closed = true; act = watchAct(); if (saved != null) await refresh();
+            closed = true; act = watchAct(); if (saved) await refresh();
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
           const deleteCollection = async () => {
@@ -628,7 +632,7 @@
             };
             const box = $(`#${f.box}`, main); if (!box) return across();
             if (f.song == null) {
-              const chip = /^button\[data-pfilter/.test(f.sel); // (a source chip gone: "N songs", else a song's ⋯)
+              const chip = isChip(f); // (a source chip gone: "N songs", else a song's ⋯)
               let b = $$(f.sel, box)[f.i];
               // (Select on a list of one row by now: it shows again, with the focus, as in keepPlace)
               if (b && !f.alt && b.matches('.selstart.selone') && !b.disabled && !b.closest('[inert]') && b.getClientRects().length > 0) { b.classList.remove('selone'); return { b }; }
@@ -672,6 +676,7 @@
           }
           // (a source chip that had the focus before the chips were read again, gone now)
           let chipWas = null;
+          if (pfPending && isChip(heldFocus)) { if (nowhere()) keepChip(heldFocus); heldFocus = null; }
           if (!pfPending && !pfReadAgain && !plHolds.has(plId)) { const c = plChipOf(); if (c) { state.plFilterFocus = null; c.act.stop(); if (!c.act.acted() && nowhere()) chipWas = c.f; } }
           const give = heldFocus || (!pfReadAgain && !plHolds.has(plId) && plOwned ? rowWas : null) || chipWas;
           const giveOk = !give || !give.tf || (give.tf.stop(), give.tf.ok());
@@ -679,9 +684,9 @@
           // is scrolled into sight when the row it was on was in sight: preventScroll keeps the place
           // otherwise. Not a control of the list itself, a chip: it was never followed)
           if (give && giveOk && nowhere()) {
-            if (chipWas && state.placeHold) state.placeHold();
             const to = plFocusIn(give);
             if (to) { if (to.page) focusPage(to.b); else to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
           }
+          if (onPlay && nowhere()) { const pm = $('#plmore', main); if (pm) pm.focus({ preventScroll: true }); }
           break;
         }

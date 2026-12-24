@@ -66,7 +66,7 @@
           // Pubky), never the page's guess. The page's on_pubky stands in only when it is that URI.
           const shownSong = !!songRef && !songOwn.needsMatch;
           const songUri = localRef ? songOwn.uri : songRef && songRef.uri;
-          const songUnmatched = kind === 'song' && localRef && songOwn.tags != null && !songUri;
+          const songUnmatched = kind === 'song' && localRef && songOwn.tags != null && !songUri && !pg.uri; // (a page with the song's link is matched, though its tags may have none to go on yet)
           // Drawn again: the last answers this page had stand in until the new ones come (pubKey)
           if (!again || heroPub.page !== pageKey) heroPub = { page: pageKey, by: new Map() };
           const kept = heroPub.by;
@@ -86,7 +86,7 @@
             ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.';
             ht.match = isListener() ? null
               : kind === 'album' ? { label: 'Match this album to tag it', tracks: songs.map((t) => t.track_id).filter((x) => x != null) }
-              : kind === 'song' && target.track_id != null && isOwner() && offers('library-admin') ? { label: 'Match this song to publish tags', trackId: target.track_id, track: { id: target.track_id, title: pg.title, artists: pg.artist ? [{ name: pg.artist.name }] : [], duration_ms: pg.total_ms || 0 } }
+              : kind === 'song' && target.track_id != null && !pg.uri && isOwner() && offers('library-admin') ? { label: 'Match this song to publish tags', trackId: target.track_id, track: { id: target.track_id, title: pg.title, artists: pg.artist ? [{ name: pg.artist.name }] : [], duration_ms: pg.total_ms || 0 } }
               : null;
           };
           if (localRef && (songOwn.needsMatch || songUnmatched)) unmatched();
@@ -370,7 +370,7 @@
           $$('[data-vplay]', main).forEach((b) => b.onclick = () => { const v = pg.versions[Number(b.dataset.vplay)]; return playVersion(v, b, (v.label || '').split(' · ')[0]); });
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playVersion(pg.also_on[Number(b.dataset.aplay)], b));
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));
-          const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const had = keyedLast && document.activeElement === smore; const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); if (!had) return; const first = [...$$('a[href], button', rest), ...$$('#iglobal, #htags button, .actions button', main)].find((el) => shown(el) && !el.disabled); if (first) first.focus(); };
+          const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const had = document.activeElement === smore; const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); if (!had) return; const first = [...$$('a[href], button', rest), ...$$('#iglobal, #htags button, .actions button', main)].find((el) => shown(el) && !el.disabled); if (first) first.focus({ preventScroll: !keyedLast }); };
           $$('[data-vpage]', main).forEach((a) => a.onclick = inAppClick(() => setView('item', { kind, id: pg.versions[Number(a.dataset.vpage)].page })));
           // (the keyboard's way is the row's link; words selected in the row don't open it)
           $$('[data-vrow]', main).forEach((r) => r.onclick = (e) => { const s = getSelection(); if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (String(s) && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return; setView('item', { kind, id: pg.versions[Number(r.dataset.vrow)].page }); });

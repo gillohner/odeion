@@ -3185,7 +3185,7 @@ html:not([data-shell="phone"]) .np2.compact .np-player { min-height: calc(100dvh
 .swiping { position: relative; transition: none; z-index: var(--z-above); }
 .swiping::before { content: attr(data-swipe-label); position: absolute; top: 50%; transform: translateY(-50%); font-size: var(--fs-xs); letter-spacing: -0.01em; font-weight: var(--fw-semibold); color: var(--muted); white-space: nowrap; pointer-events: none; }
 .swiping[data-swipe-label="Play next"]::before { right: calc(100% + 8px); }
-.swiping[data-swipe-label="Add to playlist"]::before { left: calc(100% + 8px); }
+.swiping[data-swipe-label="Add to collection"]::before { left: calc(100% + 8px); }
 .swipe-ready::before { color: var(--accent-strong); }
 /* Phones: the section chips stay at the top while a list scrolls under them */
 html:not([data-shell="desktop"]) .main > .libnav { position: sticky; top: -24px; z-index: var(--z-libnav); margin-top: -8px; padding: var(--sp-2) 0; background: var(--bg); }
@@ -3666,9 +3666,9 @@ html[data-shell="phone"] #main .artist-hero:has(> .grow > .page-head > .actions 
 }
 .htags:not(:has(> :not(datalist))) { display: none; }
 .hmatch-slot:empty { display: none; }
-.hmatch { display: flex; align-items: center; gap: var(--sp-1h); margin: var(--sp-1) 0 0; }
+.hmatch { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-1h); margin: var(--sp-1) 0 0; }
 .hmatch-btn { min-height: 40px; padding: 0 var(--sp-1); font-weight: var(--fw-semibold); color: var(--accent-strong); }
-html[data-shell="phone"] .hmatch-btn { min-height: 48px; }
+html[data-shell="phone"] .hmatch-btn { min-height: 48px; min-width: 48px; }
 /* Phone: item source-line actions (Switch, Play, Open in, N more) reach >= 44×44 px without
    crowding adjacent chips, the artist/album links above, or "All about this … →" below. */
 html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > .srcline:has(.chiplink, [data-also], .srcmore) { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }

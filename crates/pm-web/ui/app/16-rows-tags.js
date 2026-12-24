@@ -635,7 +635,7 @@
       const idx = Math.max(0, $$(`[data-htag-del="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await del(g.ref, b.dataset.label); render().catch(() => {});
+        await del(g.ref, b.dataset.label); invalidateTagCaches(); render().catch(() => {});
         await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-del="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb); });
       } catch (er) {
@@ -716,12 +716,18 @@
       if (ht.match.trackId == null) return setView('identify', { tracks: ht.match.tracks });
       const now = waiting(); if (now) return now;
       const tid = ht.match.trackId; const gen = navGen; const mark = { gen };
-      const had = document.activeElement === b; const act = watchAct(had, 'dialog');
+      const had = document.activeElement === b; const act = watchAct(had, 'dialog, [data-htag-match]');
       mark.p = (async () => {
         try {
           const done = await whichSong(state.trackCache.get('track:' + tid) || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => ht.match.track));
-          if (gen !== navGen) return;
-          if (done) { toast(`Identified: ${songTitle(done)}`); render().catch(() => {}); await latestDraw(gen); }
+          if (done) toast(`Identified: ${songTitle(done)}`);
+          if (gen !== navGen) {
+            // (left and opened again meanwhile: that page may have been read before the match)
+            const same = () => state.view === 'item' && !!state.viewArg && `${state.viewArg.kind}:${state.viewArg.id}` === ht.page;
+            if (done && same()) { if (lastDrawing && lastDrawing.on) await lastDrawing.done; if (same()) render().catch(() => {}); }
+            return;
+          }
+          if (done) { render().catch(() => {}); await latestDraw(gen); }
         } finally { if (heroMatching.get(ht.page) === mark) heroMatching.delete(ht.page); act.stop(); }
         if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
         const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);

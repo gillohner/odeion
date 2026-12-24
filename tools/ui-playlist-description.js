@@ -187,27 +187,35 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
         await page.locator('.menu').getByText('Rename…').click();
         await page.waitForSelector('dialog.dialog[open] [data-field]');
         await page.locator('dialog.dialog[open] [data-field]').fill('Renamed Mix');
+        // (looked for from before Save on: a toast is emptied after about 4 s, a busy machine takes longer for the draw)
+        const toasted = page.waitForFunction(() => { const t = document.querySelector('#toast')?.textContent.trim() || ''; return /Renamed to/.test(t) && t; }, null, { timeout: 15000 }).then((h) => h.jsonValue(), () => '');
         await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
-        await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.trim() === 'Renamed Mix', null, { timeout: 5000 }).catch(() => {});
+        await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.trim() === 'Renamed Mix', null, { timeout: 15000 }).catch(() => {});
         const h1 = await page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() || '');
-        const toastMsg = await page.evaluate(() => document.querySelector('#toast')?.textContent.trim() || '');
+        const toastMsg = await toasted;
         const toastErr = await page.evaluate(() => !!document.querySelector('#toast.error'));
+        // (the kept list has the new name too: Add to collection… offers it under that)
+        await page.click('#plsongs [data-smore="0"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
+        await page.waitForSelector('dialog[open] [data-ppi] .name');
+        const names = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+        check(names.includes('Renamed Mix') && failList, `${at}: Add to collection… offers the new name (${JSON.stringify(names)})`);
         check(h1 === 'Renamed Mix' && /Renamed to “Renamed Mix”/.test(toastMsg) && !toastErr, `${at}: heading updated and confirmation shown (${h1}, "${toastMsg}", err=${toastErr})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
       } finally { await context.close(); }
     }
-    // 5. Emptying description while user moves focus during slow save keeps user's chosen focus
+    // 5. Emptying the description, then a click elsewhere while the collections are read again (the dialog is closed by then): the focus isn't taken to ⋯
     {
       const at = '1280 clear description while focus moved';
       const run = await fx.create(browser, 1280, { collections: [fx.summary], fixtures: { '/playlists/c1': { body: withDesc(WORDS) } } });
       const { page, context, state } = run;
-      let releasePut; const putStarted = new Promise((res) => { releasePut = res; }); let holdResolve;
+      let saved = false; let asked; const listAsked = new Promise((res) => { asked = res; }); let letGo;
       await page.route('**/v1/playlists/c1', async (r) => {
-        if (r.request().method() === 'PUT') {
-          state.fixtures = { '/playlists/c1': { body: withDesc('') } };
-          releasePut();
-          await new Promise((res) => { holdResolve = res; });
-        }
+        if (r.request().method() === 'PUT') { state.fixtures = { '/playlists/c1': { body: withDesc('') } }; saved = true; }
+        return r.fallback();
+      });
+      await page.route('**/v1/playlists', async (r) => {
+        if (r.request().method() === 'GET' && saved) { const go = new Promise((res) => { letGo = res; }); asked(); await go; }
         return r.fallback();
       });
       try {
@@ -218,17 +226,19 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
         await page.waitForSelector('dialog.dialog[open] [data-field]');
         await page.locator('dialog.dialog[open] [data-field]').fill('');
         await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).press('Enter');
-        await putStarted;
-        await page.locator('.topbar').click({ position: { x: 200, y: 4 } }); // user click outside #main leaves activeElement on BODY
-        holdResolve();
-        await page.waitForFunction(() => !document.querySelector('#pldesc'), null, { timeout: 5000 }).catch(() => {});
+        await listAsked;
+        await page.waitForSelector('dialog.dialog[open]', { state: 'detached' });
+        await page.locator('.topbar').click({ position: { x: 200, y: 4 } }); // (outside #main: the focus is on the page itself, BODY)
+        check(await page.evaluate(() => document.activeElement === document.body && !!document.querySelector('#pldesc')), `${at}: clicked elsewhere before the page is drawn again`);
+        letGo();
+        await page.waitForFunction(() => !document.querySelector('#pldesc'), null, { timeout: 15000 });
         await page.waitForTimeout(100);
         const focusTag = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
         check(focusTag === 'BODY', `${at}: focus is not pulled back to #plmore after user clicked elsewhere (${focusTag})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
       } finally { await context.close(); }
     }
-    // 6. Navigating away while slow Rename PUT is in flight does not fire a late render() on the new page
+    // 6. Cancelled while Rename is still being saved, and another collection opened: the late answer doesn't draw that one again
     {
       const at = '1280 navigate away while slow rename PUT is in flight';
       const c2 = { id: 'c2', name: 'Other Mix', items: 0, covers: [], visibility: 'private', synced: false, layout: 'list' };
@@ -267,12 +277,18 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
         await page.locator('dialog.dialog[open] [data-field]').fill('Renamed Mix');
         await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
         await putStarted;
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('dialog.dialog[open]', { state: 'detached' });
         await page.click('[data-back="playlists"]');
         await page.waitForSelector('[data-pl="c2"]');
         await page.click('[data-pl="c2"]');
         await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.trim() === 'Other Mix', null, { timeout: 5000 });
         const readsBefore = c2Reads;
+        const listRead = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/v1/playlists', { timeout: 15000 });
+        const said = page.waitForFunction(() => /Renamed to/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 15000 }).then(() => true, () => false);
         holdPut();
+        await listRead; // (the collections read again: the page would be drawn right after it)
+        check(await said, `${at}: the late answer is said`);
         await page.waitForTimeout(250);
         check(c2Reads === readsBefore, `${at}: late PUT completion does not re-render /playlist/c2 (${readsBefore} vs ${c2Reads})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);

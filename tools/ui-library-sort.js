@@ -364,23 +364,30 @@ async function failedFavourites(browser, width, late = false) {
     // and returns focus to Try again once settled
     const asked = () => state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length;
     const before = asked();
-    state.delay = (v) => (v === '/favourites' ? 250 : 0);
+    let letGo = null; let arrived = 0; // (each read of the bookmarks waits until it is let go)
+    const hold = async (r) => { if (r.request().method() !== 'GET') return r.fallback(); arrived++; await new Promise((res) => { letGo = res; }); return r.fallback(); };
+    const held = async (n) => { const end = Date.now() + 8000; while (arrived < n && Date.now() < end) await page.waitForTimeout(25); assert.equal(arrived, n, `${width}: the bookmarks are asked for (${arrived})`); };
+    await page.route(/\/v1\/favourites(\?|$)/, hold);
     await again.focus(); await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
     assert.equal(await page.locator('#albumsfavretry').evaluate((b) => b.disabled), false, `${width}: Try again keeps native disabled=false while busy`);
+    await held(1);
     await page.click('#albumsfavretry', { force: true });
+    letGo();
     await page.waitForFunction(() => { const b = document.querySelector('#albumsfavretry'); return b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b; }, null, { timeout: 6000 })
       .catch(() => assert.fail(`${width}: after a failed Try again, Try again is back and keeps the keyboard`));
-    assert.equal(asked(), before + 1, `${width}: Try again deduplicates overlapping presses and asks once`);
+    assert.ok(asked() === before + 1 && arrived === 1, `${width}: Try again deduplicates overlapping presses and asks once`);
     assert.equal(await page.locator('.empty h3').innerText(), 'Couldn’t get your bookmarks', `${width}: still failing, still says so`);
     assert.equal(await page.locator('.page-head .count').count(), 0, `${width}: still no count`);
     // Moving focus away while retry is in flight is respected (focus is not stolen back)
     await page.locator('#albumsfavretry').focus(); await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+    await held(2);
     await page.locator('[data-lfav]').focus();
+    letGo();
     await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') !== 'true', null, { timeout: 6000 });
     assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-lfav')), true, `${width}: retry does not steal focus when user moved away`);
-    state.delay = null;
+    await page.unroute(/\/v1\/favourites(\?|$)/, hold);
     // Readable again via keyboard: Try again lists them and moves focus to the first tile
     delete state.fixtures['/favourites'];
     await page.getByRole('button', { name: 'Try again' }).focus();
