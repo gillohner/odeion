@@ -66,7 +66,8 @@ async function openContext(browser, width, opts = {}) {
 }
 async function applyZoom(page, zoom, wideFont) {
   if (zoom) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${zoom}%; text-size-adjust: ${zoom}%; }` });
-  if (wideFont) await page.addStyleTag({ content: 'body, button, input { font-family: "DejaVu Sans", "Droid Sans Fallback", sans-serif !important; }' });
+  // (digits 0.8 em wide in whichever font this machine draws; DejaVu Sans, 0.64 em, still fits one row at 360 px)
+  if (wideFont) await page.addStyleTag({ content: '* { font-size-adjust: ch-width 0.8 !important; }' });
 }
 
 // (the words' own height, to show that the enlarged text is on)
@@ -125,7 +126,7 @@ async function testRadio(browser, label, width, opts = {}) {
     });
     check(data.overflow <= 0, `${label} radio: no horizontal overflow (${data.overflow})`);
     check(data.rows.length === 4, `${label} radio: 4 station rows rendered (${data.rows.length})`);
-    if (opts.wideFont) check(data.switched, `${label} radio: wide fallback font triggers two-row switch (${data.listW.toFixed(1)} < ${data.switchW.toFixed(1)})`);
+    if (opts.wideFont) check(data.switched, `${label} radio: a wide font triggers the two-row switch (${data.listW.toFixed(1)} < ${data.switchW.toFixed(1)})`);
     if (phone) {
       const twoRow = width <= 340 || !!opts.zoom || !!opts.wideFont;
       for (const [idx, r] of data.rows.entries()) {
