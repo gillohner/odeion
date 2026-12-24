@@ -181,7 +181,7 @@
             // One its owner deleted or made private again (an old link or bookmark) says so in words, not
             // "no shared playlist with that id", and offers no Try again: asking again can't bring it
             // back. A homeserver that doesn't answer keeps its Try again.
-            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This collection isn’t shared any more.</div>' : failedHtml(e)); break;
+            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This collection isn’t shared any more.</div>' : e && e.status === 422 ? '<div class="notice" role="status" data-gone>This post is not a collection.</div>' : failedHtml(e)); break;
           }
           if (!live()) return;
           state.itemTitle = sp.summary.name;
