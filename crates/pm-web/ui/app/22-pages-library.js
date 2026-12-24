@@ -259,14 +259,20 @@
           // last), or on the heading once one tag is left and the row is gone
           const redraw = (b, rest) => {
             const focused = document.activeElement === b; const i = labels.indexOf(b.dataset.tagRm); const arg = rest.join(',');
-            const drawn = setView('tag', arg, 'replace'); const act = watchAct(focused); // (after it: a page opened ends the watch)
+            let act = watchAct(focused);
+            const drawn = setView('tag', arg, 'replace');
+            // (setView aborts the old navCtl once the page begins, synchronously or after popPending: start a fresh watch then)
+            if (focused) {
+              if (popPending) popPending.then(() => { if (!act.acted()) act = watchAct(true); });
+              else act = watchAct(true);
+            }
             return drawn.then(() => {
               if (!focused || act.acted() || !lostFocus() || state.view !== 'tag' || state.viewArg !== arg) return;
               const next = rest.length > 1 && i >= 0 ? rest[Math.min(i, rest.length - 1)] : null;
               const to = (next != null && $$('[data-tag-rm]', main).find((x) => x.dataset.tagRm === next)) || $('.page-head h2', main);
               if (!to) return;
               if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true });
-            }).finally(act.stop);
+            }).finally(() => act.stop());
           };
           $$('[data-tag-rm]', main).forEach((b) => b.onclick = () => redraw(b, labels.filter((l) => l !== b.dataset.tagRm)));
           $$('[data-tag-solo]', main).forEach((b) => b.onclick = () => redraw(b, [b.dataset.tagSolo]));
@@ -452,8 +458,16 @@
           // (Try again is busy until the bookmarks are in. Then the focus goes to the first album, or to the
           // Bookmarks filter when none is there; failing again, back on Try again)
           const fr = $('#albumsfavretry', main);
-          if (fr) fr.onclick = () => { const gen = navGen; return retryPage(async () => { await loadFavourites().catch(() => {}); if (gen === navGen) await render(); },
-            () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean)); };
+          if (fr) fr.onclick = () => { const gen = navGen; return retryPage(async () => {
+            const fl = loadFavourites();
+            let t; await Promise.race([fl.catch(() => {}), new Promise((ok) => { t = setTimeout(ok, PL_READ_MS); })]); clearTimeout(t);
+            if (!fl.done && favLoad === fl) {
+              fl.done = true; fl.error = new Error('The node didn’t answer in time.'); favRedraw = fl;
+              const clear = () => { if (favLoad === fl) { fl.error = null; favRedraw = null; if (state.view === 'albums' && listPref('albums').fav) render(); } };
+              fl.then(clear, () => { if (favLoad === fl) favRedraw = null; });
+            }
+            if (gen === navGen) await render();
+          }, () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean)); };
           const grid = $('#albumgrid');
           if (grid) {
             let stop = () => {};

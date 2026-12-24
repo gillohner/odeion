@@ -93,6 +93,53 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const keptLost = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
           check(keptLost, `${at} acting on non-focusable area during picked-tag redraw does not steal focus onto h2`);
 
+          // Acting on a non-focusable area AFTER the deferred page begins (once popPending finishes and
+          // navigate() has aborted the old navCtl, before drawn.then runs) also keeps focus off h2
+          await fx.go(page, '/tag/music,live');
+          await page.waitForSelector('#tagbody [data-srow="0"]');
+          await page.evaluate(() => {
+            window.__old = document.querySelector('#tagbody [data-srow="0"]');
+            const main = document.querySelector('#main');
+            const mo = new MutationObserver(() => {
+              if (location.pathname === '/tag/music') {
+                mo.disconnect();
+                document.querySelector('.sidebar .brand').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+              }
+            });
+            mo.observe(main, { childList: true });
+            history.pushState({ transient: true, layer: true }, '', location.pathname);
+            const rm = document.querySelector('[data-tag-rm="live"]');
+            rm.focus();
+            rm.click();
+            rm.blur();
+          });
+          await page.waitForFunction(() => { const r = document.querySelector('#tagbody [data-srow="0"]'); return location.pathname === '/tag/music' && !!r && r !== window.__old; });
+          const keptDeferredLost = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
+          check(keptDeferredLost, `${at} acting on non-focusable area after deferred tag redraw begins keeps focus off h2`);
+
+          // Non-deferred (normal) tag removal while user clicks a non-focusable area during redraw
+          // also keeps focus off h2
+          await fx.go(page, '/tag/music,live');
+          await page.waitForSelector('#tagbody [data-srow="0"]');
+          await page.evaluate(() => {
+            window.__old = document.querySelector('#tagbody [data-srow="0"]');
+            const main = document.querySelector('#main');
+            const mo = new MutationObserver(() => {
+              if (location.pathname === '/tag/music') {
+                mo.disconnect();
+                document.querySelector('.sidebar .brand').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+              }
+            });
+            mo.observe(main, { childList: true });
+            const rm = document.querySelector('[data-tag-rm="live"]');
+            rm.focus();
+            rm.click();
+            rm.blur();
+          });
+          await page.waitForFunction(() => { const r = document.querySelector('#tagbody [data-srow="0"]'); return location.pathname === '/tag/music' && !!r && r !== window.__old; });
+          const keptNormalLost = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
+          check(keptNormalLost, `${at} acting on non-focusable area during normal tag redraw keeps focus off h2`);
+
           // Home section Try again: cleans up tabindex="-1" on #hsfull after blur
           let hsCalls = 0;
           await page.route('**/v1/home/trending-songs**', async (r) => {

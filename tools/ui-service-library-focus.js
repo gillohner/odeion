@@ -585,6 +585,56 @@ const armGate = (sim, kind) => {
       const playedHere = await until(() => hz.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\/2/.test(u))));
       check(readAsked && onKitchen && inTime && !!playedHere && !hz.sim.zoneSent.length, `${at} playSvcItem: a play meant for This browser plays in This browser and is not sent to Kitchen (${readAsked}, ${onKitchen}, ${inTime}, ${playedHere}, ${hz.sim.zoneSent.join(', ')})`);
       await hz.context.close();
+
+      // playSvcItem & shuffleAllMine: an older slow empty answer after a newer Play on This browser
+      // must not show its "Nothing in …" / "Nothing to shuffle yet" error toast over the newer playback
+      {
+        const st = await setup(browser, w);
+        let relEmpty = () => {};
+        let onEmptyAsked = () => {};
+        const emptyGate = new Promise((res) => { relEmpty = res; });
+        const emptyAsked = new Promise((res) => { onEmptyAsked = res; });
+        await st.page.route(/\/v1\/sources\/tidal\/items\/album(?::|%3A)5/, async (r) => {
+          onEmptyAsked();
+          await emptyGate;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', id: 'album:5', title: 'Empty Album', tracks: [] }) });
+        });
+        await fx.go(st.page, homePath);
+        await st.page.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
+        await st.page.waitForSelector('#h-svc-discover [data-splay="0"]', { timeout: 5000 });
+        await st.page.click('#h-svc-new [data-tileplay="0"]');
+        await Promise.race([emptyAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for album:5')), 10000))]);
+        await st.page.click('#h-svc-discover [data-splay="0"]');
+        const playedSong = await until(() => st.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
+        await st.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+        relEmpty();
+        await sleep(250);
+        const toastMsg = await st.page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
+        check(!!playedSong && !/Nothing in/.test(toastMsg), `${at} playSvcItem stale empty item: does not toast over newer Play (toast=${JSON.stringify(toastMsg)})`);
+        await st.context.close();
+      }
+      {
+        const sh = await setup(browser, w);
+        let relTracks = () => {};
+        const tracksGate = new Promise((res) => { relTracks = res; });
+        await sh.page.route('**/v1/sources/tidal/library/tracks**', async (r) => {
+          await tracksGate;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
+        });
+        await fx.go(sh.page, homePath);
+        await sh.page.waitForSelector('#hshufmine', { timeout: 5000 });
+        await sh.page.waitForSelector('#h-svc-discover [data-splay="0"]', { timeout: 5000 });
+        await sh.page.click('#hshufmine');
+        await sleep(100);
+        await sh.page.click('#h-svc-discover [data-splay="0"]');
+        const playedSong = await until(() => sh.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
+        await sh.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+        relTracks();
+        await sleep(250);
+        const toastMsg = await sh.page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
+        check(!!playedSong && !/Nothing to shuffle|did not load/.test(toastMsg), `${at} shuffleAllMine stale empty: does not toast over newer Play (toast=${JSON.stringify(toastMsg)})`);
+        await sh.context.close();
+      }
     }
 
     sim.itemDelay = 0;

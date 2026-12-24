@@ -211,6 +211,53 @@ async function runPhoneTagSlow(browser) {
       check(!state.errors.length, `390 Phone-mode Home album tile: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
+  // 3) Phone mode: an older /item/... that answers empty after a newer Play on This browser must not
+  // overwrite the newer playback's status/toast with "Nothing in … plays here"
+  {
+    let releaseEmpty = () => {};
+    let onAsked = () => {};
+    const emptyGate = new Promise((res) => { releaseEmpty = res; });
+    const asked = new Promise((res) => { onAsked = res; });
+    const emptyUri = 'https://tidal.com/browse/album/99999';
+    const emptyId = 'tidal-99999';
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true,
+      fixtures: {
+        '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'home', 'tags'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
+        '/home/trending-albums': {
+          body: {
+            section: 'trending-albums',
+            items: [
+              { kind: 'album', title: 'Slow Empty Album', artist: 'Sefa', uri: emptyUri, page: emptyUri },
+              { kind: 'album', title: 'Good Album', artist: 'Sefa', uri: albumUri, page: albumUri },
+            ],
+            tags: [],
+          },
+        },
+        [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Good Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
+      },
+    });
+    await page.route(`**/v1/item/album/${emptyId}`, async (r) => {
+      onAsked();
+      await emptyGate;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'album', id: emptyId, title: 'Slow Empty Album', songs: [] }) });
+    });
+    try {
+      await fx.go(page, '/');
+      const tiles = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]');
+      await tiles.nth(1).waitFor({ state: 'attached', timeout: 15000 });
+      await tiles.nth(0).click({ force: true });
+      await Promise.race([asked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for /item/album/tidal-99999')), 10000))]);
+      await tiles.nth(1).click({ force: true });
+      await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 5000 });
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      releaseEmpty();
+      await page.waitForTimeout(300);
+      const toastMsg = await page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
+      check(!/Nothing in/.test(toastMsg), `390 Phone-mode stale empty item: does not toast "Nothing in …" over newer Play (toast=${JSON.stringify(toastMsg)})`);
+      check(!state.errors.length, `390 Phone-mode stale empty item: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
 }
 
 async function runNodeZoneStaleAndSwitch(browser) {
