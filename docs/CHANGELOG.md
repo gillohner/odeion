@@ -4,10 +4,19 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **Add to collection… from Select and list menus handles unaddressed and mixed songs cleanly.** Selecting only songs without an address yet explains why they can't be added instead of creating an empty collection or claiming they were added; mixed lists add the addressable ones, include both unmatched library songs and service songs together, and say what stays on the node or was left out. The Tag dialog says *items* instead of *songs* when an album is among what you tag. Tests: `tools/ui-select-one-row.js`, `tools/ui-tagging-one-tap.js`.
-
 ### 2026-12-24
 
+- **Tagging songs keeps the keyboard's place.** In the *Tag* dialog, adding or removing a tag leaves the box usable and the focus where you are. An empty tag says so. On *Your tags*, after Rename, Merge or Remove the focus is on the changed tag or the next one, and a merge that fails keeps your ticks. What you type in the filter while the page is read again stays. Test: `tools/ui-phone-tags-smart-select-focus.js`.
+- **Editing a smart collection keeps the scroll position.** Too many tags for its rules is said right away, and Save doesn't send them. When none of its songs can play, Play says why. Test: `tools/ui-phone-tags-smart-select-focus.js`.
+- **What you type in the notes box of a song, album or artist stays until you save or cancel,** also when the page is drawn again because it was still loading or you set a star or a tag. Test: `tools/ui-phone-notes-edit-and-bookmarks-filter.js`.
+- **Escape that ends a word of an input method (Japanese, Chinese, accents) no longer empties a filter or ends Select.** This holds for the filters of Bookmarks, Albums, Artists, Genres, Songs, Collections, *Your tags* and Radio, and for the tag box. Test: `tools/ui-phone-notes-edit-and-bookmarks-filter.js`.
+- **Add to collection handles mixed lists.** Songs of your library and of a service go in together, in the list's order; library songs without a match stay on this node. Songs that can't be added are left out, and the message says how many. If none can be added, it says so instead of making an empty collection. The *Tag* dialog says *items* when an album is among them. Tests: `tools/ui-select-one-row.js`, `tools/ui-collection-picker-first.js`, `tools/ui-tagging-one-tap.js`.
+- **With large text on a phone, a person's Follow and profile buttons wrap,** and the key in *Shared by* is shown in full. Tests: `tools/ui-phone-tile-head-search.js`, `tools/ui-phone-shared-list-and-row-actions.js`.
+- **The number of replies counts your new reply once.** If the reply you were typing under is no longer listed, the focus goes to the nearest comment. Test: `tools/ui-comments-public.js`.
+- **When a song or album is gone after you change its tags, the focus goes to Back.** Test: `tools/ui-hero-tags-retry.js`.
+- **A person's links that are no web address are left out** instead of leading back to the same page. Test: `tools/ui-person-shared-focus.js`.
+- **After signing out with the copy progress or another panel open, the first Back works.** Before, it did nothing. Test: `tools/ui-copy-jobs-retry.js`.
+- **Play on an album, a song row or the player shows that it is starting,** also after the pointer has left it and on coloured buttons. Test: `tools/ui-play-starting.js`.
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.
