@@ -245,7 +245,8 @@
         state.zones[zs.id] = zs;
         if (transport !== 'stopped' && zs.transport === 'stopped' && zs.error) throw new Error(zs.error);
         resume = null;
-        if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } useNative(false); audioEl.removeAttribute('src'); audioEl.load();
+        clearPreload();
+        if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } useNative(false); audioEl.removeAttribute('src'); audioEl.load(); releaseActiveBlob();
         state.browserQueue = []; state.browserIndex = -1; try { localStorage.removeItem('pm.browserAt'); } catch { /* storage unavailable */ }
       } else if (target === BROWSER) {
         const z = await api('GET', `/zones/${encodeURIComponent(from)}`);
