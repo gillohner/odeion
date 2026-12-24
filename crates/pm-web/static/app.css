@@ -2663,12 +2663,19 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 }
 /* Smart playlist editor */
 .smartedit { max-width: 760px; }
-.smartedit .field { display: grid; gap: var(--sp-1); margin-bottom: var(--sp-3); }
+.smartedit .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-3); }
+.smartedit :is(.smmore-body, .toolbar > label) { min-width: 0; max-width: 100%; }
+.smartedit .toolbar > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); }
+.smartedit .input { max-width: 100%; min-width: 0; }
 .smrule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; border-top: 1px solid var(--line); }
 .smrule select.input, .smrule input.input, .smartedit p select.input, .smartedit .toolbar select.input, #smtags .input.sm { width: auto; padding: 5px var(--sp-2); font-size: var(--fs-sm); height: auto; }
 #smtags { align-items: center; margin-bottom: 0; }
-#smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-md); color: var(--fg); cursor: default; }
+#smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-md); color: var(--fg); cursor: default; max-width: 100%; min-width: 0; }
 #smtags .ptag-l { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
+@media not all and (pointer: coarse) {
+  html[data-shell="phone"] .smartedit :is(.smrule .icon-btn, #smseeds .icon-btn, #smadd) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] .smartedit :is(.smrule .icon-btn, #smseeds .icon-btn, #smadd)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+}
 .reachopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-2); }
 .reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
 .reachopt:hover { border-color: var(--line-strong); }
