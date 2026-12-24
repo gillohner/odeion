@@ -605,18 +605,25 @@
   // Importing a provider playlist asks once: keep that provider as each song's source, or Auto.
   // Imports in flight, by service and playlist: a redrawn list keeps their buttons off (no second import)
   const importing = new Set();
+  let askingImport = null;
   const importPlaylist = async (b, service, id) => {
-    const key = `${service}:${id}`; if (importing.has(key)) return false;
+    const key = `${service}:${id}`; if (importing.has(key) || askingImport === navGen) return false;
     const had = document.activeElement === b; const gen = navGen;
     const attr = { spotify: 'data-spl', soundcloud: 'data-scpl', tidal: 'data-tpl' }[service];
     const matches = () => (attr ? $$(`[${attr}]`).filter((x) => x.getAttribute(attr) === String(id)) : []);
     const curBtn = () => (b.isConnected ? b : matches()[0] || null);
     const name = SERVICE_NAMES[service] || service;
-    let order = 'your play order'; try { const o = await api('GET', '/play-order'); order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
-    const how = await choiceDialog({ title: 'Import this playlist', text: 'Where should its songs play from?', choices: [
-      { label: `Keep ${name}`, note: `Each song is pinned to its ${name} track.`, value: 'keep', primary: true },
-      { label: 'Auto', note: `Each song plays from the first source that has it (${order}).`, value: 'auto' },
-    ] });
+    askingImport = gen;
+    let how = null;
+    try {
+      let order = 'your play order'; try { const o = await api('GET', '/play-order'); order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
+      const cur = curBtn();
+      if (navGen !== gen || !cur || cur.closest('[hidden], [inert]')) return false;
+      how = await choiceDialog({ title: 'Import this playlist', text: 'Where should its songs play from?', choices: [
+        { label: `Keep ${name}`, note: `Each song is pinned to its ${name} track.`, value: 'keep', primary: true },
+        { label: 'Auto', note: `Each song plays from the first source that has it (${order}).`, value: 'auto' },
+      ] });
+    } finally { if (askingImport === gen) askingImport = null; }
     if (!how || importing.has(key)) {
       const cur = curBtn();
       const keep = had && gen === navGen && (!cur || document.activeElement === cur || lostFocus());

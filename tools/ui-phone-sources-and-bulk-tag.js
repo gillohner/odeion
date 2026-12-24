@@ -60,6 +60,9 @@ const PK1 = 'pk' + 'a'.repeat(50);
 
       let holdImport = null;
       let releaseImport = null;
+      let holdPlayOrder = null;
+      let releasePlayOrder = null;
+      let playOrderCalls = 0;
       let imports = [];
       let importFail = false;
       let bulkFail = false;
@@ -108,6 +111,12 @@ const PK1 = 'pk' + 'a'.repeat(50);
 
       const { page, context, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, touch: cfg.mobile, fixtures });
       if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+
+      await page.route('**/v1/play-order', async (r) => {
+        playOrderCalls++;
+        if (holdPlayOrder) await holdPlayOrder;
+        await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['library', 'tidal'], services: [] }) });
+      });
 
       await page.route('**/v1/sources/spotify/playlists/sp1/import*', async (r) => {
         if (holdImport) await holdImport;
@@ -498,6 +507,47 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.keyboard.press('Escape');
       const tp2CancelFocus = await until(() => page.evaluate(() => document.activeElement?.dataset?.tpl === 'tp2'));
       check(!!tp2CancelFocus, `${cfg.label} TIDAL: cancelling Import after background drawPls() restores focus to replacement [data-tpl="tp2"]`);
+
+      // TIDAL: a second press on a redrawn Import button (or another playlist's Import) while /play-order is in flight does not open two dialogs
+      holdPls = new Promise((res) => { releasePls = res; });
+      await fx.go(page, '/sources/tidal');
+      await page.waitForSelector('[data-tpl="tp1"]');
+      playOrderCalls = 0;
+      holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
+      await page.focus('[data-tpl="tp1"]');
+      await mark(page, '[data-tpl="tp1"]');
+      await page.keyboard.press('Enter');
+      await until(() => playOrderCalls === 1);
+      releasePls();
+      holdPls = null;
+      await redrawn(page, '[data-tpl="tp1"]');
+      await page.click('[data-tpl="tp1"]');
+      await page.click('[data-tpl="tp2"]');
+      releasePlayOrder();
+      holdPlayOrder = null;
+      await page.waitForSelector('dialog[open]');
+      await sleep(80);
+      const openDialogs = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
+      check(playOrderCalls === 1 && openDialogs === 1, `${cfg.label} TIDAL: second press while /play-order loads opens one dialog (calls=${playOrderCalls}, dialogs=${openDialogs})`);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog[open]', { state: 'detached' });
+      await sleep(80);
+      check(!(await page.$('dialog[open]')), `${cfg.label} TIDAL: no second dialog appears after closing`);
+
+      // Spotify: leaving the page while /play-order is in flight does not open the dialog on the new page
+      await fx.go(page, '/sources/spotify');
+      await page.waitForSelector('[data-spl="sp1"]');
+      playOrderCalls = 0;
+      holdPlayOrder = new Promise((res) => { releasePlayOrder = res; });
+      await page.focus('[data-spl="sp1"]');
+      await page.keyboard.press('Enter');
+      await until(() => playOrderCalls === 1);
+      await page.click(cfg.mobile ? '#bottomnav [data-bnav="library"]' : '.nav-item[data-view="playlists"]');
+      await until(() => page.evaluate(() => !/\/sources/.test(location.pathname)));
+      releasePlayOrder();
+      holdPlayOrder = null;
+      await sleep(100);
+      check(!(await page.$('dialog[open]')), `${cfg.label} Spotify: leaving page while /play-order loads never opens dialog on new page`);
 
       check(!state.errors.length, `${cfg.label}: zero page errors (${state.errors.join(' | ') || 'none'})`);
       await context.close();
