@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **In Search, filters that leave no results say so and offer *Clear filters*,** instead of saying nothing in your library or on Pubky matched. *Top result*'s Play keeps spinning while other sources are still answering, and tag chips are shown once when they are both yours and others'. Test: `tools/ui-search-top-once.js`.
+- **In Bookmarks, *From other services* keeps your keyboard's place when filtered results change underneath it.** Test: `tools/ui-bookmarks-other-menu.js`.
 - **Tagging the song in Now playing keeps the keyboard's place.** *Add* and a suggestion keep the focus while they save, then the next suggestion or tag gets the focus, and the cursor stays where it was when the player is drawn again. An empty tag says so, and a suggestion that couldn't be saved can be pressed again (also in the Tag dialog and on a page's tags). When your tags can't be read, there is a *Try again*. Test: `tools/ui-phone-np-tags.js`.
 - **On a phone, the dialogs for your homeserver, a cloud drive folder and a WebDAV share have full-size buttons,** and Try again in the homeserver dialog keeps the keyboard's place. When you connect your homeserver in two tabs at once, the first one says that its request has ended. Before, the two kept ending each other's. Test: `tools/ui-phone-dialog-actions.js`.
 - **An album that plays on Spotify Connect and is partly in your library can go into a queue.** *Play next* and *Add to queue* take the songs of your library and say how many are only on Spotify; so do *Play* and *Shuffle* when the first song is only in your library. A song without an address no longer sends Spotify's songs to a speaker's queue. Test: `tools/ui-item-radio-zone.js`.
