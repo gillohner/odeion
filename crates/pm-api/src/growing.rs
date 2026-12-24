@@ -227,6 +227,9 @@ pub(crate) struct Fetch {
     alone: Mutex<Option<std::time::Instant>>,
     since: std::time::Instant,
     place: Arc<Place>,
+    /// Until when a closed range (`Range: bytes=0-1`, etc., ending before the end) keeps the fetch
+    /// alive between the range closing and a follow-up range.
+    probe_hold: Mutex<Option<std::time::Instant>>,
     /// The whole track's length, when the service says (then an ask answered as it comes has a
     /// length and ranges: the player seeks, and starts where a song was, on its first play).
     total: Mutex<Option<u64>>,
@@ -247,13 +250,38 @@ const RESERVE_MAX: u64 = 1 << 30;
 /// How long a fetch nobody waits for goes on (a skip lets the account's next fetch go soon).
 const UNWANTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a closed range ending before the track's end keeps a fetch alive between the range
+/// closing and a follow-up range.
+const PROBE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long an ask waits for the first bytes of a track.
 const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Fetch {
     fn give_up(&self) {
+        *self.probe_hold.lock().expect("probe_hold") = None;
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         pm_sources::readahead::wake();
+    }
+
+    fn in_probe_grace(&self) -> bool {
+        !self.given_up()
+            && self
+                .probe_hold
+                .lock()
+                .expect("probe_hold")
+                .is_some_and(|u| std::time::Instant::now() < u)
+    }
+
+    fn note_range_probe(&self) {
+        if self.given_up() {
+            return;
+        }
+        *self.probe_hold.lock().expect("probe_hold") = Some(std::time::Instant::now() + PROBE_GRACE);
+    }
+
+    fn clear_probe_grace(&self) {
+        *self.probe_hold.lock().expect("probe_hold") = None;
     }
 
     /// Give it up unless some of it has come; `false` if it has.
@@ -279,14 +307,24 @@ impl Fetch {
         players.remove(&Some(player.to_string())) && players.is_empty()
     }
 
-    /// How long nobody has waited for it, as far as it was looked at.
-    fn alone_for(&self) -> std::time::Duration {
+    /// How long nobody has waited for it, ignoring any active closed-range hold.
+    fn alone_raw_for(&self) -> std::time::Duration {
         let mut alone = self.alone.lock().expect("fetch alone");
         if self.progress.receiver_count() > 0 {
             *alone = None;
             return Default::default();
         }
         alone.get_or_insert_with(std::time::Instant::now).elapsed()
+    }
+
+    /// How long nobody has waited for it, as far as it was looked at (zero during a closed-range
+    /// hold from [`Fetch::note_range_probe`]).
+    fn alone_for(&self) -> std::time::Duration {
+        let d = self.alone_raw_for();
+        if self.in_probe_grace() {
+            return Default::default();
+        }
+        d
     }
 
     fn given_up(&self) -> bool {
@@ -504,7 +542,7 @@ impl Streams {
             .node_has(ask)
             .is_none();
         for f in fetches.running.values() {
-            if (node_full || f.place.who == ask.who) && f.alone_for() >= ALONE_FOR {
+            if (node_full || f.place.who == ask.who) && f.alone_raw_for() >= ALONE_FOR {
                 f.give_up();
             }
         }
@@ -528,8 +566,8 @@ impl Streams {
     /// Before an ask is answered: one of a player whose newer choice was heard already is refused.
     /// A newer choice than any heard so far (a higher `seq`, no early ask) ends the fetches only this
     /// player listens to, and those nobody waits for any more (a moment without a listener is another
-    /// device between two asks), so it takes the account's turn. An ask of the
-    /// same choice again never does: a seek, a part read on, the next song opened by itself.
+    /// device between two asks, unless a closed range holds it), so it takes the account's turn. An
+    /// ask of the same choice again never does: a seek, a part read on, the next song opened by itself.
     fn prepare(&self, ask: &Ask<'_>) -> Result<(), StartErr> {
         if let (Some(pl), Some(sq)) = (ask.player, ask.seq) {
             let mut seqs = self.player_seq.lock().expect("player seq");
@@ -630,6 +668,7 @@ impl Streams {
             alone: Default::default(),
             since: std::time::Instant::now(),
             place,
+            probe_hold: Mutex::new(None),
             total: Mutex::new(None),
             ahead,
             players: Mutex::new([ask.player.map(str::to_string)].into()),
@@ -749,29 +788,52 @@ pub(crate) enum Answer {
     Failed(String),
 }
 
-/// Wait for `f`: with the track's length known, its first bytes (then it comes with its length
-/// and ranges, as a file would); else the whole track within [`whole_within`], or after that, for
-/// an ask from the start (no range, or `bytes=0-`), the track as it comes. A range elsewhere
-/// waits for the whole track unless the length is known (an open range, or one to the end).
+#[derive(Clone, Copy)]
+enum RangeSpec {
+    All,
+    From(u64),
+    Closed(u64, u64),
+    WaitDone,
+}
+
+fn parse_range_spec(headers: &axum::http::HeaderMap) -> RangeSpec {
+    let Some(raw) = headers.get(header::RANGE) else {
+        return RangeSpec::All;
+    };
+    let Ok(s) = raw.to_str() else {
+        return RangeSpec::WaitDone;
+    };
+    let Some(spec) = s.trim().strip_prefix("bytes=").map(str::trim) else {
+        return RangeSpec::WaitDone;
+    };
+    if spec.contains(',') {
+        return RangeSpec::WaitDone;
+    }
+    let Some((a, b)) = spec.split_once('-') else {
+        return RangeSpec::WaitDone;
+    };
+    let Ok(from) = a.trim().parse::<u64>() else {
+        return RangeSpec::WaitDone;
+    };
+    if b.trim().is_empty() {
+        return RangeSpec::From(from);
+    }
+    match b.trim().parse::<u64>() {
+        Ok(to) if from <= to => RangeSpec::Closed(from, to),
+        _ => RangeSpec::WaitDone,
+    }
+}
+
+/// Wait for `f`: with the track's length known, answer immediately once the requested bytes are
+/// available (including `Range: bytes=0-1` probes and closed middle ranges with `206 Partial Content`);
+/// when length is unknown, wait up to [`whole_within`] so fast tracks stay seekable, then answer
+/// un-ranged or `bytes=0-` requests as bytes arrive while closed ranges wait for completion.
 pub(crate) async fn answer(
     f: Arc<Fetch>,
     mut rx: tokio::sync::watch::Receiver<Progress>,
     headers: &axum::http::HeaderMap,
 ) -> Answer {
-    // Where the ask starts: the start, or an open range (`bytes=N-`, a seek or a song resumed
-    // where it was); any other range waits for the whole track
-    // (`bytes=N-M`: from N to M; M is said only for a range that stops before the end)
-    let (from, to) = match headers.get(header::RANGE).map(|r| r.to_str().unwrap_or("")) {
-        None => (Some(0), None),
-        Some(r) => match r.strip_prefix("bytes=").and_then(|r| r.split_once('-')) {
-            Some((a, "")) => (a.parse::<u64>().ok(), None),
-            Some((a, b)) => match (a.parse::<u64>(), b.parse::<u64>()) {
-                (Ok(a), Ok(b)) => (Some(a), Some(b)),
-                _ => (None, None),
-            },
-            None => (None, None),
-        },
-    };
+    let spec = parse_range_spec(headers);
     let deadline = tokio::time::sleep(whole_within());
     tokio::pin!(deadline);
     // A track that never starts coming is said, not waited for
@@ -785,22 +847,67 @@ pub(crate) async fn answer(
             }
             Progress::Done => match f.whole() {
                 Some(b) => {
+                    let total = b.len() as u64;
+                    if matches!(
+                        spec,
+                        RangeSpec::From(start) | RangeSpec::Closed(start, _)
+                            if total == 0 || start >= total
+                    ) {
+                        return Answer::Now(range_not_satisfiable(total));
+                    }
                     let mime = f.mime();
                     return Answer::Whole(placed(b, f), mime);
                 }
                 None => return Answer::Failed("the track went missing".into()),
             },
             Progress::Failed(e) => return Answer::Failed(e),
-            // With the length known nothing is gained by waiting (the answer says it, with
-            // ranges); else a moment for the whole track first
-            Progress::Running(n) if n > 0 && (deadline.is_elapsed() || f.total().is_some()) => {
-                // From the start always; from elsewhere only with a known length to say it in
-                match (from, to, f.total()) {
-                    (Some(0), None, total) => return Answer::Now(following(f, rx, 0, total)),
-                    (Some(at), to, Some(total)) if at < total && to.is_none_or(|end| end == total - 1) => {
-                        return Answer::Now(following(f, rx, at, Some(total)))
+            Progress::Running(0) if matches!(spec, RangeSpec::From(_) | RangeSpec::Closed(_, _)) => {
+                if let Some(total) = f.total() {
+                    let start = match spec {
+                        RangeSpec::From(s) | RangeSpec::Closed(s, _) => s,
+                        _ => unreachable!(),
+                    };
+                    if total == 0 || start >= total {
+                        return Answer::Now(range_not_satisfiable(total));
                     }
-                    _ => {}
+                }
+            }
+            Progress::Running(n) if n > 0 => {
+                let n = n as u64;
+                if let Some(total) = f.total() {
+                    match spec {
+                        RangeSpec::All => {
+                            f.clear_probe_grace();
+                            return Answer::Now(following(f, rx, 0, Some(total), false));
+                        }
+                        RangeSpec::From(start) => {
+                            if total == 0 || start >= total {
+                                return Answer::Now(range_not_satisfiable(total));
+                            }
+                            if n > start {
+                                f.clear_probe_grace();
+                                return Answer::Now(following(f, rx, start, Some(total), true));
+                            }
+                        }
+                        RangeSpec::Closed(start, req_end) => {
+                            if total == 0 || start >= total {
+                                return Answer::Now(range_not_satisfiable(total));
+                            }
+                            let end = req_end.min(total - 1);
+                            if end == total - 1 {
+                                if n > start {
+                                    f.clear_probe_grace();
+                                    return Answer::Now(following(f, rx, start, Some(total), true));
+                                }
+                            } else if n > end {
+                                return Answer::Now(partial_slice(&f, rx, start, end, total));
+                            }
+                        }
+                        RangeSpec::WaitDone => {}
+                    }
+                } else if deadline.is_elapsed() && matches!(spec, RangeSpec::All | RangeSpec::From(0)) {
+                    f.clear_probe_grace();
+                    return Answer::Now(following(f, rx, 0, None, false));
                 }
             }
             Progress::Running(_) => {}
@@ -815,6 +922,63 @@ pub(crate) async fn answer(
     }
 }
 
+fn range_not_satisfiable(total: u64) -> Response {
+    let mut r = Response::new(Body::empty());
+    *r.status_mut() = axum::http::StatusCode::RANGE_NOT_SATISFIABLE;
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("bytes */{total}")) {
+        r.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
+    r
+}
+
+struct SliceHold {
+    fetch: Arc<Fetch>,
+    _rx: tokio::sync::watch::Receiver<Progress>,
+}
+
+impl Drop for SliceHold {
+    fn drop(&mut self) {
+        self.fetch.note_range_probe();
+    }
+}
+
+fn partial_slice(
+    f: &Arc<Fetch>,
+    rx: tokio::sync::watch::Receiver<Progress>,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> Response {
+    let len = (end - start + 1) as usize;
+    let bytes = placed(
+        f.slice(start as usize, len),
+        Arc::new(SliceHold {
+            fetch: f.clone(),
+            _rx: rx,
+        }),
+    );
+    let mime = f.mime.lock().expect("fetch mime").clone();
+    let mut r = Response::new(Body::from(bytes));
+    *r.status_mut() = axum::http::StatusCode::PARTIAL_CONTENT;
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+        r.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
+    r.headers_mut()
+        .insert(header::CONTENT_LENGTH, axum::http::HeaderValue::from(len));
+    if let Ok(v) = axum::http::HeaderValue::from_str(&mime) {
+        r.headers_mut().insert(header::CONTENT_TYPE, v);
+    }
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    r.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        axum::http::HeaderValue::from_static("bytes"),
+    );
+    r
+}
+
 /// The track from byte `start` as it comes, to its end (or an error, so the player knows it broke
 /// off rather than ended); with `total`, its length and range said as for a file.
 fn following(
@@ -822,6 +986,7 @@ fn following(
     rx: tokio::sync::watch::Receiver<Progress>,
     start: u64,
     total: Option<u64>,
+    partial: bool,
 ) -> Response {
     let mime = f.mime.lock().expect("fetch mime").clone();
     let body = futures_util::stream::unfold(
@@ -863,7 +1028,7 @@ fn following(
             header::CONTENT_LENGTH,
             axum::http::HeaderValue::from(total - start),
         );
-        if start > 0 {
+        if partial {
             *r.status_mut() = axum::http::StatusCode::PARTIAL_CONTENT;
             if let Ok(v) = axum::http::HeaderValue::from_str(&format!("bytes {start}-{}/{total}", total - 1))
             {
@@ -939,7 +1104,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_track_is_answered_as_it_comes_before_it_is_whole() {
-        WHOLE_WITHIN_MS_FOR_TESTS.store(150, Ordering::Relaxed);
+        let _whole = WholeWithinReset::set(150).await;
         let starts = Arc::new(AtomicUsize::new(0));
         let started = std::time::Instant::now();
         let streams = Streams::default();
@@ -1101,6 +1266,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_fast_track_is_answered_whole() {
+        let _whole = WholeWithinReset::set(0).await;
         let starts = Arc::new(AtomicUsize::new(0));
         let (f, rx) = slow(&Streams::default(), "t/a-fast-track", 1, starts).await;
         assert!(
@@ -1110,7 +1276,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_known_length_lets_the_player_seek_on_the_first_play() {
-        WHOLE_WITHIN_MS_FOR_TESTS.store(150, Ordering::Relaxed);
+        let _whole = WholeWithinReset::set(150).await;
         let streams = Streams::default();
         let started = streams.join_or_start(
             ask("t", "t/known-length"),
@@ -1691,5 +1857,700 @@ mod tests {
         drop(part);
         assert_eq!(h.taken(), PLACES_EACH - 1);
         assert!(h.streams.kept(ask("ann", "ann/other"), find).await.is_ok());
+    }
+
+    struct Release(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    static WHOLE_WITHIN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+    struct WholeWithinReset {
+        prev: u64,
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl WholeWithinReset {
+        async fn set(ms: u64) -> Self {
+            let guard = WHOLE_WITHIN_LOCK
+                .get_or_init(|| tokio::sync::Mutex::new(()))
+                .lock()
+                .await;
+            Self {
+                prev: WHOLE_WITHIN_MS_FOR_TESTS.swap(ms, Ordering::Relaxed),
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for WholeWithinReset {
+        fn drop(&mut self) {
+            WHOLE_WITHIN_MS_FOR_TESTS.store(self.prev, Ordering::Relaxed);
+        }
+    }
+
+    async fn timed_answer(
+        f: Arc<Fetch>,
+        rx: tokio::sync::watch::Receiver<Progress>,
+        headers: &axum::http::HeaderMap,
+    ) -> Answer {
+        tokio::time::timeout(std::time::Duration::from_secs(5), answer(f, rx, headers))
+            .await
+            .expect("answer timed out")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn safari_probe_and_middle_ranges_answer_206_before_completion_on_known_length() {
+        let streams = Streams::default();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let go_mid = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release_mid = Release(go_mid.clone());
+        let _release_tail = Release(go_tail.clone());
+        let gm2 = go_mid.clone();
+        let gt2 = go_tail.clone();
+        let s2 = starts.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                ask("ann", "ann/safari-known"),
+                move |f| {
+                    s2.fetch_add(1, Ordering::SeqCst);
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(20_000));
+                    for i in 0..4u8 {
+                        f.push(&[i; 1000]);
+                    }
+                    // Hold at 4000 bytes so bytes=3000-4999 must wait for byte 5000.
+                    while !gm2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    for i in 4..8u8 {
+                        f.push(&[i; 1000]);
+                    }
+                    // Hold at 8000 bytes (still well short of 20_000) to confirm 206 before Done.
+                    while !gt2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    for i in 8..20u8 {
+                        f.push(&[i; 1000]);
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        // 1) Probe Range: bytes=0-1 returns 206 immediately
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_probe) = timed_answer(f.clone(), rx.clone(), &h).await else {
+            panic!("probe 0-1 waited for completion");
+        };
+        assert_eq!(r_probe.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r_probe.headers()[header::CONTENT_RANGE], "bytes 0-1/20000");
+        assert_eq!(r_probe.headers()[header::CONTENT_LENGTH], "2");
+        let b_probe = r_probe.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&b_probe[..], &[0u8, 0u8]);
+
+        // 2) Closed middle range bytes=3000-4999 waits while only 4000 bytes are in, then returns 206 once 5000 are in
+        let (f2, rx2) = streams
+            .join_or_start(
+                ask("ann", "ann/safari-known"),
+                |f| {
+                    let _ = f;
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&f, &f2), "middle range joined same fetch");
+        let mut h_mid = axum::http::HeaderMap::new();
+        h_mid.insert(header::RANGE, "bytes=3000-4999".parse().unwrap());
+        let mid_fut = answer(f2, rx2, &h_mid);
+        tokio::pin!(mid_fut);
+        tokio::select! {
+            _ = &mut mid_fut => panic!("bytes=3000-4999 answered before byte 5000 arrived"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(60)) => {}
+        }
+        go_mid.store(true, Ordering::SeqCst);
+        let Answer::Now(r_mid) = tokio::time::timeout(std::time::Duration::from_secs(5), mid_fut)
+            .await
+            .expect("middle range 3000-4999 timed out")
+        else {
+            panic!("middle range 3000-4999 waited for completion");
+        };
+        assert_eq!(r_mid.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r_mid.headers()[header::CONTENT_RANGE], "bytes 3000-4999/20000");
+        assert_eq!(r_mid.headers()[header::CONTENT_LENGTH], "2000");
+        let b_mid = r_mid.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(b_mid.len(), 2000);
+        assert!(b_mid[..1000].iter().all(|&b| b == 3));
+        assert!(b_mid[1000..].iter().all(|&b| b == 4));
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert_eq!(streams.places_taken(), 1);
+        go_tail.store(true, Ordering::SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closed_slice_keeps_receiver_until_dropped_then_starts_probe_hold() {
+        let streams = Streams::default();
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let g2 = go_tail.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                ask("ann", "ann/slice-keeps-rx"),
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(20_000));
+                    for i in 0..8u8 {
+                        f.push(&[i; 1000]);
+                    }
+                    while !g2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    for i in 8..20u8 {
+                        f.push(&[i; 1000]);
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let mut h_mid = axum::http::HeaderMap::new();
+        h_mid.insert(header::RANGE, "bytes=3000-4999".parse().unwrap());
+        let Answer::Now(r_mid) = timed_answer(f.clone(), rx, &h_mid).await else {
+            panic!("closed slice waited for completion");
+        };
+        // While the slice body has not been read/dropped, its receiver keeps the fetch alive
+        // without relying on the post-drop probe hold.
+        assert!(f.progress.receiver_count() > 0, "slice must hold its receiver");
+        assert!(
+            !f.in_probe_grace(),
+            "probe hold must start only when the slice is dropped"
+        );
+        *f.alone.lock().expect("fetch alone") =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+        assert_eq!(f.alone_raw_for(), std::time::Duration::ZERO);
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        assert!(
+            !f.given_up(),
+            "fetch must stay alive while closed slice is unread"
+        );
+
+        drop(r_mid);
+        assert_eq!(f.progress.receiver_count(), 0);
+        assert!(
+            f.in_probe_grace(),
+            "dropping the closed slice must start probe grace"
+        );
+        let held_until = f
+            .probe_hold
+            .lock()
+            .expect("probe_hold")
+            .expect("probe_hold must be armed");
+        let hold_remaining = held_until.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            hold_remaining <= std::time::Duration::from_secs(3),
+            "probe hold {:?} must not exceed 3 s",
+            hold_remaining
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unknown_length_closed_range_waits_for_completion_with_real_total() {
+        let _whole = WholeWithinReset::set(80).await;
+        let streams = Streams::default();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let s2 = starts.clone();
+        let g2 = go_tail.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                ask("ann", "ann/safari-unknown"),
+                move |f| {
+                    s2.fetch_add(1, Ordering::SeqCst);
+                    f.set_mime("audio/flac");
+                    // Total stays None (e.g. segmented stream)
+                    f.push(b"fLaC\x00\x00");
+                    while !g2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    f.push(b"MORE_BYTES");
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let mut h_probe = axum::http::HeaderMap::new();
+        h_probe.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let mut probe_fut = Box::pin(answer(f.clone(), rx, &h_probe));
+        tokio::select! {
+            _ = &mut probe_fut => {
+                panic!("unknown-length closed range must wait for the whole track instead of answering bytes 0-1/*");
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(160)) => {}
+        }
+        go_tail.store(true, Ordering::SeqCst);
+        let Answer::Whole(whole, mime) = tokio::time::timeout(std::time::Duration::from_secs(5), probe_fut)
+            .await
+            .expect("unknown-length closed range timed out")
+        else {
+            panic!("unknown-length closed range must resolve to Answer::Whole on completion");
+        };
+        assert_eq!(
+            (&whole[..], mime.as_str()),
+            (&b"fLaC\x00\x00MORE_BYTES"[..], "audio/flac")
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probing_fetch_survives_unrelated_same_who_request_and_handles_out_of_range_416() {
+        let streams = Streams::default();
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let g2 = go_tail.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("safari"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/probe-survives")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[7u8; 500]);
+                    while !g2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    f.push(&[8u8; 500]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r) = timed_answer(f.clone(), rx, &h).await else {
+            panic!("probe failed");
+        };
+        assert_eq!(r.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        drop(r);
+
+        // Even once alone exceeds ALONE_FOR, a newer choice from another player during the hold must not cancel f.
+        *f.alone.lock().expect("fetch alone") =
+            Some(std::time::Instant::now() - (ALONE_FOR + std::time::Duration::from_millis(200)));
+        let other_bytes = bytes::Bytes::from_static(b"cached");
+        let _ = streams
+            .kept(
+                Ask {
+                    player: Some("other-device"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/other-cached")
+                },
+                || Some((other_bytes.clone(), "audio/flac".into())),
+            )
+            .await
+            .unwrap();
+        assert!(!f.given_up(), "probing fetch must not be cancelled mid-gap");
+
+        // Closed range ending at u64::MAX while the fetch is still running must stream 206 up to the real last byte.
+        let mut h_max = axum::http::HeaderMap::new();
+        h_max.insert(header::RANGE, "bytes=0-18446744073709551615".parse().unwrap());
+        let Answer::Now(r_max) = timed_answer(f.clone(), f.progress.subscribe(), &h_max).await else {
+            panic!("bytes=0-u64::MAX while running waited instead of returning 206");
+        };
+        assert_eq!(r_max.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r_max.headers()[header::CONTENT_RANGE], "bytes 0-999/1000");
+        assert_eq!(r_max.headers()[header::CONTENT_LENGTH], "1000");
+        go_tail.store(true, Ordering::SeqCst);
+        let max_bytes = r_max.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(max_bytes.len(), 1000);
+
+        // Wait for the fetch to finish so we exercise Progress::Done directly.
+        let mut rx_wait = f.progress.subscribe();
+        rx_wait.wait_for(|p| matches!(p, Progress::Done)).await.unwrap();
+
+        // Out-of-range after completion returns 416 Range Not Satisfiable (not 200 OK).
+        let (f_done, rx_done) = streams
+            .join_or_start(ask("ann", "ann/probe-survives"), |_| Ok(()), |_, _| {})
+            .await
+            .unwrap();
+        let mut h_bad = axum::http::HeaderMap::new();
+        h_bad.insert(header::RANGE, "bytes=5000-".parse().unwrap());
+        let Answer::Now(r_bad) = timed_answer(f_done.clone(), rx_done, &h_bad).await else {
+            panic!("expected 416 Answer::Now");
+        };
+        assert_eq!(r_bad.status(), axum::http::StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(r_bad.headers()[header::CONTENT_RANGE], "bytes */1000");
+
+        // Empty track (total == 0) returns 416 immediately on range request.
+        let (f_empty, rx_empty) = streams
+            .join_or_start(
+                ask("ann", "ann/empty"),
+                |f| {
+                    f.set_total(Some(0));
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        let mut h0 = axum::http::HeaderMap::new();
+        h0.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_empty) = timed_answer(f_empty, rx_empty, &h0).await else {
+            panic!("expected 416 for empty track");
+        };
+        assert_eq!(r_empty.status(), axum::http::StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(r_empty.headers()[header::CONTENT_RANGE], "bytes */0");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn safari_probe_hold_survives_past_unwanted_for_and_followup_joins() {
+        let streams = Streams::default();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let s2 = starts.clone();
+        let g2 = go_tail.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("safari"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/probe-long-gap")
+                },
+                move |f| {
+                    s2.fetch_add(1, Ordering::SeqCst);
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[3u8; 400]);
+                    while !g2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    f.push(&[4u8; 600]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let mut h_probe = axum::http::HeaderMap::new();
+        h_probe.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_probe) = timed_answer(f.clone(), rx, &h_probe).await else {
+            panic!("probe failed");
+        };
+        assert_eq!(r_probe.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        drop(r_probe);
+        assert!(f.in_probe_grace());
+
+        // Set `alone` well past UNWANTED_FOR (2s) while inside the probe hold; watcher must not give it up.
+        *f.alone.lock().expect("fetch alone") =
+            Some(std::time::Instant::now() - (UNWANTED_FOR + std::time::Duration::from_secs(1)));
+        assert_eq!(f.alone_for(), std::time::Duration::ZERO);
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        assert!(
+            !f.given_up(),
+            "probe-held fetch must stay alive past UNWANTED_FOR"
+        );
+        let (f2, rx2) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("safari"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/probe-long-gap")
+                },
+                |_| unreachable!("follow-up must join existing fetch"),
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&f, &f2));
+        let mut h_full = axum::http::HeaderMap::new();
+        h_full.insert(header::RANGE, "bytes=0-".parse().unwrap());
+        let Answer::Now(r_full) = timed_answer(f2, rx2, &h_full).await else {
+            panic!("follow-up range failed");
+        };
+        assert_eq!(r_full.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r_full.headers()[header::CONTENT_RANGE], "bytes 0-999/1000");
+        assert!(!f.in_probe_grace(), "follow-up bytes=0- must clear probe hold");
+        go_tail.store(true, Ordering::SeqCst);
+        let body = r_full.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.len(), 1000);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn safari_probe_hold_expires_and_releases_place() {
+        let streams = Streams::default();
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let g2 = go_tail.clone();
+        let (f, rx) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("safari"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/probe-expires")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[3u8; 400]);
+                    while !g2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let mut h_probe = axum::http::HeaderMap::new();
+        h_probe.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_probe) = timed_answer(f.clone(), rx, &h_probe).await else {
+            panic!("probe failed");
+        };
+        drop(r_probe);
+
+        // Expire both the hold and `alone` past UNWANTED_FOR, then drop the test's strong ref.
+        *f.alone.lock().expect("fetch alone") =
+            Some(std::time::Instant::now() - (UNWANTED_FOR + std::time::Duration::from_secs(1)));
+        *f.probe_hold.lock().expect("probe_hold") =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+        let weak = Arc::downgrade(&f);
+        drop(f);
+
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < std::time::Duration::from_secs(1) {
+            if weak.upgrade().is_none_or(|f| f.given_up()) && streams.places_taken() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            weak.upgrade().is_none_or(|f| f.given_up()),
+            "expired probe hold must allow watcher to give up fetch"
+        );
+        assert_eq!(streams.places_taken(), 0, "expired probe hold must release place");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn safari_probe_hold_ended_by_same_player_newer_choice_but_keeps_other_devices_fetch() {
+        let streams = Streams::default();
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let g_a = go_tail.clone();
+        let g_b = go_tail.clone();
+
+        let (f_a, rx_a) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("iphone"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/dev-a")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[1u8; 200]);
+                    while !g_a.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        let (f_b, _rx_b) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("ipad"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/dev-b")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[2u8; 200]);
+                    while !g_b.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+
+        // iphone probes song-a and closes response (now in 3s probe grace with 0 receivers).
+        let mut h_probe = axum::http::HeaderMap::new();
+        h_probe.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_probe) = timed_answer(f_a.clone(), rx_a, &h_probe).await else {
+            panic!("probe failed");
+        };
+        drop(r_probe);
+
+        // Even past ALONE_FOR (500ms), ipad making a newer choice ends neither iphone's held fetch nor anything else iphone holds.
+        *f_a.alone.lock().expect("fetch alone") =
+            Some(std::time::Instant::now() - (ALONE_FOR + std::time::Duration::from_millis(200)));
+        let g_b2 = go_tail.clone();
+        let (_f_b2, _rx_b2) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("ipad"),
+                    seq: Some(2),
+                    ..ask("ann", "ann/dev-b2")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.push(&[3u8; 100]);
+                    while !g_b2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(!f_a.given_up(), "another device must not end iphone's held fetch");
+        assert!(f_b.given_up(), "ipad's own newer choice ended ipad's prior fetch");
+
+        // iphone making a newer choice ends iphone's probe-held fetch at once without waiting 3s.
+        let (_f_a2, _rx_a2) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("iphone"),
+                    seq: Some(2),
+                    ..ask("ann", "ann/dev-a2")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.push(&[4u8; 100]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(
+            f_a.given_up(),
+            "newer choice of same player must end held fetch at once"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn held_probe_fetch_does_not_cost_a_new_song_its_place() {
+        let streams = Streams::default();
+        let go_tail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _release = Release(go_tail.clone());
+        let mut active_rxs = Vec::new();
+        for i in 0..(PLACES_EACH - 1) {
+            let key: &'static str = Box::leak(format!("ann/full-{i}").into_boxed_str());
+            let player: &'static str = Box::leak(format!("holder-{i}").into_boxed_str());
+            let g = go_tail.clone();
+            let (_f, rx) = streams
+                .join_or_start(
+                    Ask {
+                        player: Some(player),
+                        seq: Some(1),
+                        ..ask("ann", key)
+                    },
+                    move |f| {
+                        f.set_mime("audio/flac");
+                        f.push(&[1u8; 100]);
+                        while !g.load(Ordering::SeqCst) && !f.given_up() {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Ok(())
+                    },
+                    |_, _| {},
+                )
+                .await
+                .unwrap();
+            active_rxs.push(rx);
+        }
+
+        // Fill the last per-user place with a Safari probe-held fetch whose response is dropped.
+        let g_p = go_tail.clone();
+        let (f_probe, rx_probe) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("safari"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/probe-slot")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.set_total(Some(1000));
+                    f.push(&[5u8; 200]);
+                    while !g_p.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        let probe_weak = Arc::downgrade(&f_probe);
+        let mut h_probe = axum::http::HeaderMap::new();
+        h_probe.insert(header::RANGE, "bytes=0-1".parse().unwrap());
+        let Answer::Now(r_probe) = timed_answer(f_probe.clone(), rx_probe, &h_probe).await else {
+            panic!("probe failed");
+        };
+        drop(f_probe);
+        drop(r_probe);
+        assert_eq!(streams.places_taken(), PLACES_EACH);
+
+        // Even while still inside PROBE_GRACE (3s), a new song asking for a place reclaims the held probe fetch after ALONE_FOR (500ms).
+        let wait_t = std::time::Instant::now();
+        let (f_new, _rx_new) = streams
+            .join_or_start(
+                Ask {
+                    player: Some("new-player"),
+                    seq: Some(1),
+                    ..ask("ann", "ann/new-song")
+                },
+                move |f| {
+                    f.set_mime("audio/flac");
+                    f.push(&[9u8; 100]);
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .expect("new song must get a place by reclaiming held probe fetch");
+        assert!(
+            wait_t.elapsed() < PROBE_GRACE / 2,
+            "reclaiming held probe fetch must not stall for PROBE_GRACE ({:?})",
+            wait_t.elapsed()
+        );
+        assert!(
+            probe_weak.upgrade().is_none_or(|f| f.given_up()),
+            "held probe fetch must yield its place when full"
+        );
+        assert!(!f_new.given_up());
+        drop(active_rxs);
     }
 }
