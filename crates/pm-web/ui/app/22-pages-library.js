@@ -365,6 +365,10 @@
           if (f.tracks.length) {
             enableSelect($('#favsongs', main), trackSelectItems(f.tracks), {
               remove: async (idx) => {
+                const had = keyedLast; const gen = navGen; let acted = false;
+                const mark = (ev) => { if (!ev.repeat) acted = true; };
+                const stopTrack = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); };
+                if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
                 let n = 0;
                 try {
                   for (const k of idx) {
@@ -376,7 +380,26 @@
                   }
                   if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
                 } finally {
-                  if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
+                  const gone = new Set(idx.slice(0, n));
+                  const vis = f.tracks.map((_, k) => k).filter((k) => !songEls[k]?.[0]?.classList.contains('filtered'));
+                  const pivot = n ? Math.min(...gone) : idx.length ? Math.min(...idx) : 0;
+                  const targetIdx = n === 0 ? vis.find((k) => k >= pivot) ?? vis[vis.length - 1]
+                    : vis.find((k) => !gone.has(k) && k > pivot) ?? vis.findLast((k) => !gone.has(k) && k < pivot);
+                  const wantId = targetIdx != null && f.tracks[targetIdx] ? f.tracks[targetIdx].id : null;
+                  try {
+                    if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
+                  } finally {
+                    if (had) {
+                      // Run after enableSelect's finally clears section.inert and removes .selbar.
+                      setTimeout(() => {
+                        stopTrack();
+                        if (acted || gen !== navGen || state.view !== 'favourites' || !lostFocus()) return;
+                        const want = wantId != null ? $(`#favsongs .track[data-tid="${CSS.escape(String(wantId))}"] [data-act="more"]`, main) : null;
+                        const to = (want && shown(want) && want) || ['[data-failed] [data-retry]', '#favsongs [data-act="more"]', '#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '[data-hsconnect]', '.empty > .btn', '#filter', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
+                        if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
+                      }, 0);
+                    }
+                  }
                 }
               },
             });

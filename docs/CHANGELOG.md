@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Saved copies of shared collections appear in Add to collection right away, and Bookmarks keeps the keyboard’s place after removing songs.** After Save a copy on a shared collection, Add to collection lists the new collection without leaving and reopening Collections, and empty shared collections say “Nothing to play yet” on Play. On Bookmarks, removing songs with Select puts keyboard focus on the next remaining song, the empty-state button, or the heading instead of dropping back to the top of the page. Test: `tools/ui-phone-shared-copy-and-bookmarks-remove.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
