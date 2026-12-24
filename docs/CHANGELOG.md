@@ -4,7 +4,19 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **Tagging selected songs no longer claims success when saving fails, and Match and Genres keep keyboard focus.** Tagging songs from Select warns when no tag is typed, keeps your selection open with the error when tagging fails, reports partial failures and skipped songs, and skips links or posts that cannot be tagged. Matching an unmatched song row updates its song link and moves keyboard focus there, and retrying unreadable Pubky tags on Genres keeps focus on the heading when no tags or publish switch are shown. Tests: `tools/ui-genre-select.js`, `tools/ui-genres-publish.js`, `tools/ui-select-one-row.js`.
+### 2026-12-24
+
+- **Enter in *Add to collection* only takes a collection you typed in full.** Part of a name moves to the first match, so you can pick it or make a new collection. A collection with exactly that name is taken, also when others hold the same words. Test: `tools/ui-hero-tags-picker-focus.js`.
+- **Tag… in Select and in a collection's menu leaves links and posts out, as they can't be tagged.** It counts only what can be, and Select says so when nothing you picked can. Tests: `tools/ui-select-one-row.js`, `tools/ui-genre-select.js`, `tools/ui-tagging-one-tap.js`.
+- **Match keeps your place in the list.** After you say which song it is, its name opens the right page and the keyboard goes on from there. Test: `tools/ui-genre-select.js`.
+- **Tags on a song's page keep the keyboard's place.** After adding a tag it is on +, after removing or moving one on the next tag, also when the page is drawn again meanwhile, and holding Enter acts once. Tests: `tools/ui-hero-tags-picker-focus.js`, `tools/ui-hero-tags-retry.js`.
+- **Try again keeps the keyboard's place on Home, tag, song and person pages.** If the page fails again, the focus is on the new Try again; if you clicked or typed elsewhere meanwhile, it stays there. Tests: `tools/ui-tag-page.js`, `tools/ui-item-focus-versions.js`, `tools/ui-person-shared-focus.js`, `tools/ui-genres-publish.js`.
+- **Play on another version of a song says “Starting…” at once.** An error is shown, and what you play after it is the last word. Test: `tools/ui-item-focus-versions.js`.
+- **On a phone without a node, My songs waits with its redraw while a menu or dialog is open.** Before, a download that ended closed the menu under your finger. Test: `tools/ui-service-library-focus.js`.
+- **On a phone, a held Space no longer replaces a person's name or storage limit** when you rename them in People. Test: `tools/ui-dialog-keys.js`.
+- **On a phone, a tap at the edge of Play stays on Play** in Bookmarks › From other services, and with Settings › Display › Layout on Phone the buttons of a song's row take a tap 52 px wide and high. Tests: `tools/ui-phone-shared-list-and-row-actions.js`, `tools/ui-phone-recently-tagged-and-track-reach.js`.
+- **A person's page shows initials where a picture under *Recently tagged* fails to load,** and the key in *Shared by* stays on one line. Tests: `tools/ui-phone-recently-tagged-and-track-reach.js`, `tools/ui-phone-shared-list-and-row-actions.js`.
+- **On a phone, a collection filtered down to one song no longer jumps.** Test: `tools/ui-select-one-row.js`.
 
 ### 2026-12-23
 
