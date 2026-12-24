@@ -17,7 +17,8 @@
 // bar at the top. With the node there (no bar), an open YouTube or TIDAL panel also gets its room at the page's foot (its last
 // song and last control scroll out from under the panel), not on Now playing, and the room goes when the panel closes. A mini player that grows moves the bar at once (not on its next 1 s update), and
 // a control scrolled into view at the page's foot stops above the bar (scroll padding), not under it.
-// On a short screen (560×320, 320×480, 320×568) the bar does not fit above the panel: it goes to the top, whole.
+// On a short screen (560×320, 320×480) the bar does not fit above the panel and goes to the top,
+// whole; at 320×568 it fits and stays 8 px above the panel.
 // With the node there on a short screen (560×320, 320×480) and the YouTube panel open, the page's foot's room for it
 // leaves 48 px between the page's scroll paddings (a sticky header's and Library's taller top one, a selection's
 // taller bottom one), counted again when the page changes; after a selection ends the page keeps its height (it grew
@@ -221,9 +222,10 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       // top, updated: the bar's text was set again between the act and the read })
       const after = (act) => page.evaluate(async ([q, act]) => {
         const p = document.querySelector(q); const cb = document.querySelector('#connbar');
-        // (the bar's update sets its text each second while it shows: act just after one)
-        const text = cb.querySelector('.connbar-text'); let updates = 0;
-        const mo = new MutationObserver(() => { updates++; }); mo.observe(text, { childList: true, characterData: true, subtree: true });
+        // (each second while the node is gone the bar writes #conn's class, then updates the bar;
+        // watching #conn's class catches repeated ticks even when .connbar-text stays identical)
+        let updates = 0;
+        const mo = new MutationObserver(() => { updates++; }); mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
         if (act && !cb.hidden) { const end = Date.now() + 1500; while (!updates && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
         const before = updates;
         if (act === 'show') p.hidden = false; else if (act === 'hide') p.hidden = true; else if (act === 'min') document.querySelector('#ytmin').click();
@@ -344,9 +346,8 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       check(!!(await until(async () => { const v = await foot(); return v.panel == null && near(v.pad, 28) ? v : null; }, 3000)), `${tag}: the panel closed: the page's foot is 28 px again`);
       await context.close();
     }
-    // A short screen (a phone on its side, a small phone): the bar does not fit between the YouTube
-    // panel and the top bar; it goes to the top, whole, and Retry now takes its taps (above the panel
-    // it went off the top of the screen, or over the search field)
+    // Short screens: 560×320 and 320×480 do not fit the bar between the YouTube panel and the top
+    // bar, so it goes to the top, whole, and Retry now takes its taps; 320×568 fits and stays 8 px above the panel
     for (const [w, h] of [[560, 320], [320, 480], [320, 568]]) {
       const tag = `${w}×${h}`;
       const { page, context, net } = await open(browser, 360, { mobile: true });

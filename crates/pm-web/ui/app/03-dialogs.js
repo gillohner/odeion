@@ -41,7 +41,25 @@
     const h = shellMode() === 'phone' && $('h2', d);
     if (h) {
       h.tabIndex = -1;
-      h.onkeydown = (e) => { e.stopPropagation(); if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) { if (select && e.key === ' ') e.preventDefault(); field.focus(); if (select) field.select(); } };
+      let spaceFromHeading = false;
+      h.onkeydown = (e) => {
+        e.stopPropagation();
+        if (select && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          if (e.repeat) return;
+          spaceFromHeading = true; field.focus(); field.select();
+          return;
+        }
+        if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) { field.focus(); if (select) field.select(); }
+      };
+      if (select) {
+        field.addEventListener('keydown', (e) => {
+          if (spaceFromHeading && e.key === ' ' && e.repeat) { e.preventDefault(); return; }
+          spaceFromHeading = false;
+        });
+        field.addEventListener('keyup', (e) => { if (e.key === ' ') spaceFromHeading = false; });
+        field.addEventListener('blur', () => { spaceFromHeading = false; });
+      }
     }
     if (submit) $$('input:not([type="hidden"])', d).forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); submit(); } }; });
     nameDialog(d, described); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
