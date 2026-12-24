@@ -462,15 +462,27 @@ def into_view(pred, what, tries=8):
 def type_into(pred, what, text):
     """Clears `pred` and types `text`, verifying the WebView input holds it before submitting."""
     for attempt in range(3):
-        tap(pred, what)
-        time.sleep(0.4)
+        node = tap(pred, what)
+        time.sleep(1.0)
+        if not keyboard_shown():
+            x, y = center(node)
+            adb("shell", "input", "tap", str(x), str(y))
+            time.sleep(1.0)
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 24)
+        time.sleep(0.4)
         adb("shell", "input", "text", text)
+        last = None
+
+        def has_text():
+            nonlocal last
+            last = find(pred)
+            return f'text="{text}"' in (last or "")
+
         try:
-            until(f"{what} to hold {text!r}", lambda: f'text="{text}"' in (find(pred) or ""), timeout=10, every=0.5)
+            until(f"{what} to hold {text!r}", has_text, timeout=25, every=1.0)
             return
         except RuntimeError:
-            held = re.search(r' text="([^"]*)"', find(pred) or "")
+            held = re.search(r' text="([^"]*)"', last or "")
             log(f"{what} holds {held.group(1) if held else None!r}, not {text!r} (attempt {attempt + 1}): typing again")
     raise RuntimeError(f"{what} never held {text!r} after three tries")
 
@@ -493,9 +505,11 @@ def tap(pred, what, timeout=90):
         time.sleep(1)
         b = find(pred)
         return b if b and center(a) == center(b) and center(b) != (0, 0) else None
-    x, y = center(until(what, steady, timeout=timeout))
+    node = until(what, steady, timeout=timeout)
+    x, y = center(node)
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped {what} at {x},{y}")
+    return node
 
 
 def shot(name):
@@ -960,6 +974,30 @@ def self_test():
     ]
     assert recents_card(recents_nodes) == (178, 52, 320, 492), recents_card(recents_nodes)
     assert recents_card(['<node package="to.synonym.pubkymusic" content-desc="Odeion" bounds="[0,0][320,640]" />']) is None
+    # type_into() retries focus tap if keyboard isn't shown yet and avoids extra dump on miss
+    taps_seen = [0]
+    cmds = []
+
+    def fake_adb_type(*args, check=True):
+        cmds.append(args)
+        if args == ("shell", "dumpsys", "input_method"):
+            return f"mInputShown={'true' if taps_seen[0] >= 2 else 'false'}"
+        if args[:3] == ("shell", "input", "tap"):
+            taps_seen[0] += 1
+            return ""
+        if args[:2] == ("exec-out", "cat"):
+            held = "Switch" if taps_seen[0] >= 2 and ("shell", "input", "text", "Switch") in cmds else "Fixture"
+            return f'<node text="{held}" resource-id="search" class="android.widget.EditText" bounds="[45,42][257,65]" />'
+        return ""
+
+    g = globals()
+    real = (g["adb"], g["log"], time.sleep)
+    g["adb"], g["log"], time.sleep = fake_adb_type, (lambda m: None), (lambda s: None)
+    try:
+        type_into(lambda n: 'resource-id="search"' in n, "the search box", "Switch")
+    finally:
+        g["adb"], g["log"], time.sleep = real
+    assert taps_seen[0] == 2 and ("shell", "input", "text", "Switch") in cmds, (taps_seen, cmds)
     print("android-phone-mode self-test: ok")
 
 
