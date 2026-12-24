@@ -479,6 +479,7 @@
   };
   // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
   const tagLabels = { mine: null };
+  tagWrote = () => { tagLabels.mine = null; };
   // Half-typed tags, per page and group: they outlive the page being drawn again (a tag added in the other group,
   // Pubky's answer). One being sent is kept apart until it lands, so it is never offered twice
   const heroDrafts = new Map(); const heroDraftFocus = new Set(); const heroSending = new Set(); let heroNow = null;

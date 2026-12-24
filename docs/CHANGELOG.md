@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Tagging your whole library and retrying Bookmarks on Albums keep the keyboard's place.** On Your library › My music, clearing the tag box now turns Tag off, pressing Enter sends it, and both the result and the busy state survive background save refreshes while keeping focus on Tag unless you moved elsewhere (and newly bulk-tagged labels show up in song tag suggestions). On Albums filtered to Bookmarks, Try again stays responsive without dropping or stealing focus and moves focus onto the recovered albums or Bookmarks filter once bookmarks load. Tests: `tools/ui-library-add-steady.js`, `tools/ui-library-sort.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

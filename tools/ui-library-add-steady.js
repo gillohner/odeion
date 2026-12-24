@@ -62,6 +62,24 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ copy_rate: copyRate }) });
         });
+        let bulkPosts = 0; let holdBulk = null; let tagGets = 0; let bulkTagLabel = 'library';
+        await context.route('**/v1/tags/bulk', async (r) => {
+          bulkPosts++;
+          if (holdBulk) await holdBulk;
+          const b = JSON.parse(r.request().postData() || '{}');
+          bulkTagLabel = b.label || 'library';
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: bulkTagLabel, tagged: 4, already: 1, skipped_no_identity: 0 }) });
+        });
+        await context.route(/\/v1\/tags(\?.*)?$/, (r) => {
+          if (r.request().method() === 'GET') {
+            if (!new URL(r.request().url()).search) {
+              tagGets++;
+              return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ uri: 'https://musicbrainz.org/recording/1', label: 'oldtag' }, ...(bulkPosts ? [{ uri: 'https://musicbrainz.org/recording/2', label: bulkTagLabel }] : [])] }) });
+            }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [], uri: fx.SONG }) });
+          }
+          return r.fallback();
+        });
         await context.route(/\/v1\/library\/uploads(\?.*)?$/, (r) => {
           if (r.request().method() === 'POST') {
             if (uploadPhase === 'postHtml502') {
@@ -294,6 +312,88 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const addMusicFocused = await page.waitForFunction(() => !document.querySelector('#libupload')?.hidden && document.activeElement === document.querySelector('#updrop'), null, { timeout: 4000 }).then(() => true, () => false);
           check(addMusicFocused, `${at} Add music -> Upload files moves focus to dropzone`);
           check(state.errors.length === 0, `${at} upload flow has no page errors`);
+          await fx.cleanCopy(page);
+
+          // Tag my library: needsText across savePoll, Enter submit, busy/out persistence across savePoll, focus restore, and in-app tagLabels.mine invalidation
+          await fx.go(page, '/song/lib-1');
+          await page.waitForSelector('[data-htag-plus="song"]');
+          await page.click('[data-htag-plus="song"]');
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'oldtag'), null, { timeout: 4000 });
+          const tagGetsBeforeBulk = tagGets;
+          await page.evaluate(() => { window.__noReload = true; });
+
+          saving = { state: 'saving', pending: 1 };
+          if (phone) {
+            await page.click('[data-bnav="library"]');
+            await page.waitForSelector('.libnav [data-libnav="library"]', { timeout: 4000 });
+            if (new URL(page.url()).pathname !== '/library') await page.click('.libnav [data-libnav="library"]');
+          } else {
+            await page.click('.nav-item[data-view="library"]');
+          }
+          await page.waitForSelector('#bulktag');
+          await page.fill('#bulklabel', '');
+          const emptyDisabled = await page.isDisabled('#bulktag');
+          await again();
+          const emptyDisabledAfterRedraw = await page.evaluate(() => ({ val: document.querySelector('#bulklabel')?.value, dis: document.querySelector('#bulktag')?.disabled }));
+          check(emptyDisabled && emptyDisabledAfterRedraw.val === '' && emptyDisabledAfterRedraw.dis, `${at} empty #bulklabel keeps #bulktag disabled including across savePoll (${emptyDisabled}, ${JSON.stringify(emptyDisabledAfterRedraw)})`);
+
+          // Enter in #bulklabel submits once; IME composition / keyCode 229 does not submit
+          await page.fill('#bulklabel', 'late-night');
+          await page.focus('#bulklabel');
+          await page.evaluate(() => {
+            const inp = document.querySelector('#bulklabel');
+            inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+            inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+          });
+          await page.waitForTimeout(100);
+          const imePosts = bulkPosts;
+          let releaseBulk; holdBulk = new Promise((res) => { releaseBulk = res; });
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+          await again();
+          const busyAcrossRedraw = await page.evaluate(() => {
+            const b = document.querySelector('#bulktag');
+            return { busy: b?.getAttribute('aria-busy'), hasBusyClass: b?.classList.contains('is-busy'), focusedId: document.activeElement?.id };
+          });
+          await page.click('#bulktag', { force: true });
+          await page.waitForTimeout(100);
+          const dedupedPosts = bulkPosts;
+          await page.focus('#bulklabel');
+          releaseBulk(); holdBulk = null;
+          await page.waitForFunction(() => /#late-night: 4 songs tagged/.test(document.querySelector('#bulkout')?.textContent || ''), null, { timeout: 4000 });
+          await again();
+          const outAfterRedraw = await page.evaluate(() => ({ text: document.querySelector('#bulkout')?.textContent || '', focusedId: document.activeElement?.id }));
+          check(imePosts === 0 && dedupedPosts === 1 && busyAcrossRedraw.busy === 'true' && busyAcrossRedraw.hasBusyClass && busyAcrossRedraw.focusedId === 'bulklabel', `${at} Enter submits #bulktag once, ignores IME, keeps busy across redraw (${imePosts}, ${dedupedPosts}, ${JSON.stringify(busyAcrossRedraw)})`);
+          check(/#late-night: 4 songs tagged/.test(outAfterRedraw.text) && outAfterRedraw.focusedId === 'bulklabel', `${at} #bulkout and #bulklabel focus survive savePoll redraw (${JSON.stringify(outAfterRedraw)})`);
+
+          // Pressing #bulktag via keyboard preserves/restores focus on #bulktag after completion (and does not steal if user clicked away)
+          await page.focus('#bulktag');
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 });
+          const focusOnBtn = await page.evaluate(() => document.activeElement?.id);
+          check(focusOnBtn === 'bulktag', `${at} keyboard #bulktag press keeps focus on #bulktag (${focusOnBtn})`);
+
+          holdBulk = new Promise((res) => { releaseBulk = res; });
+          await page.focus('#bulktag');
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+          await page.focus('#bulklabel');
+          releaseBulk(); holdBulk = null;
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 });
+          const keptAway = await page.evaluate(() => document.activeElement?.id);
+          check(keptAway === 'bulklabel', `${at} #bulktag completion does not steal focus when user moved away (${keptAway})`);
+
+          // Navigate back in-app without reloading: tagLabels.mine cache was invalidated so item page re-fetches /tags and offers the bulk label
+          for (let i = 0; i < 3 && new URL(page.url()).pathname !== '/song/lib-1'; i++) {
+            await page.goBack();
+            await page.waitForTimeout(100);
+          }
+          await page.waitForSelector('[data-htag-plus="song"]');
+          await page.click('[data-htag-plus="song"]');
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'late-night'), null, { timeout: 4000 });
+          const afterInApp = await page.evaluate(() => ({ noReload: !!window.__noReload, path: location.pathname, hasBulkSugg: [...document.querySelectorAll('#htagsugg option')].some((o) => o.value === 'late-night') }));
+          check(afterInApp.noReload && afterInApp.path === '/song/lib-1' && tagGets > tagGetsBeforeBulk && afterInApp.hasBulkSugg, `${at} bulk tag invalidates tagLabels.mine in-app for item tag suggestions (${tagGets} > ${tagGetsBeforeBulk}, ${JSON.stringify(afterInApp)})`);
+          check(state.errors.length === 0, `${at} Tag my library flow has no page errors`);
           await fx.cleanCopy(page);
         } finally {
           await context.close();

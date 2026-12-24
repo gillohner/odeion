@@ -354,13 +354,17 @@
   // A listing of someone's shared playlists that may miss some (x-partial)
   const SHARED_PARTIAL = "Some of their posts couldn't be read, so this list may miss some.";
   let libWrote = () => {}; // (the search's, below: forgetLibrarySearches)
+  let tagWrote = () => {}; // (16-rows-tags.js: clear cached own tag labels on tag writes)
   const api = (method, path, body, opts = {}) => {
     // Usage insights (usage.js) count only requests a press or a page the person opened made
     if (opts.usage === undefined) opts = { ...opts, usage: inHandler > 0 || pressing > 0 || !!opts.navRead };
     if (method === 'GET') return apiSend(method, path, body, opts);
     // A tag written anywhere: an item page's kept Pubky tags are out of date (again once it lands: an
     // answer asked for while it was on its way may not have it yet)
-    const tagWrite = path.split('?')[0] === '/tags'; if (tagWrite) forgetHeroPub();
+    const tagPath = path.split('?')[0];
+    const tagWrite = tagPath === '/tags';
+    const bulkTagWrite = tagPath === '/tags/bulk';
+    if (tagWrite) forgetHeroPub();
     // A playlist written (made, changed, deleted) or music imported: the kept searches holding the
     // library's answers are out of date once it is answered (libWrote, forgetLibrarySearches)
     const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/playlists\/[^/]+\/copy$/.test(path);
@@ -384,6 +388,7 @@
     // (kept on its line until it and every earlier one there have settled, even when it was cut while
     // waiting: a later one still goes after the earlier ones; a failed one isn't handed to a new ask)
     const done = () => { entry.ask = null; if (tagWrite) forgetHeroPub(); if (libWrite) libWrote(); }; entry.p.then(done, done);
+    entry.p.then(() => { if (tagWrite || bulkTagWrite) tagWrote(); }, () => {});
     entry.settled.then(() => { if (inFlight.get(line) === entry) inFlight.delete(line); });
     return entry.p;
   };

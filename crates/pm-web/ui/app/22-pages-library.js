@@ -435,9 +435,33 @@
           $$('[data-focus]', main).forEach((b) => b.onclick = () => { state.focus = b.dataset.focus; return renderSortedList(b, `[data-focus="${b.dataset.focus}"]`); });
           const ls = $('[data-lsort]', main); if (ls) ls.onchange = () => { setListPref('albums', { ...lp, sort: ls.value }); return renderSortedList(ls); };
           const lf = $('[data-lfav]', main); if (lf) lf.onclick = () => { setListPref('albums', { ...lp, fav: !lp.fav }); return renderSortedList(lf, '[data-lfav]'); };
-          // (failing again, the keyboard stays on Try again)
-          const refocus = favRetryFocus; favRetryFocus = false;
-          const fr = $('#albumsfavretry', main); if (fr) { if (refocus) fr.focus(); fr.onclick = () => { favRetryFocus = document.activeElement === fr; fr.disabled = true; loadFavourites().catch(() => {}); render(); }; }
+          // Keep focus on Try again when it still fails, or move it onto the recovered view unless the user acted elsewhere.
+          const fr = $('#albumsfavretry', main);
+          if (fr) {
+            if (state.favRetryJob && state.favRetryJob.gen === navGen) busy(fr, () => state.favRetryJob.p);
+            fr.onclick = () => {
+              if (state.favRetryJob && state.favRetryJob.gen === navGen) return state.favRetryJob.p;
+              const had = document.activeElement === fr; const gen = navGen; const sig = navCtl.signal;
+              let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
+              if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: sig });
+              const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+              const job = state.favRetryJob = { gen, p: null };
+              job.p = (async () => {
+                try {
+                  await loadFavourites().catch(() => {});
+                  await render();
+                } finally {
+                  clear();
+                  if (state.favRetryJob === job) state.favRetryJob = null;
+                }
+                if (had && !acted && gen === navGen && state.view === 'albums' && lostFocus()) {
+                  const to = $('#albumsfavretry', main) || $('#albumgrid .tile', main) || $('.empty > .btn', main) || $('[data-lfav]', main) || $('.page-head h2', main);
+                  if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
+                }
+              })();
+              return job.p;
+            };
+          }
           const grid = $('#albumgrid');
           if (grid) {
             let stop = () => {};

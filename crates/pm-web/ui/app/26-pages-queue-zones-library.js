@@ -351,6 +351,7 @@
             if (state.view !== 'library' || (state.viewArg && state.viewArg !== 'mine')) return;
             const again = redrawing('library:mine');
             const place = again ? keepPlace() : null;
+            const oldBulk = again ? $('#bulkout', main)?.textContent || '' : '';
             const typed = (again ? ['imppath', 'bulklabel', 'copyrate'] : []).map((id) => [id, $(`#${id}`, main)]).filter(([, f]) => f && f.value !== f.defaultValue).map(([id, f]) => ({ id, val: f.value, focused: document.activeElement === f, s: f.selectionStart, e: f.selectionEnd, dir: f.selectionDirection }));
             const oldRate = $('#copyrate', main); if (oldRate) oldRate.onchange = oldRate.onblur = null; // (taken off the page half typed, a browser calls that a change)
             const advOpen = again ? $$('details.set-adv', main).map((d) => d.open) : [];
@@ -387,12 +388,8 @@
             if ((sv && sv.state === 'saving') || (pk && pk.sync && pk.sync.running)) { clearTimeout(state.savePoll); state.savePoll = setTimeout(() => { if (state.view === 'library' && (state.viewArg || 'mine') === 'mine') render(); }, 3000); }
             $$('[data-goto-accounts]', main).forEach((b) => b.onclick = () => setView('settings', 'accounts'));
             const cr = $('#copyrate'); if (cr) cr.onchange = async () => { cr.onblur = null; const sent = cr.value; const kb = Math.max(0, Math.round(Number(sent) || 0)); try { await api('PUT', '/node/settings', { copy_rate: kb * 1000 }); const box = $('#copyrate', main) || cr; box.defaultValue = sent; if (box.value === sent) box.onblur = null; toast(kb ? `Copies at most ${kb} kB/s` : 'Copies without a speed limit'); } catch (e) { toast(e.message, 'error'); const box = $('#copyrate', main) || cr; if (box.value === sent) { box.value = box.defaultValue; box.onblur = null; } } };
-        const bt = $('#bulktag'); if (bt) bt.onclick = async () => {
-          const label = $('#bulklabel').value.trim(); if (!label) return; bt.disabled = true;
-          try { const r = await api('POST', '/tags/bulk', { label }); $('#bulkout').textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`; }
-          catch (e) { toast(e.message, 'error'); }
-          bt.disabled = false;
-        };
+        const bl = $('#bulklabel', main); const bt = $('#bulktag', main); const bo = $('#bulkout', main);
+        if (bo && oldBulk) bo.textContent = oldBulk;
         const ca = $('#pkcopyall'); if (ca) ca.onclick = () => startUpload();
         const mi = $('#pkmirror'); if (mi) mi.onclick = async () => { mi.disabled = true; await bringFiles(); mi.disabled = false; };
             // Upload: the drop zone, choosing files or a folder, and copying a folder on the machine
@@ -411,6 +408,36 @@
               drawUploads();
             }
             typed.forEach((t) => { const f = $(`#${t.id}`, main); if (f && f.value !== t.val) f.value = t.val; });
+            if (bl && bt) {
+              needsText(bl, bt);
+              bl.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && bl.value.trim()) bt.click(); };
+              if (state.bulkTagJob && state.bulkTagJob.gen === navGen) busy(bt, () => state.bulkTagJob.p);
+              bt.onclick = () => {
+                if (state.bulkTagJob && state.bulkTagJob.gen === navGen) return state.bulkTagJob.p;
+                const label = bl.value.trim(); if (!label) return;
+                const had = document.activeElement === bt; const gen = navGen; const sig = navCtl.signal;
+                let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
+                if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: sig });
+                const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
+                const job = state.bulkTagJob = { gen, p: null };
+                job.p = (async () => {
+                  try {
+                    const r = await api('POST', '/tags/bulk', { label });
+                    if (gen !== navGen || state.view !== 'library' || (state.viewArg && state.viewArg !== 'mine')) return;
+                    const out = $('#bulkout', main);
+                    if (out) out.textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`;
+                  } catch (e) { toast(e.message, 'error'); }
+                  finally {
+                    clear();
+                    if (state.bulkTagJob === job) state.bulkTagJob = null;
+                    if (had && !acted && gen === navGen && state.view === 'library' && (!state.viewArg || state.viewArg === 'mine') && lostFocus()) {
+                      const nb = $('#bulktag', main); if (nb && !nb.disabled) nb.focus({ preventScroll: true });
+                    }
+                  }
+                })();
+                return job.p;
+              };
+            }
             // (a speed limit still being typed when the page was drawn again: its new box saves it when it
             // is left, as the browser says nothing about text the page itself put back)
             if (cr && typed.some((t) => t.id === 'copyrate' && t.focused) && cr.value !== cr.defaultValue) cr.onblur = () => cr.dispatchEvent(new Event('change', { bubbles: true }));
