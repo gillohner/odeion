@@ -91,8 +91,10 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     if (real.show) {
       check(await visible(p, '#h-setup .setup-card'), 'Home shows Get started');
       const shown = await p.$$eval('#h-setup [data-step]', (els) => els.map((e) => e.dataset.step));
-      const next = real.steps.find((x) => !x.done);
-      check(JSON.stringify(shown) === JSON.stringify(next ? [next.id] : []), `Get started shows only the next step (${shown.join(', ')})`);
+      // (which steps are left depends on what ran on this node before: a played song leaves one that isn't optional)
+      const open = real.steps.filter((x) => !x.done); const needed = open.filter((x) => !x.optional);
+      const want = (needed.length > 1 ? needed.slice(0, 1) : open).map((x) => x.id);
+      check(JSON.stringify(shown) === JSON.stringify(want), `Get started shows only the next step, and with the last one that isn't optional the optional ones too (${shown.join(', ')}; expected ${want.join(', ')})`);
       check(!shown.includes('music'), 'no "Add your music": the config has a folder');
       await p.click('#setuphide');
       check(await gone(p, '#h-setup .setup-card'), 'Hide these steps hides them');
