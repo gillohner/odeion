@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Empty or link-only collections disable Play and keep filter focus across updates.** Play on a collection with no songs (and the sticky Play bar while scrolling) stays off instead of showing an error; and when a collection’s source filter chip disappears during a live update, keyboard focus moves cleanly to a remaining chip or song instead of dropping to the page. Test: `tools/ui-phone-playlist-empty-and-shared.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
