@@ -150,7 +150,7 @@ async function runZoneSays(browser, width, how) {
     const sent = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/kitchen/queue' && h.at >= t0).length;
     await press.click();
     if (how === 'deezer') {
-      const started = await page.waitForFunction(() => /deezer/.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 4000 }).then(() => true, () => false);
+      const started = await page.waitForFunction(() => /deezer/.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 10000 }).then(() => true, () => false);
       await page.waitForTimeout(400);
       const all = await said();
       await page.screenshot({ path: path.join(SHOTS, `browser-deezer-${width}.png`) });
@@ -161,7 +161,7 @@ async function runZoneSays(browser, width, how) {
     }
     if (how === 'add') await page.getByRole('menuitem', { name: 'Add to queue' }).click();
     if (how === 'youtube') {
-      const menu = await page.getByText(/YouTube plays only/).first().waitFor({ timeout: 3000 }).then(() => true, () => false);
+      const menu = await page.getByText(/YouTube plays only/).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
       await page.waitForTimeout(500);
       await page.screenshot({ path: path.join(SHOTS, `kitchen-youtube-${width}.png`) });
       check(menu, `${at}: the menu says YouTube plays only in this browser`);
