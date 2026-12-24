@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Sources playlists and Tag my library keep your place and cover initials.** On Sources, TIDAL, Spotify, SoundCloud and Bandcamp rows fall back to initials when a cover image doesn't load, playlist Import buttons name the playlist for screen readers, TIDAL, Spotify and SoundCloud keep keyboard focus on Import after importing, and TIDAL also keeps it across background refreshes. On Your library › My music, pressing Enter in Tag my library tags your songs, an empty tag warns and returns focus to the field, and the button and result stay across background save redraws. Test: `tools/ui-phone-sources-and-bulk-tag.js`.
+
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
 - **Cancel ends a TIDAL or Qobuz download that is still waiting for its turn.** A download lets a song that is loading go first, for up to a minute.
 - **Move from Roon says what is in now.** The summary counts bookmarks, tags and collections, and says when nothing was imported for the options you ticked, or because songs need identifying first. The warning about an import whose answer got lost stays when you leave Import and come back, and is read aloud. Tests: `tools/ui-roon-import.js`, `tools/ui-roon-announce.js`.
