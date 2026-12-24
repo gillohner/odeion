@@ -701,7 +701,7 @@
       b.onclick = (e) => {
         if (!target) return;
         const lbl = b.dataset.nptagrm;
-        const jobKey = `${song}|rm:${lbl}`;
+        const jobKey = `${song}|rm\n${lbl}`; // (no tag has a line break: never the key of one being added)
         if (npTagJobs.has(jobKey)) return;
         const had = document.activeElement === b;
         const wa = had ? watchAct(true, b) : null;
@@ -713,7 +713,7 @@
             if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
           } catch (er) {
             toast(er.message, 'error');
-            const curBtn = b.isConnected ? b : $(`[data-nptagrm="${CSS.escape(lbl)}"]`, overlay);
+            const curBtn = b.isConnected ? b : npTagSong === song ? $(`[data-nptagrm="${CSS.escape(lbl)}"]`, overlay) : null;
             if (curBtn) {
               if (had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) curBtn.focus({ preventScroll: true });
             } else if (npTagSong === song && had && !wa.acted()) {

@@ -412,7 +412,7 @@ const sheetCloseEnd = async (browser, width) => {
     await page.waitForTimeout(250);
     await page.evaluate(() => { document.querySelector('#npgrab').click(); document.querySelector('#npclose').click(); });
     await page.waitForSelector('#nowplaying', { state: 'hidden', timeout: 3000 });
-    await sleep(400);
+    await until(() => page.evaluate(() => !(history.state && history.state.transient)), 5000); // (two pops, one after the other)
     const st = await page.evaluate(() => history.state);
     check(!(st && st.transient), `${tag}: closing a sheet right before Now playing closes leaves no transient history entry (${JSON.stringify(st)})`);
 

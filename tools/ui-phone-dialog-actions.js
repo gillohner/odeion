@@ -408,7 +408,10 @@ async function auditHomeserverAndDrive(browser) {
     });
     await hs.page.locator('dialog[open] [data-hsagain]').tap();
     await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
-    await hs.page.waitForTimeout(5500); // 2s initial + 3s after 502 -> pending clears why
+    // (the 502 told, and the pending after it has reached the page)
+    const t5 = Date.now(); while (pollState !== 'pending' && Date.now() - t5 < 20000) await hs.page.waitForTimeout(50);
+    check(failedOnce && pollState === 'pending', '360-android Connect homeserver: a 502, then pending, were asked for');
+    await hs.page.waitForTimeout(500);
     pollState = 'expired';
     const afterPending = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 8000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
     check(/has ended/.test(afterPending) && !/transient gateway/i.test(afterPending), `360-android Connect homeserver: 502 followed by pending clears why ("${afterPending}")`);
@@ -421,9 +424,9 @@ async function auditHomeserverAndDrive(browser) {
     await hs.page.evaluate(() => { window.__origDateNow = Date.now; const off = 9 * 60 * 1000 + 5000; Date.now = () => window.__origDateNow() + off; });
     pollState = 'expired';
     const t9 = Date.now();
-    while (hsCalls <= callsBefore9m && Date.now() - t9 < 6000) await hs.page.waitForTimeout(100);
-    await hs.page.waitForTimeout(300);
-    check(hsCalls > callsBefore9m && await hs.page.locator('dialog[open] .qrbox .btn').isVisible(), `360-android Connect homeserver: expired after 9 min auto-restarts (${hsCalls - callsBefore9m} new)`);
+    while (hsCalls <= callsBefore9m && Date.now() - t9 < 15000) await hs.page.waitForTimeout(100);
+    const qr9 = await hs.page.locator('dialog[open] .qrbox .btn').waitFor({ timeout: 8000 }).then(() => true, () => false);
+    check(hsCalls > callsBefore9m && qr9, `360-android Connect homeserver: expired after 9 min auto-restarts (${hsCalls - callsBefore9m} new)`);
     pollState = 'failed';
     const why9m = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 12000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
     await hs.page.evaluate(() => { if (window.__origDateNow) { Date.now = window.__origDateNow; delete window.__origDateNow; } });
@@ -662,15 +665,35 @@ async function auditHomeserverAndDrive(browser) {
         let relEdit; const holdEdit = new Promise((res) => { relEdit = res; });
         await bt.page.route('**/v1/library/tracks/1/edit', async (r) => { await holdEdit; return r.fallback(); });
         await fx.go(bt.page, '/library');
-        await fx.go(bt.page, '/tracks');
+        // (Songs opened inside the app, not loaded anew: Back must land in the page whose answer is still out)
+        await bt.page.waitForSelector('#main .libnav [data-libnav="tracks"]', { state: 'attached' });
+        await bt.page.evaluate(() => { window.__samePage = true; document.querySelector('#main .libnav [data-libnav="tracks"]').click(); });
+        await bt.page.waitForFunction(() => location.pathname === '/tracks');
         await bt.page.locator('.track [data-act="more"]').first().tap();
         await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
         await bt.page.goBack();
         await bt.page.waitForFunction(() => location.pathname === '/library', null, { timeout: 3000 });
-        relEdit();
-        await bt.page.waitForTimeout(300);
-        const stay = await bt.page.evaluate(() => ({ path: location.pathname, dialogs: document.querySelectorAll('dialog[open]').length }));
-        check(stay.path === '/library' && stay.dialogs === 0, `360 phone: Back while Edit tags loads leaves /tracks without opening dialog (${JSON.stringify(stay)})`);
+        await fx.landed(bt.page, /\/library\/tracks\/1\/edit$/, relEdit);
+        const stay = await bt.page.evaluate(() => ({ path: location.pathname, dialogs: document.querySelectorAll('dialog[open]').length, same: !!window.__samePage }));
+        check(stay.path === '/library' && stay.dialogs === 0 && stay.same, `360 phone: Back while Edit tags loads leaves /tracks without opening dialog (${JSON.stringify(stay)})`);
+        // Not left meanwhile, the dialog takes the menu's history entry: one pushed that late, with no tap since,
+        // is one Android's WebView skips (its Back would leave the page). Back closes the dialog, the page stays
+        let relLate; const holdLate = new Promise((res) => { relLate = res; });
+        await bt.page.unroute('**/v1/library/tracks/1/edit');
+        await bt.page.route('**/v1/library/tracks/1/edit', async (r) => { await holdLate; return r.fallback(); });
+        await fx.go(bt.page, '/tracks');
+        await bt.page.evaluate(() => { window.__pushes = 0; const push = history.pushState.bind(history); history.pushState = (...x) => { window.__pushes += 1; return push(...x); }; });
+        await bt.page.locator('.track [data-act="more"]').first().tap();
+        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
+        const opened = await bt.page.evaluate(() => window.__pushes);
+        relLate();
+        await bt.page.waitForSelector('dialog[open]', { timeout: 4000 });
+        const late = await bt.page.evaluate(() => ({ pushes: window.__pushes, transient: !!(history.state && history.state.transient) }));
+        check(opened === 1 && late.pushes === 1 && late.transient, `360 phone: a dialog that opens late takes the menu's history entry (${opened} pushed for the menu, ${JSON.stringify(late)})`);
+        await bt.page.goBack();
+        await bt.page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 });
+        const closedOnly = await bt.page.evaluate(() => ({ path: location.pathname, transient: !!(history.state && history.state.transient) }));
+        check(closedOnly.path === '/tracks' && !closedOnly.transient, `360 phone: Back closes that dialog and the page stays (${JSON.stringify(closedOnly)})`);
       } finally { await bt.context.close(); }
     }
   } finally { await browser.close(); }

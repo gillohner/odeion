@@ -1,6 +1,6 @@
 // Phone & desktop checks for hero tagging suggestions/normalization and item-page Play on…:
 //   1. Tapping + to tag a song, album or artist filters already-applied tags from both the
-//      suggestion chips ([data-htag-sugg]) and the datalist (#htagsugg).
+//      suggestion chips ([data-htag-sugg]) and the datalist (#htagsugg-<scope>).
 //   2. Typing "#Late-Night" normalizes to "late-night" in PUT /tags; typing "#" alone sends nothing;
 //      a failed suggestion chip tap leaves heroDrafts clean across a subsequent redraw.
 //   3. On song/album/artist pages, Play on… (#izone) marks the active zone (aria-checked="true"),
@@ -227,7 +227,8 @@ async function runCase(browser, cfg) {
   const plBusy = await until(() => page.evaluate(() => { const b = document.querySelector('#plzone'); return !!b && b.classList.contains('is-spinning') && b.getAttribute('aria-busy') === 'true'; }));
   check(!!plBusy && await until(() => playedOn === 'z-study'), `${cfg.label}: it plays on the zone picked and the button is busy meanwhile (${playedOn})`);
   await page.goBack();
-  const leftPlay = await until(() => page.evaluate(() => new URL(location.href).pathname === '/artist/lib-11'), 3000);
+  // (that page was loaded on its own: waitForFunction lasts over the load)
+  const leftPlay = await page.waitForFunction(() => location.pathname === '/artist/lib-11', null, { timeout: 5000 }).then(() => true, () => false);
   check(!!leftPlay, `${cfg.label}: Back while Play on… is in flight leaves the page (${new URL(page.url()).pathname})`);
   releasePl();
   await fx.go(page, '/playlist/c1');
@@ -307,16 +308,17 @@ async function runCase(browser, cfg) {
   await page.waitForSelector('[data-sitem="playlist:pl1"]');
   await page.click('[data-sitem="playlist:pl1"]');
   await page.waitForSelector('#amenu');
+  // (the service's part of Settings, Music services, and its playlist share one address: the entry's view tells them apart)
+  const onItem = await page.evaluate(() => history.state.v);
   await page.route('**/v1/playlists', uriPlRoute);
   await page.click('#amenu');
   await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
   await page.locator('.popover.menu .pop-item').filter({ hasText: /^Add to (playlist|collection)/ }).click();
   await page.goBack();
-  const leftSrcItem = await until(() => page.evaluate(() => location.pathname === '/sources/tidal'), 3000);
-  relUriPl();
-  await sleep(250);
+  const leftSrcItem = onItem === 'source-item' && await until(() => page.evaluate(() => history.state.v === 'settings' && !history.state.transient && !!document.querySelector('[data-sitem="playlist:pl1"]')), 3000);
+  await fx.landed(page, /\/v1\/playlists$/, relUriPl);
   const uriDlg = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
-  check(!!leftSrcItem && uriDlg === 0, `${cfg.label}: Back while uriMenu loads leaves source-item without opening picker (${new URL(page.url()).pathname}, dialogs=${uriDlg})`);
+  check(!!leftSrcItem && uriDlg === 0, `${cfg.label}: Back while uriMenu loads leaves source-item without opening picker (${onItem} to ${await page.evaluate(() => history.state.v)}, dialogs=${uriDlg})`);
   await page.unroute('**/v1/playlists', uriPlRoute);
   await page.unroute('**/v1/sources');
   await page.unroute('**/v1/sources/tidal/items/playlist%3Apl1');

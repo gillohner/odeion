@@ -345,6 +345,62 @@ const DESCR = {
         await context.close();
       }
     }
+
+    // 10. A menu's choice still at work: Back leaves the page and nothing opens over the page before; a jump over
+    // two pages goes no further; the menu's history entry stays until the choice made last is done
+    {
+      const T = '360 a choice at work:';
+      let otherUris = [TIDAL_TRACK, CONCERT, fx.LINK];
+      const favBody = () => ({ uris: otherUris, albums: [], artists: [], tracks: [fx.track], other: otherUris, homeserver: { connected: true, lost: false, pending: 0, stale: false } });
+      const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures: { '/playlists': { body: [] }, '/favourites': { body: favBody() }, '/discover/describe': { body: otherUris.map((u) => DESCR[u]) } } });
+      const held = {}; const hold = (k) => { held[k] = {}; held[k].p = new Promise((res) => { held[k].go = res; }); };
+      await page.route('**/v1/playlists', async (route) => { if (held.lists) await held.lists.p; return route.fallback(); });
+      await page.route('**/v1/favourites?*', async (route, req) => {
+        const uri = new URL(req.url()).searchParams.get('uri');
+        if (req.method() !== 'DELETE') return route.fallback();
+        if (held[uri]) await held[uri].p;
+        otherUris = otherUris.filter((x) => x !== uri);
+        state.fixtures['/favourites'] = { body: favBody() }; state.fixtures['/discover/describe'] = { body: otherUris.map((x) => DESCR[x]) };
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      });
+      const inApp = async (k) => { await page.waitForSelector(`#main .libnav [data-libnav="${k}"]`, { state: 'attached' }); await page.evaluate((x) => document.querySelector(`#main .libnav [data-libnav="${x}"]`).click(), k); await page.waitForFunction((x) => location.pathname === `/${x}`, k); };
+      const pick = async (row, label) => { await page.locator('#favother .list-row').filter({ hasText: row }).locator('[data-dmore]').click(); await page.locator('.popover.menu .pop-item').filter({ hasText: label }).click(); };
+      const now = () => page.evaluate(() => ({ path: location.pathname, open: document.querySelectorAll('dialog[open], .popover.menu:not([hidden])').length, transient: !!(history.state && history.state.transient), same: !!window.__samePage }));
+      try {
+        await fx.go(page, '/tracks');
+        await page.evaluate(() => { window.__samePage = true; });
+        await inApp('albums'); await inApp('favourites');
+        await page.waitForSelector('#favother [data-dmore="2"]');
+        hold('lists');
+        await pick('Liner notes', 'Add to collection');
+        await page.goBack();
+        await page.waitForFunction(() => location.pathname === '/albums', null, { timeout: 5000 });
+        await fx.landed(page, /\/v1\/playlists$/, held.lists.go); delete held.lists;
+        const left = await now();
+        check(left.path === '/albums' && left.open === 0 && left.same, `${T} Back while Add to collection… reads leaves Bookmarks, nothing opens over Albums (${JSON.stringify(left)})`);
+
+        await inApp('favourites');
+        await page.waitForSelector('#favother [data-dmore="2"]');
+        hold(TIDAL_TRACK); hold(CONCERT);
+        await pick('Midnight Drift', 'Remove from Bookmarks');
+        await pick('Live in Berlin', 'Remove from Bookmarks');
+        await fx.landed(page, /\/v1\/favourites$/, held[TIDAL_TRACK].go);
+        await page.waitForFunction(() => !/Midnight Drift/.test(document.querySelector('#favother').textContent));
+        const one = await now();
+        check(one.transient, `${T} the choice made first is done, the entry stays for the one still at work (${JSON.stringify(one)})`);
+        // (a jump: the browser's list of pages; two back from the menu's entry is Albums)
+        await page.evaluate(() => history.go(-2));
+        await page.waitForFunction(() => location.pathname !== '/favourites', null, { timeout: 5000 });
+        await page.waitForTimeout(400);
+        const jump = await now();
+        check(jump.path === '/albums', `${T} a jump two pages back goes no further (${JSON.stringify(jump)})`);
+        await fx.landed(page, /\/v1\/favourites$/, held[CONCERT].go);
+        check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
+      } finally {
+        for (const k of Object.values(held)) k.go();
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

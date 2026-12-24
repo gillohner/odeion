@@ -302,7 +302,7 @@
     },
   };
   const setView = (v, arg, how = 'push') => {
-    if (how !== 'pop') popTransient(true); // a page opened from a sheet takes Now playing's entry, not the sheet's
+    if (how !== 'pop') { menuLeft = false; popTransient(true); } // a page opened from a sheet takes Now playing's entry, not the sheet's
     if (popPending && how !== 'pop') return popPending.then(() => setView(v, arg, how)); // a menu's entry is still being popped
     cancelArtistReads(); // the page being left reads no more credits
     svcLibNav(); // (a page opened reads your services afresh: a sign-in made elsewhere shows at once)

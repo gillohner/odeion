@@ -423,7 +423,7 @@
     let content = $('#scontent', box);
     if (!content) { box.innerHTML = '<div id="scontent"></div>'; content = $('#scontent', box); }
     const oldTp = $('[data-splaytop]', content);
-    const prevTopIds = run.lastShown && run.lastShown.top ? searchItemIds(run.lastShown.top).ids : [];
+    const prevTopIds = run.lastShown && run.lastShown.top && top && run.lastShown.top.kind === top.kind ? searchItemIds(run.lastShown.top).ids : [];
     const sameTop = sameRun && !!top && !topInRow && prevTopIds.length > 0 && searchItemIds(top).ids.some((id) => prevTopIds.includes(id));
     const keepTpAnchor = !!(sameTop && oldTp && state.startAnchor && state.startAnchor.el === oldTp);
     const keepTpSpin = !!(sameTop && oldTp && oldTp.classList.contains('starting') && state.starting && state.starting.anchor === oldTp);

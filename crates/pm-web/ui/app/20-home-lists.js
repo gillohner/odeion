@@ -232,8 +232,9 @@
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, async () => {
           if (it.in_library && it.in_library.id != null) {
+            const gen = navGen;
             await readPlaylists();
-            if (signedOut() || accountForgotten) return;
+            if (gen !== navGen || signedOut() || accountForgotten) return;
             return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
               try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); await askPlaylists(); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
             });

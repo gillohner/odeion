@@ -138,6 +138,7 @@
   const transients = []; // { open: () => bool, close: (fromBack) => void }
   let popHandled = false; let selfPop = false; let popPending = null; let popResolve = null;
   let popWasSelf = false; // (the pop just handled was the app's own, closing a menu: popTransient)
+  let menuLeft = false; // (a closed menu's entry is still there, its item at work: Back goes past it, to the page before)
   // A layer over another (a phone's Now playing sheet) gets an entry of its own when it opens, on top of
   // the one under it. An entry pushed by back's own handler (no tap since) would make the WebView's
   // back skip the page's entry and leave the page: on Android to the app's connect page, which
@@ -158,8 +159,15 @@
     history.go(!layer && s.layer ? -2 : -1);
   };
   window.addEventListener('popstate', () => {
+    const past = menuLeft; menuLeft = false;
     if (selfPop) { selfPop = false; popHandled = true; popWasSelf = true; if (popResolve) { popResolve(); popResolve = null; } popPending = null; return; }
-    const open = transients.filter((t) => t.open()); if (!open.length) return;
+    const open = transients.filter((t) => t.open());
+    if (!open.length) {
+      // (only from that entry onto its page's own: not a jump over several pages, nor the app's own Back landing late)
+      const s = history.state || {};
+      if (past && !s.transient && (s.depth || 0) === navDepth && !(overBack && !popByPerson)) { popHandled = true; overBack = null; overUndo = null; history.back(); }
+      return;
+    }
     // A layer over another (a phone's Now playing sheet) closes alone: the next back closes what is under it
     const top = open[open.length - 1];
     // (back from the layer's own entry lands on the entry of what is under it: nothing to push again)
