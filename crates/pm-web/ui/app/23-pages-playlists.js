@@ -483,14 +483,16 @@
           $('#plzone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (isBrowser()) playAll(false); else playPlaylist(d.summary.id); } }))]);
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
-            let saved = false; let closed = false;
+            let saved = null; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)
             const here = () => state.view === 'playlist' && state.viewArg === plId;
             const refresh = async () => {
-              state.playlists = await api('GET', '/playlists').catch(() => state.playlists);
+              // (the list not read again: its name is changed in the one kept, for the sidebar and Add to collection…)
+              await api('GET', '/playlists').then((l) => { state.playlists = l; state.playlistsFailed = false; }, () => { state.playlists = state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: saved } : p)); });
               if (!here()) return; await render();
               // (a description emptied with its Edit takes its section away, and Edit with it: the
               // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
-              if (here() && lostFocus() && (key === 'description' || keyedLast)) { const to = (key === 'description' && $('#pldesc')) || $('#plmore'); if (to) to.focus({ preventScroll: true }); }
+              if (here() && gen === navGen && !(act && act.acted()) && lostFocus() && (key === 'description' || keyedLast)) { const to = (key === 'description' && $('#pldesc')) || $('#plmore'); if (to) to.focus({ preventScroll: true }); }
+              if (act) act.stop();
             };
             await choiceDialog({
               title: key === 'name' ? 'Rename collection' : 'Collection description',
@@ -499,11 +501,11 @@
               onPick: async ({ text, focusField }) => {
                 if (key === 'name' && !text) { toast('Give the collection a name', 'error'); focusField(); return false; }
                 await api('PUT', `/playlists/${d.summary.id}`, { [key]: text });
-                saved = true; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
+                saved = text; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
                 if (closed) await refresh(); // (cancelled while it was saved)
               },
             });
-            closed = true; if (saved) await refresh();
+            closed = true; act = watchAct(); if (saved != null) await refresh();
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
           const deleteCollection = async () => {

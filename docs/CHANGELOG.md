@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Renaming or describing a collection now confirms and updates even when refreshing the collections list fails, and keeps your focus where you moved it.** Emptying a description while moving elsewhere no longer pulls keyboard focus back to More. On song, album, and artist pages, expanding more sources without links moves keyboard focus forward instead of jumping backwards or dropping it. Tests: `tools/ui-playlist-description.js`, `tools/ui-item-links.js`.
+
 ### 2026-12-24
 
 - **Shared Pubky collections open and play wherever they show up.** On tag pages, Home and *Tagged alike on Pubky*, a collection someone shares opens its page here, and Play plays its songs. Search opens its page too. Before, neither worked. Songs that play only elsewhere are left out, and the message says how many. A post that is no collection says so. Test: `tools/ui-phone-shared-discovery.js`.
