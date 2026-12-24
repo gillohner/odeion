@@ -15,7 +15,7 @@ name: android
 #   player, each sent to the background.
 # - phone mode (tools/android-phone-mode.py): an APK with the `phone-mode-fixture` feature opens
 #   phone mode with no node, searches a stand-in TIDAL on the runner in its own web UI and plays
-#   the song through the app's own player in real time (API 35).
+#   the song through the app's own player in real time (API 30, 35, and 37.0 on full runs).
 # - sources-arm64: pm-sources (TIDAL and Qobuz, shared by the node and phone mode) builds and links
 #   for aarch64-linux-android.
 # On a pull request each check runs only when what it covers changed (the `changes` job), on one
@@ -652,7 +652,7 @@ jobs:
           emulator-boot-timeout: 1500
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 -I tools/android-phone-mode.py probe/app.apk /tmp/pm
+          script: python3 -I tools/android-phone-mode.py probe/app.apk /tmp/pm ${{ matrix.target == 'google_atd' && '--recents-optional' || '' }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
