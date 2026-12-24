@@ -49,6 +49,11 @@ const CONFIGS = [
       let putCalls = 0;
       let holdPut = false;
       let releasePut = null;
+      let holdDel = false;
+      let releaseDel = null;
+      let holdSugg = false;
+      let releaseSugg = null;
+      let suggAsked = 0;
       let holdGet = false;
       let releaseGet = null;
       let wsRef = null;
@@ -115,6 +120,8 @@ const CONFIGS = [
         const u = new URL(req.url());
         const m = req.method();
         if (u.pathname === '/v1/tags/suggestions') {
+          suggAsked++;
+          if (holdSugg) await new Promise((res) => { releaseSugg = res; });
           return json(r, {
             mine: [{ label: 'electronic', count: 4 }, { label: 'ambient', count: 2 }],
             following: [{ label: 'live', by: [PERSON] }],
@@ -136,6 +143,7 @@ const CONFIGS = [
           return json(r, { ok: true });
         }
         if (m === 'DELETE') {
+          if (holdDel) await new Promise((res) => { releaseDel = res; });
           const lbl = String(u.searchParams.get('label') || '').trim().toLowerCase();
           tags = tags.filter((t) => t.label !== lbl);
           return json(r, { ok: true });
@@ -287,12 +295,32 @@ const CONFIGS = [
       const awayFocus = await page.evaluate(() => document.activeElement === document.body ? 'page' : document.activeElement.id || document.activeElement.className);
       check(awayFocus === 'page', `${at}: a press outside #nppubky during the save keeps the focus from coming back (${awayFocus})`);
 
-      // 6b. Failed suggestion PUT across redraw leaves #nptagadd editable; failed form PUT after song change doesn't steal focus
-      holdPut = true; putMode = 'fail';
+      // 6b. Suggestion PUT across redraw & late /tags/suggestions keeps busy mark/focus and blocks second Enter; failure keeps #nptagadd editable
+      holdPut = true; putMode = 'fail'; holdSugg = true;
+      const askedBeforeSugg = suggAsked;
       await page.locator('#nptagsugg [data-tsugg="ambient"]').focus();
       await page.keyboard.press('Enter');
       const go2b = await until(() => releasePut); releasePut = null;
       await redraw(11, { stream_title: 'After sug redraw' });
+      const sugDuringRedraw = await page.evaluate(() => {
+        const b = document.querySelector('#nptagsugg [data-tsugg="ambient"]');
+        return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
+      });
+      check(sugDuringRedraw.ad === 'true' && sugDuringRedraw.ab === 'true' && sugDuringRedraw.busy && sugDuringRedraw.on, `${at}: [data-tsugg="ambient"] keeps busy mark and focus across redraw (${JSON.stringify(sugDuringRedraw)})`);
+      for (let k = 0; k < 100 && suggAsked === askedBeforeSugg; k++) await sleep(40);
+      await page.evaluate(() => { document.querySelector('#nptagsugg [data-tsugg="ambient"]').dataset.before = '1'; });
+      const goSugg = await until(() => releaseSugg); releaseSugg = null; holdSugg = false; if (goSugg) goSugg();
+      await page.waitForFunction(() => { const b = document.querySelector('#nptagsugg [data-tsugg="ambient"]'); return !!b && !b.dataset.before; });
+      const sugAfterLate = await page.evaluate(() => {
+        const b = document.querySelector('#nptagsugg [data-tsugg="ambient"]');
+        window.__npSecondPrevented = null;
+        b?.addEventListener('click', (e) => { window.__npSecondPrevented = e.defaultPrevented; }, { once: true });
+        return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
+      });
+      await page.keyboard.press('Enter');
+      await sleep(60);
+      const sugSecondPrevented = await page.evaluate(() => window.__npSecondPrevented);
+      check(sugAfterLate.ad === 'true' && sugAfterLate.ab === 'true' && sugAfterLate.busy && sugAfterLate.on && sugSecondPrevented === true, `${at}: [data-tsugg="ambient"] keeps busy mark across late suggestions and cancels second Enter (${JSON.stringify(sugAfterLate)}, prevented=${sugSecondPrevented})`);
       if (go2b) go2b();
       const sugFailForm = await until(() => page.evaluate(() => {
         const inp = document.querySelector('#nptagadd');
@@ -302,6 +330,25 @@ const CONFIGS = [
       }));
       check(sugFailForm && !sugFailForm.ro && !sugFailForm.dis, `${at}: failed suggestion tap across redraw keeps form editable (${JSON.stringify(sugFailForm)})`);
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+
+      // 6c. In-flight [data-nptagrm] across redraw keeps busy mark, focus, and cancels second Enter
+      holdDel = true;
+      await page.locator('#nppubky [data-nptagrm="late"]').focus();
+      await page.keyboard.press('Enter');
+      const goDel = await until(() => releaseDel); releaseDel = null;
+      await redraw(110, { stream_title: 'After rm redraw' });
+      const rmDuringRedraw = await page.evaluate(() => {
+        const b = document.querySelector('#nppubky [data-nptagrm="late"]');
+        window.__npSecondRmPrevented = null;
+        b?.addEventListener('click', (e) => { window.__npSecondRmPrevented = e.defaultPrevented; }, { once: true });
+        return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
+      });
+      await page.keyboard.press('Enter');
+      await sleep(60);
+      const rmSecondPrevented = await page.evaluate(() => window.__npSecondRmPrevented);
+      check(rmDuringRedraw.ad === 'true' && rmDuringRedraw.ab === 'true' && rmDuringRedraw.busy && rmDuringRedraw.on && rmSecondPrevented === true, `${at}: [data-nptagrm="late"] keeps busy mark across redraw and cancels second Enter (${JSON.stringify(rmDuringRedraw)}, prevented=${rmSecondPrevented})`);
+      holdDel = false; if (goDel) goDel();
+      await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="late"]')));
 
       // (refused with no redraw meanwhile: the same suggestion can be pressed again)
       holdPut = false; putMode = 'fail';

@@ -94,6 +94,21 @@ const makeTracks = () => [
       }
       await page.setViewportSize({ width: cfg.width, height: cfg.height });
 
+      let sg = null;
+      let suggAsked = 0;
+      let puts = 0;
+      let dels = 0;
+      page.on('request', (q) => {
+        const p = new URL(q.url()).pathname;
+        if (q.method() === 'PUT' && /\/v1\/tags$/.test(p)) puts++;
+        if (q.method() === 'DELETE' && /\/v1\/tags$/.test(p)) dels++;
+      });
+      await page.route('**/v1/tags/suggestions**', async (r) => {
+        suggAsked++;
+        if (sg) await sg;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [{ label: 'night', count: 2 }], following: [{ label: 'synth', by: [PK1] }], genres: [] }) });
+      });
+
       await page.route('**/v1/smart/s1/tracks', async (r) => {
         if (smartGate) await smartGate;
         return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'smart read failed' }) });
@@ -225,26 +240,72 @@ const makeTracks = () => [
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('[data-tdrm="acid"]')?.getAttribute('aria-disabled') === 'true');
       await page.focus('[data-tsugg="night"]');
+      let letSg; sg = new Promise((res) => { letSg = res; });
+      const askedForNight = suggAsked;
       relMoved(); delGate = null;
       await page.waitForFunction(() => !document.querySelector('[data-tdrm="acid"]'));
       const movedSuggFocus = await page.evaluate(() => document.activeElement?.dataset?.tsugg);
       check(movedSuggFocus === 'night', `${cfg.tag}: moving focus to [data-tsugg="night"] during slow DELETE is not stolen (${movedSuggFocus})`);
+      for (let k = 0; k < 100 && suggAsked === askedForNight; k++) await sleep(50);
+      if (suggAsked === askedForNight) throw new Error(`${cfg.tag}: /tags/suggestions was not requested after DELETE`);
 
-      // A suggestion pressed, then on to a tag above while it is saved -> the focus stays there, not on the next suggestion
+      // A suggestion pressed while /tags/suggestions arrives mid-flight keeps its busy mark & focus, drops a second Enter, and respects focus moved above
       let relNight; putGate = new Promise((res) => { relNight = res; });
+      puts = 0;
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('[data-tsugg="night"]')?.getAttribute('aria-disabled') === 'true');
+      await page.evaluate(() => { document.querySelector('[data-tsugg="night"]').dataset.before = '1'; });
+      letSg(); sg = null;
+      await page.waitForFunction(() => { const b = document.querySelector('[data-tsugg="night"]'); return !!b && !b.dataset.before; });
+      const nightAfterSugg = await page.evaluate(() => {
+        const b = document.querySelector('[data-tsugg="night"]');
+        return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
+      });
+      check(nightAfterSugg.ad === 'true' && nightAfterSugg.ab === 'true' && nightAfterSugg.busy && nightAfterSugg.on, `${cfg.tag}: [data-tsugg="night"] keeps busy mark and focus across /tags/suggestions redraw (${JSON.stringify(nightAfterSugg)})`);
+      await page.screenshot({ path: path.join(SHOTS, `${cfg.tag}-tagdlg-sugg-busy.png`) });
+      await page.evaluate(() => {
+        window.__secondPrevented = null;
+        document.querySelector('[data-tsugg="night"]')?.addEventListener('click', (e) => { window.__secondPrevented = e.defaultPrevented; }, { once: true });
+      });
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      const nightSecondPrevented = await page.evaluate(() => window.__secondPrevented);
+      check(puts === 1 && nightSecondPrevented === true, `${cfg.tag}: second Enter on redrawn [data-tsugg="night"] is cancelled and sends nothing (puts=${puts}, prevented=${nightSecondPrevented})`);
       await page.focus('[data-tdrm="warm"]');
       relNight(); putGate = null;
       await page.waitForSelector('.tagdialog [data-tdopen="night"]');
       const movedTagFocus = await page.evaluate(() => document.activeElement?.dataset?.tdrm);
       check(movedTagFocus === 'warm', `${cfg.tag}: moving to a tag while a suggestion is saved is not stolen (${movedTagFocus})`);
 
-      // Moving focus to #tdinput during a slow delete -> not stolen
+      // Remove a tag while /tags/suggestions arrives mid-flight: [data-tdrm] keeps its busy mark & focus, drops a second Enter, and respects focus moved to #tdinput
+      let letSg2; sg = new Promise((res) => { letSg2 = res; });
+      const askedForWarm = suggAsked;
+      await page.focus('[data-tdrm="night"]');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('[data-tdrm="night"]'));
+      for (let k = 0; k < 100 && suggAsked === askedForWarm; k++) await sleep(50);
+      if (suggAsked === askedForWarm) throw new Error(`${cfg.tag}: /tags/suggestions was not requested after removing night`);
       let relLast; delGate = new Promise((res) => { relLast = res; });
+      dels = 0;
       await page.focus('[data-tdrm="warm"]');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('[data-tdrm="warm"]')?.getAttribute('aria-disabled') === 'true');
+      await page.evaluate(() => { document.querySelector('[data-tdrm="warm"]').dataset.before = '1'; });
+      letSg2(); sg = null;
+      await page.waitForFunction(() => { const b = document.querySelector('[data-tdrm="warm"]'); return !!b && !b.dataset.before; });
+      const warmAfterSugg = await page.evaluate(() => {
+        const b = document.querySelector('[data-tdrm="warm"]');
+        return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
+      });
+      check(warmAfterSugg.ad === 'true' && warmAfterSugg.ab === 'true' && warmAfterSugg.busy && warmAfterSugg.on, `${cfg.tag}: [data-tdrm="warm"] keeps busy mark and focus across /tags/suggestions redraw (${JSON.stringify(warmAfterSugg)})`);
+      await page.evaluate(() => {
+        window.__secondPrevented = null;
+        document.querySelector('[data-tdrm="warm"]')?.addEventListener('click', (e) => { window.__secondPrevented = e.defaultPrevented; }, { once: true });
+      });
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      const warmSecondPrevented = await page.evaluate(() => window.__secondPrevented);
+      check(dels === 1 && warmSecondPrevented === true, `${cfg.tag}: second Enter on redrawn [data-tdrm="warm"] is cancelled and sends nothing (dels=${dels}, prevented=${warmSecondPrevented})`);
       await page.focus('#tdinput');
       relLast(); delGate = null;
       await page.waitForFunction(() => !document.querySelector('[data-tdrm="warm"]'));
