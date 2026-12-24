@@ -206,6 +206,7 @@ const K_CAROL = 'c'.repeat(52);
       let joinMode = 'fail500';
       let leaveCalls = 0;
       let allowLeave = false;
+      let leaveGate = null;
       let wsSend = null;
       const zones = [Z1, Z2];
       const GROUP = { ...Z1, id: 'group:upnp:k+alice', name: 'Studio + Living room', output: 'group:upnp:k+alice' };
@@ -226,7 +227,7 @@ const K_CAROL = 'c'.repeat(52);
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
       });
       await page.route('**/v1/presence', (r) => { presenceReads++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) }); });
-      await page.route('**/v1/presence/along', (r) => {
+      await page.route('**/v1/presence/along', async (r) => {
         if (r.request().method() === 'POST') {
           joinCalls++;
           if (joinMode === 'fail500') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Presence error' }) });
@@ -234,6 +235,7 @@ const K_CAROL = 'c'.repeat(52);
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(GROUP) });
         }
         leaveCalls++;
+        if (leaveGate) await leaveGate;
         if (!allowLeave) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Could not leave' }) });
         presence = presence.map((p) => ({ ...p, mine: false }));
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
@@ -303,10 +305,20 @@ const K_CAROL = 'c'.repeat(52);
         assert.equal(leaveCalls, 0, 'an Enter still held from Listen along does not leave');
         if (w === 1280) await page.screenshot({ path: path.join(shots, 'after-along-1280.png') });
 
-        // Fail Leave via keyboard -> focus returns to #alongleave
+        // Fail Leave via keyboard -> stays focusable with aria-busy/aria-disabled while in flight, keeps focus on #alongleave on failure
+        let relLeave; leaveGate = new Promise((res) => { relLeave = res; });
         await page.keyboard.press('Enter');
         await until(() => leaveCalls === 1);
-        await until(() => page.evaluate(() => !document.querySelector('#alongleave')?.disabled));
+        const midLeave = await page.evaluate(() => {
+          const b = document.querySelector('#alongleave');
+          return b ? { active: document.activeElement?.id, dis: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null;
+        });
+        assert.equal(midLeave?.active, 'alongleave', `Leave keeps focus on #alongleave while in flight (${JSON.stringify(midLeave)})`);
+        assert.ok(midLeave && !midLeave.dis && midLeave.busy === 'true' && midLeave.ariaDis === 'true', `Leave marks aria-busy/aria-disabled without disabling (${JSON.stringify(midLeave)})`);
+        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(120); await page.keyboard.up('Enter');
+        assert.equal(leaveCalls, 1, 'held Enter on busy #alongleave sends no duplicate leave');
+        relLeave(); leaveGate = null;
+        await until(() => page.evaluate(() => { const b = document.querySelector('#alongleave'); return !!b && !b.disabled && b.getAttribute('aria-busy') !== 'true'; }));
         const afterLeaveErr = await page.evaluate(() => document.activeElement?.id);
         assert.equal(afterLeaveErr, 'alongleave', `focus returns to #alongleave on failure (${afterLeaveErr})`);
 

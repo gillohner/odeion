@@ -226,6 +226,7 @@
   let acidChecking = false; let acidHad = false; // (Check runs: disabled, on a page drawn again too; it had the focus when it was pressed)
   let acidKept = null; // { key, said } kept across failed reads until a card is drawn or Node library is left
   let idRunning = false; // (the card drawn last showed a run going: a read that fails is asked again, so its progress comes back)
+  let idWritePromise = null; // (Write now in flight: kept across 1.5 s run redraws so focus, busy state, and single-send survive)
   const acidBusy = () => acidChecking || (Date.now() - acidTypedAt < 2000 && !!document.activeElement && document.activeElement.id === 'acidkey');
   const acidSays = (o) => (o && o.textContent && !acidChecking ? { text: o.textContent, warn: o.classList.contains('warn-text') } : null);
   // `pre`: the answer the page asked for with its other parts ({ st } or { err }), used unless a
@@ -283,8 +284,8 @@
     const unsure = ph === 'needs_review' && c.suggested ? `<p class="small muted idsub" id="idunsure">${n(c.suggested)} ${c.suggested === 1 ? 'song' : 'songs'} unsure (optional): songs play and show as usual, identified or not.</p>` : '';
     // Unsure songs whose files the node can't find now (a share offline, a folder moved): not counted above, as on Confirm matches
     const offline = c.suggested_missing ? `<p class="small muted" id="idmissing">${n(c.suggested_missing)} more unsure ${c.suggested_missing === 1 ? 'song’s file is' : 'songs’ files are'} out of reach now (a share offline or a folder moved); they wait until the files are back.</p>` : '';
-    // A switch or an AcoustID control with the keyboard on it keeps it through the redraw (its own change, or the 1.5 s one during a run)
-    const keepSw = ['idauto', 'idwrite', 'acidkey', 'acidcheck', 'acidsave', 'acidclear'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
+    // A switch, Write now, or an AcoustID control with the keyboard on it keeps it through the redraw (its own change, or the 1.5 s one during a run)
+    const keepSw = ['idauto', 'idwrite', 'acidkey', 'acidcheck', 'acidsave', 'acidclear', 'idwritenow'].find((id) => document.activeElement && document.activeElement.id === id && box.contains(document.activeElement));
     const ak1 = $('#acidkey', box);
     const keepAk = ak1 && ak1.value ? { val: ak1.value, focused: document.activeElement === ak1, s: ak1.selectionStart, e: ak1.selectionEnd, dir: ak1.selectionDirection } : ak1 ? null : preAk;
     const said = $('#acidcheck', box) ? acidSays($('#acidout', box)) : preSaid;
@@ -346,11 +347,24 @@
       chk.onclick = async () => { acidChecking = true; acidHad = document.activeElement === chk; const k = $('#acidkey').value.trim(); say('Checking…', false, true); let r; try { r = await api('POST', '/library/identify/key/check', k ? { acoustid_key: k } : {}); } catch (e) { r = { detail: e.message, ok: false }; } acidChecking = false; say(r.detail, !r.ok, false); acidHad = false; };
       const clr = $('#acidclear'); if (clr) clr.onclick = () => saveKey('');
     }
-    // (Save key waits for a key again once it is saved, Remove goes with the key: Check has the focus then)
-    if (keepSw && lostFocus()) { const b = $(`#${keepSw}`, box); const to = b && !b.disabled ? b : $('#acidcheck', box); if (to) to.focus({ preventScroll: true }); }
+    // (Save key waits for a key again once it is saved, Remove goes with the key: Check has the focus then; other gone controls fall back to the card title)
+    if (keepSw && lostFocus()) { const b = $(`#${keepSw}`, box); const to = b && !b.disabled ? b : (keepSw === 'acidsave' || keepSw === 'acidclear') ? $('#acidcheck', box) : null; if (to) to.focus({ preventScroll: true }); else focusCardTitle(); }
     const au = $('#idauto'); if (au) au.onchange = async () => { try { await api('PUT', '/library/identify/settings', { auto_match: au.checked }); toast(au.checked ? 'New songs are matched after each scan, and clear unsure ones settled' : 'Songs are matched only when you press Identify, and every unsure one waits for you'); renderIdentify(); } catch (e) { toast(e.message, 'error'); au.checked = !au.checked; } };
     const wr = $('#idwrite'); if (wr) wr.onchange = async () => { try { await api('PUT', '/library/identify/settings', { write_ids: wr.checked }); toast(wr.checked ? 'IDs will be written into your files' : 'Your files stay as they are'); renderIdentify(); } catch (e) { toast(e.message, 'error'); wr.checked = !wr.checked; } };
-    const wn = $('#idwritenow'); if (wn) wn.onclick = async () => { wn.disabled = true; try { const r = await api('POST', '/library/identify/write'); toast(`${fmtCount(r.written)} file${r.written === 1 ? '' : 's'} updated${r.skipped.length ? `, ${fmtCount(r.skipped.length)} left as they were (${r.skipped[0].reason})` : ''}`); } catch (e) { toast(e.message, 'error'); } wn.disabled = false; };
+    const wn = $('#idwritenow');
+    if (wn) {
+      wn.onclick = () => {
+        if (idWritePromise) return undefined;
+        const p = (async () => {
+          try { const r = await api('POST', '/library/identify/write'); toast(`${fmtCount(r.written)} file${r.written === 1 ? '' : 's'} updated${r.skipped.length ? `, ${fmtCount(r.skipped.length)} left as they were (${r.skipped[0].reason})` : ''}`); }
+          catch (e) { toast(e.message, 'error'); }
+          finally { if (idWritePromise === p) idWritePromise = null; }
+        })();
+        idWritePromise = p;
+        return p;
+      };
+      if (idWritePromise) busy(wn, () => idWritePromise, { type: 'redrawn' });
+    }
     const run = $('#idrun'); if (run) run.onclick = async () => { try { await api('POST', '/library/identify', { retry: !c.unchecked }); renderIdentify(); } catch (e) { toast(e.message, 'error'); } };
     // Skip all unsure: marked reviewed without an identity (kept out of re-checks); undoable
     // (the node's unskip of all brings back earlier skips too: the Undo says so when there are any)

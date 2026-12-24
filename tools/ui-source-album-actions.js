@@ -152,11 +152,58 @@ async function run(browser, width, opts = {}) {
       check(!!post && JSON.stringify(uris) === JSON.stringify(tracks.map((t) => t.url)), `${tag}: ⋯ › Add to collection… › Road trip adds the album's three songs (${JSON.stringify(uris)})`);
     } else check(false, `${tag}: ⋯ › Add to collection… (no menu)`);
 
-    // The heart: its title says what a press does, aria-pressed says the state
-    await press('#aheart');
+    // The heart: its title and aria-label say what a press does, aria-pressed says the state, and
+    // pressing it updates #aheart in place without re-fetching or dropping keyboard focus
+    const itemGets0 = state.hits.filter((x) => x.m === 'GET' && x.v === '/sources/soundcloud/items/abc').length;
+    await page.evaluate(() => { window.__ahNode = document.querySelector('#aheart'); });
+    const h0 = await page.evaluate(() => { const b = document.querySelector('#aheart'); return b && { p: b.getAttribute('aria-pressed'), t: b.title, al: b.getAttribute('aria-label') }; });
+    check(h0 && h0.p === 'false' && h0.t === 'Add to Bookmarks' && h0.al === 'Add Journey to Bookmarks', `${tag}: initial ♡ has title and aria-label (${JSON.stringify(h0)})`);
+    if (mobile) await press('#aheart');
+    else { await page.focus('#aheart'); await page.keyboard.press('Enter'); }
     await page.waitForFunction(() => { const b = document.querySelector('#aheart'); return b && b.getAttribute('aria-pressed') === 'true'; }, null, { timeout: 3000 }).catch(() => {});
-    const h = await page.evaluate(() => { const b = document.querySelector('#aheart'); return b && { p: b.getAttribute('aria-pressed'), t: b.title, on: b.classList.contains('on') }; });
-    check(h && h.p === 'true' && h.t === 'Remove from Bookmarks' && h.on, `${tag}: a press on ♡ bookmarks the album and says so (${JSON.stringify(h)})`);
+    const h = await page.evaluate(() => { const b = document.querySelector('#aheart'); return b && { p: b.getAttribute('aria-pressed'), t: b.title, al: b.getAttribute('aria-label'), on: b.classList.contains('on'), same: b === window.__ahNode, active: document.activeElement?.id || '' }; });
+    const itemGets1 = state.hits.filter((x) => x.m === 'GET' && x.v === '/sources/soundcloud/items/abc').length;
+    check(h && h.p === 'true' && h.t === 'Remove from Bookmarks' && h.al === 'Remove Journey from Bookmarks' && h.on, `${tag}: a press on ♡ bookmarks the album and says so (${JSON.stringify(h)})`);
+    check(h && h.same && itemGets1 === itemGets0, `${tag}: ♡ updates in place without redrawing or re-fetching (${h && h.same}, gets ${itemGets0}->${itemGets1})`);
+    if (!mobile) check(h && h.active === 'aheart', `${tag}: ♡ keeps keyboard focus (${h && h.active})`);
+    if (width === 1280) {
+      // Leaving source-item while setFavourite is in flight must not fail or redraw the new page
+      let relFav; const favHold = new Promise((res) => { relFav = res; });
+      await page.route('**/v1/favourites**', async (r) => {
+        if (r.request().method() === 'DELETE') { await favHold; favs = []; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({}) }); }
+        return r.fallback();
+      });
+      await page.click('#aheart');
+      await page.waitForTimeout(100);
+      await page.click('.nav-item[data-view="home"]');
+      await page.waitForFunction(() => location.pathname === '/' && !!document.querySelector('#main h2'), null, { timeout: 3000 });
+      await page.evaluate(() => { window.__homeH2 = document.querySelector('#main h2'); });
+      relFav();
+      await page.waitForTimeout(250);
+      check(await page.evaluate(() => location.pathname === '/' && document.querySelector('#main h2') === window.__homeH2), `${tag}: leaving source-item during Bookmark toggle does not redraw Home`);
+
+      // Leaving Radio while saving a station is in flight must not redraw Home either
+      let relSave; const saveHold = new Promise((res) => { relSave = res; });
+      await page.route('**/v1/radio/search*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [{ id: 'st1', name: 'FIP', url: 'https://fip.example/stream', country: 'FR', tags: ['eclectic'] }] }) }));
+      await page.route('**/v1/radio/stations', async (r) => {
+        if (r.request().method() === 'PUT') { await saveHold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) }); }
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [] }) });
+      });
+      await page.click('.nav-item[data-view="radio"]');
+      await page.waitForSelector('#rq');
+      await page.fill('#rq', 'FIP');
+      await page.click('#rsearch');
+      await page.waitForSelector('[data-st-save="st1"]');
+      await page.click('[data-st-save="st1"]');
+      await page.waitForTimeout(100);
+      await page.click('.nav-item[data-view="home"]');
+      await page.waitForFunction(() => location.pathname === '/' && !!document.querySelector('#main h2'), null, { timeout: 3000 });
+      await page.evaluate(() => { window.__homeH2 = document.querySelector('#main h2'); });
+      relSave();
+      await page.waitForFunction(() => /Station saved/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(200);
+      check(await page.evaluate(() => location.pathname === '/' && document.querySelector('#main h2') === window.__homeH2), `${tag}: leaving Radio while Save is in flight does not redraw Home`);
+    }
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally { await context.close(); }
 }
