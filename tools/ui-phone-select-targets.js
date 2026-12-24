@@ -51,6 +51,10 @@ const fixtures = {
   },
 };
 
+// The page's foot has the room of the Select bar as it is now: larger text makes the bar higher, and the
+// app gives the page that height (--selbar) a frame later. Until then the last row can stay under the bar
+const barRoom = (page) => page.waitForFunction(() => { const b = document.querySelector('.selbar'); return !!b && b.offsetHeight > 0 && parseFloat(document.documentElement.style.getPropertyValue('--selbar')) === b.offsetHeight; });
+
 const boxReach = (page, sel) => page.evaluate((s) => {
   const el = document.querySelector(s);
   if (!el) return null;
@@ -131,7 +135,7 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         if (cfg.zoom > 1) {
           await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${cfg.zoom * 100}%; text-size-adjust: ${cfg.zoom * 100}%; }` });
         }
-        await page.waitForFunction(() => parseFloat(document.documentElement.style.getPropertyValue('--selbar')) > 0);
+        await barRoom(page);
 
         // Check Select pill right padding on phone
         const selInfo = await page.evaluate(() => {
@@ -199,7 +203,7 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         if (cfg.zoom > 1) {
           await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${cfg.zoom * 100}%; text-size-adjust: ${cfg.zoom * 100}%; }` });
         }
-        await page.waitForFunction(() => parseFloat(document.documentElement.style.getPropertyValue('--selbar')) > 0);
+        await barRoom(page);
 
         const t0 = await boxReach(page, '#favsongs [data-i="0"] .selbox');
         const t1 = await boxReach(page, '#favsongs [data-i="1"] .selbox');
