@@ -297,6 +297,8 @@
   const phoneRemoteMode = () => typeof shellMode === 'function' && shellMode() === 'phone' && !isOffline() && !phoneMode();
   const browserPlaying = () => isBrowser() && ((!audio.paused && !audio.ended) || !!state.natOn || !!state.ytOn || !!(state.starting && state.starting.zone === BROWSER));
   const pickNodeZone = () => {
+    // Only auto-pick a room for someone who never had (or just lost) a zone in this browser.
+    if (state.zoneGroupGone || safeGetStorage('pm.zoneGone')) return null;
     const zs = Object.values(state.zones || {}).filter((z) => (state.devOutputs || !devOutput(z.output)) && zoneOpen(z) && !ownZoneHidden(z));
     if (!zs.length) return null;
     const saved = safeGetStorage('pm.zone');
@@ -322,7 +324,8 @@
       const explicitBrowser = state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || saved === BROWSER;
       if (!state.zone || isBrowser()) {
         if (explicitBrowser || browserPlaying()) { if (!state.zone) state.zone = BROWSER; return; }
-        if (state.zoneGroupGone) return;
+        const goneSaved = state.zoneGroupGone || safeGetStorage('pm.zoneGone') || '';
+        if (goneSaved) { state.zoneGroupGone = goneSaved; state.zone = ''; return; }
         if (state.wantedZone && state.zones[state.wantedZone]) {
           state.zone = state.wantedZone;
           state.wantedZoneName = state.zones[state.wantedZone].name;
@@ -366,6 +369,7 @@
           try {
             if (safeGetStorage('pm.zone') === state.zone) localStorage.removeItem('pm.zone');
             if (safeGetStorage('pm.zoneGroup') === state.zone) localStorage.removeItem('pm.zoneGroup');
+            localStorage.setItem('pm.zoneGone', goneName);
           } catch {}
           state.zone = '';
           state.wantedZoneName = '';
@@ -391,6 +395,7 @@
     if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
     try {
       if (save) {
+        localStorage.removeItem('pm.zoneGone');
         localStorage.setItem('pm.zone', id);
         const sz = state.zones && state.zones[id];
         if (sz && groupMemberIds(sz).length) localStorage.setItem('pm.zoneGroup', id);
@@ -880,6 +885,12 @@
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
+  const needZone = (zid) => {
+    if (state.zones[zid]) return true;
+    toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play');
+    openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
+    return false;
+  };
   // How many of these a node zone leaves out: YouTube's player lives in this page, it can't send audio
   // to the node's zones (unless yt-dlp is on). None on This browser
   const ytLeftOut = (qitems, o) => (onBrowser(o) || (state.sources || []).some((x) => x.id === 'youtube' && x.enabled !== false && /zones/.test(x.status)) ? 0 : qitems.filter((q) => ytOf(q.uri)).length);
@@ -908,7 +919,7 @@
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
     const zid = zoneOf(o);
-    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
+    if (!needZone(zid)) return false;
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;

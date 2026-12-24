@@ -451,7 +451,7 @@
   // the zone's repeat and radio stay
   const loadZoneQueue = async (items, shuffle, o = {}) => {
     const zid = zoneOf(o);
-    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
+    if (!needZone(zid)) return false;
     const index = shuffle ? Math.floor(Math.random() * items.length) : 0;
     const wait = startWait('play', zid, items[index].title || '', true, true);
     const mine = o.mode || askMode(shufflePending, zid, shuffle);
@@ -490,7 +490,7 @@
     }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, o);
     const zid = zoneOf(o);
-    if (!state.zones[zid]) { toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play'); openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn'); return false; }
+    if (!needZone(zid)) return false;
     const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
@@ -606,18 +606,14 @@
     const shownAction = shownStale && action.action === 'toggle' ? (shownToggle && shownToggle.getAttribute('aria-label') === 'Pause' ? 'pause' : 'play') : null;
     if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && (state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || safeGetStorage('pm.zone') === BROWSER))) {
       const ok = await state.whenZonesReady(5000);
-      ensureZone();
+      if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();
       const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
       if (changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
     }
     if (isBrowser()) { browserStep(action); return; }
-    if (!state.zones[state.zone]) {
-      toast(state.zone ? 'That zone isn’t available right now' : 'Pick a zone to play');
-      openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
-      return;
-    }
+    if (!needZone(state.zone)) return;
     const zid = state.zone;
     const zt = state.zones[zid];
     if (shownAction === 'pause' && zt.transport !== 'playing') { renderBar(); return; }
@@ -695,7 +691,9 @@
     }
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
-    const zid = state.zone; askQueue(zid);
+    const zid = state.zone;
+    if (!needZone(zid)) return;
+    askQueue(zid);
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
@@ -780,7 +778,9 @@
     try {
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
-      const zid = state.zone; askQueue(zid);
+      const zid = state.zone;
+      if (!needZone(zid)) return;
+      askQueue(zid);
       const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -986,7 +986,8 @@
   const cycleRepeat = async () => {
     if (isBrowser()) { const next = REPEATS[(REPEATS.indexOf(zoneRepeat()) + 1) % REPEATS.length]; try { localStorage.setItem('pm.repeat', next); } catch { /* no storage */ } clearPreload(); maybePreloadNext(); renderModes(); return; }
     // (in the zone's turn, like a load, which carries the repeat as it is when it goes)
-    const zid = state.zone; const cur = repeatPending.has(zid) ? repeatPending.get(zid).value : zoneRepeat();
+    const zid = state.zone; if (!needZone(zid)) return;
+    const cur = repeatPending.has(zid) ? repeatPending.get(zid).value : zoneRepeat();
     const next = REPEATS[(REPEATS.indexOf(cur) + 1) % REPEATS.length];
     const mine = askMode(repeatPending, zid, next);
     // (a 204 says the node took it, not that nothing changed since: another app may have set repeat
@@ -1020,7 +1021,8 @@
       setBrowserShuffle(on); clearPreload(); maybePreloadNext(); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }
     // (one write at a time per zone, in the order pressed: the last press is the node's last word)
-    const zid = state.zone; const on = !(shufflePending.has(zid) ? shufflePending.get(zid).value : zoneShuffle());
+    const zid = state.zone; if (!needZone(zid)) return;
+    const on = !(shufflePending.has(zid) ? shufflePending.get(zid).value : zoneShuffle());
     const mine = askMode(shufflePending, zid, on); // (the press shows at once)
     try { await zoneOp(zid, (t) => setZoneShuffle(on, zid, t.signal)); refreshQueue(); } catch (e) { toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
   };

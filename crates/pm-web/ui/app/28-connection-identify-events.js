@@ -138,10 +138,15 @@
     if (!link.downSince) link.downSince = Date.now();
     scheduleRetry(); showDown();
   };
+  const clearWakePong = () => {
+    clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+    if (link.wakeDone) { link.wakeDone(); link.wakeDone = null; }
+    link.wakePongP = null;
+  };
   // Drop the socket without waiting for its close handshake (a dead peer may never answer).
   const dropSocket = () => {
     clearTimeout(link.connectTimer); link.connectTimer = null;
-    clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+    clearWakePong();
     const ws = link.ws; link.ws = null;
     if (ws) { ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null; try { ws.close(); } catch {} }
   };
@@ -197,7 +202,7 @@
     state.zones = nextZones;
     noteRemovedGroups(oldZones, nextZones, prevZoneId);
     markZonesSeen();
-    const applied = await syncZonesAfterChange({ prevZoneId, oldZones, reason });
+    const applied = syncZonesAfterChange({ prevZoneId, oldZones, reason });
     if (!applied) return;
     const nextIds = Object.keys(nextZones).sort().join(',');
     const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
@@ -656,13 +661,13 @@
         navigator.storage.persist().catch(() => {});
       }
       // Apply zones as soon as /zones answers so the player bar and zone controls go live without waiting for /me.
-      const zonesPromise = (early ? early.zones : api('GET', '/zones')).then(async (zones) => {
+      const zonesPromise = (early ? early.zones : api('GET', '/zones')).then((zones) => {
         if (!link.up && !state.zonesSeen) {
           const oldZones = state.zones || {};
           const prevZoneId = state.zone;
           state.zones = Object.fromEntries((zones || []).map((z) => [z.id, z])); markZonesSeen();
           link.httpOk = true; link.ever = true;
-          await syncZonesAfterChange({ prevZoneId, oldZones, reason: 'connect' });
+          syncZonesAfterChange({ prevZoneId, oldZones, reason: 'connect' });
         }
         return zones;
       }).catch(() => null);
@@ -675,7 +680,7 @@
       } else { try { state.me = await api('GET', '/me'); } catch (e) { if (e.status !== 404) throw e; state.me = { role: 'owner' }; } }
       document.body.classList.toggle('listener', isListener());
       drawMe().catch(() => {});
-      if (state.zonesSeen) refreshAlong();
+      if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong();
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
       if (isOwner()) {
@@ -766,7 +771,7 @@
     ws.onclose = () => {
       if (link.ws === ws) {
         clearTimeout(link.connectTimer); link.connectTimer = null;
-        clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+        clearWakePong();
         link.ws = null;
         link.wsFailures++;
         if (link.httpFallback) return;
@@ -793,11 +798,9 @@
     ws.onmessage = (m) => {
       let ev; try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === 'pong') {
-        clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
+        clearWakePong();
         link.wsFailures = 0;
         link.wakeUntil = 0;
-        if (link.wakeDone) { link.wakeDone(); link.wakeDone = null; }
-        link.wakePongP = null;
         if (ev.id === link.pingId) { link.rtt = Math.max(1, Math.round(performance.now() - link.pingSent)); link.awaiting = false; link.missed = 0; link.pongs = true; setConn('ok', nodeLabel()); }
         return;
       }
@@ -895,8 +898,7 @@
     if (phoneMode()) { renderBar(); return; }
     link.wakeUntil = now + WAKE_GRACE_MS;
     link.wakeWsRetried = false;
-    if (link.wakeDone) { link.wakeDone(); link.wakeDone = null; }
-    link.wakePongP = null;
+    clearWakePong();
     const wp = refreshStateHttp('wake').then((ok) => {
       if (!ok && !link.up && Date.now() >= link.wakeUntil) goneDown();
       if (link.wakeP === wp) link.wakeP = null;
@@ -909,9 +911,7 @@
       link.wakePongP = new Promise((resolve) => { link.wakeDone = resolve; });
       sendPing();
       link.wakePingTimer = setTimeout(() => {
-        link.wakePingTimer = null;
-        if (link.wakeDone) { link.wakeDone(); link.wakeDone = null; }
-        link.wakePongP = null;
+        clearWakePong();
         if (!link.awaiting || !link.ws) return;
         dropSocket(); link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
         openEvents();
