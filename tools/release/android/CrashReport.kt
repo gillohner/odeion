@@ -124,13 +124,13 @@ object CrashReport {
         return out.toString()
     }
 
-    /** The share sheet, for the connect page's "Share" button (called over JNI). */
+    /** The share sheet (called over JNI). */
     @JvmStatic
-    fun share(activity: Activity, text: String) {
+    fun share(activity: Activity, text: String, subject: String, title: String) {
         val send = Intent(Intent.ACTION_SEND)
             .setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Odeion crash report")
+            .putExtra(Intent.EXTRA_SUBJECT, subject)
             .putExtra(Intent.EXTRA_TEXT, text)
-        activity.startActivity(Intent.createChooser(send, "Share the crash report"))
+        activity.startActivity(Intent.createChooser(send, title))
     }
 }

@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "crash_report",
     "crash_dismiss",
     "crash_share",
+    "playback_log",
+    "playback_share",
     "native_load",
     "native_ahead",
     "native_play",

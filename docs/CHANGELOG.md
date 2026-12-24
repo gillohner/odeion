@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. With a USB DAC or USB-C headset that can play unchanged, a notification now pauses the music for its length instead of lowering it. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.
+
 ### 2026-12-24
 
 - **Tagging the song in Now playing keeps the keyboard's place.** *Add* and a suggestion keep the focus while they save, then the next suggestion or tag gets the focus, and the cursor stays where it was when the player is drawn again. An empty tag says so, and a suggestion that couldn't be saved can be pressed again (also in the Tag dialog and on a page's tags). When your tags can't be read, there is a *Try again*. Test: `tools/ui-phone-np-tags.js`.

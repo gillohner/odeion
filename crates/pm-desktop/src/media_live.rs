@@ -67,6 +67,7 @@ struct State {
     native_focus_route: Option<u64>,
     native_request: u64,
     pushed: String,
+    session_diag: Option<(bool, &'static str, &'static str, u64)>,
     art: Option<String>,
     /// The audio focus as last asked: held, and whether Android may duck it.
     focus: (bool, bool),
@@ -175,13 +176,21 @@ impl Media {
     pub fn native_changed(self: &Arc<Self>, n: &pm_app_player::Status) {
         {
             let mut st = self.state();
-            if (n.url.is_some() && n.refused.is_none()) || st.native_player.is_some() {
-                st.native_player = Some(media::NativePlayback {
-                    url: n.url.clone().unwrap_or_default(),
-                    playing: n.transport == pm_app_player::Transport::Playing,
-                    position_ms: n.position_ms,
-                    duration_ms: n.duration_ms.unwrap_or(0),
-                });
+            if ((n.url.is_some() || n.opening || n.retrying) && n.refused.is_none())
+                || st.native_player.is_some()
+            {
+                if n.url.is_none() && !n.opening && !n.retrying && n.refused.is_none() {
+                    st.native_player = None;
+                } else {
+                    st.native_player = Some(media::NativePlayback {
+                        url: n.url.clone().unwrap_or_default(),
+                        playing: n.transport == pm_app_player::Transport::Playing,
+                        opening: n.opening,
+                        retrying: n.retrying,
+                        position_ms: n.position_ms,
+                        duration_ms: n.duration_ms.unwrap_or(0),
+                    });
+                }
             }
         }
         self.push();
@@ -274,6 +283,19 @@ impl Media {
         media::session_for_zone(z, phone, scale)
     }
 
+    /// What kind of zone the session describes, without exposing its id or name in shared logs.
+    fn session_zone_kind(st: &State, zone: &str) -> &'static str {
+        if zone == media::BROWSER {
+            "browser"
+        } else if Self::phone_zone(st)
+            .and_then(|z| z.get("id").and_then(Value::as_str))
+            .is_some_and(|id| id == zone)
+        {
+            "phone"
+        } else {
+            "other"
+        }
+    }
     /// The phone's own zone, when it plays now (its id).
     fn phone_zone_playing(st: &State) -> Option<String> {
         let z = Self::phone_zone(st)?;
@@ -288,23 +310,11 @@ impl Media {
         if st
             .native_player
             .as_ref()
-            .map_or_else(|| st.page.playing(), |n| n.playing)
+            .map_or_else(|| st.page.playing(), |n| n.playing || n.opening)
         {
             v.push(media::BROWSER.into());
         }
         v
-    }
-
-    /// Whether Android may lower the phone's zone itself (shared playback): bit-perfect and
-    /// Exclusive USB can't be lowered.
-    fn ducks() -> bool {
-        !pm_out_local::usb_dac::current().is_some_and(|d| {
-            d.confirmed
-                && matches!(
-                    d.mode,
-                    pm_zones::DeviceMode::BitPerfect | pm_zones::DeviceMode::Exclusive
-                )
-        })
     }
 
     /// The session to the app's side when it changed; the cover when it is another; the audio
@@ -312,20 +322,11 @@ impl Media {
     fn push(&self) {
         let art = {
             let mut st = self.state();
-            // A zone a call paused: any command since ours (from any controller), or another state,
-            // means the listener chose, and the call's end leaves it be
+            // A zone a call paused: any command since ours (from any controller), or another state at
+            // that count, means the listener chose; an older poll (`acked < n`) stays queued.
             let zones = std::mem::take(&mut st.zones);
-            st.paused_for_now.retain(|(z, ours)| {
-                let Some(z) = zones.get(z.as_str()) else {
-                    return false;
-                };
-                let Some(ours) = ours else {
-                    return true;
-                };
-                let paused = z.get("transport").and_then(Value::as_str) == Some("paused");
-                let acked = z.get("acked").and_then(Value::as_u64).unwrap_or(0);
-                paused && acked <= *ours
-            });
+            st.paused_for_now
+                .retain(|(z, ours)| media::keep_paused_for_now(zones.get(z.as_str()), *ours));
             st.zones = zones;
             let s = Self::session(&st);
             let json = serde_json::to_string(&s).unwrap_or_default();
@@ -337,20 +338,43 @@ impl Media {
             if let Some(a) = &art {
                 st.art = a.clone();
             }
-            let native = st.native_player.as_ref().is_some_and(|n| n.playing)
-                || crate::native::media_player().is_some_and(|p| p.focus_pending());
-            let want = native || Self::phone_zone_playing(&st).is_some() || !st.paused_for_now.is_empty();
-            let now = (want, want && Self::ducks());
+            let focus_pending = crate::native::media_player().is_some_and(|p| p.focus_pending());
+            let now = media::next_focus(
+                st.focus,
+                st.native_player.as_ref(),
+                focus_pending,
+                Self::phone_zone_playing(&st).is_some(),
+                !st.paused_for_now.is_empty(),
+                pm_out_local::usb_dac::current()
+                    .as_ref()
+                    .map(|d| d.modes.as_slice()),
+            );
             let focus = (now != st.focus).then_some(now);
             if let Some(f) = focus {
                 st.focus = f;
             }
+            let zone_kind = Self::session_zone_kind(&st, &Self::target(&st));
+            let diag_key = (s.active, zone_kind, s.state, s.duration_ms);
+            let diag_changed = st.session_diag.as_ref() != Some(&diag_key);
+            if diag_changed {
+                st.session_diag = Some(diag_key);
+            }
             // Handed over under the lock: two pushes at once (the feed, the queues) reach the
             // app's side in the order they were decided (both calls only post to its main thread)
+            if diag_changed {
+                crate::diag::record(
+                    "session",
+                    &format!(
+                        "active={} zone={} state={} pos_ms={} dur_ms={}",
+                        s.active, zone_kind, s.state, s.position_ms, s.duration_ms
+                    ),
+                );
+            }
             if changed {
                 self.native.update(&json);
             }
             if let Some((want, ducks)) = focus {
+                crate::diag::record("focus", &format!("request want={want} ducks={ducks}"));
                 self.native.focus(want, ducks);
             }
             art
@@ -383,6 +407,7 @@ impl Media {
             Event::Page { origin, data } => self.page(&origin, &data).await,
             Event::Focus(change) => self.focus_changed(change).await,
             Event::Noisy => {
+                crate::diag::record("focus", "becoming_noisy");
                 self.native_notice("pause");
                 if let Some(p) = crate::native::media_player() {
                     p.pause_for_focus(false);
@@ -590,7 +615,8 @@ impl Media {
                 p.seek(ms);
             }
             Command::Toggle => {
-                if p.status().transport == pm_app_player::Transport::Playing {
+                let st = p.status();
+                if st.transport == pm_app_player::Transport::Playing || st.opening {
                     self.native_notice("pause");
                     p.pause();
                 } else {
@@ -676,6 +702,7 @@ impl Media {
             Err(e) => pm_app_player::LoadError {
                 refused: false,
                 overtaken: false,
+                taken: false,
                 message: format!("the app's play request did not finish: {e}"),
             },
             _ => return,
@@ -739,7 +766,12 @@ impl Media {
                 let mut st = self.state();
                 // An actual WebView fallback clears the native snapshot only once its page
                 // state arrives; a stopped native engine cannot expose stale PLAYING meanwhile.
-                if !p.native && crate::native::media_player().is_none_or(|p| p.status().url.is_none()) {
+                if !p.native
+                    && crate::native::media_player().is_none_or(|p| {
+                        let s = p.status();
+                        s.url.is_none() && !s.opening && !s.retrying
+                    })
+                {
                     st.native_player = None;
                 }
                 st.page = p;
@@ -751,8 +783,10 @@ impl Media {
     }
 
     async fn focus_changed(&self, change: i64) {
-        // Shared playback is lowered by Android itself; bit-perfect and Exclusive USB can't be
-        let action = media::focus_action(change, Self::ducks());
+        // Answer prompts according to the held focus request (not a later mode flip).
+        let held = self.state().focus;
+        let action = media::focus_action_held(change, held);
+        crate::diag::record("focus", &format!("change={change} action={action:?}"));
         tracing::info!(change, ?action, "audio focus");
         match action {
             FocusAction::PauseForNow | FocusAction::Pause => {
@@ -890,10 +924,19 @@ impl Media {
         }
     }
 
-    /// The node's page loaded: its own player starts afresh, and it hears Android's media volume.
-    pub fn page_loaded(self: &Arc<Self>) {
-        self.state().page = media::PagePlayer::default();
+    /// A real document load started: clear page/native session state until the new page reports.
+    pub fn page_started(self: &Arc<Self>) {
+        {
+            let mut st = self.state();
+            let st = &mut *st;
+            media::page_started(&mut st.page, &mut st.native_player);
+        }
         self.push();
+    }
+
+    /// A page finished loading (including `history.pushState` navigations): refresh Android's
+    /// media volume without clearing SPA session metadata.
+    pub fn page_loaded(self: &Arc<Self>) {
         self.volume_soon();
     }
 

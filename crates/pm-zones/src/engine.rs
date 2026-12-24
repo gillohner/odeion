@@ -1335,6 +1335,7 @@ impl Engine {
         if matches!(&read, Ok(b) if b.as_ref().is_none_or(|b| !b.is_empty())) {
             cur.seek_from = None;
         }
+        let had_audio = cur.gave_audio;
         if matches!(&read, Ok(Some(b)) if !b.is_empty()) {
             cur.gave_audio = true;
             self.silent.clear();
@@ -1373,6 +1374,9 @@ impl Engine {
                             return self.device_gone(why);
                         }
                         return self.fail(format!("write to {}: {e}", self.output.id()));
+                    }
+                    if !had_audio {
+                        self.dirty = true;
                     }
                 }
                 self.maybe_prefetch();

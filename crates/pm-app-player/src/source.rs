@@ -358,8 +358,10 @@ pub struct UrlSources {
     ready: Mutex<HashMap<String, Box<dyn FrameSource>>>,
     /// A copy of the URL's file on this device, when there is one.
     local: Mutex<Option<LocalCopy>>,
-    /// The URLs last opened from the copy on this device (the page says "From this phone").
+    /// Files kept on this device, and URLs last opened from them.
     from_device: Mutex<std::collections::VecDeque<String>>,
+    /// Ends streams opened by the zone itself (`open_url`) when a new choice starts or stops.
+    zone_cancel: Mutex<Cancel>,
 }
 
 /// Where a URL's file is kept on this device, if anywhere.
@@ -393,7 +395,18 @@ impl UrlSources {
             ready: Mutex::default(),
             local: Mutex::default(),
             from_device: Mutex::default(),
+            zone_cancel: Mutex::new(Cancel::new()),
         }
+    }
+
+    /// End any stream the zone opened itself (for example a handed-ahead track that stalled on read)
+    /// so a new choice never waits behind a 30 s read timeout.
+    pub(crate) fn cancel_zone_opens(&self) {
+        let prev = {
+            let mut g = self.zone_cancel.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *g, Cancel::new())
+        };
+        prev.cancel();
     }
 
     /// Files kept on this device play from there instead of the network.
@@ -440,7 +453,8 @@ impl UrlSources {
 
     /// Open and probe `url` now; `Err` says why it can't play here (the page then plays it).
     pub fn open_url(&self, url: &str) -> Result<Box<dyn FrameSource>, String> {
-        self.open_url_with(url, None, None)
+        let cancel = self.zone_cancel.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.open_url_with(url, Some(cancel), None)
     }
 
     pub(crate) fn open_url_with(

@@ -148,8 +148,8 @@
       // A break mid-song: the page's mid-song retry; a song that didn't start: its one retry; a
       // device gone (a DAC unplugged): paused, said in the bar
       else if (st.transport !== 'playing' && before === 'playing') { fire('pause'); if (st.error && !st.taken && !st.broke && st.transport === 'stopped' && st.position_ms === 0) fire('nativefailed', st.error); }
-      // The song handed ahead didn't open (the node busy): the page's one retry
-      else if (st.error && !st.taken && st.transport === 'stopped' && (!was || !was.error) && st.position_ms === 0) fire('nativefailed', st.error);
+      // The song handed ahead didn't open (the node busy), or failed while opening: the page's one retry
+      else if (st.error && !st.taken && st.transport === 'stopped' && (!was || !was.error) && st.position_ms === 0) { want = false; live = false; fire('pause'); fire('nativefailed', st.error); }
       if (was && was.duration_ms !== st.duration_ms) fire('durationchange');
       if (!was || was.position_ms !== st.position_ms) fire('timeupdate');
     });
@@ -202,6 +202,7 @@
           try { await call('native_play'); } catch (e) {
             if (tok !== seq) return;
             opening = false; want = false; if (e && e.overtaken) return;
+            if (e && e.taken) { fire('pause'); return; }
             live = false; fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: pos });
             return;
           }
@@ -229,6 +230,7 @@
         try { await call('native_load', { url: u, atMs: Math.round(at * 1000), ahead: ahead || null }); } catch (e) {
           if (tok === seq) opening = false;
           if (src !== u || tok !== seq || (e && e.overtaken)) return;
+          if (e && e.taken) { want = false; fire('pause'); return; }
           want = false; live = false;
           // Said through the engine's own events, whoever pressed play (the bar, the lock screen,
           // a retry): only what the app can't play itself goes to <audio>; anything else may pass

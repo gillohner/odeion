@@ -34,8 +34,9 @@ const ownZone = { id: 'pixel-8-net', name: 'Pixel 8 · Speaker or headphones', o
 
 // The app's side, in the page: invoke() as Tauri's, a player that plays like the app's (each song
 // `len` ms, faster than life), its status sent as the app sends it
-const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
-  window.pmDesktop = { version: '0.2.2', platform: 'android', ...(nativePlayer ? { nativePlayer: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
+const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform, noPlaybackLog }) => {
+  const plat = platform || 'android';
+  window.pmDesktop = { version: '0.2.2', platform: plat, ...(nativePlayer ? { nativePlayer: true } : {}), ...(plat === 'android' && !noPlaybackLog ? { playbackLog: true } : {}), outputs: ['net:192.168.1.20:7790/cpal:Speaker or headphones'], output: 'net:192.168.1.20:7790/cpal:Speaker or headphones' };
   const calls = window.__calls = []; window.__audioPlays = [];
   const play0 = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { window.__audioPlays.push(this.src); return play0.call(this); };
@@ -76,6 +77,8 @@ const FAKE_APP = ({ nativePlayer, len, slow, nolen }) => {
     // (__missSeek: the server refuses it; the song goes on from where it was)
     if (cmd === 'native_seek') { if (window.__missSeek) s.missed_seeks += 1; else s.position_ms = args.ms; send(); return null; }
     if (cmd === 'native_stop') { Object.assign(s, { url: null, transport: 'stopped', position_ms: 0, now_playing: null, ahead: null }); send(); return null; }
+    if (cmd === 'playback_log') { if (window.__failLog) throw new Error('Command playback_log not allowed'); return 'Odeion 0.2.2 (android) playback log\n2026-12-23 00:00:00.000 UTC [service] started (app)'; }
+    if (cmd === 'playback_share') return null;
     throw `no command ${cmd}`;
   };
   window.__TAURI_INTERNALS__ = { invoke };
@@ -391,6 +394,60 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
     n = await now(page);
     const bar = await page.evaluate(() => document.querySelector('#np').innerText);
     check(n.paused && /the node plays on this device/.test(bar), `${at}: taken by the node: paused, and the bar says why`);
+    // Node takes the output while B loads: button shows Play (not Pause), bar says why, no retry, and Play starts B
+    {
+      const rTake = await open(browser, w, { nativePlayer: true, len: 60000, slow: 400 });
+      const pTake = rTake.page;
+      await pTake.evaluate((q) => window.pmPlayer.play(q.slice(0, 1)), queue(2));
+      await waitFor(async () => (await now(pTake)).time > 0, 5000);
+      await pTake.evaluate(() => { window.__takeWhileLoading = true; });
+      await pTake.evaluate((q) => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+          if (cmd === 'native_load' && /tracks\/2\//.test(args.url || '') && window.__takeWhileLoading) {
+            window.__takeWhileLoading = false;
+            window.__app.gen = (window.__app.gen || 0) + 1;
+            window.__calls.push([cmd, args || {}]);
+            await new Promise((r) => setTimeout(r, 150));
+            Object.assign(window.__app, {
+              url: args.url,
+              transport: 'paused',
+              position_ms: args.atMs || 0,
+              taken: true,
+              error: "the node plays on this device's zone now",
+              now_playing: null,
+            });
+            window.__send();
+            throw { refused: false, overtaken: false, taken: true, message: "the node plays on this device's zone now" };
+          }
+          return invoke(cmd, args);
+        };
+        return window.pmPlayer.play(q.slice(1, 2));
+      }, queue(2));
+      await sleep(500);
+      const loadsAfterTake = (await calls(pTake, 'native_load')).length;
+      const nTake = await now(pTake);
+      const btnLabel = await pTake.getAttribute('#toggle', 'aria-label');
+      const barTake = await pTake.evaluate(() => document.querySelector('#np').innerText);
+      check(nTake.paused && btnLabel === 'Play' && /the node plays on this device/.test(barTake), `${at}: taken while loading shows Play (not Pause) and says why (${JSON.stringify({ paused: nTake.paused, btnLabel, bar: barTake.slice(0, 80) })})`);
+      await sleep(2300);
+      check((await calls(pTake, 'native_load')).length === loadsAfterTake, `${at}: taken while loading triggers no retry (${loadsAfterTake} -> ${(await calls(pTake, 'native_load')).length})`);
+      const playsBefore = (await calls(pTake, 'native_play')).length;
+      await pTake.click('#toggle');
+      const startedB = await waitFor(async () => {
+        const n2 = await now(pTake);
+        const app = await pTake.evaluate(() => ({ url: window.__app.url, transport: window.__app.transport }));
+        const playsNow = (await calls(pTake, 'native_play')).length;
+        return !n2.paused && playsNow > playsBefore && app.transport === 'playing' && app.url === fileUrl(2);
+      }, 3000);
+      const afterB = await pTake.evaluate(() => ({
+        now: window.pmPlayer.now(),
+        app: { url: window.__app.url, transport: window.__app.transport },
+        calls: window.__calls.map((x) => x[0]),
+      }));
+      check(startedB, `${at}: pressing Play after taken while loading calls native_play and starts B (${playsBefore} -> ${afterB.calls.filter((c) => c === 'native_play').length}, ${JSON.stringify(afterB)})`);
+      await rTake.context.close();
+    }
     // The phone's own zone is not a second entry
     await page.$eval('#zonebtn', (b) => b.click()); await sleep(300);
     const entries = await page.evaluate(() => [...document.querySelectorAll('#zonepop [data-zone]')].map((b) => b.dataset.zone));
@@ -568,8 +625,64 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const c = await calls(r.page);
       const ap = await r.page.evaluate(() => window.__audioPlays);
       check(c.length === 0 && ap.length === 1 && /\/v1\/library\/tracks\/1\/file/.test(ap[0]), `${at}: ${what} plays in <audio> and calls nothing (${c.length} calls, ${JSON.stringify(ap)})`);
+      if (!app) {
+        await fx.go(r.page, '/settings');
+        await r.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+        check(!await r.page.$('#pmdlogcopy') && !await r.page.$('#pmdlogshare'), `${at}: plain browser Settings hides Playback log`);
+      }
       check(!r.state.errors.length, `${at}: ${what}: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
+    }
+
+    // Settings › Playback log in Android (Copy + Share, focus retained), hidden on desktop and older Android apps
+    {
+      const r = await open(browser, w, { nativePlayer: true, len: 60000 });
+      await r.context.addInitScript(() => {
+        window.__copied = [];
+        try {
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } });
+        } catch {
+          if (navigator.clipboard) navigator.clipboard.writeText = async (t) => { window.__copied.push(t); };
+        }
+      });
+      await fx.go(r.page, '/settings/about');
+      await r.page.waitForSelector('#pmdlogcopy');
+      await r.page.focus('#pmdlogcopy');
+      await r.page.click('#pmdlogcopy');
+      await waitFor(async () => (await r.page.evaluate(() => window.__copied.length)) > 0);
+      const copied = await r.page.evaluate(() => window.__copied[0]);
+      const focusedAfterCopy = await r.page.evaluate(() => document.activeElement && document.activeElement.id);
+      await r.page.click('#pmdlogshare');
+      await waitFor(async () => (await calls(r.page, 'playback_share')).length > 0);
+      const cLog = await calls(r.page, 'playback_log');
+      const cShare = await calls(r.page, 'playback_share');
+      check(cLog.length === 1 && cShare.length === 1 && focusedAfterCopy === 'pmdlogcopy' && /\[service\] started \(app\)/.test(copied), `${at}: Android Settings Playback log copies (retaining focus) and shares (${JSON.stringify({ cLog: cLog.length, cShare: cShare.length, focusedAfterCopy })})`);
+      // On an older/restricted app that rejects playback_log, Settings shows a friendly update hint.
+      await r.page.evaluate(() => { window.__failLog = true; });
+      await noToast(r.page); await watchToasts(r.page);
+      await r.page.click('#pmdlogcopy');
+      await waitFor(() => r.page.evaluate(() => (window.__toastsSeen || []).length > 0), 3000);
+      const errToasts = await r.page.evaluate(() => window.__toastsSeen.map((x) => x.text));
+      await r.page.evaluate(() => { window.__failLog = false; });
+      check(errToasts.some((t) => /Update the Odeion app/.test(t)) && !errToasts.some((t) => /not allowed/.test(t)), `${at}: disallowed playback_log shows friendly update message (${JSON.stringify(errToasts)})`);
+      check(!r.state.errors.length, `${at}: Settings Playback log: no page errors (${r.state.errors.join(' | ')})`);
+      await r.context.close();
+
+      // Desktop hides the Playback log row altogether (no native playback log on desktop)
+      const rDesk = await open(browser, w, { nativePlayer: false, len: 60000, platform: 'linux' });
+      await fx.go(rDesk.page, '/settings/about');
+      await rDesk.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      check(!await rDesk.page.$('#pmdlogcopy') && !await rDesk.page.$('#pmdlogshare'), `${at}: Desktop Settings hides Playback log`);
+      check(!rDesk.state.errors.length, `${at}: Desktop Settings Playback log: no page errors (${rDesk.state.errors.join(' | ')})`);
+      await rDesk.context.close();
+
+      // Older Android app without playbackLog flag hides Playback log instead of failing with raw error
+      const rOld = await open(browser, w, { nativePlayer: true, len: 60000, noPlaybackLog: true });
+      await fx.go(rOld.page, '/settings/about');
+      await rOld.page.waitForFunction(() => !!document.querySelector('#settab-about') || !!document.querySelector('[data-setpanel="about"]'));
+      check(!await rOld.page.$('#pmdlogcopy') && !await rOld.page.$('#pmdlogshare'), `${at}: older Android app without playbackLog hides Playback log`);
+      check(!rOld.state.errors.length, `${at}: older Android app Settings: no page errors (${rOld.state.errors.join(' | ')})`);
+      await rOld.context.close();
     }
   }
   await browser.close();

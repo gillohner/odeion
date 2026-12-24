@@ -155,7 +155,8 @@ check("Odeion" in bundle.get("shortDescription", ""), "the app package's short d
 check("Odeion" in bundle.get("longDescription", ""), "the app package's long description says Odeion")
 has("tools/release/android/PlayerService.kt", '.setContentTitle("Odeion")', "the Android player notification says Odeion")
 has("tools/release/android/CrashReport.kt", '"Odeion $version on', "the Android crash report says Odeion")
-has("tools/release/android/CrashReport.kt", '"Odeion crash report"', "the Android crash mail subject says Odeion")
+has("crates/pm-desktop/src/lib.rs", '"Odeion crash report"', "the Android crash mail subject says Odeion")
+has("crates/pm-desktop/src/lib.rs", '"Odeion playback log"', "the Android playback log mail subject says Odeion")
 has("tools/release/android-patch.py", "Odeion", "the Android patch sets the launcher label")
 
 unit = "deploy/bare-metal/odeiond.service"

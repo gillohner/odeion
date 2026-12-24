@@ -81,7 +81,6 @@ class MediaControl private constructor() {
         private var artUrl = ""
         private var art: Bitmap? = null
         private var focusRequest: AudioFocusRequest? = null
-        private var focusDucks = true
         /// What the notification shows, and what it showed last.
         private var notifyKey = ""
         private var notified = ""
@@ -297,6 +296,7 @@ class MediaControl private constructor() {
             ms.setMetadata(md.build())
             val state = when (s.optString("state")) {
                 "playing" -> PlaybackState.STATE_PLAYING
+                "buffering" -> PlaybackState.STATE_BUFFERING
                 "paused" -> PlaybackState.STATE_PAUSED
                 else -> PlaybackState.STATE_STOPPED
             }
@@ -380,19 +380,22 @@ class MediaControl private constructor() {
             provider = null
             providerKind = ""
             notified = ""
+            // Drop MediaStyle from notification ID=1 before releasing the MediaSession so Android
+            // does not see a foreground-service notification holding a destroyed session token.
+            PlayerService.refresh(c)
             runCatching {
                 ms.isActive = false
                 ms.release()
             }
             activity?.get()?.let { if (it.mediaController?.sessionToken == ms.sessionToken) it.mediaController = null }
-            PlayerService.refresh(c)
         }
 
         /// The media notification's look for the session, or null when there is none.
         fun styled(c: Context, b: Notification.Builder): Boolean {
             val ms = session ?: return false
             val s = shown ?: return false
-            val playing = s.optString("state") == "playing"
+            val state = s.optString("state")
+            val playing = state == "playing" || state == "buffering"
             val title = s.optString("title").ifEmpty { s.optString("zone_name").ifEmpty { "Odeion" } }
             val sub = listOf(s.optString("artist"), s.optString("zone_name")).filter { it.isNotEmpty() }.joinToString(" · ")
             b.setContentTitle(title).setContentText(sub).setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -427,9 +430,7 @@ class MediaControl private constructor() {
                     abandon(am)
                     return@post
                 }
-                if (focusRequest != null && focusDucks == ducks) return@post
-                abandon(am)
-                focusDucks = ducks
+                if (focusRequest != null) return@post
                 // (Android 8 and later: the app's minSdk is 26)
                 val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(media)
@@ -466,7 +467,7 @@ class MediaControl private constructor() {
 
         fun active(): Boolean = session != null
 
-        /// The session's zone plays now.
-        fun playing(): Boolean = session != null && shown?.optString("state") == "playing"
+        /// The session's zone plays or buffers now.
+        fun playing(): Boolean = session != null && shown?.optString("state").let { it == "playing" || it == "buffering" }
     }
 }

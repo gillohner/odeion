@@ -85,7 +85,9 @@ try:
     check(service.startswith("// ") and "package to.synonym.pubkymusic" in service, "the service keeps its package")
     check('.setContentTitle("Odeion")' in service, "the player notification says Odeion")
     crash = (java / "CrashReport.kt").read_text()
-    check('"Odeion crash report"' in crash, "the crash report says Odeion")
+    check('"Odeion $version on' in crash, "the crash report says Odeion")
+    desktop_lib = (HERE.parent.parent / "crates/pm-desktop/src/lib.rs").read_text()
+    check('"Odeion crash report"' in desktop_lib, "the Android crash mail subject says Odeion")
     manifest = (app / "src" / "main" / "AndroidManifest.xml").read_text()
     check('android:name=".PubkyMusicApp"' in manifest, "the Application class keeps its name")
     activity = manifest[manifest.index('android:name=".MainActivity"'):]

@@ -356,6 +356,15 @@ impl Zone {
         self.with_queue(|q| q.add(items, at))
     }
 
+    /// Replace the queue with `items` in one queue lock and change notice, never exposing an
+    /// empty queue in between.
+    pub fn replace(&self, items: Vec<QueueItem>) -> Vec<u64> {
+        self.with_queue(|q| {
+            q.clear();
+            q.add(items, Insert::End)
+        })
+    }
+
     pub fn remove(&self, id: u64) -> bool {
         self.with_queue(|q| q.remove(id))
     }

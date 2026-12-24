@@ -12,6 +12,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod crash;
+mod diag;
 // The system's media controls on Android (the decisions; tested on every host)
 #[cfg(any(test, target_os = "android"))]
 mod media;
@@ -166,18 +167,19 @@ fn init_script(s: Option<&Settings>) -> String {
     let (origin, token) = s
         .and_then(|s| Some((s.origin()?, s.token.clone())))
         .unwrap_or_default();
-    // Android: the page's two calls to the app (`window.OdeionAndroid`) and its Media Session
-    // mirrored to the system's media controls (`media::BRIDGE_JS`)
+    // Android: the page's two calls to the app (`window.OdeionAndroid`), its Media Session
+    // mirrored to the system's media controls (`media::BRIDGE_JS`), and the playback log feature flag.
     #[cfg(target_os = "android")]
-    let bridge = media::BRIDGE_JS;
+    let (bridge, extra) = (media::BRIDGE_JS, ",playbackLog:true");
     #[cfg(not(target_os = "android"))]
-    let bridge = "";
+    let (bridge, extra) = ("", "");
     format!(
-        "(function(){{var o={o},t={t};if(o&&location.origin===o){{try{{localStorage.setItem('pm.token',t);}}catch(e){{}}}}window.pmDesktop={{version:{v},platform:{p}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t};if(o&&location.origin===o){{try{{localStorage.setItem('pm.token',t);}}catch(e){{}}}}window.pmDesktop={{version:{v},platform:{p}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(&origin).unwrap_or_default(),
         t = serde_json::to_string(&token).unwrap_or_default(),
         v = serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_default(),
         p = serde_json::to_string(std::env::consts::OS).unwrap_or_default(),
+        extra = extra,
     )
 }
 
@@ -559,9 +561,28 @@ fn crash_dismiss() {
 #[allow(unused_variables)]
 fn crash_share(app: AppHandle, text: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    return android::share_text(&app, text);
+    return android::share_text(&app, text, "Odeion crash report", "Share the crash report");
     #[cfg(not(target_os = "android"))]
     Err("copy the report instead".into())
+}
+
+/// Recent sanitized playback diagnostic events (`service`, `session`, `focus`, `transport`), for Settings.
+#[tauri::command]
+fn playback_log(webview: tauri::Webview) -> Result<String, String> {
+    native::check_page(&webview)?;
+    Ok(diag::export(env!("CARGO_PKG_VERSION"), std::env::consts::OS))
+}
+
+/// Share the playback diagnostic log through Android's share sheet (Settings › Playback log).
+#[tauri::command]
+#[allow(unused_variables)]
+fn playback_share(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    native::check_page(&webview)?;
+    let text = diag::export(env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+    #[cfg(target_os = "android")]
+    return android::share_text(&app, text, "Odeion playback log", "Share playback log");
+    #[cfg(not(target_os = "android"))]
+    Err("copy the log instead".into())
 }
 
 #[derive(Serialize)]
@@ -1466,6 +1487,8 @@ pub fn run() {
             crash_report,
             crash_dismiss,
             crash_share,
+            playback_log,
+            playback_share,
             native::native_load,
             native::native_ahead,
             native::native_play,
@@ -1541,6 +1564,10 @@ pub fn run() {
                     #[cfg(any(desktop, target_os = "android"))]
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                         native::page_changed();
+                        #[cfg(target_os = "android")]
+                        if let Some(m) = media_live::get() {
+                            m.page_started();
+                        }
                     }
                     if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                         return;

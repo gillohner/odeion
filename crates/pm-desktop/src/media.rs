@@ -357,6 +357,8 @@ pub fn session_for_page(p: &PagePlayer, zone_name: &str) -> Session {
 pub struct NativePlayback {
     pub url: String,
     pub playing: bool,
+    pub opening: bool,
+    pub retrying: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
@@ -371,6 +373,17 @@ pub fn session_for_native(p: &PagePlayer, n: &NativePlayback, volume: &Value) ->
         ms => ms,
     };
     let mut s = session_for_page(&page, "This phone");
+    // While native audio plays or opens a new song, keep Android's MediaSession active
+    // (STATE_BUFFERING counts as active in AOSP PlaybackState.isActive()) so FGS stays linked.
+    if n.opening && !n.playing {
+        s.active = true;
+        s.state = "buffering";
+        s.speed = 0.0;
+    } else if n.playing && !s.active {
+        s.active = true;
+        s.state = "playing";
+        s.speed = 1.0;
+    }
     s.can_seek = s.active && page.duration_ms > 0;
     s.volume = match volume.get("kind").and_then(Value::as_str) {
         Some("percent") => SessionVolume::Local,
@@ -386,6 +399,12 @@ pub fn session_for_native(p: &PagePlayer, n: &NativePlayback, volume: &Value) ->
         _ => SessionVolume::Fixed,
     };
     s
+}
+
+/// Reset both page and native session snapshots when a real document load starts.
+pub fn page_started(page: &mut PagePlayer, native: &mut Option<NativePlayback>) {
+    *page = PagePlayer::default();
+    *native = None;
 }
 
 /// One read-back shape for the native slider and session; no volume means no slider.
@@ -828,6 +847,65 @@ pub fn focus_action(change: i64, ducks: bool) -> FocusAction {
     }
 }
 
+pub fn focus_action_held(change: i64, held: (bool, bool)) -> FocusAction {
+    if !held.0 && change == FOCUS_LOSS_TRANSIENT_CAN_DUCK {
+        return FocusAction::Nothing;
+    }
+    focus_action(change, held.1)
+}
+
+/// Whether Android may lower the phone's audio itself: only when no DAC is attached or all
+/// modes the DAC allows are `Shared` (`BitPerfect` and `Exclusive` cannot be lowered by Android).
+pub fn ducks_for_modes(modes: Option<&[pm_app_player::DeviceMode]>) -> bool {
+    modes.is_none_or(|m| {
+        !m.iter().any(|mode| {
+            matches!(
+                mode,
+                pm_app_player::DeviceMode::BitPerfect | pm_app_player::DeviceMode::Exclusive
+            )
+        })
+    })
+}
+
+/// Whether a zone paused for a call/prompt stays queued to resume when focus comes back.
+pub fn keep_paused_for_now(zone: Option<&Value>, ours: Option<u64>) -> bool {
+    let Some(z) = zone else {
+        return false;
+    };
+    let Some(n) = ours else {
+        return true;
+    };
+    let transport = z.get("transport").and_then(Value::as_str);
+    let acked = z.get("acked").and_then(Value::as_u64).unwrap_or(0);
+    if acked < n {
+        return transport != Some("stopped");
+    }
+    transport == Some("paused") && acked <= n
+}
+
+/// Decide the next `(want, ducks)` focus state while keeping an already-held focus request stable
+/// across ducking changes (a new ducking value takes effect on the next fresh request).
+pub fn next_focus(
+    held: (bool, bool),
+    native: Option<&NativePlayback>,
+    focus_pending: bool,
+    phone_zone_playing: bool,
+    paused_for_now: bool,
+    modes: Option<&[pm_app_player::DeviceMode]>,
+) -> (bool, bool) {
+    let want = native.is_some_and(|n| n.playing || n.opening || n.retrying)
+        || focus_pending
+        || phone_zone_playing
+        || paused_for_now;
+    if !want {
+        return (false, false);
+    }
+    if held.0 {
+        return held;
+    }
+    (true, ducks_for_modes(modes))
+}
+
 /// The page's script for the app's side of the bridge, run before every page (the app's init
 /// script, on Android only): `window.OdeionAndroid` with exactly `controlling(zoneId)` and
 /// `setMediaVolume(value, kind?)`, over the app's message port (`OdeionAndroidPort`, which Android puts
@@ -883,6 +961,8 @@ mod tests {
         let n = NativePlayback {
             url: "/a".into(),
             playing: true,
+            opening: false,
+            retrying: false,
             position_ms: 42_000,
             duration_ms: 180_000,
         };
@@ -1024,6 +1104,8 @@ mod tests {
         let n = NativePlayback {
             url: "/a".into(),
             playing: true,
+            opening: false,
+            retrying: false,
             position_ms: 0,
             duration_ms: 1_000,
         };
@@ -1568,5 +1650,230 @@ mod tests {
         );
         let v = media_volume_script(42);
         assert!(v.contains("mediaVolume=p") && v.ends_with("(42);"), "{v}");
+    }
+
+    #[test]
+    fn native_playing_keeps_media_session_active_until_real_page_load() {
+        let mut page = PagePlayer::default();
+        let mut native = Some(NativePlayback {
+            url: "/a".into(),
+            playing: true,
+            opening: false,
+            retrying: false,
+            position_ms: 1_200,
+            duration_ms: 30_000,
+        });
+        let s = session_for_native(&page, native.as_ref().unwrap(), &Value::Null);
+        assert!(s.active && s.state == "playing", "{s:?}");
+        let buffering = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: true,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        let sb = session_for_native(&page, &buffering, &Value::Null);
+        assert!(sb.active && sb.state == "buffering" && sb.speed == 0.0, "{sb:?}");
+        page_started(&mut page, &mut native);
+        assert!(native.is_none());
+        assert!(!session_for_page(&page, "This phone").active);
+    }
+
+    #[test]
+    fn a_change_of_ducking_never_gives_up_a_held_focus() {
+        use pm_app_player::DeviceMode;
+
+        // Idle: no focus wanted.
+        assert_eq!(
+            next_focus((false, false), None, false, false, false, None),
+            (false, false)
+        );
+        // Opening on Exclusive USB (even before confirmed=true) starts with ducks=false.
+        let opening = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: true,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        let first = next_focus(
+            (false, false),
+            Some(&opening),
+            false,
+            false,
+            false,
+            Some(&[DeviceMode::Shared, DeviceMode::Exclusive]),
+        );
+        assert_eq!(
+            first,
+            (true, false),
+            "unconfirmed Exclusive must start non-ducking"
+        );
+
+        // Once held, a change of mode or confirmation never drops/re-requests focus.
+        assert_eq!(
+            next_focus(
+                (true, true),
+                Some(&opening),
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared, DeviceMode::Exclusive]),
+            ),
+            (true, true),
+            "held focus must not flip ducks while opening"
+        );
+        let playing = NativePlayback {
+            url: "/b".into(),
+            playing: true,
+            opening: false,
+            retrying: false,
+            position_ms: 500,
+            duration_ms: 30_000,
+        };
+        assert_eq!(
+            next_focus(
+                (true, false),
+                Some(&playing),
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared]),
+            ),
+            (true, false),
+            "held focus must not flip ducks while playing"
+        );
+        // Retry grace keeps focus held too.
+        let retrying = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: false,
+            retrying: true,
+            position_ms: 500,
+            duration_ms: 30_000,
+        };
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&retrying),
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared, DeviceMode::BitPerfect]),
+            ),
+            (true, false)
+        );
+        // Focus ends when nothing plays/opens/retries/resumes.
+        assert_eq!(
+            next_focus(
+                (true, false),
+                None,
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared]),
+            ),
+            (false, false)
+        );
+        // Next fresh request picks up the new mode.
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&playing),
+                false,
+                false,
+                false,
+                Some(&[DeviceMode::Shared]),
+            ),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn a_dac_that_can_play_unchanged_never_asks_to_be_lowered() {
+        use pm_app_player::DeviceMode;
+
+        let dac = pm_app_player::OutputDevice {
+            name: "FiiO KA17".into(),
+            kind: pm_app_player::DeviceKind::UsbDac,
+            summary: String::new(),
+            rates: vec![44_100],
+            bits: vec![16],
+            max_rate: 44_100,
+            max_bits: 16,
+            channels: 2,
+            hardware_volume: false,
+            // Nothing played on the DAC yet, so `mode` is still Shared while `modes` offers Exclusive.
+            mode: DeviceMode::Shared,
+            modes: vec![DeviceMode::Shared, DeviceMode::Exclusive],
+            ..Default::default()
+        };
+        assert!(!ducks_for_modes(Some(&dac.modes)));
+        let opening = NativePlayback {
+            url: "/a".into(),
+            playing: false,
+            opening: true,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&opening),
+                false,
+                false,
+                false,
+                Some(&dac.modes),
+            ),
+            (true, false),
+            "fresh request on a DAC offering Exclusive must not ask Android to lower it"
+        );
+        assert!(ducks_for_modes(Some(&[DeviceMode::Shared])));
+        assert!(ducks_for_modes(None));
+    }
+
+    #[test]
+    fn a_prompt_is_answered_by_the_held_request() {
+        // Held non-ducking request pauses even if today's output became Shared.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (true, false)),
+            FocusAction::PauseForNow
+        );
+        // Held ducking request lets Android duck.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (true, true)),
+            FocusAction::Nothing
+        );
+        // With no request held, a "may lower" event does nothing even when held.1 is false.
+        assert_eq!(
+            focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (false, false)),
+            FocusAction::Nothing
+        );
+    }
+
+    #[test]
+    fn a_zone_state_from_before_our_pause_keeps_the_zone_for_the_calls_end() {
+        let playing_old = serde_json::json!({ "transport": "playing", "acked": 4 });
+        let playing_same = serde_json::json!({ "transport": "playing", "acked": 5 });
+        let paused_same = serde_json::json!({ "transport": "paused", "acked": 5 });
+        let paused_newer = serde_json::json!({ "transport": "paused", "acked": 6 });
+        let playing_newer = serde_json::json!({ "transport": "playing", "acked": 6 });
+        let stopped_zero = serde_json::json!({ "transport": "stopped", "acked": 0 });
+
+        // acked < ours: zone state is from before our pause -> keep while playing/paused, drop if stopped (node restarted).
+        assert!(keep_paused_for_now(Some(&playing_old), Some(5)));
+        assert!(!keep_paused_for_now(Some(&stopped_zero), Some(5)));
+        // acked == ours: keep only while it says paused.
+        assert!(keep_paused_for_now(Some(&paused_same), Some(5)));
+        assert!(!keep_paused_for_now(Some(&playing_same), Some(5)));
+        // acked > ours: someone else chose -> drop regardless of transport.
+        assert!(!keep_paused_for_now(Some(&paused_newer), Some(5)));
+        assert!(!keep_paused_for_now(Some(&playing_newer), Some(5)));
+        // ours = None (pause request in flight): keep while zone exists; drop if zone vanished.
+        assert!(keep_paused_for_now(Some(&playing_old), None));
+        assert!(!keep_paused_for_now(None, None));
     }
 }

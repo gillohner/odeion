@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
+/// Commands always safe to allow on the app's node/offline/phone page, even without `PLAYER`.
+const DIAG_COMMANDS: &[&str] = &["playback_log", "playback_share"];
+
 /// The commands the node's page (and the offline page) may call: the player's and the
 /// downloads' (src/offline.rs). build.rs lists them with the connect page's in the app's
 /// manifest; [`allow_page`] allows only these for the page's origin.
@@ -24,6 +27,8 @@ pub const PAGE_COMMANDS: &[&str] = &[
     "native_seek",
     "native_stop",
     "native_status",
+    "playback_log",
+    "playback_share",
     "downloads_state",
     "downloads_keep",
     "downloads_remove_all",
@@ -143,14 +148,35 @@ fn push(app: &AppHandle, st: &Status) {
     if let Some(m) = crate::media_live::get() {
         m.native_changed(st);
     }
+    let active = st.transport == pm_app_player::Transport::Playing || st.opening || st.retrying;
     let playing = st.transport == pm_app_player::Transport::Playing;
-    if PLAYING.swap(playing, Ordering::SeqCst) != playing {
+    let diag = diag_line(st);
+    let transport_changed = LAST_TRANSPORT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|mut prev| {
+            let changed = *prev != diag;
+            if changed {
+                *prev = diag.clone();
+            }
+            changed
+        })
+        .unwrap_or(false);
+    if transport_changed {
+        crate::diag::record("transport", &diag);
+    }
+    let line = log_line(st);
+    let edge_changed = PLAYING.swap(active, Ordering::SeqCst) != active;
+    if edge_changed {
         #[cfg(target_os = "android")]
-        crate::android::app_playing(app, playing);
+        crate::android::app_playing(app, active);
         LOGGED_HERE.store(st.from_device, Ordering::SeqCst);
-        tracing::info!("{}", log_line(st));
+        tracing::info!("{}", line);
+    } else if transport_changed {
+        LOGGED_HERE.store(st.from_device, Ordering::SeqCst);
+        tracing::info!("{}", line);
     } else if playing && st.from_device != LOGGED_HERE.swap(st.from_device, Ordering::SeqCst) {
-        tracing::info!("{}", log_line(st));
+        tracing::info!("{}", line);
     } else if playing && LOGGED.swap(st.position_ms / 5_000, Ordering::SeqCst) != st.position_ms / 5_000 {
         // Where it is every 5 s (tools/android-endpoint.py measures the pace from these)
         tracing::info!(position_ms = st.position_ms, "the app's own player at");
@@ -160,14 +186,42 @@ fn push(app: &AppHandle, st: &Status) {
     }
 }
 
+/// Last formatted transport status line recorded in [`crate::diag`].
+static LAST_TRANSPORT: OnceLock<Mutex<String>> = OnceLock::new();
+
 /// Whether the last song logged played from the device's copy.
 static LOGGED_HERE: AtomicBool = AtomicBool::new(false);
 /// Which 5 s stretch the position was last logged in.
 static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
-/// "the app's own player: playing /v1/library/tracks/3/file, 44.1 kHz/16 → 44.1 kHz/16, path
-/// bit_perfect, to FiiO KA17 (bit_perfect)" (the URL's path only: its query has the token).
-fn log_line(st: &Status) -> String {
+fn scrub_diag_error(err: &str, device_name: Option<&str>) -> String {
+    for marker in [
+        " is no longer where this phone plays",
+        " was unplugged",
+        " is not where Android plays",
+        " went back to Android",
+        " went while going back to Android",
+        " is going back to Android",
+    ] {
+        if err.contains(marker) {
+            return "output device gone".to_string();
+        }
+    }
+    if err.starts_with("open ")
+        || err.starts_with("write to ")
+        || err.starts_with("flush: ")
+        || err.starts_with("drain: ")
+    {
+        return "output device error".to_string();
+    }
+    let mut s = err.to_string();
+    if let Some(name) = device_name.filter(|n| !n.is_empty()) {
+        s = s.replace(name, "usb");
+    }
+    s
+}
+
+fn format_line(st: &Status, include_device_name: bool) -> String {
     let what = st
         .url
         .as_deref()
@@ -186,24 +240,54 @@ fn log_line(st: &Status) -> String {
         )
     });
     let dev = st.device.as_ref().map(|d| {
+        let name = if include_device_name {
+            d.name.as_str()
+        } else {
+            "usb"
+        };
         format!(
-            ", to {} ({:?}{})",
-            d.name,
+            ", to {name} ({:?}{})",
             d.mode,
             if d.confirmed { ", confirmed" } else { "" }
         )
     });
     let here = if st.from_device { ", from this device" } else { "" };
-    format!(
-        "the app's own player: {} {what}{here}{}{}{}",
+    let state_label = if st.opening && st.transport != pm_app_player::Transport::Playing {
+        "opening".to_string()
+    } else {
         serde_json::to_value(st.transport)
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    };
+    let err = st.error.as_deref().map(|e| {
+        if include_device_name {
+            format!(" ({e})")
+        } else {
+            format!(
+                " ({})",
+                scrub_diag_error(e, st.device.as_ref().map(|d| d.name.as_str()))
+            )
+        }
+    });
+    format!(
+        "the app's own player: {} {what}{here}{}{}{}",
+        state_label,
         path.unwrap_or_default(),
         dev.unwrap_or_default(),
-        st.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default(),
+        err.unwrap_or_default(),
     )
+}
+
+/// "the app's own player: playing /v1/library/tracks/3/file, 44.1 kHz/16 → 44.1 kHz/16, path
+/// bit_perfect, to FiiO KA17 (bit_perfect)" (the URL's path only: its query has the token).
+fn log_line(st: &Status) -> String {
+    format_line(st, true)
+}
+
+/// Same transport line for the shareable playback log, without the hardware device name.
+fn diag_line(st: &Status) -> String {
+    format_line(st, false)
 }
 
 fn event_script(st: &Status) -> String {
@@ -222,12 +306,54 @@ pub fn page_changed() {
     }
 }
 
+/// Escape colons in an IPv6 bracketed host (`http://[::1]:7788` -> `http://[\:\:1]:7788/*`)
+/// so `urlpattern` does not reject `:` as a malformed named parameter and panic `tauri-utils`.
+fn remote_pattern(origin: &str) -> String {
+    let base = origin.trim_end_matches('/');
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return format!("{base}/*");
+    };
+    let escaped = if let Some(after_open) = rest.strip_prefix('[') {
+        if let Some((addr, tail)) = after_open.split_once(']') {
+            format!("[{}]{tail}", addr.replace(':', "\\:"))
+        } else {
+            rest.to_string()
+        }
+    } else {
+        rest.to_string()
+    };
+    format!("{scheme}://{escaped}/*")
+}
+
+/// Whether `page` belongs to the node, offline, or phone origin currently allowed.
+pub(crate) fn page_allowed(page: &str) -> bool {
+    let Some(origin) = url::Url::parse(page)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(|u| u.origin().ascii_serialization())
+    else {
+        return false;
+    };
+    ORIGINS.lock().unwrap_or_else(|e| e.into_inner()).has(&origin)
+}
+
+/// Reject IPC calls from pages that are no longer the active node, offline, or phone origin.
+pub(crate) fn check_page(webview: &tauri::Webview) -> Result<(), String> {
+    let page = webview.url().map(|u| u.to_string()).unwrap_or_default();
+    if page_allowed(&page) {
+        Ok(())
+    } else {
+        Err("this page cannot read the app's playback log".into())
+    }
+}
+
 /// The page at `origin` may use the player (the node's page, or the offline page, each in place
 /// of the one before): its own URLs may play, and its origin gets a capability for
-/// [`PAGE_COMMANDS`] only (Tauri keeps a capability once added; the commands check the origin).
+/// [`PAGE_COMMANDS`] (or [`DIAG_COMMANDS`] when the player is off) plus [`crate::phone::PHONE_COMMANDS`]
+/// for phone mode. Tauri keeps a capability once added; the commands check the origin.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
-    if !on() || origin.is_empty() {
+    if !cfg!(target_os = "android") || origin.is_empty() {
         return;
     }
     {
@@ -244,18 +370,23 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
         }
     }
     let mut cap = tauri::ipc::CapabilityBuilder::new(format!("page-player-{origin}"))
-        .remote(format!("{origin}/*"))
+        .remote(remote_pattern(origin))
         .window(crate::MAIN);
-    let phone: &[&str] = match page {
-        Page::Phone => crate::phone::PHONE_COMMANDS,
-        Page::Node | Page::Offline => &[],
-    };
-    for c in PAGE_COMMANDS.iter().chain(phone) {
+    for c in commands_for(page, on()) {
         cap = cap.permission(format!("allow-{}", c.replace('_', "-")));
     }
     if let Err(e) = app.add_capability(cap) {
-        tracing::warn!(%origin, "the page can't reach the app's player: {e}");
+        tracing::warn!(%origin, "the page can't reach the app's commands: {e}");
     }
+}
+
+fn commands_for(page: Page, player_on: bool) -> Vec<&'static str> {
+    let base: &[&str] = if player_on { PAGE_COMMANDS } else { DIAG_COMMANDS };
+    let phone: &[&str] = match page {
+        Page::Phone => crate::phone::PHONE_COMMANDS,
+        _ => &[],
+    };
+    base.iter().chain(phone).copied().collect()
 }
 
 /// Whether the page at `page` may play `url`: the URL is on the page's own origin, and that is
@@ -291,6 +422,7 @@ fn failed(message: impl Into<String>) -> LoadError {
     LoadError {
         refused: false,
         overtaken: false,
+        taken: false,
         message: message.into(),
     }
 }
@@ -301,6 +433,7 @@ fn not_here(message: impl Into<String>) -> LoadError {
     LoadError {
         refused: true,
         overtaken: false,
+        taken: false,
         message: message.into(),
     }
 }
@@ -317,6 +450,8 @@ pub async fn native_load(
     checked(&url, &webview).map_err(not_here)?;
     let ahead = ahead.filter(|a| checked(a, &webview).is_ok());
     let p = player().map_err(not_here)?.clone();
+    #[cfg(target_os = "android")]
+    crate::android::resume_player_service(webview.app_handle());
     tauri::async_runtime::spawn_blocking(move || p.load(&url, at_ms.unwrap_or(0), ahead.as_deref()))
         .await
         .map_err(|e| failed(e.to_string()))?
@@ -418,6 +553,8 @@ mod tests {
         let st = Status {
             url: Some("http://n/x?</script>'\"".into()),
             transport: pm_app_player::Transport::Playing,
+            opening: false,
+            retrying: false,
             position_ms: 5,
             duration_ms: None,
             ended: 2,
@@ -446,6 +583,8 @@ mod tests {
         let st = Status {
             url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret-token".into()),
             transport: pm_app_player::Transport::Playing,
+            opening: false,
+            retrying: false,
             position_ms: 0,
             duration_ms: Some(1000),
             ended: 0,
@@ -480,6 +619,29 @@ mod tests {
             here.contains("/v1/library/tracks/3/file, from this device, "),
             "{here}"
         );
+        let opening = log_line(&Status {
+            transport: pm_app_player::Transport::Stopped,
+            opening: true,
+            ..st
+        });
+        assert!(
+            opening.starts_with("the app's own player: opening /v1/library/tracks/3/file, "),
+            "{opening}"
+        );
+    }
+
+    #[test]
+    fn phone_page_keeps_phone_leave_even_without_player() {
+        let cmds = commands_for(Page::Phone, false);
+        assert!(cmds.contains(&"playback_log"));
+        assert!(cmds.contains(&"playback_share"));
+        assert!(cmds.contains(&"phone_leave"));
+        assert!(!cmds.contains(&"native_load"));
+        let node_cmds = commands_for(Page::Node, false);
+        assert!(!node_cmds.contains(&"phone_leave"));
+        let phone_on = commands_for(Page::Phone, true);
+        assert!(phone_on.contains(&"native_load"));
+        assert!(phone_on.contains(&"phone_leave"));
     }
 
     #[test]
@@ -507,6 +669,176 @@ mod tests {
         ] {
             assert_eq!(kept_track_id(no, &o), None, "{no}");
         }
+    }
+
+    #[test]
+    fn remote_pattern_escapes_ipv6_origins_for_tauri_urlpattern() {
+        for (origin, sample) in [
+            ("http://[::1]:7788", "http://[::1]:7788/v1/info"),
+            ("http://[fd00::5]:7788", "http://[fd00::5]:7788/settings"),
+            ("https://[2001:db8::1]", "https://[2001:db8::1]/"),
+            ("http://192.168.1.10:7788", "http://192.168.1.10:7788/v1/info"),
+        ] {
+            let pat = remote_pattern(origin);
+            let parsed: tauri::utils::acl::RemoteUrlPattern = pat
+                .parse()
+                .unwrap_or_else(|e| panic!("pattern {pat} rejected: {e}"));
+            assert!(
+                parsed.test(&url::Url::parse(sample).unwrap()),
+                "{pat} vs {sample}"
+            );
+            assert!(
+                !parsed.test(&url::Url::parse("http://other.example:7788/").unwrap()),
+                "{pat}"
+            );
+        }
+    }
+
+    #[test]
+    fn diag_line_omits_usb_dac_name() {
+        let f = pm_model::AudioFormat::pcm(44_100, 16, 2);
+        let mut path = pm_model::SignalPath::new();
+        path.push(pm_model::PathStage::passthrough("decode", f));
+        let st = Status {
+            url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret-token".into()),
+            transport: pm_app_player::Transport::Playing,
+            opening: false,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: Some(1000),
+            ended: 0,
+            advanced: 0,
+            error: None,
+            missed_seeks: 0,
+            refused: None,
+            taken: false,
+            broke: false,
+            from_device: false,
+            now_playing: Some(pm_app_player::Playing {
+                source_format: f,
+                output_format: f,
+                signal_path: path,
+                format: None,
+            }),
+            output: pm_app_player::OutputId::new("cpal", "Speaker"),
+            device: Some(pm_app_player::OutputDevice {
+                name: "FiiO KA17".into(),
+                kind: pm_app_player::DeviceKind::UsbDac,
+                summary: "FiiO KA17".into(),
+                rates: vec![44_100],
+                bits: vec![16],
+                max_rate: 44_100,
+                max_bits: 16,
+                channels: 2,
+                hardware_volume: false,
+                mode: pm_app_player::DeviceMode::BitPerfect,
+                modes: vec![pm_app_player::DeviceMode::BitPerfect],
+                confirmed: true,
+                format: Some(f),
+                ..Default::default()
+            }),
+        };
+        assert!(log_line(&st).contains("to FiiO KA17"), "{}", log_line(&st));
+        let diag = diag_line(&st);
+        assert!(!diag.contains("FiiO"), "{diag}");
+        assert!(diag.contains("to usb (BitPerfect, confirmed)"), "{diag}");
+        let gone_err = diag_line(&Status {
+            device: None,
+            error: Some("FiiO KA17 is no longer where this phone plays: paused".into()),
+            ..st.clone()
+        });
+        assert!(
+            !gone_err.contains("FiiO") && gone_err.contains("(output device gone)"),
+            "{gone_err}"
+        );
+        let unplug_err = diag_line(&Status {
+            device: None,
+            error: Some("FiiO KA17 was unplugged".into()),
+            ..st
+        });
+        assert!(
+            !unplug_err.contains("FiiO") && unplug_err.contains("(output device gone)"),
+            "{unplug_err}"
+        );
+    }
+
+    #[test]
+    fn diag_line_uses_fixed_text_for_any_output_or_dac_error() {
+        let st = Status {
+            url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret".into()),
+            transport: pm_app_player::Transport::Paused,
+            opening: false,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: Some(1000),
+            ended: 0,
+            advanced: 0,
+            error: None,
+            missed_seeks: 0,
+            refused: None,
+            taken: false,
+            broke: false,
+            from_device: false,
+            now_playing: None,
+            output: pm_app_player::OutputId::new("cpal", "Speaker"),
+            device: None,
+        };
+        for msg in [
+            "FiiO KA17 is no longer where this phone plays: paused",
+            "FiiO KA17 was unplugged",
+            "FiiO KA17 is not where Android plays now (busy)",
+            "FiiO KA17 went back to Android",
+            "FiiO KA17 went while going back to Android",
+            "FiiO KA17 is going back to Android: press Play again in a moment",
+        ] {
+            let line = diag_line(&Status {
+                error: Some(msg.into()),
+                ..st.clone()
+            });
+            assert!(!line.contains("FiiO"), "{msg} -> {line}");
+            assert!(
+                line.contains("(output device gone)"),
+                "expected fixed text for '{msg}': {line}"
+            );
+        }
+        for err_msg in [
+            "open cpal: FiiO KA17 busy",
+            "write to usb:1: timed out",
+            "flush: FiiO KA17 unplugged",
+            "drain: USB audio error",
+        ] {
+            let line = diag_line(&Status {
+                error: Some(err_msg.into()),
+                ..st.clone()
+            });
+            assert!(!line.contains("FiiO"), "{err_msg} -> {line}");
+            assert!(
+                line.contains("(output device error)"),
+                "expected fixed text for '{err_msg}': {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_allowed_checks_active_origins() {
+        let mut guard = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::mem::replace(
+            &mut *guard,
+            Origins {
+                node: Some("http://127.0.0.1:7788".into()),
+                offline: Some("http://127.0.0.1:41234".into()),
+                phone: Some("http://127.0.0.1:41235".into()),
+            },
+        );
+        drop(guard);
+        let ok_node = page_allowed("http://127.0.0.1:7788/settings");
+        let ok_off = page_allowed("http://127.0.0.1:41234/");
+        let ok_phone = page_allowed("http://127.0.0.1:41235/settings");
+        let bad_other = page_allowed("http://192.168.1.99:7788/settings");
+        let bad_scheme = page_allowed("tauri://localhost/index.html");
+        *ORIGINS.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+        assert!(ok_node && ok_off && ok_phone);
+        assert!(!bad_other && !bad_scheme);
     }
 
     /// Every page command is in the app's manifest (build.rs), or its capability names nothing.

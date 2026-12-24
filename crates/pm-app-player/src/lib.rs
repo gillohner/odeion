@@ -12,4 +12,4 @@ pub mod range;
 pub mod source;
 
 pub use engine::{AppPlayer, LoadError, Notify, Playing, Status, TAKEN_BY_NODE};
-pub use pm_zones::{OutputId, Transport};
+pub use pm_zones::{DeviceKind, DeviceMode, OutputDevice, OutputId, Transport};
