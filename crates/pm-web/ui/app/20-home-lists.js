@@ -662,7 +662,7 @@
     // restoration, even if the person then dismisses that control (Search followed by Escape).
     const moved = () => { focused = false; };
     // What the person types (or clears with Escape) in the filter meanwhile is what is put back
-    const typed = (e) => { if (!e.target || e.target.id !== 'filter') return; if (e.type === 'input') query = e.target.value; else if (e.key === 'Escape') query = ''; };
+    const typed = (e) => { if (!e.target || e.target.id !== 'filter') return; if (e.type === 'input') query = e.target.value; else if (escKey(e)) query = ''; };
     document.addEventListener('focusin', moved, { capture: true, once: true, signal: navCtl.signal });
     document.addEventListener('input', typed, { capture: true, signal: navCtl.signal });
     document.addEventListener('keydown', typed, { capture: true, signal: navCtl.signal });

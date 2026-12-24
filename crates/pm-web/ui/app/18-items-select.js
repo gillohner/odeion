@@ -652,9 +652,9 @@
   };
   let escOverLayer = false;
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') escOverLayer = !$('#nowplaying').hidden || !!document.querySelector('dialog[open], .fb-menu, .popover.menu:not([hidden]), #qpanel:not([hidden]), #zonepop:not([hidden]), #volpop:not([hidden]), #jobpop:not([hidden])');
+    if (escKey(e)) escOverLayer = !$('#nowplaying').hidden || !!document.querySelector('dialog[open], .fb-menu, .popover.menu:not([hidden]), #qpanel:not([hidden]), #zonepop:not([hidden]), #volpop:not([hidden]), #jobpop:not([hidden])');
   }, true);
-  document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (e.key === 'Escape' && selBar && !over && !e.defaultPrevented) { const fromSel = selBar.contains(document.activeElement) || (!!selNow && !!selNow.section && !!document.activeElement && !!document.activeElement.closest('.selbox') && selNow.section.contains(document.activeElement)); endSelect(false, fromSel || lostFocus()); } });
+  document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (escKey(e) && selBar && !over && !e.defaultPrevented) { const fromSel = selBar.contains(document.activeElement) || (!!selNow && !!selNow.section && !!document.activeElement && !!document.activeElement.closest('.selbox') && selNow.section.contains(document.activeElement)); endSelect(false, fromSel || lostFocus()); } });
   // A compact header once the page's big one scrolls away: the title and Play stay at hand
   const stickyHead = (title, onPlay) => {
     const hero = $('.hero', main); if (!hero || !window.IntersectionObserver) return;

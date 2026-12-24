@@ -296,7 +296,7 @@
   const closedReplies = new Set();
   // (a comment or reply on its way: its box, drawn again meanwhile, can't send it a second time)
   const commentsSending = new Set();
-  const commentTyping = () => $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
+  const commentTyping = () => !!$('#notesedit:not([hidden])') || $$('.comment-form textarea, #htags input[data-htag-add]').some((t) => t.value.trim() || t === document.activeElement);
   const mountComments = (sec) => {
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
@@ -567,3 +567,9 @@
   const stillLoading = (el, text, still = () => true) => setTimeout(() => { if (el && el.isConnected && still() && !el.querySelector('.still-loading')) el.insertAdjacentHTML('beforeend', `<p class="muted small still-loading" role="status">${esc(text)}</p>`); }, 2000);
   // A button that needs text in a field: disabled (with the reason) until there is some.
   const needsText = (input, btn) => { if (!input || !btn) return; const sync = () => { const empty = !input.value.trim(); btn.disabled = empty; btn.title = empty ? `Type in “${input.getAttribute('aria-label') || input.placeholder || 'the field'}” first` : ''; }; input.addEventListener('input', sync); sync(); };
+  // Escape outside an active IME composition (so Asian-script or accented candidate dismissal keeps the field).
+  const escKey = (e) => e.key === 'Escape' && !e.isComposing && e.keyCode !== 229;
+  const clearOnEsc = (f, apply = () => f.oninput(), keepOther = false) => {
+    if (!f) return;
+    f.onkeydown = (e) => { if (!escKey(e)) return; if (keepOther && f.value) e.stopPropagation(); f.value = ''; apply(); f.blur(); };
+  };

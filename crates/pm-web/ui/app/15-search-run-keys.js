@@ -324,7 +324,7 @@
     const noText = e.target.tagName === 'INPUT' && ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'].includes(e.target.type);
     const typing = (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.target.isContentEditable) && !(noText && (e.key === '/' || e.key === '?' || e.key.toLowerCase() === 'n'));
     // Escape closes what is on top: a panel or menu, else the phone's sheet, else Now playing
-    if (e.key === 'Escape') {
+    if (escKey(e)) {
       if (document.querySelector('dialog[open]')) return; // (it closes itself, and only itself)
       if (e.isTrusted && window.PM_USAGE) PM_USAGE.shortcut('escape');
       const pops = !qPanel.hidden || !$('#zonepop').hidden || !menuEl.hidden || !volPop().hidden || !jobPop().hidden;
