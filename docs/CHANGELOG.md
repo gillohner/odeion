@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **On a song's page on a phone, the dot before *more* stays with it instead of dangling on the line above.** Someone's *Recently tagged* list opens shared collections and outside links cleanly too, and tablet touch chips keep their tap reach without clipped search outlines. Test: `tools/ui-phone-recently-tagged-and-track-reach.js`.
+
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.

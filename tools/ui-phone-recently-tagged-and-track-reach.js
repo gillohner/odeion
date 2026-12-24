@@ -5,6 +5,12 @@
 //      and rows carry tabindex="0" role="button" and open on Enter.
 //   2. Layout > Phone (fine pointer, 800/650 px) on Bookmarks and Songs: .track .row-actions
 //      .icon-btn keeps its full 52x52 px (-6 px) ::before reach without being overridden to 44x48 px.
+//   3. Song page source line (.srcline): the · separator stays on the same line as [data-srcmore]
+//      inside .srcmore-wrap instead of dangling alone on line 1 at 360 px, and expands .srcrest cleanly.
+//   4. Person Recently tagged ([data-ptagged]) routes shared collections, uri/page songs, podcast/concert
+//      labels, and external links cleanly instead of /song/undefined; Follow uses shortKey fallback.
+//   5. Coarse-pointer tablet (>= 600 px) wrapped .chips keep inset: -4px reach without row overlap,
+//      and .list .list-row.kfocus shares outline-offset: -2px and rounded end corners.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-phone-recently-tagged-and-track-reach.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -217,6 +223,245 @@ async function measureBtnReach(page, sel) {
           `${cfg.name} Songs More reach >= 52x52 (${JSON.stringify(trkMore)})`);
 
         check(!state.errors.length, `${cfg.name} tracks: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 3. Song page source line .srcmore-wrap keeps middot with [data-srcmore] at 360 px
+    {
+      const srcFixtures = {
+        '/sources': {
+          body: [
+            { id: 'tidal', name: 'TIDAL', connected: true, configured: true, healthy: false },
+            { id: 'qobuz', name: 'Qobuz', connected: true, configured: true, healthy: false },
+          ],
+        },
+        '/play-order': { body: { order: ['library', 'tidal', 'qobuz'], services: [{ id: 'library', name: 'Your library', connected: true }, { id: 'tidal', name: 'TIDAL', connected: false }, { id: 'qobuz', name: 'Qobuz', connected: false }] } },
+        '/item/song/lib-1': {
+          body: {
+            ...fx.itemPage('song', 'lib-1', [fx.track]),
+            also_on: [
+              { source: 'tidal', id: 't-1', label: 'The Internet Archive — Live Music Archive', page: '/song/tidal-1', uri: fx.SONG, url: 'https://tidal.com/browse/track/1' },
+              { source: 'qobuz', id: 'q-1', label: 'Qobuz', page: '/song/qobuz-1', url: 'https://play.qobuz.com/track/1' },
+            ],
+          },
+        },
+        '/item/song/lib-1/extras': { body: { related: [], concerts: [], similar: [], collections: { count: 0, items: [] } } },
+        '/tags': { body: { tags: [], uri: fx.SONG } },
+        '/discover/uri': { body: { uri: fx.SONG, indexed: true, taggers: 0, tags: [], faces: {} } },
+        '/comments': { body: { comments: [], indexed: true } },
+        '/reviews': { body: { reviews: [] } },
+      };
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, fixtures: srcFixtures });
+      try {
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#ialso .srcmore');
+        const beforeExp = await page.evaluate(() => {
+          const wrap = document.querySelector('#ialso .srcmore-wrap');
+          const dot = wrap?.querySelector(':scope > .muted');
+          const btn = wrap?.querySelector(':scope > [data-srcmore]');
+          if (!wrap || !dot || !btn) return null;
+          const dr = dot.getBoundingClientRect();
+          const br = btn.getBoundingClientRect();
+          return {
+            sameLine: Math.abs((dr.top + dr.height / 2) - (br.top + br.height / 2)) <= 6,
+            leftOfBtn: dr.right <= br.left + 1,
+            bh: Math.round(br.height),
+          };
+        });
+        check(!!beforeExp && beforeExp.sameLine && beforeExp.leftOfBtn,
+          `360-phone .srcline: middot stays on same line as [data-srcmore] (${JSON.stringify(beforeExp)})`);
+        await page.screenshot({ path: path.join(SHOTS, 'after-360-srcline-before.png') });
+        await page.click('#ialso .srcmore');
+        await page.waitForFunction(() => !document.querySelector('#ialso [data-srcmore]') && !document.querySelector('#ialso .srcrest')?.hidden);
+        const afterExp = await page.evaluate(() => {
+          const dot = document.querySelector('#ialso .srcrest .srcmore-wrap > .muted');
+          const firstSrc = document.querySelector('#ialso .srcrest .src');
+          const lead = firstSrc?.querySelector('.lnk, span');
+          if (!dot || !firstSrc || !lead) return null;
+          const dr = dot.getBoundingClientRect();
+          const lr = lead.getBoundingClientRect();
+          return {
+            sameLine: Math.abs((dr.top + dr.height / 2) - (lr.top + lr.height / 2)) <= 8,
+            leftOfSrc: dr.right <= lr.left + 1,
+            alsoVisible: document.querySelectorAll('#ialso .srcrest .src').length,
+            docOv: document.documentElement.scrollWidth - window.innerWidth,
+            mainOv: (document.getElementById('main')?.scrollWidth || 0) - (document.getElementById('main')?.clientWidth || 0),
+          };
+        });
+        check(!!afterExp && afterExp.sameLine && afterExp.leftOfSrc && afterExp.alsoVisible === 2 && afterExp.docOv <= 0 && afterExp.mainOv <= 0,
+          `360-phone .srcline: expanded middot stays on same line without overflow (${JSON.stringify(afterExp)})`);
+        await page.screenshot({ path: path.join(SHOTS, 'after-360-srcline-wrap.png') });
+        await page.setViewportSize({ width: 320, height: 640 });
+        await textZoom(page, 2);
+        await sleep(60);
+        const z200Ov = await page.evaluate(() => ({
+          docOv: document.documentElement.scrollWidth - window.innerWidth,
+          mainOv: (document.getElementById('main')?.scrollWidth || 0) - (document.getElementById('main')?.clientWidth || 0),
+        }));
+        check(z200Ov.docOv <= 0 && z200Ov.mainOv <= 0,
+          `320-phone 200% zoom .srcline expanded long source has no horizontal overflow (${JSON.stringify(z200Ov)})`);
+        check(!state.errors.length, `360-phone .srcline: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 4. Person Recently tagged routing (shared, uri/page song, external link) + Follow empty name fallback
+    {
+      const SHID = '0000000000001';
+      const SHARED_LINK = `pubky://${PID}/pub/social/v1/posts/${SHID}`;
+      let isFollowing = false;
+      const pFixtures = {
+        [`/profiles/${PID}`]: {
+          body: {
+            id: PID,
+            name: '',
+            known: true,
+            you: false,
+            following: false,
+            followers: 2,
+            following_count: 1,
+            profile_url: `https://pubky.app/profile/${PID}`,
+            links: [],
+            tags: [],
+            tagged: [
+              { kind: 'Collection', title: 'Shared Picks', page: SHARED_LINK, image: null },
+              { kind: 'other', title: 'Liner Notes', page: 'https://example.com/notes', image: null },
+              { kind: 'song', title: 'URI Only Song', uri: fx.SONG, image: null },
+              { kind: 'podcast', title: 'Music Hour', page: '', image: null },
+              { kind: 'song', title: 'Page Only Song', page: `https://musicbrainz.org/recording/22222222-2222-2222-2222-222222222222`, image: null },
+            ],
+          },
+        },
+        [`/shared/${PID}/playlists`]: { body: [] },
+        [`/shared/${PID}/playlists/${SHID}`]: {
+          body: {
+            summary: { id: SHID, name: 'Shared Picks', link: SHARED_LINK },
+            entries: [],
+            play_from: { items: [] },
+          },
+        },
+      };
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, fixtures: pFixtures });
+      try {
+        await context.addInitScript(() => {
+          window.__openedUrls = [];
+          window.open = (u) => { window.__openedUrls.push(String(u)); return null; };
+        });
+        await page.route(`**/v1/profiles/${PID}`, async (r) => {
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...pFixtures[`/profiles/${PID}`].body, following: isFollowing }) });
+        });
+        await page.route(`**/v1/profiles/${PID}/follow`, async (r) => {
+          isFollowing = r.request().method() === 'PUT';
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ following: isFollowing }) });
+        });
+
+        await fx.go(page, `/person/${PID}`);
+        await page.waitForSelector('[data-ptagged="4"]');
+        const roles = await page.evaluate(() => [0, 1, 2, 3, 4].map((i) => ({
+          role: document.querySelector(`[data-ptagged="${i}"]`)?.getAttribute('role'),
+          ext: !!document.querySelector(`[data-ptagged="${i}"] svg`),
+          sub: document.querySelector(`[data-ptagged="${i}"] .sub`)?.textContent,
+        })));
+        check(roles[0].role === 'button' && roles[1].role === 'link' && roles[2].role === 'button' && roles[3].role === 'button' && roles[3].sub === 'Podcast' && roles[4].role === 'button',
+          `Person Recently tagged roles & labels match targets (${JSON.stringify(roles)})`);
+
+        // Clicking Page-only song opens /song/mb-...
+        await page.click('[data-ptagged="4"]');
+        const wentPageSong = await until(() => page.evaluate(() => location.pathname === '/song/mb-22222222-2222-2222-2222-222222222222'));
+        check(!!wentPageSong, `Person Recently tagged page-only song opens /song/mb-...`);
+        await fx.go(page, `/person/${PID}`);
+        await page.waitForSelector('[data-ptagged="1"]');
+
+        // Clicking external 'other' item opens URL instead of /song/undefined
+        await page.click('[data-ptagged="1"]');
+        await sleep(50);
+        const opened = await page.evaluate(() => ({ path: location.pathname, urls: window.__openedUrls }));
+        check(opened.path === `/person/${PID}` && opened.urls.includes('https://example.com/notes'),
+          `Person Recently tagged external link opens URL without 404 navigation (${JSON.stringify(opened)})`);
+
+        // Clicking URI-only song opens /song/mb-...
+        await page.click('[data-ptagged="2"]');
+        const wentSong = await until(() => page.evaluate(() => location.pathname.startsWith('/song/mb-')));
+        check(!!wentSong, `Person Recently tagged uri-only song opens /song/mb-...`);
+
+        // Clicking shared collection opens /shared/...
+        await fx.go(page, `/person/${PID}`);
+        await page.waitForSelector('[data-ptagged="0"]');
+        await page.click('[data-ptagged="0"]');
+        const wentShared = await until(() => page.evaluate((u) => location.pathname === u, `/shared/${PID}/${SHID}`));
+        check(!!wentShared, `Person Recently tagged shared collection opens /shared/...`);
+
+        // Follow with empty name uses shortKey fallback while staying on page
+        await fx.go(page, `/person/${PID}`);
+        await page.waitForSelector('#pfollow');
+        await page.click('#pfollow');
+        const toastTxt = await until(() => page.evaluate(() => {
+          const t = document.getElementById('toast');
+          return t && t.classList.contains('show') ? t.textContent : '';
+        }));
+        check(!!toastTxt && toastTxt.includes('zswn') && !toastTxt.includes('null'),
+          `Person Follow with empty name uses shortKey fallback (${JSON.stringify(toastTxt)})`);
+        const followed = await until(() => page.evaluate(() => {
+          const b = document.getElementById('pfollow');
+          return b && b.getAttribute('aria-pressed') === 'true' && b.getAttribute('aria-busy') !== 'true';
+        }));
+        check(!!followed, `Person Follow updates button to Following after empty-name Follow`);
+        check(!state.errors.length, `Person tagged/follow: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 5. Coarse-pointer tablet (>= 600 px) wrapped .chips reach trim & Search .list .list-row.kfocus outline-offset
+    {
+      const { context, page, state } = await fx.create(browser, 768, {
+        touch: true,
+        searchHits: [
+          { kind: 'person', id: PID, title: 'Ada Lovelace', subtitle: 'Curator', sources: ['pubky'] },
+          { kind: 'person', id: `${PID.slice(0, -1)}a`, title: 'Ada Two', subtitle: 'Curator', sources: ['pubky'] },
+        ],
+        fixtures: {
+          '/favourites': {
+            body: {
+              uris: [], tracks: [], albums: [], other: [],
+              artists: Array.from({ length: 10 }, (_, k) => ({ id: k + 1, name: `Artist ${k + 1} Long Name` })),
+            },
+          },
+        },
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favartists .chip');
+        const chipInset = await page.evaluate(() => {
+          const c = document.querySelector('#favartists .chip');
+          const b = getComputedStyle(c, '::before');
+          return { top: b.top, right: b.right, bottom: b.bottom, left: b.left };
+        });
+        check(chipInset.top === '-4px' && chipInset.bottom === '-4px',
+          `768-touch wrapped .chips keep -4px vertical ::before reach (${JSON.stringify(chipInset)})`);
+
+        await page.fill('#search', 'Ada');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#sresults [data-sother="person:0"]');
+        await page.focus('#search');
+        // Press ArrowDown until the Person .list-row receives .kfocus
+        let kStyle = null;
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press('ArrowDown');
+          kStyle = await page.evaluate(() => {
+            const r = document.querySelector('#sresults .list .list-row.kfocus');
+            if (!r) return null;
+            const s = getComputedStyle(r);
+            return { offset: s.outlineOffset, radiusTop: s.borderTopLeftRadius, radiusBottom: s.borderBottomLeftRadius };
+          });
+          if (kStyle) break;
+        }
+        check(kStyle && kStyle.offset === '-2px' && kStyle.radiusTop === '11px' && kStyle.radiusBottom === '0px',
+          `Search .list .list-row.kfocus uses outline-offset: -2px and rounded outer/square inner corners (${JSON.stringify(kStyle)})`);
+        check(!state.errors.length, `768-touch & kfocus: no page errors (${state.errors.join('; ')})`);
       } finally {
         await context.close();
       }

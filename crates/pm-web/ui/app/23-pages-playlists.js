@@ -81,6 +81,15 @@
           state.itemTitle = pg.name;
           const links = (pg.links || []).map((l) => `<a class="chip" href="${esc(webUrl(l.url))}" target="_blank" rel="noopener">${icon('external')} ${esc(l.title || l.url.replace(/^https?:\/\//, ''))}</a>`).join('');
           const tagged = pg.tagged || [];
+          const taggedTarget = (h) => {
+            const shared = sharedOf(h);
+            if (shared) return { view: 'shared', arg: shared };
+            const kind = h.kind === 'artist' ? 'artist' : h.kind === 'album' ? 'album' : (!h.kind || h.kind === 'song' || h.kind === 'track') ? 'song' : null;
+            const id = kind && (h.id || ((h.page || h.uri) && idOf(h.page || h.uri)));
+            if (kind && id) return { view: 'item', arg: { kind, id } };
+            return { url: h.page || h.uri || '' };
+          };
+          const taggedTargets = tagged.map(taggedTarget);
           const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-pshared="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></div>`).join('')}</div>` : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
@@ -90,11 +99,11 @@
               <div class="actions" style="margin-top:12px">${pg.you || !can('owner_music') ? '' : `<button class="btn ${pg.following ? '' : 'primary'}" id="pfollow" aria-pressed="${!!pg.following}">${pg.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}<a class="btn ghost" href="${esc(webUrl(pg.profile_url))}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a></div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
             + `<section class="section"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => `<button class="chip" data-ptag="${esc(l)}">#${esc(l)} <span class="muted">${c}</span></button>`).join('')}</div>` : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
-            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="button">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div></div>`).join('')}</div></section>` : '')
+            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => { const t = taggedTargets[k]; const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div></section>` : '')
             + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`;
           $('[data-back]', main).onclick = () => goBack('home');
           $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
-          $$('[data-ptagged]', main).forEach((r) => r.onclick = () => { const h = tagged[Number(r.dataset.ptagged)]; setView('item', { kind: h.kind === 'artist' ? 'artist' : h.kind === 'album' ? 'album' : 'song', id: h.id }); });
+          $$('[data-ptagged]', main).forEach((r) => r.onclick = () => { const t = taggedTargets[Number(r.dataset.ptagged)]; if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); });
           const trackAct = () => {
             let acted = false; const ctl = new AbortController();
             const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; // (a key still held is not a new press)
@@ -129,7 +138,8 @@
           const fb = $('#pfollow');
           if (fb) fb.onclick = async () => {
             const on = fb.getAttribute('aria-pressed') !== 'true';
-            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${pg.name}` : `Not following ${pg.name} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
+            const who = pg.name || shortKey(pid);
+            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${who}` : `Not following ${who} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
           };
           state.drawnPage = pageKey; if (place) place();
           break;
