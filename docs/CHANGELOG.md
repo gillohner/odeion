@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Editing your private notes on a song, album or artist page no longer loses unsaved text while the page loads, and Escape closes the editor.** Cancelling discards the unfinished edit instead of keeping it for next time, and pressing Escape while typing an accented or Asian-script filter in Bookmarks, Albums, Artists, Genres, Songs, Radio, Search or the tag box no longer clears, closes or drops selection. Test: `tools/ui-phone-notes-edit-and-bookmarks-filter.js`.
+
 - **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.
 - **The installed web app opens *Your tags* while the node is away,** like its other pages. Test: `tools/pwa-check.js`.
 - **Enter in *Add to collection* only takes a collection you typed in full.** Part of a name moves to the first match, so you can pick it or make a new collection. A collection with exactly that name is taken, also when others hold the same words. Test: `tools/ui-hero-tags-picker-focus.js`.

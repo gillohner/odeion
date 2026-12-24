@@ -569,7 +569,7 @@
       }
     };
     inp.onkeydown = async (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
+      if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
       if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return; // (held down, it would send a refused tag again and again)
       await submitLabel(inp.value.trim());
     };
@@ -779,6 +779,7 @@
       syncMore(); if (window.ResizeObserver) new ResizeObserver(syncMore).observe(notes);
     }
     $('#notesbtn').onclick = () => { $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } $('#notestext').focus(); };
-    $('#notescancel').onclick = () => { $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
+    $('#notescancel').onclick = () => { $('#notestext').value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
+    $('#notesedit').onkeydown = (e) => { if (escKey(e)) { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
     $('#notessave').onclick = () => save(r ? r.rating : null, $('#notestext').value.trim(), true);
   };

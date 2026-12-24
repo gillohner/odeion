@@ -246,7 +246,7 @@
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
   search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
-  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (escKey(e)) { clearTimeout(searchTimer); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
 
   // Whether the focused element got its focus from a click on it (not from the keyboard or the page)
   let pointerDown = { at: 0, target: null }, focusByPointer = false;
@@ -322,7 +322,7 @@
     const noText = e.target.tagName === 'INPUT' && ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'].includes(e.target.type);
     const typing = (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.target.isContentEditable) && !(noText && (e.key === '/' || e.key === '?' || e.key.toLowerCase() === 'n'));
     // Escape closes what is on top: a panel or menu, else the phone's sheet, else Now playing
-    if (e.key === 'Escape') {
+    if (escKey(e)) {
       if (document.querySelector('dialog[open]')) return; // (it closes itself, and only itself)
       if (e.isTrusted && window.PM_USAGE) PM_USAGE.shortcut('escape');
       const pops = !qPanel.hidden || !$('#zonepop').hidden || !menuEl.hidden || !volPop().hidden || !jobPop().hidden;

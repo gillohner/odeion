@@ -569,7 +569,7 @@
               if (state.radioAsk && state.radioAsk.q !== rqEl.value.trim()) state.radioAsk.abort();
               setTimeout(() => { const b = $('#rsearch'); if (b) b.click(); });
             }
-            else if (e.key === 'Escape' && rqEl.value) { e.preventDefault(); rqEl.value = ''; rqEl.dispatchEvent(new Event('input', { bubbles: true })); }
+            else if (escKey(e) && rqEl.value) { e.preventDefault(); rqEl.value = ''; rqEl.dispatchEvent(new Event('input', { bubbles: true })); }
           };
           needsText(rqEl, $('#rsearch'));
           rqEl.addEventListener('input', () => { if (!rqEl.value.trim()) clearResults(); });

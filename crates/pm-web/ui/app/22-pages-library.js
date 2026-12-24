@@ -365,7 +365,7 @@
           if (fEl) {
             fEl.oninput = applyFilter;
             // (Escape empties the filter; the next one ends Select, not both at once)
-            fEl.onkeydown = (e) => { if (e.key === 'Escape') { if (fEl.value) e.stopPropagation(); fEl.value = ''; applyFilter(); fEl.blur(); } };
+            clearOnEsc(fEl, applyFilter, true);
             if (fEl.value.trim()) applyFilter();
           }
           if (f.tracks.length) {
@@ -463,7 +463,7 @@
             const az = azJump(lp.sort === 'artist' ? (a) => firstLetter(a.album_artist) : (a) => firstLetter(a.title), matches, draw, none);
             if (f) {
               f.oninput = () => { const q = f.value.trim(); const list = matches(); draw(list); az(list); none(q, list.length); const c = $('.page-head .count'); if (c) c.dataset.filtered = q ? `${fmtCount(list.length)} shown` : ''; };
-              f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
+              clearOnEsc(f);
             }
           }
           state.drawnPage = 'albums'; if (kept) kept.done();
@@ -507,7 +507,7 @@
             const als = $('[data-lsort]', main); if (als) als.onchange = () => { setListPref('artists', { ...alp, sort: als.value }); return renderSortedList(als); };
             if (f) {
               f.oninput = () => { const q = f.value.trim(); const list = matches(); draw(list); az(list); none(q, list.length); const c = $('.page-head .count'); if (c) c.dataset.filtered = q ? `${fmtCount(list.length)} shown` : ''; };
-              f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
+              clearOnEsc(f);
             }
           }
           state.drawnPage = 'artists'; if (kept) kept.done();
@@ -733,7 +733,7 @@
             const cards = $$('[data-genre]', grid).map((el, k) => [el, String(genres[k].name || '').toLowerCase()]);
             const none = filterNone(grid, 'genre');
             f.oninput = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
-            f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
+            clearOnEsc(f);
           } }
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
           openTags();
@@ -918,7 +918,7 @@
                   matched(r); none(q, r.tracks.length);
                 }, 200);
               };
-              f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; f.oninput(); f.blur(); } };
+              clearOnEsc(f);
             }
             // Play all and Shuffle (from two songs, as Bookmarks and a genre have it): what is shown when
             // filtered, else every track (fetched on the press), in order or shuffled.
