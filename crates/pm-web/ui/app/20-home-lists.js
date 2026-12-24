@@ -23,21 +23,23 @@
     if (name === 'tags') return sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`;
     if (!sec.items.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>`;
     const songs = sec.items.filter((it) => it.kind === 'track');
-    const tiles = sec.items.filter((it) => it.kind === 'album' || it.kind === 'artist' || it.kind === 'podcast' || it.kind === 'playlist');
+    const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist', 'Collection'].includes(it.kind));
     const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
     return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index' }) : '')
       + (tiles.length ? `<div data-hgrid>${itemTileGrid(tiles.slice(0, full ? 60 : 12).map(asTile), 'album')}</div>` : '')
-      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div>` : '');
+      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${rowSharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${rowSharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>` : '');
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
   // drawn from: a tile opens the item's page (a song's for a track), a podcast or a playlist its site
   // (the node has item pages for songs, albums and artists only), ▶ plays it
-  const SIMILAR_KINDS = ['track', 'album', 'artist', 'podcast', 'playlist'];
-  const openDiscovered = (it) => { if (it.kind === 'podcast' || it.kind === 'playlist') return openWeb(it.page || it.uri); setView('item', { kind: homeKind(it), id: idOf(it.page || it.uri) }); };
+  const SIMILAR_KINDS = ['track', 'album', 'artist', 'podcast', 'playlist', 'Collection'];
+  const sharedCollectionOf = (it) => (it && (it.kind === 'playlist' || it.kind === 'Collection') && canOpenShared() ? sharedCollectionRef(it.page || it.uri) : null);
+  const rowSharedOf = (it) => sharedCollectionOf(it) || (it && it.kind === 'other' && canOpenShared() ? sharedCollectionRef(it.uri || it.page) : null);
+  const openDiscovered = (it) => { const shared = rowSharedOf(it); if (shared) return setView('shared', shared); if (['podcast', 'playlist', 'Collection', 'other', 'concert'].includes(it.kind)) return openWebOrTell(it.page || it.uri); setView('item', { kind: homeKind(it), id: idOf(it.page || it.uri) }); };
   const bindDiscoverTiles = (box, items) => {
     if (!box) return;
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (it) return discoverPlay(it, null, b); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
   };
   // (`held`: the card is being drawn again, so its box going is not the person leaving it)
   let cityDraft = null; // { nav, val, focused, s, e, dir, held }
@@ -49,12 +51,12 @@
       : null;
   };
   const bindHome = (el, sec) => {
-    const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist'].includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
+    const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => ['album', 'artist', 'podcast', 'playlist', 'Collection'].includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tiles[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tiles[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
-    $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; openWeb(it.page || it.uri); });
+    $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; const shared = rowSharedOf(it); if (shared) setView('shared', shared); else openWebOrTell(it.page || it.uri); });
     $$('[data-tag-open]', el).forEach((b) => b.onclick = () => setView('tag', b.dataset.tagOpen));
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
     const cs = $('[data-city-save]', el);
@@ -96,6 +98,41 @@
   // `o.shuffle` (a page's Play or Shuffle): what is found loads with that mode, as the page's songs would;
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
+  const playSharedCollection = async (shared, it, anchor, o = {}) => {
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, !!o.how && o.how !== 'replace' && o.how !== 'now') }; }
+    if (!o.turn) {
+      if (!isBrowser()) return withTurn(state.zone, o, (o2) => playSharedCollection(shared, it, anchor, o2));
+      o = { ...o, turn: hereTurn() };
+    }
+    const replace = !o.how || o.how === 'replace';
+    const rw = replace || o.how === 'now' ? readWait(zoneOf(o), (it && it.title) || '', o.turn && o.turn.signal) : null;
+    try {
+      const sp = await api('GET', `/shared/${encodeURIComponent(shared.user)}/playlists/${encodeURIComponent(shared.id)}`, undefined, { signal: (rw && rw.signal) || (o.turn && o.turn.signal) });
+      if (passedOver(o)) return false;
+      const entries = (sp && sp.entries) || [];
+      const elsewhere = new Map();
+      const items = ((sp && sp.play_from && sp.play_from.items) || []).flatMap((r, k) => {
+        const e = entries[k];
+        if (e && (e.kind === 'link' || e.kind === 'post')) return [];
+        if (!r.plays_from) { elsewhere.set('', (elsewhere.get('') || 0) + 1); return []; }
+        const lib = r.plays_from.service === 'library';
+        const trackId = lib ? r.track_id : null; const uri = r.stream_uri || null;
+        if (trackId != null || uri) return [{ no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: trackId, uri, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from }];
+        const svc = r.plays_from.service; const name = `${SERVICE_NAMES[svc] || srcName(svc)}${r.plays_from.mode === 'connect' ? ' Connect' : ''}`;
+        elsewhere.set(name, (elsewhere.get(name) || 0) + 1); return [];
+      });
+      const left = [...elsewhere].map(([name, n]) => (name ? `${countOf(n, 'songs')} ${n === 1 ? 'plays' : 'play'} only through ${name}` : `${countOf(n, 'songs')} ${n === 1 ? 'plays' : 'play'} nowhere you are connected`)).join('; ');
+      if (!items.length) { toast(left ? `${left}; nothing in “${(sp && sp.summary && sp.summary.name) || (it && it.title) || 'this'}” plays here` : `Nothing in “${(sp && sp.summary && sp.summary.name) || (it && it.title) || 'this'}” plays here`, 'error'); return false; }
+      if (left) toast(`${left}; left out of the queue`);
+      if (rw && !passedOver(o)) rw.keep();
+      return await playSongs(items, 0, o.how || 'replace', null, anchor, undefined, o);
+    } catch (e) {
+      if ((!e || e.name !== 'AbortError') && !passedOver(o)) toast(e.message, 'error');
+      return false;
+    } finally {
+      if (rw) rw.drop();
+    }
+  };
   const discoverPlay = async (it, v, anchor, o = {}) => {
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, !!o.how && o.how !== 'replace' && o.how !== 'now') }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)
     if (!o.turn) {
@@ -104,6 +141,8 @@
     }
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
+    const shared = rowSharedOf(it);
+    if (shared) return playSharedCollection(shared, it, anchor, o);
     const stale = () => (replace || at === 'now') && onBrowser(o) && !lastAsked(BROWSER, o.ask);
     const rw = (replace || at === 'now') ? readWait(zoneOf(o), o.shuffle ? '' : (it.title ? itemName(it) : ''), o.turn && o.turn.signal) : null;
     try {
@@ -156,9 +195,10 @@
       if (rw) rw.drop();
     }
   };
+  const rowWebLink = (it) => !rowSharedOf(it) && phoneMode() && ['podcast', 'playlist', 'Collection', 'other', 'concert'].includes(it.kind);
   const bindDiscoverRows = (items) => {
-    $$('[data-ditem]', main).forEach((row) => row.onclick = (e) => { if (e.target.closest('[data-dplay],[data-dmore]')) return; { const it = items[Number(row.dataset.ditem)]; setView('discover-item', { uri: it.uri, kind: it.kind }); } });
-    $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); discoverPlay(items[Number(b.dataset.dplay)], null, b); });
+    $$('[data-ditem]', main).forEach((row) => row.onclick = (e) => { if (e.target.closest('[data-dplay],[data-dmore]')) return; { const it = items[Number(row.dataset.ditem)]; const shared = rowSharedOf(it); if (shared) return setView('shared', shared); if (rowWebLink(it)) return openWebOrTell(it.page || it.uri); setView('discover-item', { uri: it.uri, kind: it.kind }); } });
+    $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.dplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
     // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
     $$('[data-view="sources"]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); inAppClick(() => openConnect(a))(e); });
     $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => {
@@ -171,10 +211,12 @@
       const tagTarget = it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null;
       const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
       const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : discoverPlay(it, null, b, { how }));
+      const openSharedHere = rowSharedOf(it);
       showMenu(b, [
         { title: itemName(it) },
         ...(it.in_library || it.playable || also.length || music ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
-        { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
+        ...(openSharedHere ? [{ label: 'Open shared collection', icon: 'playlist', run: () => setView('shared', openSharedHere) }] : []),
+        ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }] : []),
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, async () => {
@@ -190,10 +232,10 @@
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
           try { if (await setFavourite(favRef, !isRowFav)) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
-        ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it, null, b) }] : []),
+        ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
         ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
-        ...(webUrl(it.uri) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) }] : []),
+        ...(!openSharedHere && webUrl(it.uri || it.page) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWebOrTell(it.uri || it.page) }] : []),
       ]);
     });
   };
