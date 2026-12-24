@@ -293,7 +293,14 @@
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
   let yourTagsGen = 0; let ytBusy = false; let ytPendingFocus = null; let ytTicks = null; // { gen, set }: the ticked tags, kept while the page is drawn again
+  let ytSyncTimer = null; let ytSyncNav = -1; let ytSyncTries = 0; let ytSyncAuto = false; let ytFilterComposing = false;
+  const YT_SYNC_MAX = 12;
+  const clearYtSync = () => { clearTimeout(ytSyncTimer); ytSyncTimer = null; };
   const renderYourTagsPage = async (apiFn) => {
+    clearYtSync();
+    const autoSync = ytSyncAuto; ytSyncAuto = false;
+    if (ytSyncNav !== navGen) { ytSyncNav = navGen; ytSyncTries = 0; ytFilterComposing = false; }
+    const nav = navGen;
     const mine = ++yourTagsGen;
     const live = () => state.view === 'tags' && mine === yourTagsGen;
     const again = redrawing('tags');
@@ -310,30 +317,57 @@
       return '';
     };
 
+    const scheduleYtSync = (ms = 3000) => {
+      clearYtSync();
+      if (!live() || nav !== navGen || ytSyncTries >= YT_SYNC_MAX) return;
+      const sig = navCtl ? navCtl.signal : null;
+      ytSyncTimer = setTimeout(() => {
+        ytSyncTimer = null;
+        if (!live() || nav !== navGen) return;
+        if (document.visibilityState === 'hidden') {
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && live() && nav === navGen) scheduleYtSync(300);
+          }, { once: true, ...(sig ? { signal: sig } : {}) });
+          return;
+        }
+        if (ytBusy || $('dialog[open]') || ytFilterComposing) { scheduleYtSync(1000); return; }
+        ytSyncTries++; ytSyncAuto = true;
+        render();
+      }, ms);
+      if (sig) sig.addEventListener('abort', clearYtSync, { once: true });
+    };
+
     let data;
     try {
       data = await apiFn('GET', '/tags?include_pending=1');
     } catch (e) {
       act.stop();
       if (!live()) return;
+      if (autoSync && again && $('#yourtags', main)) { scheduleYtSync(); return; } // (keep list shown and retry when a background sync poll fails)
       main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack('genres');
-      retryOn(main, () => render());
+      retryOn(main, () => { ytSyncTries = 0; render(); });
       const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
     }
     if (!live()) { act.stop(); return; }
+    if (autoSync && again && $('#yourtags', main) && (ytBusy || $('dialog[open]') || ytFilterComposing)) { act.stop(); scheduleYtSync(1000); return; }
     // (read now, not before the answer: what you typed or moved to meanwhile stays)
     const keep = again ? keepPlace(main) : null;
-    const prevFilter = again ? ($('#filter', main)?.value || '') : '';
+    const prevFilterEl = again ? $('#filter', main) : null;
+    const prevFilter = prevFilterEl ? prevFilterEl.value : '';
     const prevAct = again && main.contains(document.activeElement) ? document.activeElement : null;
+    const prevFilterSel = prevFilterEl && prevAct === prevFilterEl ? { s: prevFilterEl.selectionStart, e: prevFilterEl.selectionEnd, dir: prevFilterEl.selectionDirection || 'none' } : null;
     const prevFocusKey = prevAct?.dataset?.ytrename ? ['rename', prevAct.dataset.ytrename]
       : prevAct?.dataset?.ytdel ? ['del', prevAct.dataset.ytdel]
         : prevAct?.dataset?.ytpick ? ['pick', prevAct.dataset.ytpick]
           : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
             : prevAct?.id === 'filter' ? ['filter', '']
               : prevAct?.id === 'ytagain' ? ['again', '']
-                : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
+                : prevAct?.id === 'ytmerge' ? ['merge', '']
+                  : prevAct?.matches?.('[data-back]') ? ['back', '']
+                    : prevAct?.matches?.('[data-hsconnect]') ? ['hsconnect', '']
+                      : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -420,6 +454,7 @@
             saidEdit(there ? `Merged #${from} into #${rep.to}` : `Renamed #${from} to #${rep.to}`, rep);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
+            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['rename', from]);
@@ -447,6 +482,7 @@
             toast(`Removed #${lbl}`);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
             invalidateTagCaches();
+            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['del', lbl]);
@@ -459,11 +495,17 @@
     main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
     $('[data-back]', main).onclick = () => goBack('genres');
     const hc = $('[data-hsconnect]', main);
-    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
-    const ya = $('#ytagain', main); if (ya) ya.onclick = () => render();
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) { ytSyncTries = 0; render(); } };
+    const ya = $('#ytagain', main);
+    if (ya) {
+      ya.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+      ya.onclick = () => { ytSyncTries = 0; render(); };
+    }
     const f = $('#filter', main);
     if (f) {
       if (prevFilter) f.value = prevFilter;
+      f.addEventListener('compositionstart', () => { ytFilterComposing = true; });
+      f.addEventListener('compositionend', () => { ytFilterComposing = false; });
       f.oninput = drawList;
       clearOnEsc(f, drawList);
     }
@@ -490,6 +532,7 @@
             selected.clear(); if (ytTicks && ytTicks.gen === tr.gen) ytTicks.set.clear(); // (drawn again meanwhile: its own ticks)
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
+            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['merge', '']);
@@ -507,13 +550,20 @@
       const to = kind === 'filter' ? $('#filter', main)
         : kind === 'again' ? ($('#ytagain', main) || $('[data-ytrename]', main))
           : kind === 'merge' ? $('#ytmerge', main)
-            : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
-              : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
-                : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
-                  : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
-                    : null;
-      if (to && !to.disabled) to.focus({ preventScroll: true });
-      else focusPage($('.page-head h2', main));
+            : kind === 'back' ? $('[data-back]', main)
+              : kind === 'hsconnect' ? $('[data-hsconnect]', main)
+                : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
+                  : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
+                    : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
+                      : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
+                        : null;
+      if (to && !to.disabled) {
+        to.focus({ preventScroll: true });
+        if (to === f && prevFilterSel) { try { to.setSelectionRange(prevFilterSel.s, prevFilterSel.e, prevFilterSel.dir); } catch { /* no caret */ } }
+      } else focusPage($('.page-head h2', main));
     }
     state.drawnPage = 'tags';
+    const hs = data.homeserver;
+    if (hs && hs.connected && !hs.lost && (hs.stale || hs.pending)) scheduleYtSync();
+    else ytSyncTries = 0;
   };
