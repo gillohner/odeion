@@ -235,7 +235,8 @@
     const isSearch = !!(target && target.matches && target.matches('[data-smore]') && (target.closest('#sresults') || view === 'search'));
     const sIdx = isSearch ? $$('#sresults [data-smore]', main).filter(shown).indexOf(target) : -1;
     const act = watchAct(true, 'dialog, .menu');
-    const out = fn();
+    let out;
+    try { out = fn(); } catch (e) { act.stop(); throw e; }
     const place = async () => {
       try {
         if (!keyedLast) return;

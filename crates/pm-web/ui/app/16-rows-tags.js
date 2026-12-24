@@ -820,6 +820,7 @@
   // at once would each send the other's old value. They also go on when the page is left meanwhile)
   const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last }
   let reviewKey = null; // (the item whose stars are on the page)
+  let reviewShow = () => {}; // (shows another rating on them, without a redraw)
   const notesDrafts = new Map(); // item -> { ta, was, gen, mark }: its open notes box, what it held when opened, and that opening (the same over redraws)
   let starBack = null; // { star, gen }: the star the focus comes back to with a save's redraw (it shows what is saved, not that star's value)
   const bindReviewRow = (ref, r) => {
@@ -849,14 +850,21 @@
       const dr = !rate && notesDrafts.get(key);
       if (dr && dr.mark === mark) { if (dr.ta.value.trim() === val) { dr.was = dr.ta.value; dr.gen = -1; } else dr.was = val; }
       toast('Review saved');
+      // (never under a comment or a tag being typed: the star shows, and the page is drawn again after that)
+      const rest = async (go) => { while (go() && commentWriting()) { if (rate && reviewKey === key) reviewShow(s.rating); notesOff(); await new Promise((res) => setTimeout(res, 250)); } };
       if (gen !== navGen) {
         // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
         // (also the same item under its other id, a library song's own and its match's)
         const same = () => state.view === 'item' && !!state.viewArg && ((state.viewArg.kind === k0 && state.viewArg.id === id0) || (reviewKey === key && !!$('#stars', main)));
         if (state.view === 'item' && lastDrawing && lastDrawing.on) await lastDrawing.done;
-        if (same()) render();
+        if (!same()) return;
+        // (until then the next star or note starts from what was saved here, not from what that page read)
+        if (!reviewSaving.has(key)) reviewSaving.set(key, s);
+        const nav = navGen; const here = () => same() && navGen === nav; await rest(here);
+        if (here()) render();
         return;
       }
+      if (rate) { await rest(() => gen === navGen); if (gen !== navGen) { act.stop(); return; } }
       // (outside the queue: a redraw of a page left meanwhile never ends)
       const back = { star, gen }; starBack = back; await Promise.resolve(render()).catch(() => {}); notesOff();
       if (had && !act.acted() && gen === navGen && lostFocus()) {
@@ -865,8 +873,9 @@
       }
       if (starBack === back) starBack = null; act.stop();
     };
-    const cur = r ? r.rating : null;
+    let cur = r ? r.rating : null;
     const paint = (v) => $$('.star', stars).forEach((s, i) => { s.className = `star f${starFill(v, i + 1)}`; });
+    reviewShow = (v) => { if (cur === v) return; cur = v; paint(v); $$('[data-rate]', stars).forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === v))); const rv = $('#ratingval'); if (rv) rv.textContent = v ? `${starsText(v)} of 5` : ''; };
     stars.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     $$('[data-rate]', stars).forEach((b) => {
       b.onmouseenter = () => paint(Number(b.dataset.rate));

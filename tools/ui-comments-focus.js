@@ -56,10 +56,16 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let failDel = false;
       let postsSent = 0;
       let getsAsked = 0; // (reads of the comments of this page, not of replies)
+      let sendLibChanged = null;
 
       const { page, context, state } = await fx.create(browser, width, {
         mobile,
         fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      await page.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        sendLibChanged = () => ws.send(JSON.stringify({ type: 'library_changed' }));
       });
 
       await page.route('**/v1/comments*', async (r) => {
@@ -67,11 +73,12 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const u = new URL(req.url());
         if (req.method() === 'GET') {
           if (!u.searchParams.get('post')) getsAsked++;
+          const snapTop = topThread; const snapReplies = annReplies;
           if (getGate) await getGate;
           if (failGet) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
           const p = u.searchParams.get('post');
-          if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: annReplies }) });
-          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: topThread }) });
+          if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: snapTop }) });
         }
         if (req.method() === 'POST') {
           postsSent++;
@@ -125,6 +132,23 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await sec.locator('li.comment', { hasText: 'First try' }).waitFor();
         check(postsSent === beforeCount + 1, `${at}: and still only one once it is listed (${postsSent - beforeCount})`);
         check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: keyboard top-level Post moves focus to fresh textarea`);
+
+        // 1b. Held Enter on Post does not insert line breaks into the emptied comment box once focus lands there
+        await topBox.fill('Held enter test');
+        await topBtn.focus();
+        let releaseHoldPost; postGate = new Promise((res) => { releaseHoldPost = res; });
+        const holdBefore = postsSent;
+        await page.keyboard.down('Enter');
+        await until(page, () => document.querySelector('#icomments .comments-body > form.comment-form button')?.getAttribute('aria-disabled') === 'true', 'held Post in flight');
+        releaseHoldPost(); postGate = null;
+        await sec.locator('li.comment', { hasText: 'Held enter test' }).waitFor();
+        await until(page, () => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea'), 'focus returned to textarea');
+        for (let k = 0; k < 5; k++) { await page.keyboard.down('Enter'); await sleep(35); }
+        await page.keyboard.up('Enter');
+        check(postsSent === holdBefore + 1 && await topBox.inputValue() === '', `${at}: held Enter on Post adds no line breaks to emptied textarea (${JSON.stringify(await topBox.inputValue())})`);
+        await page.keyboard.press('Enter');
+        check(await topBox.inputValue() === '\n', `${at}: releasing Enter lets normal Enter insert a newline again`);
+        await topBox.fill('');
 
         if (mobile) {
           // Phone touch tap on Post should NOT raise soft keyboard by focusing textarea, nor drop to body
@@ -283,6 +307,51 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
         check((await sec.locator('.comments-body > ul.comments').count()) === 0, `${at}: deleting last top-level comment replaces empty ul with "No comments yet."`);
         check(await page.evaluate(() => document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: deleting last top-level comment via keyboard focuses comment textarea`);
+
+        // 7b. Comment deleted while the whole item page is drawn again disappears and moves focus cleanly
+        topThread = [
+          { post: post(ME, '0034REDRAW1'), id: '0034REDRAW1', author: ME, name: 'Me', content: 'Redraw delete me', at: Date.now(), replies: 0, mine: true, parent: fx.SONG },
+          { post: post(THEM, '0034REDRAW2'), id: '0034REDRAW2', author: THEM, name: 'Ann', content: 'Stay listed', at: Date.now() - 1000, replies: 0, mine: false, parent: fx.SONG },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'Redraw delete me' }).waitFor();
+        await sec.locator('li.comment', { hasText: 'Redraw delete me' }).locator('[data-cdel]').focus();
+        let releaseRedrawDel; delGate = new Promise((res) => { releaseRedrawDel = res; });
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).press('Enter');
+        await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'redraw delete in flight');
+        const readsPre = getsAsked;
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        if (sendLibChanged) sendLibChanged();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelectorAll('#icomments li.comment').length === 2, 'full redraw listed comments before DELETE finished');
+        const countAfterRedraw = await page.evaluate(() => document.querySelectorAll('#icomments li.comment').length);
+        check(countAfterRedraw === 2 && getsAsked > readsPre, `${at}: full-page redraw ran while DELETE was in flight (${getsAsked - readsPre} GET)`);
+        releaseRedrawDel(); delGate = null;
+        await until(page, () => document.querySelectorAll('#icomments li.comment').length === 1, 'deleted comment removed from redrawn section');
+        check(await page.evaluate(() => !document.querySelector('#icomments').textContent.includes('Redraw delete me') && document.activeElement !== document.body && document.querySelector('#icomments').contains(document.activeElement)), `${at}: deleted comment stays gone after full-page redraw and keeps focus inside #icomments`);
+
+        // Also when the redrawn section's GET /comments started BEFORE DELETE finished and answered AFTER DELETE finished
+        topThread = [
+          { post: post(ME, '0034LATE'), id: '0034LATE', author: ME, name: 'Me', content: 'Late read delete', at: Date.now(), replies: 0, mine: true, parent: fx.SONG },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'Late read delete' }).waitFor();
+        await sec.locator('li.comment [data-cdel]').focus();
+        let releaseLateDel; delGate = new Promise((res) => { releaseLateDel = res; });
+        await page.keyboard.press('Enter');
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).press('Enter');
+        await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), 'late delete in flight');
+        let releaseLateGet; getGate = new Promise((res) => { releaseLateGet = res; });
+        const lateReadsPre = getsAsked;
+        if (sendLibChanged) sendLibChanged();
+        await sleep(80);
+        releaseLateDel(); delGate = null;
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        releaseLateGet(); getGate = null;
+        await sec.locator('.comments-body > p', { hasText: 'No comments yet.' }).waitFor();
+        check(getsAsked > lateReadsPre && await page.evaluate(() => !document.querySelector('#icomments li.comment') && document.activeElement?.matches('#icomments .comments-body > form.comment-form textarea')), `${at}: stale GET /comments answering after DELETE does not resurrect deleted comment and moves focus to textarea`);
 
         await sec.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-comments-focus-${at}.png`) });
