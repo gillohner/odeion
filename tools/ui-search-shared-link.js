@@ -78,7 +78,7 @@ async function run(browser, width, { phone, android }) {
       check(await until(async () => (await page.locator('#main h1').textContent().catch(() => '')) === 'Night drives'), `${tag}: its name shows`);
       check(searched(state) === before, `${tag}: nothing is searched for the ${label}`);
       const back = ((await page.locator('#main .back').first().textContent().catch(() => '')) || '').trim();
-      check(back === (phone ? 'Search' : 'Songs'), `${tag}: its Back says where it goes back to (${back})`);
+      check(back === (phone ? 'Discover' : 'Songs'), `${tag}: its Back says where it goes back to (${back})`);
       if (label === 'pubky:// link') await page.screenshot({ path: path.join(shots, `${width}${android ? '-android' : ''}${phone ? '-phone' : ''}-pasted-link.png`) });
       await page.goBack(); await until(() => where(page) !== `/shared/${KEY}/${ID}`);
       if (!phone) await page.click('#search');
@@ -285,7 +285,7 @@ async function run(browser, width, { phone, android }) {
         if (t !== undefined) { const s = document.getElementById('search'); s.value = t; s.dispatchEvent(new Event('input', { bubbles: true })); }
         if (fake) { const st = history.state; history.pushState({ v: 'search', arg: { q: 'Zed' }, depth: 42 }, '', '/search?q=Zed'); history.pushState(st, '', location.pathname + location.search); }
         if (ms === null) return undefined; if (ms) { setTimeout(() => (go ? history.go(go) : real.call(history)), ms); return undefined; }
-        const r = real.call(history); if (open) document.querySelector('.nav-item[data-view="albums"]').click(); return r;
+        const r = real.call(history); if (open) document.querySelector('.nav-item[data-view="library"]').click(); return r;
       };
     }, o);
     const overNight = async () => { await fresh(); await paste(page, 'Night'); await until(() => new URL(page.url()).searchParams.get('q') === 'Night'); return depth(); };
@@ -297,10 +297,10 @@ async function run(browser, width, { phone, android }) {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 1500 });
       await paste(page, postLink(12)); await asked(12); await sleep(300);
-      await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
-      check(await until(() => where(page) === '/albums'), `${tag}: another page opened during Back opens (at ${at()})`);
+      await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
+      check(await until(() => where(page) === '/tracks'), `${tag}: another page opened during Back opens (at ${at()})`);
       await sleep(3500);
-      check(at() === '/albums' && await depth() === d0 + 2, `${tag}: and stays, the Back landing after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(at() === '/tracks' && await depth() === d0 + 2, `${tag}: and stays, the Back landing after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
       check(searched(state) === n, `${tag}: nothing searched there later (${searched(state) - n})`);
       await page.goBack();
       check(await until(async () => where(page) === `/shared/${KEY}/${EDITS[12]}` && /not a collection/.test((await page.locator('#main .notice').textContent().catch(() => '')) || '')), `${tag}: Back from it: the post's page, no collection (at ${at()})`);
@@ -312,10 +312,10 @@ async function run(browser, width, { phone, android }) {
       const d0 = await overNight(); const n = searched(state);
       await arm({ open: true });
       await paste(page, postLink(17)); await asked(17);
-      check(await until(() => where(page) === '/albums'), `${tag}: Albums opened while the Back is on its way (at ${at()})`);
+      check(await until(() => where(page) === '/tracks'), `${tag}: Library opened while the Back is on its way (at ${at()})`);
       await sleep(1200);
-      check(at() === '/albums' && await depth() === d0 + 2 && await page.evaluate(() => history.state && history.state.v) === 'albums', `${tag}: and its own entry shown with it (at ${at()}, depth ${d0} → ${await depth()})`);
-      check(await page.locator('.nav-item.on[data-view="albums"]').count() === 1 && searched(state) === n, `${tag}: Albums drawn, nothing searched (${searched(state) - n})`);
+      check(at() === '/tracks' && await depth() === d0 + 2 && await page.evaluate(() => history.state && history.state.v) === 'tracks', `${tag}: and its own entry shown with it (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(await page.locator('.nav-item.on[data-view="library"]').count() === 1 && searched(state) === n, `${tag}: Library drawn, nothing searched (${searched(state) - n})`);
     }
     // (the app's Forwards undoing it: k, the call (1st, 2nd) to change; ms: it lands that much later; drop: it never
     // lands, window.__fwdDropped then says so)
@@ -327,9 +327,9 @@ async function run(browser, width, { phone, android }) {
         setTimeout(() => real.call(history), ms); return undefined;
       };
     }, o);
-    const albumsDrawn = () => page.locator('.nav-item.on[data-view="albums"]').count().then((c) => c === 1);
+    const albumsDrawn = () => page.locator('.nav-item.on[data-view="library"]').count().then((c) => c === 1);
     // The person's Forward pressed during that two-step undo, the app's second Forward dropped: the person's
-    // takes its place, it ends on the page they opened (Albums), drawn, its own entry
+    // takes its place, it ends on the page they opened (Library), drawn, its own entry
     {
       const d0 = await overNight(); const n = searched(state);
       await armForward({ k: 2, drop: true });
@@ -337,19 +337,19 @@ async function run(browser, width, { phone, android }) {
       await paste(page, postLink(19)); await asked(19);
       check(await until(() => page.evaluate(() => window.__fwdDropped)), `${tag}: two-step undo: its second Forward asked for (dropped)`);
       await page.goForward();
-      check(await until(() => at() === '/albums' && depth().then((x) => x === d0 + 2)), `${tag}: the person's Forward during the two-step undo: on Albums (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(await until(() => at() === '/tracks' && depth().then((x) => x === d0 + 2)), `${tag}: the person's Forward during the two-step undo: on Library (at ${at()}, depth ${d0} → ${await depth()})`);
       await sleep(1200);
-      check(at() === '/albums' && await depth() === d0 + 2 && await page.evaluate(() => history.state && history.state.v) === 'albums' && await albumsDrawn() && searched(state) === n, `${tag}: and stays, Albums drawn in its own entry, nothing searched (at ${at()}, searched ${searched(state) - n})`);
+      check(at() === '/tracks' && await depth() === d0 + 2 && await page.evaluate(() => history.state && history.state.v) === 'tracks' && await albumsDrawn() && searched(state) === n, `${tag}: and stays, Library drawn in its own entry, nothing searched (at ${at()}, searched ${searched(state) - n})`);
     }
     // The app's first Forward of that undo landing 1.5 s late (a paused WebView): still a step of the undo, the
-    // post's page never drawn; it ends on Albums
+    // post's page never drawn; it ends on Library
     {
       const d0 = await overNight(); const n = searched(state);
       await armForward({ k: 1, ms: 1500 });
       await arm({ open: true });
       await paste(page, postLink(20)); await asked(20);
       await sleep(2600);
-      check(at() === '/albums' && await depth() === d0 + 2 && await albumsDrawn(), `${tag}: the undo's Forward landing 1.5 s late: on Albums, drawn (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(at() === '/tracks' && await depth() === d0 + 2 && await albumsDrawn(), `${tag}: the undo's Forward landing 1.5 s late: on Library, drawn (at ${at()}, depth ${d0} → ${await depth()})`);
       check(searched(state) === n && !(await page.locator('#main .notice').count()), `${tag}: the post's page not drawn on the way, nothing searched (${searched(state) - n})`);
     }
     // Another page opened while that Back is landing, and a menu opened on it: the late Back (where it was going,
@@ -358,13 +358,13 @@ async function run(browser, width, { phone, android }) {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 1500, go: -3 });
       await paste(page, postLink(21)); await asked(21); await sleep(300);
-      await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
-      check(await until(() => where(page) === '/albums'), `${tag}: a page opened during Back, then its menu (at ${at()})`);
+      await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
+      check(await until(() => where(page) === '/tracks'), `${tag}: a page opened during Back, then its menu (at ${at()})`);
       await page.locator('#me').click();
       check(await until(() => page.evaluate(() => !!(history.state && history.state.transient))), `${tag}: the menu has its own entry`);
       await sleep(2300);
-      check(at() === '/albums' && await depth() === d0 + 2 && await page.evaluate(() => history.state && !history.state.transient && history.state.v) === 'albums', `${tag}: the late Back closing that menu is undone: on Albums, its entry (at ${at()}, depth ${d0} → ${await depth()}, ${await page.evaluate(() => JSON.stringify(history.state && { v: history.state.v, t: history.state.transient }))})`);
-      check(await albumsDrawn() && searched(state) === n, `${tag}: Albums drawn, nothing searched (${searched(state) - n})`);
+      check(at() === '/tracks' && await depth() === d0 + 2 && await page.evaluate(() => history.state && !history.state.transient && history.state.v) === 'tracks', `${tag}: the late Back closing that menu is undone: on Library, its entry (at ${at()}, depth ${d0} → ${await depth()}, ${await page.evaluate(() => JSON.stringify(history.state && { v: history.state.v, t: history.state.transient }))})`);
+      check(await albumsDrawn() && searched(state) === n, `${tag}: Library drawn, nothing searched (${searched(state) - n})`);
       await page.goBack();
       check(await until(async () => where(page) === `/shared/${KEY}/${EDITS[21]}`), `${tag}: Back from it: the post's page (at ${at()})`);
     }
@@ -374,10 +374,10 @@ async function run(browser, width, { phone, android }) {
       const d0 = await overNight(); const n = searched(state);
       await arm({ t: 'Sefa', ms: 5500 });
       await paste(page, postLink(22)); await asked(22); await sleep(300);
-      await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
-      check(await until(() => where(page) === '/albums'), `${tag}: a page opened during a Back that lands after 5.5 s (at ${at()})`);
+      await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
+      check(await until(() => where(page) === '/tracks'), `${tag}: a page opened during a Back that lands after 5.5 s (at ${at()})`);
       await sleep(6400);
-      check(at() === '/albums' && await depth() === d0 + 2 && await albumsDrawn() && searched(state) === n, `${tag}: and stays, that Back undone (at ${at()}, depth ${d0} → ${await depth()}, searched ${searched(state) - n})`);
+      check(at() === '/tracks' && await depth() === d0 + 2 && await albumsDrawn() && searched(state) === n, `${tag}: and stays, that Back undone (at ${at()}, depth ${d0} → ${await depth()}, searched ${searched(state) - n})`);
     }
     // Desktop, the box emptied during that Back, its own Back (where Search was opened from) held 2.5 s: the
     // 1.5 s timer draws Songs in the search's entry; the Back landing then is the Back it was (Songs, nothing
@@ -396,10 +396,10 @@ async function run(browser, width, { phone, android }) {
       await arm({ t: '', late2: 2500 });
       await paste(page, postLink(24)); await asked(24);
       check(await until(() => at() === '/tracks', 3000), `${tag}: emptied, Back held: Songs drawn (at ${at()})`);
-      await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
-      check(await until(() => where(page) === '/albums'), `${tag}: then Albums opened before that Back lands (at ${at()})`);
+      await page.evaluate(() => document.querySelector('.nav-item[data-view="zones"]').click());
+      check(await until(() => where(page) === '/zones'), `${tag}: then Zones opened before that Back lands (at ${at()})`);
       await sleep(2200);
-      check(at() === '/albums' && await depth() === d1 + 1 && await albumsDrawn() && searched(state) === n, `${tag}: and stays: that Back undone (at ${at()}, depth ${d1} → ${await depth()})`);
+      check(at() === '/zones' && await depth() === d1 + 1 && await page.locator('.nav-item.on[data-view="zones"]').count() === 1 && searched(state) === n, `${tag}: and stays: that Back undone (at ${at()}, depth ${d1} → ${await depth()})`);
     }
     // No Back came and a playlist link was typed: the playlist shows in the post's entry; its own ‹ Back
     // pressed at once goes back to the search under it (not taken for the app's Back and undone)

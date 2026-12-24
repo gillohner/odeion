@@ -44,7 +44,7 @@ const extras = { body: { collections: [], related: [], concerts: [], similar: []
     const at = `${width}px`;
     await fx.go(page, '/');
     check(await titled(page, 'Odeion'), `${at}: Home's tab says just Odeion (got "${await page.title()}")`);
-    for (const [url, want] of [['/tracks', 'Songs · Odeion'], ['/playlists', 'Collections · Odeion'], ['/queue', 'Queue · Odeion'], ['/settings', 'Settings · Odeion'], ['/search?q=song', 'Results for “song” · Odeion'], ['/search', 'Search · Odeion'], ['/smart/s1', 'Late night · Odeion']]) {
+    for (const [url, want] of [['/tracks', 'Songs · Odeion'], ['/playlists', 'Collections · Odeion'], ['/queue', 'Queue · Odeion'], ['/settings', 'Settings · Odeion'], ['/search?q=song', 'Results for “song” · Odeion'], ['/search', 'Discover · Odeion'], ['/discover', 'Discover · Odeion'], ['/smart/s1', 'Late night · Odeion']]) {
       await fx.go(page, url);
       check(await titled(page, want), `${at}: ${url} names its tab "${want}" (got "${await page.title()}")`);
     }

@@ -153,7 +153,7 @@ fn being_renewed() -> SourceError {
 fn sign_in_first() -> SourceError {
     SourceError::new(
         StatusCode::PRECONDITION_FAILED,
-        "Sign in to TIDAL first (Settings › Streaming services)",
+        "Sign in to TIDAL first (Settings › Music services)",
     )
 }
 

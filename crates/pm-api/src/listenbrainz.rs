@@ -64,7 +64,7 @@ fn need_account(s: &NodeState) -> Result<Account, ApiError> {
     account(s).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "connect ListenBrainz first (Settings › ListenBrainz)",
+            "connect ListenBrainz first (Settings › Account)",
         )
     })
 }
@@ -458,14 +458,14 @@ pub(crate) async fn import_listens(
         ListenHistory::Off => {
             return Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
-                "Your listen history is off (Settings › You), so there is nowhere to bring listens",
+                "Your listen history is off (Settings › Account), so there is nowhere to bring listens",
             ))
         }
         // A whole history going public is asked first
         ListenHistory::Public if q.public != Some(true) => {
             return Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
-                "Your listen history is public (Settings › You): the imported listens will be public too. Confirm to go on (public=true)",
+                "Your listen history is public (Settings › Account): the imported listens will be public too. Confirm to go on (public=true)",
             ))
         }
         _ => {}

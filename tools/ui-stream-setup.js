@@ -306,7 +306,7 @@ const tidalMocks = async (p, log, si0) => {
         check(await until(async () => await ap.isVisible('#tbfinish').catch(() => false)), `${aw} the address field shows`);
         const opened = await ap.evaluate(() => window.pmOpenedOutside).catch(() => null);
         check(Array.isArray(opened) && opened.length === 1 && /^https:\/\/login\.tidal\.com\/authorize\?/.test(opened[0]), `${aw} TIDAL's sign-in, and only it, goes to the system browser (${JSON.stringify(opened)})`);
-        check(ap.url() === BASE + '/sources/tidal' && await ap.locator(root).count() === 1 && /Odeion/.test(await ap.title()), `${aw} the app's window stays on Odeion (${ap.url()})`);
+        check(ap.url() === BASE + '/settings/services?source=tidal' && await ap.locator(root).count() === 1 && /Odeion/.test(await ap.title()), `${aw} the app's window stays on Odeion (${ap.url()})`);
         check(pages === 0, `${aw} no window of its own is opened (${pages})`);
         check(await until(async () => ap.evaluate(() => document.activeElement && document.activeElement.matches('#tbfinish input[name=text]'))), `${aw} the address field has the focus`);
         check(aerrors.length === 0, `${aw} no page errors${aerrors.length ? ': ' + aerrors.join(' | ') : ''}`);

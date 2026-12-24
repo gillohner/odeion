@@ -197,12 +197,14 @@ pub(crate) async fn set_enabled(
     Ok(Json(SourceRow::of(svc.as_ref(), &s, b.enabled)))
 }
 
-/// For a source's own routes: 404 "… is turned off on Sources" while it is off.
+/// For a source's own routes: 404 "… is turned off in Settings › Music services" while it is off.
 pub(crate) fn ensure_on(s: &NodeState, id: &str) -> Result<(), ApiError> {
     if s.source_enabled(id) {
         Ok(())
     } else {
-        Err(ApiError::not_found(format!("{id} is turned off on Sources")))
+        Err(ApiError::not_found(format!(
+            "{id} is turned off in Settings › Music services"
+        )))
     }
 }
 
@@ -210,7 +212,9 @@ pub(crate) fn ensure_on(s: &NodeState, id: &str) -> Result<(), ApiError> {
 fn find_on(s: &NodeState, id: &str) -> Result<Box<dyn StreamingService>, ApiError> {
     let svc = find(id)?;
     if !s.source_enabled(id) {
-        return Err(ApiError::not_found(format!("{id} is turned off on Sources")));
+        return Err(ApiError::not_found(format!(
+            "{id} is turned off in Settings › Music services"
+        )));
     }
     Ok(svc)
 }

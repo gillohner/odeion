@@ -29,9 +29,9 @@ const PLACE = 900;
       const { context, page, state } = await fx.create(browser, width, { tracks, mobile: width < 600 });
       try {
         await page.setViewportSize({ width, height });
-        await fx.go(page, '/');
-        await page.waitForSelector('.nav-item[data-view="tracks"]', { state: 'attached' });
-        await open(page, 'tracks');
+        await fx.go(page, '/library');
+        await page.waitForSelector('#main .libnav [data-libnav="tracks"]', { state: 'attached' });
+        await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="tracks"]').click());
         await page.waitForFunction(() => /Song 80/.test(document.querySelector('#main').textContent), null, { timeout: 7000 }).catch(() => {});
         const room = await page.evaluate(() => { const m = document.querySelector('#main'); return m.scrollHeight - m.clientHeight; });
         check(room > PLACE, `${at}: Songs is long enough to scroll ${PLACE} px (${room})`);

@@ -251,7 +251,7 @@ pub(crate) async fn owner_signup(State(s): State<Arc<NodeState>>) -> ApiResult<c
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             format!(
-                "the node is already signed in as {}: sign out first (Settings › Pubky)",
+                "the node is already signed in as {}: sign out first (Settings › Account)",
                 h.z32()
             ),
         ));

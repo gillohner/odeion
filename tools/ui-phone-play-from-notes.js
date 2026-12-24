@@ -22,7 +22,7 @@ const services = [
   { id: 'spotify', name: 'Spotify', connected: true, note: 'plays on a Spotify Connect device' },
   { id: 'deezer', name: 'Deezer', connected: false, note: '30 s previews only' },
   { id: 'jamendo', name: 'Jamendo', connected: false, note: 'not connected' },
-  { id: 'tidal', name: 'TIDAL', connected: false, note: 'turned off on Sources' },
+  { id: 'tidal', name: 'TIDAL', connected: false, note: 'turned off in Settings › Music services' },
 ];
 const SIZES = [[360, { mobile: true }, '360 phone', true], [412, { mobile: true }, '412 phone', true], [1280, {}, '1280', false]];
 

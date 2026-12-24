@@ -25,7 +25,12 @@ const noHs = { configured: false, reachable: false };
 const signUp = '/homeserver/bundled/owner-signup';
 const ring = { url: 'pubkyauth:///?relay=https://relay.example&secret=fixture', qr_svg: '<svg width="8" height="8"></svg>' };
 // The fixture answers both Pubky Ring starts with a link (GET /pubky/login keeps saying "waiting")
-const FIX = (hs) => ({ '/me/first-steps': { body: steps(['music', 'play', 'pubky']) }, '/homeserver/bundled': { body: hs }, [signUp]: { body: ring }, '/pubky/login': { body: { ...ring, status: 'waiting' } } });
+const FIX = (hs, stepIds = ['music', 'play', 'pubky'], doneIds = []) => ({
+  '/me/first-steps': { body: { show: true, hidden: false, steps: stepIds.map((id) => ({ id, done: doneIds.includes(id), optional: id !== 'play' && id !== 'music' })) } },
+  '/homeserver/bundled': { body: hs },
+  [signUp]: { body: ring },
+  '/pubky/login': { body: { ...ring, status: 'waiting' } },
+});
 const posts = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'POST').length;
 const press = async (page, phone, sel) => { await page.waitForSelector(sel, { timeout: 15000 }); if (phone) await page.tap(sel); else await page.click(sel); };
 const where = (page) => page.evaluate(() => {
@@ -47,9 +52,14 @@ const picker = (page) => page.evaluate(() => {
   for (const [width, android] of [[360, false], [360, true], [412, false], [1280, false]]) {
     const tag = `${width}${android ? '-android' : ''}`;
     const phone = width < 600;
-    for (const [what, hs, btn, tab, v] of [['Create account here', hsHere, '#setupcreate', 'accounts', signUp], ['Use an existing homeserver', hsHere, '#setupsignin', 'accounts', '/pubky/login'], ['Sign in', noHs, '#setupsignin', 'accounts', '/pubky/login'], ['Restore it from a backup', noHs, '#setuprestore', 'backup', null]]) {
+    for (const [what, hs, doneIds, btn, tab, v] of [
+      ['Create account here', hsHere, ['music', 'play'], '#setupcreate', 'accounts', signUp],
+      ['Use an existing homeserver', hsHere, ['music', 'play'], '#setupsignin', 'accounts', '/pubky/login'],
+      ['Sign in', noHs, ['music', 'play'], '#setupsignin', 'accounts', '/pubky/login'],
+      ['Restore it from a backup', noHs, [], '#setuprestore', 'node', null],
+    ]) {
       const at = `${tag} ${what}`;
-      const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: FIX(hs) });
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: doneIds.includes('music') ? undefined : [], albums: doneIds.includes('music') ? undefined : [], fixtures: FIX(hs, ['music', 'play', 'pubky'], doneIds) });
       if (phone) await page.setViewportSize({ width, height: 740 }); // (a common phone, shorter than the fixture's 900)
       if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
       const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
@@ -67,7 +77,7 @@ const picker = (page) => page.evaluate(() => {
         if (!v) {
           const w = await where(page); const k = await picker(page);
           check(!!k && k.seen, `${at}: Choose a backup file is in sight, above the bottom bars (${k && `${k.top}-${k.bottom}, visible to ${k.floor}`})`);
-          if (!phone) check(w.card !== null && w.card >= 0 && w.card < 200, `${at}: the Restore card is at the top (${w.card})`);
+          if (!phone) check(w.card !== null && w.card >= 0 && w.card < 400, `${at}: the Restore card is in view (${w.card})`);
         }
         await page.screenshot({ path: path.join(SHOTS, `${tag}-${btn.slice(1)}${hs === hsHere ? '-hs' : ''}-press.png`) });
         // 1b. The press's draw failed (the node didn't answer): its Try again still does what the press asked
@@ -115,12 +125,12 @@ const picker = (page) => page.evaluate(() => {
           await press(page, phone, btn);
           await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
           await page.goBack(); await page.waitForFunction(() => location.pathname === '/');
-          await page.goBack(); await page.waitForFunction(() => location.pathname === '/settings/appearance');
+          await page.goBack(); await page.waitForFunction(() => location.pathname === '/settings/device');
           await page.waitForTimeout(2200);
           state.delay = 0;
           const t = await where(page);
           const n2 = await now();
-          check(n2 === b2 && t.tab === 'appearance', `${at}: Back to Settings › Display before it drew does nothing there (${n2 - b2} ${did}, tab ${t.tab})`);
+          check(n2 === b2 && t.tab === 'device', `${at}: Back to Settings › This device before it drew does nothing there (${n2 - b2} ${did}, tab ${t.tab})`);
           const b3 = await now();
           // and the note is gone for good: Forward twice to the tab asked for does nothing by itself
           await page.goForward(); await page.waitForFunction(() => location.pathname === '/');

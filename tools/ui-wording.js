@@ -26,7 +26,7 @@ const old = (line) => wording.edits(line, '').map(([a, b]) => line.slice(a, b));
 const read = async (page, where, found) => { for (const line of await copy(page)) { const w = old(line); if (w.length) found.push(`${where}: “${line.slice(0, 90)}”`); } };
 
 const tracks = [1, 2, 3].map((n) => ({ ...fx.track, id: n, title: `Song number ${n}` }));
-const SETTINGS = ['accounts', 'home', 'quality', 'playfrom', 'privacy', 'appearance', 'apps', 'people', 'playback', 'nodehome', 'discover', 'usage', 'backup', 'about'];
+const SETTINGS = ['accounts', 'services', 'playback', 'device', 'node'];
 const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/playlists', '/playlist/c1', '/favourites', '/radio', '/sources', '/queue', '/zones', '/downloads', '/add-music', '/library/node', '/library/import', '/search?q=song', '/album/lib-7', '/song/lib-1', '/artist/lib-11'];
 
 (async () => {
@@ -37,7 +37,7 @@ const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/p
     for (const p of PAGES) { await fx.go(page, p); await sleep(450); await read(page, `${at} ${p}`, found); }
     // every Settings page
     for (const t of SETTINGS) { await fx.go(page, `/settings/${t}`); await sleep(350); await read(page, `${at} /settings/${t}`, found); }
-    check(await page.evaluate(() => /About and updates/.test(document.querySelector('#main').innerText)), `${at}: the Settings pages were drawn`);
+    check(await page.evaluate(() => /This node/.test(document.querySelector('#main').innerText)), `${at}: the Settings pages were drawn`);
     // a song's ⋯ menu and the picker it opens
     await fx.go(page, '/tracks'); await page.waitForSelector('#main .track');
     const more = page.locator('#main .track [data-act="more"]').first();
@@ -52,12 +52,11 @@ const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/p
     // the ways in
     if (width >= 600) {
       const nav = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav-item')].map((b) => b.innerText.trim()));
-      check(nav.includes('Bookmarks') && nav.includes('Collections') && !nav.includes('Favourites') && !nav.includes('Playlists'), `${at}: the side menu says Bookmarks and Collections`);
-    } else {
-      await fx.go(page, '/albums'); await sleep(300);
-      const chips = await page.evaluate(() => [...document.querySelectorAll('#main .libnav .chip, #main .libnav button')].map((b) => b.innerText.trim()));
-      check(chips.includes('Bookmarks') && chips.includes('Collections'), `${at}: the library's chips say Bookmarks and Collections (${chips.join(' · ')})`);
+      check(nav.includes('Home') && nav.includes('Discover') && nav.includes('Collections') && nav.includes('Library') && nav.includes('Zones') && nav.includes('Settings'), `${at}: the side menu has the unified places (${nav.join(', ')})`);
     }
+    await fx.go(page, '/albums'); await sleep(300);
+    const chips = await page.evaluate(() => [...document.querySelectorAll('#main .libnav .chip, #main .libnav button')].map((b) => b.innerText.trim()));
+    check(chips.includes('Bookmarks') && !chips.includes('Favourites') && !chips.includes('Playlists'), `${at}: the library's chips say Bookmarks (${chips.join(' · ')})`);
     await fx.go(page, '/favourites'); await sleep(300);
     check(await page.evaluate(() => document.querySelector('#main h2, #main h1').innerText.trim().startsWith('Bookmarks')) && /Bookmarks/.test(await page.title()), `${at}: the page and its tab are named Bookmarks (${await page.title()})`);
     await fx.go(page, '/playlists'); await sleep(300);

@@ -90,7 +90,7 @@ fn server(s: &NodeState) -> Result<Server, ApiError> {
     s.jellyfin.read().expect("jellyfin").clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to your Jellyfin first (Sources › Jellyfin)",
+            "sign in to your Jellyfin first (Settings › Music services)",
         )
     })
 }
@@ -117,7 +117,7 @@ async fn get(s: &NodeState, srv: &Server, path: &str, query: &[(&str, &str)]) ->
             .map_err(upstream),
         StatusCode::UNAUTHORIZED => Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Jellyfin no longer accepts this sign-in: sign in again (Sources › Jellyfin)",
+            "Jellyfin no longer accepts this sign-in: sign in again (Settings › Music services)",
         )),
         StatusCode::NOT_FOUND => Err(ApiError::not_found("Jellyfin has no such item")),
         st => Err(upstream(format!("{path} answered {st}"))),

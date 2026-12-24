@@ -93,19 +93,19 @@ const keyWalk = async (page, rowSel, label) => {
         await settle(page);
         check((await geometry(page))?.visible, `${label}: reload keeps the current tab visible`);
 
-        if (await tap(page, 'playlists')) {
+        if (await tap(page, 'tracks')) {
           g = await geometry(page);
-          check(g?.visible && g.current === 'playlists', `${label}: Collections stays selected and visible`);
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `collections-${width}-${android ? 'android' : 'browser'}.png`) });
+          check(g?.visible && g.current === 'tracks', `${label}: Songs stays selected and visible`);
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `tracks-${width}-${android ? 'android' : 'browser'}.png`) });
           if (await tap(page, 'favourites')) {
             await page.goBack();
-            await page.waitForURL('**/playlists');
+            await page.waitForURL('**/tracks');
             await settle(page);
-            check((await geometry(page))?.current === 'playlists' && (await geometry(page))?.visible, `${label}: Back restores the visible current tab`);
+            check((await geometry(page))?.current === 'tracks' && (await geometry(page))?.visible, `${label}: Back restores the visible current tab`);
           }
         }
 
-        await fx.go(page, '/sources');
+        await fx.go(page, '/radio');
         await page.waitForSelector('.libnav [aria-current="page"]');
         await settle(page);
         check((await geometry(page))?.visible, `${label}: the last Library section is visible`);
@@ -129,7 +129,7 @@ const keyWalk = async (page, rowSel, label) => {
         await fx.cleanCopy(page);
 
         await page.setViewportSize({ width, height: 900 });
-        await fx.go(page, '/sources');
+        await fx.go(page, '/radio');
         await page.waitForSelector('.libnav [aria-current="page"]');
         await settle(page);
         // Use the keyboard, not locator.focus/click (which can scroll for us).
@@ -141,7 +141,7 @@ const keyWalk = async (page, rowSel, label) => {
         await settle(page);
         check(await focusedLibrary(), `${label}: resizing retains keyboard focus on Your library`);
         check((await geometry(page, 'library'))?.visible, `${label}: resizing keeps the entire focused button visible`);
-        check((await geometry(page))?.current === 'sources', `${label}: resizing does not change the selected section`);
+        check((await geometry(page))?.current === 'radio', `${label}: resizing does not change the selected section`);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `focused-resize-${width}-${android ? 'android' : 'browser'}.png`) });
         await fx.cleanCopy(page);
 
@@ -158,12 +158,12 @@ const keyWalk = async (page, rowSel, label) => {
         await settle(page);
         check((await geometry(page))?.current === 'library' && (await geometry(page))?.visible, `${label}: Enter opens the visible focused section`);
 
-        for (const at of ['/favourites', '/sources']) {
+        for (const at of ['/favourites', '/radio']) {
           await fx.go(page, at);
           await page.waitForSelector('.libnav [aria-current="page"]');
           await settle(page);
           const seen = await keyWalk(page, '.main > .libnav', `${label} ${at}`);
-          check(seen.length >= 8 && seen.includes('library') && seen.includes('sources'), `${label} ${at}: the keyboard walk reached both ends of the row (${seen.join(' ')})`);
+          check(seen.length >= 8 && seen.includes('library') && seen.includes('radio'), `${label} ${at}: the keyboard walk reached both ends of the row (${seen.join(' ')})`);
         }
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `keyboard-walk-${width}-${android ? 'android' : 'browser'}.png`), clip: { x: 0, y: 0, width, height: 200 } });
 
@@ -221,7 +221,7 @@ const keyWalk = async (page, rowSel, label) => {
         // judged by where the row is now, not by its fades of the frame before (a chip just inside the
         // left end stayed under the left fade the scroll had just turned on)
         await page.$eval('.main > .libnav', (e) => { e.scrollLeft = 0; });
-        await settle(page);
+        await page.waitForTimeout(1050); // (let the held-check's synthetic pointerdown expire)
         const sameFrame = await page.evaluate(() => {
           const row = document.querySelector('.main > .libnav'), chips = [...row.children];
           const wasLeft = row.classList.contains('more-left');
@@ -229,7 +229,7 @@ const keyWalk = async (page, rowSel, label) => {
           for (let x = 2; x < row.scrollWidth - row.clientWidth; x++) {
             row.scrollLeft = x;
             const b = row.getBoundingClientRect();
-            const chip = chips.find((c) => { const r = c.getBoundingClientRect(); return r.left > b.left + 2 && r.left < b.left + 20; });
+            const chip = chips.find((c) => { const r = c.getBoundingClientRect(); return r.left > b.left + 2 && r.left < b.left + 27; });
             if (chip && row.scrollLeft > 1) { chip.focus(); return { name: chip.dataset.libnav, wasLeft }; }
           }
           return null;
@@ -268,7 +268,7 @@ const keyWalk = async (page, rowSel, label) => {
     const { context, page } = await fx.create(browser, 800, { touch: true });
     try {
       await fx.go(page, '/favourites'); await page.waitForSelector('.libnav', { state: 'attached' }); await settle(page);
-      check(!await page.locator('.libnav').isVisible(), 'desktop keeps its sidebar navigation');
+      check(await page.locator('.libnav').isVisible(), 'desktop keeps its Library navigation');
       await page.setViewportSize({ width: 360, height: 800 }); await settle(page);
       check((await geometry(page))?.visible, 'switching from desktop to phone reveals the current section');
       const fontSize = await page.$eval('.libnav .chip', (e) => parseFloat(getComputedStyle(e).fontSize));

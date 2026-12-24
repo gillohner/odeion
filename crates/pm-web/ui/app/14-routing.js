@@ -29,7 +29,7 @@
   // resolve ArrowDown/ArrowUp/Home/End keys when focus sits on one of those tabs.
   const revealSideTab = (nav, el) => {
     if (!nav || !el) return;
-    if (nav.scrollHeight <= nav.clientHeight) { if (el === document.activeElement) el.scrollIntoView({ block: 'nearest' }); return; }
+    if (nav.scrollHeight <= nav.clientHeight) { if (el === document.activeElement) el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); return; }
     const nr = nav.getBoundingClientRect(); const r = el.getBoundingClientRect();
     if (r.top < nr.top) nav.scrollTop -= nr.top - r.top + 4;
     else if (r.bottom > nr.bottom) nav.scrollTop += r.bottom - nr.bottom + 4;
@@ -52,7 +52,8 @@
     // Entries are tabs ([id, label, icon, extra]) and group headers ({group, title, saved}) between them
     const tabs = entries.filter(Array.isArray);
     const known = (k) => tabs.some(([x]) => x === k);
-    const asked = known(state.viewArg) ? state.viewArg : null;
+    const askedKey = state.viewArg && typeof state.viewArg === 'object' ? state.viewArg.tab : state.viewArg;
+    const asked = known(askedKey) ? askedKey : null;
     const active = asked || (phone ? null : (known(remembered) ? remembered : tabs[0][0]));
     const name = (k) => (tabs.find(([x]) => x === k) || [k, k])[1];
     const pid = (k) => ids[k] || `${prefix}-${k}`;
@@ -65,6 +66,7 @@
       const show = (k) => {
         if (phone) { setView(view, k); return; }
         state.viewArg = k;
+        if (view === 'settings') state.settingsTab = k;
         $$('.set-panel', main).forEach((pnl) => { pnl.hidden = pnl.dataset.panel !== k; });
         $$('.set-tab', main).forEach((t) => { const on = t.dataset.stab === k; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); if (on) revealSideTab(navEl, t); });
         try { history.replaceState({ ...(history.state || {}), arg: k }, '', `/${view}/${k}`); } catch { /* sandboxed */ }
@@ -85,7 +87,7 @@
           show(n.dataset.stab);
         };
       }
-      $$('[data-tabs-back]', main).forEach((b) => b.onclick = () => goBack(view));
+      $$('[data-tabs-back]', main).forEach((b) => b.onclick = () => { if (navDepth > 0 && history.state && history.state.fromPath === `/${view}`) goBack(view); else setView(view, undefined, navDepth > 0 ? 'replace' : 'push'); });
       return show;
     };
     return { phone, active, name, nav, panel, page, wire };
@@ -93,26 +95,63 @@
   // Settings in four groups, by where each setting is saved (STEWARD-SETTINGS-GROUPS.md, docs/ux/responsive.md):
   // You (your homeserver), This device, This node (admin), This homeserver (admin, with a bundled one)
   const SETTINGS_GROUPS = { you: 'Saved on your homeserver: follows you to every node and device', device: 'Only on this device', node: 'For everyone on this node', homeserver: 'The homeserver this node runs' };
-  const settingsTabs = ({ saved = {}, bundled = false, tunnel = false, dac = null }) => [
-    { group: 'you', title: 'You', saved: saved.you || SETTINGS_GROUPS.you },
-    ['accounts', 'My accounts', 'artist'], ['home', 'Home', 'home'], ['quality', 'Playback quality', 'wave'], ['playfrom', 'Play from', 'play'], ['privacy', 'Privacy', 'eye-off'],
-    { group: 'device', title: 'This device', saved: saved.device || SETTINGS_GROUPS.device },
-    ['appearance', 'Display', 'sun'],
-    // The app's own output with a USB DAC on it (`dac`: "This phone"), read-only for now
-    ...(dac ? [['dac', dac, 'zone']] : []),
-    { group: 'node', title: 'This node · admin', saved: saved.node || SETTINGS_GROUPS.node },
-    ['apps', 'Service apps', 'settings'], ['people', 'People & access', 'people'], ['playback', 'Zones and outputs', 'zone'],
-    ['nodehome', 'Home for everyone', 'home'],
-    ...(tunnel && !bundled ? [['remote', 'Remote access', 'external']] : []),
-    ['discover', 'Discover', 'compass'], ['usage', 'Usage insights', 'eye'], ['backup', 'Backup', 'download'], ['about', 'About and updates', 'info'],
-    ...(bundled ? [{ group: 'homeserver', title: 'This homeserver · admin', saved: saved.homeserver || SETTINGS_GROUPS.homeserver }, ['homeserver', 'Homeserver', 'archive'], ...(tunnel ? [['remote', 'Domain and tunnel', 'external']] : [])] : []),
+  // Settings: at most five pages (Account, Music services, Playback, This device, This node for owner only).
+  // Kept to five tabs so both phone and desktop share one simple layout (pages.rs checks this list).
+  const settingsTabs = ({ owner = true, services = true } = {}) => [
+    ['accounts', 'Account', 'artist'],
+    ...(services ? [['services', 'Music services', 'archive']] : []),
+    ['playback', 'Playback', 'wave'],
+    ['device', 'This device', 'sun'],
+    ...(owner ? [['node', 'This node', 'settings']] : []),
   ];
-  const SETTINGS_TABS = settingsTabs({ bundled: true, tunnel: true, dac: 'This phone' }).filter(Array.isArray); // every tab, for routes
+  const SETTINGS_TABS = settingsTabs({ owner: true });
+  const SETTINGS_ALIAS = {
+    accounts: { tab: 'accounts' },
+    home: { tab: 'accounts', adv: true, jump: 'home' },
+    privacy: { tab: 'accounts', adv: true, jump: 'privacy' },
+    services: { tab: 'services' },
+    sources: { tab: 'services' },
+    apps: { tab: 'services', adv: true, jump: 'apps' },
+    playback: { tab: 'playback' },
+    playfrom: { tab: 'playback' },
+    quality: { tab: 'playback' },
+    device: { tab: 'device' },
+    appearance: { tab: 'device' },
+    display: { tab: 'device' },
+    dac: { tab: 'device' },
+    node: { tab: 'node' },
+    about: { tab: 'node' },
+    people: { tab: 'node' },
+    nodehome: { tab: 'node' },
+    remote: { tab: 'node' },
+    discover: { tab: 'node' },
+    homeserver: { tab: 'node' },
+    backup: { tab: 'node', adv: true, jump: 'restore' },
+    usage: { tab: 'node', adv: true, jump: 'usage' },
+  };
+  const resolveSettingsArg = (raw, owner = true) => {
+    if (raw && typeof raw === 'object') {
+      const k = raw.tab || (raw.source ? 'services' : '');
+      const hit = (typeof k === 'string' && SETTINGS_ALIAS[k]) || { tab: 'accounts' };
+      if (!owner && hit.tab === 'node') return 'accounts';
+      const out = { ...raw, tab: hit.tab, ...(hit.adv || raw.adv ? { adv: true } : {}), ...(raw.jump || hit.jump ? { jump: raw.jump || hit.jump } : {}) };
+      if (!out.adv && !out.source && !out.jump) return out.tab;
+      return out;
+    }
+    if (typeof raw === 'string') {
+      const hit = SETTINGS_ALIAS[raw];
+      if (!hit) return null;
+      if (!owner && hit.tab === 'node') return 'accounts';
+      if (!hit.adv && !hit.jump) return hit.tab;
+      return { tab: hit.tab, ...(hit.adv ? { adv: true } : {}), ...(hit.jump ? { jump: hit.jump } : {}) };
+    }
+    return null;
+  };
   // ---- paths and back (navigation brief): real URLs, back/forward restore view and scroll ----
   // Which speakers the node finds and how to add squeezelite, MPD and Snapcast (Home's setup card, Settings › Zones and outputs)
   const SPEAKERS_GUIDE = 'https://github.com/gillohner/pubky-music-node/blob/main/docs/guides/speakers.md';
   const NAV_VIEWS = ['library', 'home', 'favourites', 'albums', 'artists', 'genres', 'tags', 'tracks', 'playlists', 'radio', 'sources', 'queue', 'zones', 'settings', 'identify', 'add-music', 'downloads'];
-  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', radio: 'Radio', sources: 'Sources', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
+  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', radio: 'Radio', sources: 'Sources', search: 'Discover', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
   const b64u = (x) => btoa(unescape(encodeURIComponent(x))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64u = (x) => decodeURIComponent(escape(atob(x.replace(/-/g, '+').replace(/_/g, '/'))));
   const itemSeg = (kind) => (kind === 'artist' ? 'artist' : kind === 'album' ? 'album' : 'song');
@@ -145,21 +184,31 @@
     if (v === 'discover-item' && arg && arg.uri) return `/${itemSeg(arg.kind)}/${idOf(arg.uri)}`;
     if (v === 'search') return arg && arg.q ? `/search?q=${encodeURIComponent(arg.q)}${arg.in && arg.in !== 'everywhere' ? `&in=${encodeURIComponent(arg.in)}` : ''}` : '/search';
     if (v === 'home') return '/';
-    if (v === 'settings' && typeof arg === 'string' && SETTINGS_TABS.some(([k]) => k === arg)) return `/settings/${arg}`;
+    if (v === 'settings') {
+      const tab = typeof arg === 'string' ? arg : (arg && arg.tab);
+      if (tab === 'services' && arg && arg.source) return `/settings/services?source=${encodeURIComponent(arg.source)}`;
+      if (tab && SETTINGS_TABS.some(([k]) => k === tab)) return `/settings/${tab}`;
+    }
     return NAV_VIEWS.includes(v) ? '/' + v : null;
   };
   const routeFromPath = () => {
-    // #settings/<tab> (a link from anywhere) and /settings/<tab> open that tab
+    // #settings/<tab> (a link from anywhere) and /settings/<tab> open the consolidated Settings page
     const h = /^#settings(?:\/([a-z]+))?$/.exec(location.hash || '');
-    if (h) return { v: 'settings', arg: h[1] || null };
-    // #sources/<service> likewise opens that source's tab
-    const hs = /^#sources(?:\/([a-z0-9-]+))?$/.exec(location.hash || '');
-    if (hs) return hs[1] ? { v: 'sources', arg: { source: hs[1] } } : { v: 'sources' };
+    if (h) return { v: 'settings', arg: h[1] ? (SETTINGS_ALIAS[h[1]] || h[1]) : null };
+    // #sources/<service> opens Settings › Music services
+    const hs = /^#sources?(?:\/([a-z0-9-]+))?$/.exec(location.hash || '');
+    if (hs) return { v: 'settings', arg: hs[1] ? { tab: 'services', source: hs[1] } : { tab: 'services' } };
     const p = location.pathname.replace(/\/+$/, '') || '/';
     if (p === '/library/node' || p === '/settings/library') return { v: 'library', arg: 'node' };
     if (p === '/library/import' || p === '/settings/import') return { v: 'library', arg: 'import' };
+    if (p === '/sources') return { v: 'settings', arg: { tab: 'services' } };
     const st = p.match(/^\/settings\/([a-z]+)$/);
-    if (st && SETTINGS_TABS.some(([k]) => k === st[1])) return { v: 'settings', arg: st[1] };
+    if (st && SETTINGS_ALIAS[st[1]]) {
+      const sp = new URLSearchParams(location.search);
+      const src = sp.get('source');
+      const resolved = resolveSettingsArg(src && SETTINGS_ALIAS[st[1]].tab === 'services' ? { tab: 'services', source: src } : st[1], true);
+      return { v: 'settings', arg: resolved };
+    }
     // (an item id as pathFor wrote it, encoded; one that doesn't decode is no page)
     const seg = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
     let m = p.match(/^\/artist\/([^/]+)\/releases\/(albums|eps-singles|other)$/); let id = m && seg(m[1]);
@@ -169,10 +218,12 @@
     m = p.match(/^\/home\/([a-z-]+)$/);
     if (m) { const w = new URLSearchParams(location.search).get('window'); return { v: 'home-section', arg: w ? { section: m[1], window: w } : { section: m[1] } }; }
     m = p.match(/^\/(?:tag|discover\/tag)\/([^/]+)$/);
-    if (m) return { v: 'tag', arg: m[1].split(',').map(decodeURIComponent).join(',') };
-    if (p === '/discover' || p.startsWith('/discover/')) return { v: 'home' };
+    if (m) { const dec = m[1].split(',').map(seg); if (dec.every(Boolean)) return { v: 'tag', arg: dec.join(',') }; }
+    if (p === '/discover') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = (sp.get('in') || '').toLowerCase(); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
+    if (p.startsWith('/discover/')) return { v: 'search', arg: null };
+    if (p === '/collections') return { v: 'playlists' };
     m = p.match(/^\/(playlist|genre|sources?)\/([^/]+)$/);
-    if (m) { const a = decodeURIComponent(m[2]); return m[1] === 'playlist' ? { v: 'playlist', arg: a } : m[1] === 'genre' ? { v: 'genre', arg: /^\d+$/.test(a) ? Number(a) : a } : { v: 'sources', arg: { source: a } }; }
+    if (m) { const a = seg(m[2]); if (a) return m[1] === 'playlist' ? { v: 'playlist', arg: a } : m[1] === 'genre' ? { v: 'genre', arg: /^\d+$/.test(a) ? Number(a) : a } : { v: 'settings', arg: { tab: 'services', source: a } }; }
     if (p === '/now-playing') return { v: 'dashboard', arg: new URLSearchParams(location.search).get('zone') || null };
     m = p.match(/^\/smart\/([A-Za-z0-9_-]+)$/);
     if (m) return { v: 'smart', arg: m[1] };
@@ -209,14 +260,14 @@
     return null;
   };
   // What the back arrow says on the next page.
-  const hereLabel = () => state.view === 'item' ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Search') : (VIEW_LABELS[state.view] || 'Back');
+  const hereLabel = () => state.view === 'item' ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
   // The browser tab (and its Back list, and a screen reader on each page) names the page, not only
   // the app: "Journey · Odeion"; Home is the app's own name. The name is the one Back gives this
   // page, else its heading (a person, a smart playlist); a Back that names no page leaves the app's.
   const BRAND = document.title || 'Odeion';
   // (opening: the page isn't drawn, so its heading is still the last page's)
   const pageTitle = (opening) => {
-    const v = state.view; let name = v === 'home' || v === 'dashboard' ? '' : v === 'search' && !(state.viewArg && state.viewArg.q) ? 'Search' : hereLabel();
+    const v = state.view; let name = v === 'home' || v === 'dashboard' ? '' : v === 'search' && !(state.viewArg && state.viewArg.q) ? 'Discover' : hereLabel();
     // (a page head's h2 by its own words, not its count: the smart playlist editor)
     if (name === 'Back' || v === 'genre') { const h = !opening && ($('#main h1') || $('#main .page-head h2')); const w = h && h.firstChild; name = w ? (w.nodeType === 3 ? w : h).textContent.trim() : ''; }
     const t = name ? `${name} · ${BRAND}` : BRAND; if (document.title !== t) document.title = t;
@@ -235,7 +286,7 @@
         // (an id with `/`, `../` or `%` in it stays one segment of the address: its page, not another)
         ['item', { kind: 'album', id: 'mb-x/../../playlists' }], ['item', { kind: 'song', id: 'mb-100%/x' }], ['releases', { id: 'mb-x/../../y', section: 'albums' }],
         ['home-section', { section: 'trending-songs' }], ['home-section', { section: 'trending-albums', window: '30d' }], ['tag', 'hip-hop,german'],
-        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['sources', { source: 'tidal' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
+        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
       const saved = location.pathname + location.search;
       const out = cases.map(([v, arg]) => {
         const path = pathFor(v, arg); if (!path) return `FAIL ${v}: no path`;
@@ -256,11 +307,14 @@
     if (searchOver && how !== 'pop') { searchOver = null; overDone(); }
     if (how !== 'pop') overUndo = null; // (an undo's Forward still to land goes nowhere now: no later pop is a step of it)
     { const t = toItem(v, arg); if (t) { v = 'item'; arg = t; } }
-    if (v === 'discover') { if (arg && arg.tag) { v = 'tag'; arg = arg.tag; } else { v = 'home'; arg = undefined; } }
+    if (v === 'sources') { v = 'settings'; arg = arg && arg.source ? { tab: 'services', source: arg.source } : { tab: 'services' }; }
+    if (v === 'discover') { if (arg && arg.tag) { v = 'tag'; arg = arg.tag; } else { v = 'search'; } }
+    if (v === 'settings' && arg) { arg = resolveSettingsArg(arg, isOwner() && !phoneMode()) || arg; }
     // A section of its own starts with an empty search box (second review: "queen" stayed after leaving Search)
     const asked = v; // (usage insights: a page sent elsewhere below is a redirect)
     if (isListener() && LISTENER_VIEWS_OFF.has(v)) { v = 'albums'; arg = undefined; }
     if (isOffline() && !OFFLINE_VIEWS.has(v)) { v = 'downloads'; arg = undefined; }
+    if (phoneMode() && v === 'library' && !offers('library') && offers('songs')) { v = 'downloads'; arg = undefined; }
     if (phoneMode() && !phoneView(v)) { v = phoneHome(); arg = undefined; }
     // (a drive's sign-in answer for a page that isn't Node library, or a listener's: the message, as before)
     if (driveBack && (isListener() || !(v === 'library' && arg === 'node'))) { const b = driveBack; driveBack = null; toast(b.text, b.kind); }
@@ -293,9 +347,11 @@
     if (fresh) { state.itemTitle = null; if (!sameReleases) state.relTitle = null; }
     pageTitle(true);
     if (window.PM_USAGE) PM_USAGE.nav(v, firstPage ? 'initial' : v !== asked ? 'redirect' : how === 'pop' ? 'pop' : 'push');
-    if (LIB_TOP.some(([k]) => k === v)) state.lastLib = v;
+    if (v !== 'downloads' && LIB_TOP.some(([k]) => k === v)) state.lastLib = v;
     markTabs();
-    $$('.nav-item').forEach((b) => { const on = b.dataset.view === v || (v === 'item' && b.dataset.view === (state.itemSection || (arg && arg.kind === 'artist' ? 'artists' : 'albums'))) || (v === 'album' && b.dataset.view === 'albums') || ((v === 'artist' || v === 'releases') && b.dataset.view === 'artists') || ((v === 'genre' || v === 'tags') && b.dataset.view === 'genres') || ((v === 'playlist' || v === 'shared') && b.dataset.view === 'playlists') || (v === 'source-item' && b.dataset.view === 'sources'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    const hasOfflineNav = document.body.classList.contains('offline') || document.body.classList.contains('app-dl') || (document.body.classList.contains('phone') && !document.body.classList.contains('no-songs'));
+    const noLib = document.body.classList.contains('no-library');
+    $$('.nav-item').forEach((b) => { const wanted = tab || v; const target = v === 'downloads' && !hasOfflineNav ? 'library' : (hasOfflineNav && noLib && wanted === 'library' ? 'downloads' : wanted); const on = b.dataset.view === target || (b.dataset.view === 'settings' && v === 'settings'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     $('#scrim').hidden = true; closePop();
     // (the page takes Now playing's history entry. What had the focus when it opened is on the page this
     // one replaces: the focus goes to the mini player, not to a row about to go, which left it nowhere)
@@ -316,7 +372,12 @@
   // Restore, Create account here and Sign in, the health menu's Sign in): the tab does it once, in the
   // navigation the press started, on the tab it asked for (a draw that failed and its Try again too). A
   // page left before it drew, or another tab, never does it later (Settings' jumpHere)
-  const settingsAt = (tab, k) => { state.jump = { k, tab, gen: null }; return setView('settings', tab); };
+  const settingsAt = (tab, k) => {
+    const res = resolveSettingsArg(tab, isOwner() && !phoneMode()) || tab;
+    const targetTab = typeof res === 'string' ? res : (res && res.tab) || tab;
+    state.jump = { k, tab: targetTab, gen: null };
+    return setView('settings', res);
+  };
   // (a post that is no playlist pasted over a search with a query: that search's entry takes its
   // search, as a new query there does, so Back and Escape go where Search was opened from: { q, in, depth
   // (of that search's entry), escaped (Escape pressed meanwhile) }. Ended undecided when the person opens
@@ -401,7 +462,11 @@
   });
   // The back arrow: one step back when there is in-app history, else the parent page.
   const goBack = (fallback) => { if (navDepth > 0) { overBack = null; overUndo = null; history.back(); } else if (fallback && fallback.startsWith('item:')) { const [, kind, ...id] = fallback.split(':'); setView('item', { kind, id: id.join(':') }); } else setView(fallback || 'home'); };
-  $$('.nav-item').forEach((b) => b.onclick = () => setView(b.dataset.view));
+  $$('.nav-item').forEach((b) => b.onclick = () => {
+    const k = b.dataset.view;
+    if (k === 'search') { searchTab(); return; }
+    setView(k === 'library' ? libHome() : k);
+  });
   // Back from TIDAL's or Spotify's sign-in page (its callback sends the browser to /?tidal=… or
   // /?spotify=…): once the first page is drawn (connect), the place the sign-in was started opens,
   // signed in, or with the toast and its Sign in button to try again (the sign-in says it "comes back

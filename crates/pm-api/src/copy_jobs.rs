@@ -761,7 +761,7 @@ async fn run_job(s: &Arc<NodeState>, id: &str) {
             stop(
                 s,
                 id,
-                "sign in to your homeserver first (Settings › Pubky)".into(),
+                "sign in to your homeserver first (Settings › Account)".into(),
                 false,
                 left,
             );

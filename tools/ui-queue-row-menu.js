@@ -232,7 +232,7 @@ async function run(browser, width) {
     await more.evaluate((b) => { window.qmoreSettled = null; new MutationObserver((_, o) => { if (b.getAttribute('aria-busy') !== 'true') { window.qmoreSettled = b.isConnected; o.disconnect(); } }).observe(b, { attributes: true, attributeFilter: ['aria-busy'] }); });
     // (the ⋯'s reads before it, sent from here, all in: the held one is the last it waits for)
     await page.waitForFunction(() => window.versionsHeld === null, null, { timeout: 5000 });
-    await page.evaluate(() => { document.querySelector('.nav-item[data-view="sources"]').click(); window.releaseVersions(); });
+    await page.evaluate(() => { document.querySelector('.nav-item[data-view="settings"]').click(); window.releaseVersions(); });
     await page.waitForFunction(() => window.qmoreSettled !== null, null, { timeout: 3000 }).catch(() => {});
     check(await page.evaluate(() => window.qmoreSettled) === true, `${width}: the ⋯'s answer is handled while the Queue's rows are still in the page (${await page.evaluate(() => window.qmoreSettled)})`);
     await page.waitForTimeout(1800);

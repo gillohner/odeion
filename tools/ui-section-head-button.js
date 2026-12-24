@@ -102,9 +102,9 @@ async function buttons(page, tag, sels, tall, touch, baseline = true) {
           await buttons(page, `${tag} Home`, ['#hdone'], tall, mobile);
           await fx.go(page, '/sources/spotify');
           await page.waitForSelector('#spotfav');
-          // At 360 the button goes under the title and count (ui-service-library-head.js), so its words
-          // aren't on the title's baseline; the rest holds
-          await buttons(page, `${tag} Spotify`, ['#spotfav'], tall, mobile, width > 360);
+          // At 360 (and 412 inside Settings › Music services) the button goes under the title and count
+          // (ui-service-library-head.js), so its words aren't on the title's baseline; the rest holds
+          await buttons(page, `${tag} Spotify`, ['#spotfav'], tall, mobile, width > 412);
           await page.screenshot({ path: path.join(shots, `${tag}-spotify.png`) });
           await fx.cleanCopy(page);
           check(state.errors.length === 0, `${tag} Home and Spotify: no page errors (${state.errors})`);

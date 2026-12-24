@@ -179,13 +179,13 @@ fn ready(s: &NodeState) -> Result<Client, ApiError> {
     let c = client_of(&lib).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Enter a SoundCloud client ID first (Sources › SoundCloud)",
+            "Enter a SoundCloud client ID first (Settings › Music services)",
         )
     })?;
     if !st.enabled {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "SoundCloud is off: switch it on under Sources › SoundCloud",
+            "SoundCloud is off: switch it on under Settings › Music services",
         ));
     }
     Ok(c)
@@ -196,7 +196,7 @@ fn signed_in(s: &NodeState) -> Result<Client, ApiError> {
     if c.token.is_empty() {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Enter your SoundCloud sign-in token first (Sources › SoundCloud)",
+            "Enter your SoundCloud sign-in token first (Settings › Music services)",
         ));
     }
     Ok(c)
@@ -578,11 +578,11 @@ impl StreamingService for SoundCloud {
         let st = load(&lib);
         let client = client_of(&lib);
         let status = if client.is_none() {
-            "not configured: enter a SoundCloud client ID under Sources › SoundCloud".to_string()
+            "not configured: enter a SoundCloud client ID under Settings › Music services".to_string()
         } else if let Some(h) = st.health.as_ref().filter(|h| !h.ok && !st.enabled) {
             format!("error: {}", h.detail)
         } else if !st.enabled {
-            "off: switch SoundCloud (unofficial) on under Sources › SoundCloud".to_string()
+            "off: switch SoundCloud (unofficial) on under Settings › Music services".to_string()
         } else if client.is_some_and(|c| !c.token.is_empty()) {
             "signed in".to_string()
         } else {
@@ -1035,7 +1035,7 @@ fn stream_url_blocking(
     let c = for_person(&c, who);
     if !st.enabled {
         return Err(StreamError::Track(
-            "SoundCloud is off (Sources › SoundCloud)".into(),
+            "SoundCloud is off (Settings › Music services)".into(),
         ));
     }
     let http = crate::sources::http_client();

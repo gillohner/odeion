@@ -516,7 +516,7 @@ pub(crate) fn open_live() -> Result<Box<dyn pm_zones::FrameSource>, pm_zones::So
     if r.pid.is_none() || !r.piping {
         return Err(pm_zones::SourceError::Open {
             uri: LIVE_URI.into(),
-            reason: "librespot isn't playing into a zone (Sources › Spotify › librespot)".into(),
+            reason: "librespot isn't playing into a zone (Settings › Music services)".into(),
         });
     }
     let title = r.now.title.clone();

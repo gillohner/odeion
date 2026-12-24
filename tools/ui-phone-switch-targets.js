@@ -91,8 +91,9 @@ const looksLikeLink = (page) => page.locator('#pfretry').evaluate((n) => {
 const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 2000 }).then(() => true, () => false);
 
 // Each page with its targets checked against the sizes they have everywhere else.
-async function page1(page, at, route, wantMin, scrollTo) {
+async function page1(page, at, route, wantMin, scrollTo, setup) {
   await fx.go(page, route);
+  if (setup) await setup();
   await page.waitForSelector(scrollTo);
   await page.waitForTimeout(300);
   const items = await measure(page);
@@ -118,7 +119,7 @@ async function page1(page, at, route, wantMin, scrollTo) {
   try {
     for (const width of [360, 412]) for (const android of [false, true]) {
       const at = `${android ? 'android' : 'browser'}-${width}`;
-      const { page, context, state } = await fx.create(browser, width, { mobile: true, fixtures });
+      const { page, context, state } = await fx.create(browser, width, { mobile: true, tracks: [], albums: [], fixtures });
       state.collections = [fx.summary];
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
@@ -134,20 +135,22 @@ async function page1(page, at, route, wantMin, scrollTo) {
         await page.locator(SRC).evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.screenshot({ path: path.join(SHOTS, `display-${at}.png`) });
 
-        // Home: the Get started card's Hide these steps, with a link just below its head.
+        // Home: Connect your music card (no signed-in services yet) has Hide and Restore from a backup just below.
+        state.fixtures['/sources'] = { body: [] };
         await page1(page, at, '/', 1, '#setuphide');
         check(await page.locator('#setuprestore').isVisible(), `${at}: Restore from a backup shows just below the card's head`);
+        state.fixtures['/sources'] = { body: sources };
         await page.locator('#setuphide').evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.screenshot({ path: path.join(SHOTS, `home-${at}.png`) });
 
-        // Sources: a switch beside each service's tab; the tab keeps its taps (checked in page1).
-        await page1(page, at, '/sources', 2, '[data-src-on="tidal"]');
+        // Sources: a switch beside the open service; its taps stay clean (checked in page1).
+        await page1(page, at, '/sources/tidal', 1, '[data-src-on="tidal"]');
         await page.screenshot({ path: path.join(SHOTS, `sources-${at}.png`) });
 
         // Zones and outputs: forget beside each address added by hand, with the address box and Add
         // renderer just above. Each address has a row of its own with its forget on it, so forgets
         // stack under each other and each keeps its own taps (page1).
-        await page1(page, at, '/settings/playback', 5, '[data-rendrm]');
+        await page1(page, at, '/settings/playback', 5, '[data-rendrm]', async () => { await page.locator('#set-playback details.set-adv > summary').click(); });
         const rows = await page.evaluate(() => [...document.querySelectorAll('[data-rendrm]')].map((b) => {
           const code = b.previousElementSibling; const bb = b.getBoundingClientRect(); const cb = code.getBoundingClientRect();
           const others = [...document.querySelectorAll('#rendsaved code')].filter((c) => c !== code && c.getBoundingClientRect().bottom > bb.top && c.getBoundingClientRect().top < bb.bottom);
@@ -242,6 +245,7 @@ async function page1(page, at, route, wantMin, scrollTo) {
       check(r && r.reachH < 44, `1024 px desktop keeps Try again's compact tap (${r && `${r.reachW}×${r.reachH}`})`);
       state.fixtures = fixtures;
       await fx.go(page, '/settings/playback');
+      await page.locator('#set-playback details.set-adv > summary').click();
       await page.waitForSelector('[data-rendrm]');
       const inline = await page.evaluate(() => ({ text: document.querySelector('#rendsaved').textContent, rows: [...document.querySelectorAll('#rendsaved .rendrow')].map((r) => getComputedStyle(r).display) }));
       check(inline.text.startsWith('Added by address: 192.168.1.20 forget · 192.168.1.31 forget · ') && inline.rows.every((d) => d === 'inline'), `1024 px desktop keeps the addresses in one sentence with · between them (${inline.text.slice(0, 60)}…, ${[...new Set(inline.rows)]})`);

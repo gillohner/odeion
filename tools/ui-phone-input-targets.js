@@ -56,6 +56,7 @@ async function phone(browser, width, android) {
   await page.keyboard.press('Escape');
   for (const [route, sel, what] of [['/settings/library', '#folderadd', 'Settings › Library: Folder to add'], ['/settings/playback', '#rendaddr', 'Settings › Playback: Renderer address']]) {
     await fx.go(page, route);
+    if (route === '/settings/playback') await page.locator('#set-playback details.set-adv > summary').click();
     await page.waitForSelector(sel);
     const b = await box(page, sel);
     check(b.h >= 44, `${at} ${what} is a 44 px tap (${b.h.toFixed(1)})`);

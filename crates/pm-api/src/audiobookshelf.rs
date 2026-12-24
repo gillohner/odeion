@@ -127,7 +127,7 @@ fn server(s: &NodeState) -> Result<Server, ApiError> {
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::PRECONDITION_FAILED,
-                "connect your Audiobookshelf first (Sources › Audiobookshelf)",
+                "connect your Audiobookshelf first (Settings › Music services)",
             )
         })
 }
@@ -151,7 +151,7 @@ async fn send(rb: reqwest::RequestBuilder, what: &str) -> Result<Value, ApiError
         }
         StatusCode::UNAUTHORIZED => Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Audiobookshelf no longer accepts this key: connect again (Sources › Audiobookshelf)",
+            "Audiobookshelf no longer accepts this key: connect again (Settings › Music services)",
         )),
         StatusCode::NOT_FOUND => Err(ApiError::not_found("Audiobookshelf has no such item")),
         st => Err(upstream(format!("{what} answered {st}"))),

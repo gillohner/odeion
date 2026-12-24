@@ -532,7 +532,7 @@ fn play_order(order: Vec<String>, acc: &ServiceAccess) -> PlayOrder {
             let (connected, note) = match id.as_str() {
                 "library" => (true, None),
                 other if discover::turned_off(acc, other) => {
-                    (false, Some("turned off on Sources".to_string()))
+                    (false, Some("turned off in Settings › Music services".to_string()))
                 }
                 other => match discover::access(acc, other) {
                     Access::Full => (true, None),

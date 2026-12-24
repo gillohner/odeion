@@ -48,7 +48,7 @@ const SIZES = [[360, false], [412, false], [360, true], [412, true]];
         const tag = await look(page, '#main .back');
         check(ref.style === tag.style && ref.icon === tag.icon && ref.left === tag.left, `${at}: a collection's and a tag page's Back look the same (${JSON.stringify([ref, tag])})`);
 
-        for (const [route, sel, label] of [['/settings/appearance', '#set-appearance [data-tabs-back]', 'Settings'], ['/sources/library', '[data-src-back]', 'Sources']]) {
+        for (const [route, sel, label] of [['/settings/device', '#set-device [data-tabs-back]', 'Settings'], ['/sources/library', '#set-services [data-tabs-back]', 'Settings']]) {
           const what = `${at} ${route}`;
           await fx.go(page, route);
           await page.waitForSelector(sel, { state: 'visible' });
@@ -79,8 +79,8 @@ const SIZES = [[360, false], [412, false], [360, true], [412, true]];
     {
       const { page, context } = await fx.create(browser, 1280);
       try {
-        await fx.go(page, '/settings/appearance');
-        await page.waitForSelector('#set-appearance .set-title');
+        await fx.go(page, '/settings/device');
+        await page.waitForSelector('#set-device .set-title');
         check(await page.evaluate(() => !document.querySelector('#main [data-tabs-back]') || !document.querySelector('#main [data-tabs-back]').getClientRects().length), '1280: Settings has no panel Back');
       } finally { await context.close(); }
     }

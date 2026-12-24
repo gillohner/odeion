@@ -76,7 +76,7 @@ const whichSong = async (page, width) => {
         const dlg = page.locator('dialog.dialog[open]');
         await dlg.waitFor();
         await dlg.locator('.choice').first().click();
-        await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact');
+        await page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact');
         await page.waitForTimeout(500);
         await page.screenshot({ path: path.join(shots, `add-it-settings-${width}${android ? '-android' : ''}.png`) });
         assert.doesNotMatch(await shown(page), LOOKING, 'no lookup message on Settings');

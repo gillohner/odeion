@@ -179,7 +179,7 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     if (w >= 600) {
       const reads = () => r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length;
       const before = reads();
-      await p.click('.nav-item[data-view="queue"]').catch(() => {});
+      await p.click('.nav-item[data-view="zones"]').catch(() => {});
       await sleep(300);
       await p.click('.nav-item[data-view="library"]').catch(() => {});
       await sleep(800);
@@ -264,7 +264,7 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await fx.go(p, '/queue'); await sleep(150); await fx.go(p, '/');
     await p.waitForFunction(() => { const n = document.querySelector('#h-none'); return n && !n.hidden; }, null, { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-none'), `${at} phone Home: with no service, it says how to fill it`);
-    check(!(await shown(p, 'main section.section')), `${at} phone Home: and shows no empty row`);
+    check(!(await shown(p, 'main section.section:not(#h-none)')), `${at} phone Home: and shows no empty row`);
     await r.context.close();
     r = await run(browser, w, NODE_INFO, 'owner'); p = r.page;
     await fx.go(p, '/home');
@@ -315,7 +315,7 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
           await p.click(first);
           for (let k = 0; k < 60 && !r.late.asked; k++) await sleep(50);
           await p.click(newer); await sleep(500);
-          await p.evaluate(() => document.querySelector('.nav-item[data-view="queue"]').click()); await sleep(300);
+          await p.evaluate(() => document.querySelector('.nav-item[data-view="zones"]').click()); await sleep(300);
           await p.evaluate(() => document.querySelector('.nav-item[data-view="home"]').click());
           const free = await p.waitForSelector(`${first}:not([disabled])`, { timeout: 5000 }).then(() => true, () => false);
           check(free, `${at}: Home opened again, Shuffle my music can be pressed again while the first one gathers`);

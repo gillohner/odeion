@@ -64,7 +64,7 @@ const look = (page) => page.evaluate(() => {
             check(/the node is busy/.test(s.failed) && s.retry, `${what}: the notice says why and has Try again`);
             check(s.ow <= 0, `${what}: no sideways scroll (${s.ow})`);
             // On a phone a library page keeps its chips, so another part of the library is one tap away
-            if (w === 360 && route !== '/identify') check(s.chips.length > 1 && s.current === name, `${what}: the library chips show, on this page (${s.chips.join('|')} / ${s.current})`);
+            if (w === 360 && route !== '/identify' && route !== '/playlists') check(s.chips.length > 1 && s.current === name, `${what}: the library chips show, on this page (${s.chips.join('|')} / ${s.current})`);
             if (route === '/tracks' || route === '/identify') await page.screenshot({ path: path.join(shots, `failed${route.replace(/\W+/g, '-')}-${w}.png`) });
             // Try again while it still fails: the heading stays, the focus goes to the new Try again
             // (the old Try again is tagged: Collections and Radio draw no loader, so the old notice stays

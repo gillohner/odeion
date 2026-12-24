@@ -20,12 +20,15 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
 const STEPS = ['play', 'contact', 'speakers', 'pubky'];
-const fixturesFor = (hs) => ({
-  '/me/first-steps': { body: { show: true, hidden: false, steps: STEPS.map((id) => ({ id, done: false, optional: id !== 'play' })) } },
-  '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
-  '/library/folders/suggest': { body: [] },
-  '/homeserver/bundled': { body: { configured: hs, reachable: hs } },
-});
+const fixturesFor = (hs, nextStep = 'play') => {
+  const cut = STEPS.indexOf(nextStep);
+  return {
+    '/me/first-steps': { body: { show: true, hidden: false, steps: STEPS.map((id, i) => ({ id, done: i < cut, optional: id !== 'play' })) } },
+    '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
+    '/library/folders/suggest': { body: [] },
+    '/homeserver/bundled': { body: { configured: hs, reachable: hs } },
+  };
+};
 // (what a step shows: its buttons with their label and height, the Pubky step's words)
 const measure = () => {
   const r = (b) => Math.round(b.getBoundingClientRect().height * 10) / 10;
@@ -44,30 +47,49 @@ const measure = () => {
         const at = `${width}px, ${hs ? 'the node has its own homeserver' : 'no homeserver on the node'}`;
         const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs) });
         try {
+          for (const step of ['play', 'speakers']) {
+            const r1 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, step) });
+            try {
+              await fx.go(r1.page, '/');
+              await r1.page.locator(`.setup-step[data-step="${step}"] .btn`).first().waitFor({ timeout: 8000 });
+              const sm = await r1.page.evaluate(measure);
+              check(sm.btns.some((b) => b.step === step && b.sm), `${at}: the ${step} step has its small button`);
+              for (const b of sm.btns) {
+                if (phone) check(b.h >= 44, `${at}: ${b.step}'s "${b.text}" is a 44 px target on a phone (${b.h} px, shell ${sm.shell})`);
+                else check(b.h < 44, `${at}: ${b.step}'s "${b.text}" keeps its desktop size (${b.h} px)`);
+              }
+            } finally { await r1.context.close(); }
+          }
+          const r2 = await fx.create(browser, width, { mobile: phone, fixtures: fixturesFor(hs, 'pubky') });
+          const { context: ctx2, page: p2, state: st2 } = r2;
+          try {
+            await fx.go(p2, '/');
+            const drawn = await p2.locator('.setup-step[data-step="pubky"] .btn').first().waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
+            check(drawn, `${at}: Get started draws its Pubky step`);
+            if (!drawn) continue;
+            const m = await p2.evaluate(measure);
+            const want = hs ? ['Create account here', 'Use an existing homeserver'] : ['Sign in'];
+            const got = m.btns.filter((b) => b.step === 'pubky').map((b) => b.text);
+            check(JSON.stringify(got) === JSON.stringify(want), `${at}: the Pubky step's buttons are ${want.join(' + ')} (${got.join(' + ')})`);
+            if (!hs) check((m.pubky.match(/Pubky Ring/g) || []).length === 1, `${at}: the Pubky step names Pubky Ring once (${m.pubky})`);
+            check(m.btns.some((b) => b.step === 'pubky' && b.sm), `${at}: the pubky step has its small button`);
+            for (const b of m.btns) {
+              if (phone) check(b.h >= 44, `${at}: ${b.step}'s "${b.text}" is a 44 px target on a phone (${b.h} px, shell ${m.shell})`);
+              else check(b.h < 44, `${at}: ${b.step}'s "${b.text}" keeps its desktop size (${b.h} px)`);
+            }
+            check(!m.wide, `${at}: Home is no wider than the screen`);
+            await p2.locator('.setup-step[data-step="pubky"]').scrollIntoViewIfNeeded();
+            await p2.screenshot({ path: path.join(SHOTS, `getstarted-${hs ? 'hs' : 'nohs'}-${width}.png`) });
+            if (!hs) {
+              // Get started's Sign in still opens Settings › Account (its Pubky sign-in)
+              await p2.click('#setupsignin');
+              const opened = await p2.waitForFunction(() => location.pathname === '/settings/accounts' && !!document.querySelector('#pklogin'), null, { timeout: 8000 }).then(() => true).catch(() => false);
+              check(opened, `${at}: Get started's Sign in opens Settings › Account at its sign-in (ui-settings-jump-once.js checks that it starts Pubky Ring)`);
+            }
+            check(!st2.errors.length, `${at}: Get started no page errors (${st2.errors.join('; ')})`);
+          } finally { await ctx2.close(); }
           await fx.go(page, '/');
-          const drawn = await page.locator('.setup-step[data-step="pubky"] .btn').first().waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
-          check(drawn, `${at}: Get started draws its Pubky step`);
-          if (!drawn) continue;
-          const m = await page.evaluate(measure);
-          const want = hs ? ['Create account here', 'Use an existing homeserver'] : ['Sign in'];
-          const got = m.btns.filter((b) => b.step === 'pubky').map((b) => b.text);
-          check(JSON.stringify(got) === JSON.stringify(want), `${at}: the Pubky step's buttons are ${want.join(' + ')} (${got.join(' + ')})`);
-          if (!hs) check((m.pubky.match(/Pubky Ring/g) || []).length === 1, `${at}: the Pubky step names Pubky Ring once (${m.pubky})`);
-          for (const step of ['play', 'speakers', 'pubky']) check(m.btns.some((b) => b.step === step && b.sm), `${at}: the ${step} step has its small button`);
-          for (const b of m.btns) {
-            if (phone) check(b.h >= 44, `${at}: ${b.step}'s "${b.text}" is a 44 px target on a phone (${b.h} px, shell ${m.shell})`);
-            else check(b.h < 44, `${at}: ${b.step}'s "${b.text}" keeps its desktop size (${b.h} px)`);
-          }
-          check(!m.wide, `${at}: Home is no wider than the screen`);
-          await page.locator('.setup-step[data-step="pubky"]').scrollIntoViewIfNeeded();
-          await page.screenshot({ path: path.join(SHOTS, `getstarted-${hs ? 'hs' : 'nohs'}-${width}.png`) });
-          if (!hs) {
-            // Get started's Sign in still opens Settings › My accounts (its Pubky sign-in)
-            await page.click('#setupsignin');
-            const opened = await page.waitForFunction(() => location.pathname === '/settings/accounts' && !!document.querySelector('#pklogin'), null, { timeout: 8000 }).then(() => true).catch(() => false);
-            check(opened, `${at}: Get started's Sign in opens Settings › My accounts at its sign-in (ui-settings-jump-once.js checks that it starts Pubky Ring)`);
-          }
-          // Settings › My accounts signed out: the row's sentence names Pubky Ring, its button says Sign in
+          // Settings › Account signed out: the row's sentence names Pubky Ring, its button says Sign in
           await fx.go(page, '/settings/accounts');
           const row = await page.locator('#pklogin').waitFor({ state: 'attached', timeout: 8000 }).then(() => page.evaluate(() => {
             const b = document.querySelector('#pklogin'); const r = b.closest('.set-row');

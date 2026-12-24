@@ -59,7 +59,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       await page.route(/\/v1\/sources\/qobuz\/unofficial$/, (r) => (listener && r.request().method() === 'GET' ? r.fulfill({ json: { signed_in: false, enabled: false, quality: 'max', hires: false } }) : r.fallback()));
       await page.route(/\/v1\/sources\/spotify\/signin$/, (r) => (listener && r.request().method() === 'GET' ? r.fulfill({ json: { source: 'spotify', chosen: 'app', in_use: null, ways: [{ id: 'app', label: 'Spotify’s own sign-in', available: true, recommended: true }],
         details: { status: { configured: true, signed_in: false, app_from: 'settings', client_id: 'nodesclientid0123', redirect_uri: 'http://node.example/v1/sources/spotify/callback' }, librespot: {} }, imports: [], places: [] } }) : r.fallback()));
-      const go = async (p) => { await page.goto(BASE + p); await page.locator('#main h1, #main h2').first().waitFor({ timeout: 20000 }); await sleep(400); };
+      const go = async (p) => { await page.goto(BASE + p); await page.locator('#main h1, #main h2').locator('visible=true').first().waitFor({ timeout: 20000 }); await sleep(400); };
 
       // ---- not connected: Favourites asks to connect ----
       await go('/favourites');
@@ -105,14 +105,17 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       await go('/favourites');
       assert.match(await page.locator('#hsnote').innerText(), /2 changes wait on this node/);
 
-      // ---- Settings › You ----
+      // ---- Settings › Account & Music services ----
       hs = { connected: true, lost: false, pending: 0, stale: false };
-      await go('/settings');
+      await go('/settings/accounts');
       const txt = await page.locator('#main').innerText();
       assert.doesNotMatch(txt, /later version/, 'the old promise is gone');
       assert.match(txt, /My homeserver/); assert.match(txt, /Connected: your bookmarks are kept there/);
-      assert.match(txt, /My streaming accounts/i); assert.match(txt, /Signed in as ann-spot/); assert.match(txt, /Qobuz[\s\S]*Not signed in/);
       assert.doesNotMatch(txt, /Service apps|Device client ID|App ID and secret/, 'never the node’s own apps');
+      await go('/settings/services');
+      const svcTxt = await page.locator('#main').innerText();
+      assert.match(svcTxt, /My streaming accounts/i); assert.match(svcTxt, /Signed in as ann-spot/); assert.match(svcTxt, /Qobuz[\s\S]*Not signed in/);
+      assert.doesNotMatch(svcTxt, /Service apps|Device client ID|App ID and secret/, 'never the node’s own apps');
       await shot('settings-listener');
       // TIDAL: their own sign-in (one action, the rest under Other ways); the node's device client is
       // the owner's to set, so no device client way at all for a listener
@@ -137,21 +140,26 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       // (the page says so once the node answers and it is drawn again: wait for the words, up to
       // 10 s, not a fixed time a slow runner can outlast; a locator, as the node's page allows no
       // eval for waitForFunction)
+      // ---- Disconnect (back on Account) ----
+      await go('/settings/accounts');
       await page.locator('#hsoff').click();
       await page.locator('#main').getByText(/Not connected/).first().waitFor({ timeout: 10000 }).catch(() => {});
       assert.ok(writes.some((w) => w.m === 'DISCONNECT'));
       assert.match(await page.locator('#main').innerText(), /Not connected/);
       if (width < 1100) {
-        for (const sel of ['#hson', 'details[data-svc] > summary']) {
-          const h = await page.locator(sel).first().evaluate((e) => e.getBoundingClientRect().height);
-          assert.ok(h >= 40, `${sel} is 40 px to touch at ${width} (${h})`);
-        }
+        const hOn = await page.locator('#hson').first().evaluate((e) => e.getBoundingClientRect().height);
+        assert.ok(hOn >= 40, `#hson is 40 px to touch at ${width} (${hOn})`);
+        await go('/settings/services');
+        const hSvc = await page.locator('details[data-svc] > summary').first().evaluate((e) => e.getBoundingClientRect().height);
+        assert.ok(hSvc >= 40, `details[data-svc] > summary is 40 px to touch at ${width} (${hSvc})`);
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 0, `no sideways scroll at ${width}`);
 
       // ---- the owner's pages are as they were ----
       listener = false;
       await go('/settings');
+      assert.doesNotMatch(await page.locator("#main").innerText(), /My homeserver|My streaming accounts/i);
+      await go('/settings/services');
       assert.doesNotMatch(await page.locator("#main").innerText(), /My homeserver|My streaming accounts/i);
       await go('/favourites');
       assert.equal(await page.locator('#hsnote').count(), 0);

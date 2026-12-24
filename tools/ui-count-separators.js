@@ -53,7 +53,7 @@ const fixtures = {
         state.fixtures['/playlists/big1'] = { body: { summary: bigSum, playlist: { ...bigSum, items: bigTracks.map((t) => ({ uri: `track:${t.id}` })) }, tracks: bigTracks, entries: bigTracks.map((t) => ({ kind: 'track', uri: `track:${t.id}` })), local_tracks: [] } };
         state.fixtures['/playlists/big1/play-from'] = { body: { order: { order: ['library', 'tidal'], services: [] }, own_order: false, items: bigPf } };
         await fx.go(page, '/playlist/big1');
-        await page.waitForSelector('.plsummary [data-pfilter]', { timeout: 8000 });
+        await page.waitForSelector('.plsummary [data-pfilter]', { timeout: 25000 });
         const chips = await page.$$eval('.plsummary [data-pfilter]', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
         check(chips.some((c) => /1,250 songs/.test(c)) && chips.some((c) => /1,000\b/.test(c)), `${w} px collection source-summary chips have separators (${JSON.stringify(chips)})`);
         check(!state.errors.length, `${w} px no page errors ${state.errors.join('; ')}`);

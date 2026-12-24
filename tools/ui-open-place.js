@@ -24,7 +24,9 @@ const record = (page) => page.evaluate(() => {
 const frames = async (page) => { await page.waitForFunction(() => performance.now() - window.__t0 > 1600, null, { timeout: 6000 }).catch(() => {}); return page.evaluate(() => window.__f); };
 const toPlace = (page) => page.evaluate((y) => { const m = document.querySelector('#main'); m.style.scrollBehavior = 'auto'; m.scrollTop = y; m.style.scrollBehavior = ''; }, PLACE);
 const songs = async (page) => {
-  await page.evaluate(() => document.querySelector('.nav-item[data-view="tracks"]').click());
+  const lib = await page.evaluate(() => !!document.querySelector('#main .libnav [data-libnav="tracks"]'));
+  if (!lib) { await fx.go(page, '/tracks'); }
+  else { await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="tracks"]').click()); }
   await page.waitForFunction(() => /Song 80/.test(document.querySelector('#main').textContent), null, { timeout: 7000 }).catch(() => {});
   await page.waitForTimeout(SLOW + 200);
 };
@@ -36,10 +38,12 @@ const songs = async (page) => {
       const { context, page, state } = await fx.create(browser, width, { tracks, mobile: width < 600, delay: (v, m) => (m === 'GET' && /^\/(playlists|library\/albums)$/.test(v) ? SLOW : 0) });
       try {
         await page.setViewportSize({ width, height: width < 600 ? 800 : 600 });
-        await fx.go(page, '/');
-        await page.waitForSelector('.nav-item[data-view="tracks"]', { state: 'attached' });
+        await fx.go(page, '/library');
+        await page.waitForSelector('#main .libnav [data-libnav="tracks"]', { state: 'attached' });
+        const plNav = width < 600 ? '#bottomnav [data-bnav="playlists"]' : '.sidebar .nav-item[data-view="playlists"]';
+        const homeNav = width < 600 ? '#bottomnav [data-bnav="home"]' : '.sidebar .nav-item[data-view="home"]';
         // (Collections waits for its read; Albums draws its own placeholder at once)
-        for (const [open, name, slow] of [['.nav-item[data-view="playlists"]', 'Collections', true], ['.nav-item[data-view="albums"]', 'Albums', false]]) {
+        for (const [open, name, slow] of [[plNav, 'Collections', true], ['#main .libnav [data-libnav="albums"]', 'Albums', false]]) {
           const at = `${width} Songs → ${name}`;
           await songs(page);
           await toPlace(page);
@@ -55,18 +59,18 @@ const songs = async (page) => {
           const newMoved = [...new Set(fresh.map(([y]) => y).filter((y) => y !== 0))];
           check(fresh.length > 10 && !newMoved.length, `${at}: ${name} (or its skeleton) starts at its top (${newMoved.length ? `it showed at ${newMoved.slice(0, 6).join(', ')}` : '0 px'})`);
         }
-        // Songs (scrolled) → Collections, and Artists before Collections drew: Back to Collections is at its top
+        // Songs (scrolled) → Collections, and Home before Collections drew: Back to Collections is at its top
         {
-          const at = `${width} Songs → Collections → Artists, Back`;
+          const at = `${width} Songs → Collections → Home, Back`;
           await songs(page);
           await toPlace(page);
-          await page.evaluate(() => { document.querySelector('.nav-item[data-view="playlists"]').click(); setTimeout(() => document.querySelector('.nav-item[data-view="artists"]').click(), 30); });
+          await page.evaluate(([p, h]) => { document.querySelector(p).click(); setTimeout(() => document.querySelector(h).click(), 30); }, [plNav, homeNav]);
           await page.waitForTimeout(SLOW + 400);
           const saved = await page.evaluate(() => { const s = history.state; history.back(); return s && s.v; });
           await page.waitForFunction(() => location.pathname.startsWith('/playlists'), null, { timeout: 4000 }).catch(() => {});
           await page.waitForTimeout(SLOW + 400);
           const y = await page.evaluate(() => [location.pathname, document.querySelector('#main').scrollTop]);
-          check(saved === 'artists' && y[0].startsWith('/playlists') && y[1] === 0, `${at}: Collections is at its top, not at Songs' place (${y[0]} at ${y[1]} px)`);
+          check(saved === 'home' && y[0].startsWith('/playlists') && y[1] === 0, `${at}: Collections is at its top, not at Songs' place (${y[0]} at ${y[1]} px)`);
         }
         check(!state.errors.length, `${width}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

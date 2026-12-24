@@ -54,7 +54,7 @@ const pick = async (page, v) => { await page.locator(`[data-layout-pick="${v}"]`
       // A listener's Settings page has the same Layout group (27-pages-settings): left out there too
       const { page, context, state } = await fx.create(browser, 360, { mobile: true, role: 'listener' });
       try {
-        await fx.go(page, '/settings');
+        await fx.go(page, '/settings/device');
         await page.waitForSelector('[data-layout-pick]', { state: 'attached' });
         const l = await look(page);
         check(shown(l, 'Arrangement') === true && shown(l, 'Dense lists') === false, `360 px listener's Settings: Arrangement, no Dense lists (${shown(l, 'Arrangement')}, ${shown(l, 'Dense lists')})`);

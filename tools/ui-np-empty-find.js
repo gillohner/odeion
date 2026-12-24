@@ -124,7 +124,7 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
           const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
           const w = await where(page);
           check(!!there && w.focus !== 'search', `${at}: a press opens Search without focusing the box (${JSON.stringify(w)})`);
-          const want = word ? `Results for “${word}”` : 'Search';
+          const want = word ? `Results for “${word}”` : 'Discover';
           const head = await until(() => page.evaluate((t) => { const a = document.activeElement; return !!a && a.matches('#main h2, #main h3') && a.textContent.trim() === t; }, want), 3000);
           const f = await page.evaluate(() => { const a = document.activeElement; return { tag: a && a.tagName, id: a && a.id, text: a && a.textContent.trim().slice(0, 40), inNp: !!(a && a.closest('#np')) }; });
           check(!!head && !f.inNp, `${at}: the focus is on the Search page's heading "${want}", not on the mini player (${JSON.stringify(f)})`);
@@ -183,9 +183,9 @@ const where = (page) => page.evaluate(() => ({ path: location.pathname, q: new U
         await sleep(300);
         if (await press(page, at)) {
           const there = await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#nowplaying').hidden), 3000);
-          const head = await until(() => page.evaluate(() => { const a = document.activeElement; return !!a && a.matches('#main h2, #main h3') && a.textContent.trim() === 'Search'; }), 3000);
+          const head = await until(() => page.evaluate(() => { const a = document.activeElement; return !!a && a.matches('#main h2, #main h3') && a.textContent.trim() === 'Discover'; }), 3000);
           const f = await page.evaluate(() => { const a = document.activeElement; return { tag: a && a.tagName, bnav: a && a.dataset ? a.dataset.bnav || null : null, text: a && a.textContent.trim().slice(0, 40) }; });
-          check(!!there && !!head && f.bnav !== 'home', `${at}: a press opens Search with the focus on its heading "Search", not on the Home tab (${JSON.stringify(f)})`);
+          check(!!there && !!head && f.bnav !== 'home', `${at}: a press opens Search with the focus on its heading "Discover", not on the Home tab (${JSON.stringify(f)})`);
         }
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' ; ')})`);
       } finally { await context.close(); }

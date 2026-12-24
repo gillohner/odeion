@@ -96,7 +96,7 @@ fn endpoints(s: &NodeState) -> Result<JamendoEndpoints, ApiError> {
     if !e.creds.configured() {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "This build has no built-in Jamendo app: add one in Settings › This node › Service apps",
+            "This build has no built-in Jamendo app: add one in Settings › Music services › Advanced",
         ));
     }
     Ok(e)
@@ -519,7 +519,7 @@ async fn user_token(s: &NodeState) -> Result<String, ApiError> {
     let u = load_user(s).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to Jamendo first (Sources › Jamendo)",
+            "sign in to Jamendo first (Settings › Music services)",
         )
     })?;
     if u.expires_at - now_unix() > 60 {
@@ -539,7 +539,7 @@ async fn user_token(s: &NodeState) -> Result<String, ApiError> {
     keep_refreshed(&lib, &was, &fresh).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to Jamendo first (Sources › Jamendo)",
+            "sign in to Jamendo first (Settings › Music services)",
         )
     })
 }
@@ -570,7 +570,7 @@ pub(crate) async fn login(
     if e.creds.client_secret.trim().is_empty() {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Signing in to Jamendo needs an app with its secret: add one in Settings › This node › Service apps",
+            "Signing in to Jamendo needs an app with its secret: add one in Settings › Music services › Advanced",
         ));
     }
     let state = crate::tidal::random_urlsafe(24);

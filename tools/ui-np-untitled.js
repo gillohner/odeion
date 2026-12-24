@@ -110,7 +110,7 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
           check(hero === 'Untitled', `${w}: the song page's title is "Untitled", not "Untitled on Your library" (${JSON.stringify(hero)})`);
           // (the page still marks its own section in the side menu: Songs, as the current page)
           const cur = await page_current(p4);
-          check(cur.aria === 'tracks' && cur.on === 'tracks', `${w}: the side menu marks Songs as the current page, highlight and aria-current alike (${JSON.stringify(cur)})`);
+          check(cur.aria === 'library' && cur.on === 'library', `${w}: the side menu marks Library as the current page, highlight and aria-current alike (${JSON.stringify(cur)})`);
           if (w === 1280) await p4.screenshot({ path: path.join(SHOTS, `song-page-${w}.png`) });
         } finally { await c4.close(); }
       }

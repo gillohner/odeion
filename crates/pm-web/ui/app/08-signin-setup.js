@@ -35,7 +35,7 @@
   const guideLink = (file) => `<a class="lnk guide-lnk" href="${GUIDE(file)}" target="_blank" rel="noopener">Guide</a>`;
   // A numbered step card, a check mark once done. `sub` and `body` are HTML
   // What the node's owner sets up (node apps, device clients), in a listener's own sign-ins
-  const ownerSets = (what) => `<p class="muted small">${what} is set up by whoever runs this node (Settings › This node); ask them. Your own account goes here once it is.</p>`;
+  const ownerSets = (what) => `<p class="muted small">${what} is set up by whoever runs this node (Settings › Music services › Advanced); ask them. Your own account goes here once it is.</p>`;
   const stepCard = (no, title, done, sub, body) => `<div class="setup-step card-step ${done ? 'done' : ''}" data-step="${no}"><span class="stepmark" aria-hidden="true">${done ? icon('check') : no}</span><div class="grow"><div class="name">${no}. ${title}${done ? '<span class="sr-only"> (done)</span>' : ''}</div><div class="sub">${sub}</div>${body}</div></div>`;
   // A secret field with Show / Hide: a password until shown
   const secretInput = (name, label, placeholder, autocomplete = 'off', disabled = false) => `<span class="secretwrap"><input class="input" name="${name}" type="password" placeholder="${esc(placeholder)}" autocomplete="${autocomplete}" aria-label="${esc(label)}" spellcheck="false" required ${disabled ? 'disabled' : ''}><button class="icon-btn showpw" type="button" aria-label="Show ${esc(label)}" aria-pressed="false" title="Show">${icon('eye')}</button></span>`;
@@ -87,7 +87,7 @@
       const gives = inUse.gives ? String(inUse.gives).charAt(0).toUpperCase() + String(inUse.gives).slice(1) : '';
       rows.push(`<div class="set-row sg-in" data-sg="signed-in"><div class="set-label"><div class="set-name">${who ? `Signed in as ${esc(who)}` : 'Signed in'}</div>${sgHelp([esc(inUse.label), esc(gives)].filter(Boolean).join(' · '))}</div><div class="set-ctl">${usable.some((w) => w.id !== inUse.way) ? `<button class="btn ghost sm" data-sg="change" aria-expanded="${changing}">${changing ? 'Cancel' : 'Change'}</button>` : ''}<button class="btn ghost sm" data-sg="out">Sign out</button></div></div>`);
     }
-    if (choosing && !offered.length && !inUse) rows.push(`<p class="muted small" data-sg="none">${esc(cfg.none ? cfg.none(si) : ((si.ways.find((w) => w.reason) || {}).reason || `${cfg.name} can’t be signed in to on this node.`))}</p>`);
+    if (choosing && !offered.length && !inUse) rows.push(`<p class="muted small" data-sg="none">${esc(cfg.none ? cfg.none(si) : ((si.ways.find((w) => w.reason) || {}).reason || `${cfg.name} can’t be signed in to on ${phoneMode() ? 'this phone' : 'this node'}.`))}</p>`);
     if (choosing && offered.length) {
       // One way: just its button or form. Several: the picked one, the rest a line each under one closed list
       const pw = wayOf(pick);
@@ -108,14 +108,14 @@
       // What other apps on this machine hold (read-only), the file itself, where the node looked
       importArea: (o = {}) => {
         const found = si.imports || []; const places = si.places || [];
-        const when = (f) => f.usable ? (f.renews ? 'the node renews it' : f.expires_at ? 'until ' + new Date(f.expires_at * 1000).toLocaleDateString() : '') : f.reason;
+        const when = (f) => f.usable ? (f.renews ? (phoneMode() ? 'renewed here' : 'the node renews it') : f.expires_at ? 'until ' + new Date(f.expires_at * 1000).toLocaleDateString() : '') : f.reason;
         const list = found.length ? `<div class="list">${found.map((f) => `<div class="list-row"><div class="grow"><div class="name">${esc(f.app)}</div><div class="sub">${esc([f.user ? 'user ' + f.user : '', when(f), f.place].filter(Boolean).join(' · '))}</div></div>${f.usable ? `<button class="btn primary sm" data-import="${esc(f.id)}">Use it</button>` : '<span class="pill">not usable</span>'}</div>`).join('')}</div>` : '';
         const intro = o.intro || `${found.length ? 'Or the file itself' : 'The file itself'} (${esc(places.filter((p) => !/not read|not looked for/.test(p)).map((p) => p.split(':')[0]).join(', ') || o.what || 'the file')}); it is only read.`;
         const file = `<form class="stack" data-sg="file"><p class="muted small">${intro}</p><div class="toolbar"><input class="input" type="file" name="file" aria-label="${esc(o.fileLabel || 'The file')}" accept="${esc(o.accept || '')}"><button class="btn primary sm" type="submit">Use this file</button></div></form>`;
         const paste = o.withPaste ? h.pasteArea(o) : '';
-        return `${list}${file}${paste}${places.length ? `<details class="small"><summary>Where the node looked</summary><ul class="muted small steps">${places.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}`;
+        return `${list}${file}${paste}${places.length ? `<details class="small"><summary>Where ${phoneMode() ? 'this phone' : 'the node'} looked</summary><ul class="muted small steps">${places.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}`;
       },
-      pasteArea: (o = {}) => `<form class="stack" data-sg="paste"><textarea class="input" name="text" rows="${o.rows || 3}" aria-label="${esc(o.label || 'What to paste')}" placeholder="${esc(o.placeholder || '')}" autocomplete="off" spellcheck="false" required></textarea><div class="toolbar"><button class="btn primary sm" type="submit">Use it</button><span class="muted small">${esc(o.note || 'Kept like the node’s own sign-in; never shown again.')}</span></div></form>`,
+      pasteArea: (o = {}) => `<form class="stack" data-sg="paste"><textarea class="input" name="text" rows="${o.rows || 3}" aria-label="${esc(o.label || 'What to paste')}" placeholder="${esc(o.placeholder || '')}" autocomplete="off" spellcheck="false" required></textarea><div class="toolbar"><button class="btn primary sm" type="submit">Use it</button><span class="muted small">${esc(o.note || (phoneMode() ? 'Kept on this phone; never shown again.' : 'Kept like the node’s own sign-in; never shown again.'))}</span></div></form>`,
     };
     const act = el.querySelector('[data-sg="action"]');
     if (act) {
@@ -181,7 +181,7 @@
       if (pick === 'device') {
         if (u.pending) return tidalCodeBox(u.pending);
         if (own && u.session_client === 'device') return h.useButton(w, u.user ? ' as user ' + esc(u.user) : '');
-        return `<div class="toolbar"><button class="btn primary" id="tfin">${h.m.codeExpired ? 'New code' : 'Sign in with a code'}</button><span class="muted small">${h.m.codeExpired ? 'The code expired before it was entered. ' : ''}A code to enter at link.tidal.com on any device; no password goes through this node.</span></div>`;
+        return `<div class="toolbar"><button class="btn primary" id="tfin">${h.m.codeExpired ? 'New code' : 'Sign in with a code'}</button><span class="muted small">${h.m.codeExpired ? 'The code expired before it was entered. ' : ''}A code to enter at link.tidal.com on any device; no password goes through ${phoneMode() ? 'this phone' : 'this node'}.</span></div>`;
       }
       if (pick === 'own-device') {
         // A device client replaces the built-in one for everyone on the node: the owner's to set
@@ -299,7 +299,7 @@
     const account = u.signed_in
       ? `<div class="set-row sg-in" data-sg="signed-in"><div class="set-label"><div class="set-name">Signed in${u.user ? ' as ' + esc(u.user) : ''} <span class="pill ${st.cls}">${esc(st.label)}</span></div>${sgHelp(esc([u.plan, st.text].filter(Boolean).join(' · ')))}</div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="qbon" ${u.enabled ? 'checked' : ''} aria-label="Qobuz full tracks"><button class="btn ghost sm" id="qbout">Sign out</button></div></div>`
         + (broke ? `<div class="notice warn retry" role="status">${esc(u.health.detail)}. Qobuz links still open on qobuz.com.<div class="actions"><button class="btn sm" id="qbretry">Try again</button></div></div>` : '')
-      : sgRow(`Full tracks <span class="pill">Needs sign-in</span>`, 'Your email and password go to Qobuz once; the node keeps only the session.', '')
+      : sgRow(`Full tracks <span class="pill">Needs sign-in</span>`, `Your email and password go to Qobuz once; ${phoneMode() ? 'this phone' : 'the node'} keeps only the session.`, '')
         + `<form class="stack" id="qbin"><div class="toolbar"><input class="input" name="email" type="email" placeholder="Qobuz email" autocomplete="username" aria-label="Qobuz email" required>${secretInput('password', 'Qobuz password', 'Password', 'current-password')}<button class="btn primary" type="submit">Sign in</button></div><div class="notice warn" role="alert" id="qbinerr" hidden></div></form>`;
     const playback = u.signed_in ? sgGroup('Playback', sgRow('Quality', 'Max plays up to 24-bit/192 kHz where Qobuz has it and your plan allows.', `<select class="input" id="qbq" aria-label="Qobuz quality"><option value="max" ${u.quality === 'max' ? 'selected' : ''}>Max (up to 24-bit/192 kHz)</option><option value="cd" ${u.quality === 'cd' ? 'selected' : ''}>CD (16-bit/44.1 kHz)</option><option value="mp3" ${u.quality === 'mp3' ? 'selected' : ''}>MP3 (320 kbps)</option></select>`)
       + (u.health && u.health.ok ? sgRow('Health', `Working: ${esc(u.health.detail)}.`, '<span class="pill ok">OK</span>') : '')) : '';

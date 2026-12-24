@@ -844,7 +844,7 @@ pub(crate) async fn login(
     let app = app_of(&s.library.lock().expect("library poisoned")).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Enter your Last.fm API key and shared secret first (Settings › Accounts)",
+            "Enter your Last.fm API key and shared secret first (Settings › Account)",
         )
     })?;
     let state = start_sign_in(&s.node_id, std::time::Instant::now());
@@ -884,7 +884,7 @@ impl CallbackQuery {
 pub(crate) async fn callback(State(s): State<Arc<NodeState>>, Query(q): Query<CallbackQuery>) -> Response {
     let (state, token) = q.parts();
     if !take_sign_in(&s.node_id, state, std::time::Instant::now()) {
-        let e = "This sign-in wasn't started here, or took too long: sign in again from Settings › Accounts";
+        let e = "This sign-in wasn't started here, or took too long: sign in again from Settings › Account";
         return Redirect::to(&format!("/?lastfm=error&detail={}", urlencode(e))).into_response();
     }
     match finish_login(&s, token).await {

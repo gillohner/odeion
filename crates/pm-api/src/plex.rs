@@ -106,7 +106,7 @@ fn server(s: &NodeState) -> Result<Server, ApiError> {
     s.plex.read().expect("plex").server.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "connect your Plex first (Sources › Plex)",
+            "connect your Plex first (Settings › Music services)",
         )
     })
 }
@@ -153,7 +153,7 @@ async fn get(s: &NodeState, srv: &Server, path: &str, query: &[(&str, &str)]) ->
             .map_err(upstream),
         StatusCode::UNAUTHORIZED => Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Plex no longer accepts this token: connect again (Sources › Plex)",
+            "Plex no longer accepts this token: connect again (Settings › Music services)",
         )),
         StatusCode::NOT_FOUND => Err(ApiError::not_found("Plex has no such item")),
         st => Err(upstream(format!("{path} answered {st}"))),

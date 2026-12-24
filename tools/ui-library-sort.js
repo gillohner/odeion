@@ -87,7 +87,7 @@ async function delayedSort(browser, width, focusChoice, navigateAway = false) {
   try {
     if (navigateAway === 'history') {
       await fx.go(page, '/albums');
-      await page.locator('#sidebar [data-view="artists"]').click();
+      await page.locator('#main .libnav [data-libnav="artists"]').click();
     } else await fx.go(page, '/artists');
     await page.fill('#filter', 'Loop');
     const beforeListeners = await focusListeners(page);
@@ -97,7 +97,7 @@ async function delayedSort(browser, width, focusChoice, navigateAway = false) {
     assert.equal(await page.locator('#main > .skeleton').count(), 1, 'loading is visible while sorting');
     if (navigateAway) {
       if (navigateAway === 'history') await page.goBack();
-      else await page.locator('#sidebar [data-view="albums"]').click();
+      else await page.locator('#main .libnav [data-libnav="albums"]').click();
       await page.locator('#albumgrid .tile').first().waitFor();
       assert.equal(await focusListeners(page), beforeListeners, 'leaving a pending sort removes its focus listener, even without moving focus');
     }

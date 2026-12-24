@@ -63,12 +63,12 @@ const SHELLS = [['web', 360, null], ['web', 412, null], ['android', 360, APP], [
       page.setDefaultTimeout(12000);
       if (desktop) await context.addInitScript((d) => { window.pmDesktop = d; }, desktop);
       await fx.go(page, '/' + query);
-      const where = listener ? '/settings' : `/sources/${svc}`;
+      const where = '/settings/services';
       const shown = listener ? '#main .svc-own' : `#src-${svc}`;
       await page.waitForFunction(([w, sel]) => location.pathname === w && !!document.querySelector(sel), [where, shown], { timeout: 6000 }).catch(() => {});
       const now = await page.evaluate(([sel]) => ({ path: location.pathname, search: location.search, panel: !!document.querySelector(sel), toast: (document.querySelector('#toast') || {}).textContent || '' }), [shown]);
-      check(now.path === where && now.panel, `${at}: ${listener ? 'Settings with My streaming accounts' : `the ${svc} panel`} is open (${now.path}, shown ${now.panel})`);
-      check(now.search === '', `${at}: the address has no ?… left (${now.search})`);
+      check(now.path === where && now.panel, `${at}: ${listener ? 'Settings with Music services' : `the ${svc} panel`} is open (${now.path}, shown ${now.panel})`);
+      check(now.search === `?source=${svc}`, `${at}: the address keeps ?source=${svc} without sign-in params (${now.search})`);
       check(said.test(now.toast), `${at}: the toast says ${said} (${now.toast.trim()})`);
       const again = svc === 'spotify' ? '#spotin' : '#tidalin';
       const why = (query.match(/(?:message|detail)=([^&]*)/) || [])[1];

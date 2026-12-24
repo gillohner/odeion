@@ -140,7 +140,7 @@
     };
     host.tabIndex = -1;
     draw(kept.list || null, null);
-    load();
+    return load();
   };
   // The last list this log in was shown (another log in in the same tab starts without one)
   const keptSignIns = () => { if (!state.mySignIns || state.mySignIns.by !== state.token) state.mySignIns = { by: state.token, list: null }; return state.mySignIns; };

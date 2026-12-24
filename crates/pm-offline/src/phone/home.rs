@@ -49,20 +49,26 @@ fn kept() -> &'static Kept {
     K.get_or_init(Default::default)
 }
 
-/// The service link of a card on a service this phone plays: its own URI, else one of its "also
-/// on" links. `(service, kind, id, page URL)`.
+pub(crate) fn clear_cache() {
+    kept().lock().expect("home kept").clear();
+}
+
+/// The service link of a card on a service this phone plays: prefers the earliest enabled service
+/// in `order` across the card's own URI and its "also on" links. `(service, kind, id, page URL)`.
 fn service_link(
     c: &Card,
+    order: &[String],
     tidal_on: bool,
     qobuz_on: bool,
 ) -> Option<(&'static str, &'static str, String, String)> {
     std::iter::once(c.uri.as_str())
         .chain(c.also_on.iter().map(|a| a.uri.as_str()))
-        .find_map(|u| {
+        .filter_map(|u| {
             let (svc, kind, id) = super::item::service_item_of_url(u)?;
             let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
             on.then(|| (svc, kind, id, u.to_string()))
         })
+        .min_by_key(|(svc, _, _, _)| order.iter().position(|o| o == svc).unwrap_or(usize::MAX))
 }
 
 fn kind_of(c: &Card) -> Option<&'static str> {
@@ -75,9 +81,9 @@ fn kind_of(c: &Card) -> Option<&'static str> {
 }
 
 /// A card as a Home item (the node's `DiscoverItem` fields the page reads).
-pub(crate) fn item_of(c: &Card, tidal_on: bool, qobuz_on: bool) -> Option<Value> {
+pub(crate) fn item_of(c: &Card, order: &[String], tidal_on: bool, qobuz_on: bool) -> Option<Value> {
     let kind = kind_of(c)?;
-    let (svc, skind, id, page) = service_link(c, tidal_on, qobuz_on)?;
+    let (svc, skind, id, page) = service_link(c, order, tidal_on, qobuz_on)?;
     // (the card's kind and its link's must agree: an album card never plays one song)
     if skind != kind {
         return None;
@@ -107,12 +113,16 @@ pub(crate) async fn section(
         return err(StatusCode::NOT_FOUND, "no such Home row on this phone");
     }
     let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
+    let order = super::stored_play_order(p.store.as_ref());
     let limit = q.limit.unwrap_or(12).clamp(1, 60);
     let window = q
         .window
         .filter(|w| ["24h", "7d", "30d"].contains(&w.as_str()))
         .unwrap_or_else(|| "7d".into());
-    let key = format!("{name}|{window}|{limit}|{tidal_on}|{qobuz_on}");
+    let key = format!(
+        "{name}|{window}|{limit}|{tidal_on}|{qobuz_on}|{}",
+        order.join(",")
+    );
     if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
         if at.elapsed() < TTL {
             return Json(v.clone()).into_response();
@@ -149,7 +159,7 @@ pub(crate) async fn section(
                 .items
                 .iter()
                 .filter(|c| c.is_ok())
-                .filter_map(|c| item_of(c, tidal_on, qobuz_on))
+                .filter_map(|c| item_of(c, &order, tidal_on, qobuz_on))
                 .take(limit)
                 .collect();
             json!({"section": name, "items": items})
@@ -179,13 +189,24 @@ mod tests {
             "name": "Says", "image": "https://img/x.jpg",
             "also_on": [{"uri": "https://tidal.com/browse/track/42"}, {"uri": "https://open.qobuz.com/track/7"}]}),
         );
-        let it = item_of(&song, true, false).unwrap();
+        let order: Vec<String> = vec!["tidal".into(), "qobuz".into()];
+        let it = item_of(&song, &order, true, false).unwrap();
         assert_eq!(it["playable"], "tidal:track:42");
         assert_eq!(it["kind"], "track");
-        let it = item_of(&song, false, true).unwrap();
+        let it = item_of(&song, &order, false, true).unwrap();
         assert_eq!(it["playable"], "qobuz:track:7");
+        let it = item_of(&song, &["qobuz".into(), "tidal".into()], true, true).unwrap();
+        assert_eq!(
+            it["playable"], "qobuz:track:7",
+            "phone play order prefers Qobuz when placed before TIDAL"
+        );
+        let it = item_of(&song, &order, true, true).unwrap();
+        assert_eq!(
+            it["playable"], "tidal:track:42",
+            "phone play order prefers TIDAL when placed before Qobuz"
+        );
         assert!(
-            item_of(&song, false, false).is_none(),
+            item_of(&song, &order, false, false).is_none(),
             "no service here: not shown"
         );
         // An album card whose only link is a song is not an album here
@@ -193,17 +214,20 @@ mod tests {
             json!({"id": "a1", "uri": "https://musicbrainz.org/release-group/y", "status": "ok", "type": "MusicAlbum",
             "name": "Spaces", "also_on": [{"uri": "https://tidal.com/browse/track/42"}]}),
         );
-        assert!(item_of(&album, true, true).is_none());
+        assert!(item_of(&album, &order, true, true).is_none());
         // Not music: never
         let other = card(
             json!({"id": "o", "uri": "https://tidal.com/browse/track/1", "status": "ok", "type": "Movie"}),
         );
-        assert!(item_of(&other, true, true).is_none());
+        assert!(item_of(&other, &order, true, true).is_none());
         // A picture that isn't https is left out
         let plain = card(
             json!({"id": "p", "uri": "https://tidal.com/browse/album/5", "status": "ok", "type": "MusicAlbum",
             "name": "A", "image": "http://img/a.jpg"}),
         );
-        assert_eq!(item_of(&plain, true, false).unwrap()["image"], Value::Null);
+        assert_eq!(
+            item_of(&plain, &order, true, false).unwrap()["image"],
+            Value::Null
+        );
     }
 }

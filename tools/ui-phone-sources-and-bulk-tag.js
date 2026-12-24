@@ -256,11 +256,9 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.keyboard.press('Enter');
       await page.waitForSelector('dialog[open]', { state: 'detached' });
       await page.waitForSelector('[data-spl="sp1"]:disabled');
-      if (cfg.mobile) { await page.click('[data-src-back]'); await page.waitForSelector('[data-srctab="tidal"]'); }
-      await page.click('[data-srctab="tidal"]');
+      await page.click('[data-svc="tidal"] > summary');
       await page.waitForSelector('#tidalmine');
-      if (cfg.mobile) { await page.click('[data-src-back]'); await page.waitForSelector('[data-srctab="spotify"]'); }
-      await page.click('[data-srctab="spotify"]');
+      await page.click('[data-svc="spotify"] > summary');
       await page.waitForSelector('[data-spl="sp1"]');
       const disabledWhileImporting = await page.evaluate(() => !!document.querySelector('[data-spl="sp1"]')?.disabled);
       releaseImport();

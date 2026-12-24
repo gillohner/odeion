@@ -16,7 +16,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
 const needs = (name) => ({ section: name, items: [], tags: [], needs: 'contact', note: 'Set the upstream contact in Settings to see what Pubky knows.' });
-const steps = (contact) => ({ show: true, hidden: false, steps: [{ id: 'play', done: false, optional: false }, ...(contact ? [{ id: 'contact', done: false, optional: false }] : [])] });
+const steps = (contact) => ({ show: true, hidden: false, steps: [{ id: 'play', done: !!contact, optional: false }, ...(contact ? [{ id: 'contact', done: false, optional: false }] : [])] });
 const hidden = { show: false, hidden: true, steps: [{ id: 'play', done: false, optional: false }, { id: 'contact', done: false, optional: false }] };
 const fixtures = (fsAnswer) => ({
   '/me/first-steps': { body: fsAnswer },
@@ -69,7 +69,7 @@ const note = (page) => page.evaluate((names) => {
           // (the phone shell's small buttons: 40 px, their touch area reaching past it, app.css)
           check(box && box.height >= (width < 600 ? 40 : 28), `${T} Add it is a full-size button (${box && box.height})`);
             await b.click();
-            const ok = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact').then(() => true, () => false);
+            const ok = await page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact').then(() => true, () => false);
             check(ok, `${T} Add it opens Settings › Discover with the field ready to type (1 click)`);
           }
           await fx.cleanCopy(page).then(() => check(true, `${T} clean copy, no overflow`), (e) => check(false, `${T} ${e.message.split('\n')[0]}`));

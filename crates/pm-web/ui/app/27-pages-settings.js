@@ -6,8 +6,20 @@
           const jumpHere = (k) => { const j = state.jump; if (!j || j.gen !== navGen) return false; if (j.tab !== active) { state.jump = null; return false; } if (j.k !== k) return false; state.jump = null; return true; };
           const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
           drawStale = () => sDraw !== settingsDraw || state.view !== 'settings'; // (nor does its error page: a read that fails after a newer draw, or once another page is open)
+          const viewArgObj = state.viewArg && typeof state.viewArg === 'object' ? state.viewArg : null;
+          const askedSource = viewArgObj && viewArgObj.source && state.askedSourceGen !== navGen ? viewArgObj.source : null;
+          const askedAdv = !!(viewArgObj && viewArgObj.adv) && state.askedAdvGen !== navGen;
+          const argJump = viewArgObj && viewArgObj.jump && state.argJumpGen !== navGen ? viewArgObj.jump : null;
+          const markConsumed = () => {
+            if (askedSource) state.askedSourceGen = navGen;
+            if (askedAdv) state.askedAdvGen = navGen;
+            if (argJump) state.argJumpGen = navGen;
+          };
+          const sameSettings = state.drawnPage === 'settings';
+          const openAdvs = new Set(sameSettings ? $$('details.set-adv[data-adv]', main).filter((d) => d.open).map((d) => d.dataset.adv) : []);
           const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
           const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
+          const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
           const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
           const appDiagRow = () => (window.pmDesktop && window.pmDesktop.platform === 'android' && window.pmDesktop.playbackLog && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button><button class="btn sm ghost" id="pmdlogshare">Share</button></div>`) : '');
           const wireAppDiag = (root) => {
@@ -45,45 +57,72 @@
               try { await inv('playback_share'); } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
           };
+          const diagGroup = () => { const r = appDiagRow(); return r ? group('', r) : ''; };
+          const themeGroup = () => group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`));
+          const renderDac = () => {
+            const myOut = appOutput(); const dv = myOut && myOut.device; state.dacDrawn = appDevice();
+            const dz = myOut ? zoneList().find((z) => z.output === myOut.id) : null;
+            const dline = dz && dz.now_playing ? dacLine(dz) : '';
+            const html = !dv ? '' : group(esc(dv.name), row('Playing through it', esc(dline ? `${dline}.${/^Shared/.test(dline) ? ` ${DAC_HELP.shared}` : ''}` : `${DAC_MODE[dacMode(dv)]}.${dacMode(dv) === 'shared' ? ` ${DAC_HELP.shared}` : ''}`), '')
+              + (dacUnconfirmed(dv) ? `<div class="notice" role="status">${esc(dacUnconfirmed(dv))}</div>` : '')
+              + (dacCaps(dv) ? row('What it takes', esc(dacCaps(dv)), '') : '')
+              + (dv.note ? `<div class="notice" role="status">${esc(dv.note)}</div>` : '')
+              + (dacVolumeWords(dv) ? row(esc(dacVolumeWords(dv)), dv.own_volume ? 'The app’s slider, the volume keys and Android’s volume panel set the DAC’s own volume; the music itself stays untouched. The first sound is quiet: the level you last played this DAC at, else a low one.' : 'This DAC has no volume of its own, so the app has no slider for it: set the level on the DAC or the amplifier. The music stays bit-perfect.', '') : '')
+              + (dv.usb_permission === false ? row('Exclusive USB', 'This app can drive the DAC itself with its own USB driver: bit-perfect on any Android, at the DAC’s own volume. Android asks you once to allow it.', '<button class="btn ghost sm" id="dvallow">Allow Exclusive USB</button>') : ''));
+            return { myOut, html };
+          };
+          const bindDac = (myOut) => {
+            const dva = $('#dvallow', main); if (dva && myOut) dva.onclick = async () => { dva.disabled = true; try { await api('PUT', `/outputs/${encodeURIComponent(myOut.id)}/device`, { mode: 'exclusive' }); toast('Allow the DAC when Android asks: Exclusive USB from the next song'); refreshOutputs(); } catch (e) { dva.disabled = false; toast(e.message, 'error'); } };
+          };
           if (isOffline()) {
             let d = null; try { d = await api('GET', '/offline'); } catch { d = null; }
             if (state.view !== 'settings') return;
+            if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
             main.innerHTML = pageHead('Settings', null)
               + group('This device', row('Offline', `Your node is out of reach, so this app plays what it keeps. It reconnects by itself.${d && d.synced_at ? ` Last synced ${esc(ago(d.synced_at))}.` : ''}`, '')
                 + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts', 'play or heart')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : '')
                 + appDiagRow())
-              + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${l}</button>`).join('')}</div>`));
+              + themeGroup();
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
             wireAppDiag(main);
             break;
           }
           if (phoneMode()) {
-            // Phone mode: this phone, its Pubky account, its streaming accounts, the theme, and the way to a node
+            // Phone mode: four Settings pages (Account, Music services when offered, Playback, This device); no mention
+            // of nodes anywhere except the single "Connect to a node" row on This device.
             const pm = (state.me || {}).pubky; const pk = typeof pm === 'string' ? pm : pm && (pm.key || pm.public_key);
-            const srcs = !offers('sources') ? [] : state.sources || await api('GET', '/sources').then((l) => (state.sources = l)).catch(() => []);
-            if (state.view !== 'settings') return;
-            const svcs = srcs.filter((x) => (x.id === 'tidal' || x.id === 'qobuz') && x.enabled !== false);
-            main.innerHTML = pageHead('Settings', null)
-              + group('This phone', row('Odeion is running on this phone without a node', 'It plays here, from your music services.', '')
-                + (pk ? row('Pubky account', keyHtml(pk), '') : '')
-                + (offers('homeserver-files') ? '<div id="phonestore"></div>' : '')
-                + appDiagRow()
-                + row('Your node', 'Connect to your Odeion node to play its music, on its zones too.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'))
-              + (svcs.length ? group('My streaming accounts', svcs.map((v) => `<details class="set-row svc-own" data-svc="${esc(v.id)}"><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${srcHealthy(v) ? 'Signed in.' : 'Not signed in. Sign in to play from it here.'}</span></summary><div class="svc-body"></div></details>`).join('')) : '')
-              + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`));
+            if (!state.outputs && window.pmDesktop) {
+              await loadOutputs().catch(() => []);
+              if (state.view !== 'settings') return;
+              if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
+            }
+            const hasPhoneSources = offers('sources');
+            const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ owner: false, services: hasPhoneSources }), prefix: 'set', remembered: state.settingsTab });
+            const { active } = tabs;
+            if (active) state.settingsTab = active;
+            const panel = (k, html) => tabs.panel(k, html);
+            const { myOut: phoneOut, html: phoneDac } = renderDac();
+            const phoneAcc = group('Pubky account', (pk ? row('Signed in', keyHtml(pk), '') : row('Pubky Ring', 'Signed in on this phone with Pubky Ring.', ''))
+              + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
+            const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
+            const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
+              + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
+            main.innerHTML = tabs.page(`${panel('accounts', phoneAcc)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`);
+            tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
+            markConsumed();
+            if (argJump === 'privacy') { const u = $('#usageme', main); if (u) u.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
+            state.drawnPage = 'settings';
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
-            // A service opens its own sign-in ways (the Sources page's)
-            $$('details[data-svc]', main).forEach((d) => d.addEventListener('toggle', () => {
-              const body = $('.svc-body', d); if (!d.open || body.dataset.drawn) return; body.dataset.drawn = '1';
-              if (d.dataset.svc === 'qobuz') qobuzSetup(body); else signinChooser(tidalSigninCfg(body));
-            }));
-            $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
+            bindLayoutPick();
+            loadOrder();
+            if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource, sameSettings });
+            bindDac(phoneOut);
             wireAppDiag(main);
-            // Songs added here, also on the person's homeserver (on by default where it is their node's own)
+            $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
-                const why = st.bundled ? 'On by default: your homeserver is the one installed with your Odeion node, which finds them there.' : 'Your Odeion node finds them there too.';
+                const why = st.bundled ? 'On by default: keeps private copies on your Pubky homeserver.' : 'Keeps private copies on your Pubky homeserver.';
                 const cant = st.cant || 0; const left = st.unreadable ? ` What this phone copied can’t be read here${st.on ? ', so no song is copied until it can' : ''}.` : (st.on && st.total > st.uploaded + cant ? ` ${countOf(st.total - st.uploaded - cant, 'songs')} still to copy.` : '') + (st.on && cant ? ` ${countOf(cant, 'songs')} can’t be copied: too big, or refused by your homeserver.` : '');
                 ps.innerHTML = row('Keep added songs on my homeserver', `Copies the songs you add here to your Pubky homeserver (private). ${why}${left}`, `<input type="checkbox" class="switch" role="switch" id="psfiles" ${st.on ? 'checked' : ''} aria-label="Keep added songs on my homeserver">`);
                 const box = $('#psfiles', ps); box.onchange = async () => { box.disabled = true; try { draw(await api('PUT', '/phone/storage', { on: box.checked })); } catch (e) { box.checked = !box.checked; box.disabled = false; toast(e.message, 'error'); } };
@@ -93,53 +132,56 @@
             break;
           }
           if (isListener()) {
-            const me = state.me; const info = state.info || await api('GET', '/info');
+            const me = state.me; state.info = state.info || await api('GET', '/info');
+            await loadOutputs().catch(() => []);
             const [who] = await loadProfiles([me.key]);
-            const ms = await api('GET', '/me/sources').catch(() => null); // whose music-service sign-ins they play with
-            if (state.view !== 'settings') return; // they went elsewhere while the profile was looked up
-            // null: every zone; []: none (the owner opened none, or the node can't read its list); else the zones named
-            // (a node before "no zone" was a choice says it as a list of one zone without a name)
+            const ms = await api('GET', '/me/sources').catch(() => null);
+            const hs = await api('GET', '/me/homeserver').catch(() => null);
+            if (state.view !== 'settings') return;
+            if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
+            const { myOut: listenerOut, html: listenerDac } = renderDac();
             const noZones = Array.isArray(me.zones) && (!me.zones.length || noZoneList(me.zones));
             const zonesText = me.zones && me.zones.length ? `Use ${me.zones.length === 1 ? 'this zone' : 'these zones'}: ${listWords(me.zones.map((z) => (state.zones[z] ? state.zones[z].name : z)))}` : 'Use every zone of this node';
-            // What they can do here, in the words the owner's People & access screen uses, from what
-            // the node says they can (GET /v1/me's `can`); own sign-ins only where the node lets them.
-            // No zone open to them is something they can't do, not a tick under "You can".
             const canDo = canLists({ has: (cap) => (cap === 'zone_use' && noZones ? false : cap === 'own_sign_in' && !Array.isArray(me.can) && ms ? ms.policy !== 'node' : can(cap)), their: 'your', owners: 'the owner’s', zones: zonesText, noZone: 'Play on a zone: none is open to you right now, ask the node’s owner', canTitle: 'You can', cantTitle: 'You can’t' });
-            // Their own homeserver, for their bookmarks (personal.rs)
-            const [hs, svcs] = await Promise.all([api('GET', '/me/homeserver').catch(() => null), api('GET', '/me/services').catch(() => null)]);
             const hsRow = !hs ? row('My homeserver', 'The node can’t say right now.', '')
               : hs.connected && !hs.lost ? row('My homeserver', `Connected: your bookmarks are kept there${hs.pending ? `, ${countOf(hs.pending, 'changes')} waiting on this node until it answers` : ''}. The node may write your bookmarks and collections folders, nothing else.`, '<button class="btn ghost" id="hsoff">Disconnect</button>')
                 : row('My homeserver', hs.lost ? '<span class="warn-text">It no longer lets this node in.</span> Approve it again to keep your bookmarks there.' : 'Not connected. Your bookmarks are kept on your own homeserver once you approve this node in Pubky Ring (your bookmarks and collections folders only).', `<button class="btn primary" id="hson">${hs.lost ? 'Approve again' : 'Connect'}</button>`);
-            const srcNote = !ms ? '' : ms.plays_with === 'node' ? 'TIDAL, Qobuz and Spotify play through this node’s sign-ins.' : 'TIDAL, Qobuz and Spotify play with your own sign-ins.';
-            const srcCtl = ms && ms.may_choose ? `<div class="chips" role="radiogroup" aria-label="Whose sign-ins">${[['node', 'This node’s'], ['own', 'My own']].map(([v, l]) => `<button class="chip scope ${ms.use === v ? 'on' : ''}" role="radio" aria-checked="${ms.use === v}" data-mysrc="${v}">${l}</button>`).join('')}</div>` : '';
-            main.innerHTML = pageHead('Settings', null)
-              + group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`)
-                + hsRow
-                + (ms ? row('Music services', srcNote + (ms.may_choose ? ' You choose; your own sign-ins stay kept either way.' : ''), srcCtl) : ''))
-              + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
+            const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ owner: false }), prefix: 'set', remembered: state.settingsTab });
+            const { active } = tabs;
+            if (active) state.settingsTab = active;
+            const panel = (k, html) => tabs.panel(k, html);
+            const accOpenAdv = (active === 'accounts' && askedAdv) || openAdvs.has('accounts');
+            const accPanel = group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
-              // Your own streaming accounts: nobody else on the node plays with them (node apps stay the owner's)
-              + group('My streaming accounts', svcs ? svcs.map((v) => `<details class="set-row svc-own" data-svc="${esc(v.source)}"><summary class="set-label"><span class="set-name">${esc(v.name)}</span><span class="set-help">${v.connected ? `Signed in${v.user ? ' as ' + esc(v.user) : ''}.` : v.available ? 'Not signed in. Sign in with your own account to play from it here.' : esc(v.reason || 'Not set up on this node yet.')}</span></summary><div class="svc-body"></div></details>`).join('') : row('Streaming accounts', 'The node can’t say right now.', ''))
-              + group('Play from', row('Your personal source order', 'Applies to every collection you play.', '<div id="gorder"></div>'))
-              + group('Privacy', '<div id="usageme"></div>') // its first row is Usage insights (the owner's Privacy tab)
-              + (appDiagRow() ? group('This device', appDiagRow()) : '')
-              + group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`)) + layoutGroup(group, row) + colourGroup(group, row);
-            $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }); bindLayoutPick();
-            wireAppDiag(main);
+              + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
+              + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
+              + group('Privacy', '<div id="usageme"></div>')
+              + '</details>';
+            const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + listenerDac + diagGroup();
+            main.innerHTML = tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`);
+            tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
+            markConsumed();
+            let autoTop = null;
+            const jumpPrivacy = () => {
+              if (argJump !== 'privacy' || sDraw !== settingsDraw) return;
+              if (autoTop !== null && Math.abs(main.scrollTop - autoTop) > 4) return;
+              const u = $('#usageme', main);
+              if (u) { u.scrollIntoView({ block: 'nearest', behavior: 'instant' }); autoTop = main.scrollTop; }
+            };
+            jumpPrivacy();
+            state.drawnPage = 'settings';
+            $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
+            bindLayoutPick();
             loadOrder();
-            if (window.PM_USAGE) PM_USAGE.renderPersonal($('#usageme', main));
+            if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(jumpPrivacy);
             wireLogOut($('#lsignout'));
+            wireAppDiag(main);
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
-            // A service opens its own sign-in ways (the same as the owner's, without the node's setup)
-            $$('details[data-svc]', main).forEach((d) => d.addEventListener('toggle', () => {
-              const body = $('.svc-body', d); if (!d.open || body.dataset.drawn) return; body.dataset.drawn = '1';
-              const src = d.dataset.svc;
-              if (src === 'qobuz') qobuzSetup(body);
-              else signinChooser(src === 'tidal' ? tidalSigninCfg(body) : spotifySigninCfg(body));
-            }));
+            mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource, sameSettings });
+            bindDac(listenerOut);
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
             const hoff = $('#hsoff'); if (hoff) hoff.onclick = async () => { hoff.disabled = true; try { await api('DELETE', '/me/homeserver'); toast('Disconnected: your homeserver keeps your bookmarks'); clearFavourites(); render(); } catch (e) { hoff.disabled = false; toast(e.message, 'error'); } };
-            $$('[data-mysrc]', main).forEach((b) => b.onclick = async () => { try { await api('PUT', '/me/sources', { use: b.dataset.mysrc }); toast(b.dataset.mysrc === 'own' ? 'You play with your own sign-ins' : 'You play through this node’s sign-ins'); render(); } catch (e) { toast(e.message, 'error'); } });
             break;
           }
           const info = await api('GET', '/info'); state.info = info;
@@ -164,132 +206,134 @@
           // One topic per tab, settings as rows (STEWARD-UX-SETTINGS.md). Every panel is in the page
           // (their controls stay wired); only the chosen one shows. On a phone: the list, then a tab.
           // The newest outputs, not the answer fetched before the awaits above (a change since wins)
-          const outs = state.outputs || outs0; const myOut = appOutput(); const dv = myOut && myOut.device; state.dacDrawn = appDevice();
-          const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ saved, bundled: !!(bundled && bundled.configured), tunnel: !!(tunnel && tunnel.available), dac: dv ? hereDevice() : null }), prefix: 'set', ids: { backup: 'backupcard' }, remembered: state.settingsTab });
+          const outs = state.outputs || outs0; const { myOut, html: ownerDac } = renderDac();
+          const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ owner: true }), prefix: 'set', ids: {}, remembered: state.settingsTab });
           const { phone, active } = tabs;
           if (active) state.settingsTab = active;
-          const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
           const panel = (k, html) => tabs.panel(k, html);
           state.devOutputs = !!ns.dev_outputs;
           const shownOuts = outs.filter((o) => state.devOutputs || !devOutput(o.id));
           const outList = shownOuts.length ? `<div class="set-list">${shownOuts.map((o) => `<div class="set-item"><div class="grow"><div class="name">${esc(o.name)}</div><div class="sub">${esc(o.id)}</div></div><span class="muted small caps">${o.caps ? `${o.caps.max_pcm_bits}-bit · ${(o.caps.pcm_rates || []).map((r) => (r / 1000).toFixed(1).replace('.0', '') + 'k').join(' ')}${o.caps.dsd ? ' · DSD' : ''}` : ''}</span></div>`).join('')}</div>` : '<p class="muted small">No outputs found.</p>';
           const zoneRows = zoneList().map((z) => row(esc(z.name), esc(z.id === BROWSER ? deviceWords(z) : z.output || ''), `${zoneStatePill(z)}${z.id !== BROWSER ? `<button class="btn sm ${state.dspOpen === z.id ? 'primary' : 'ghost'}" data-dsp="${esc(z.id)}">DSP</button>` : ''}${String(z.id).startsWith('group:') ? `<button class="btn sm ghost" data-zone-del="${esc(z.id)}">Remove</button>` : ''}`)).join('');
-          // The tab's title already says Play from: no group heading repeats it (as Privacy, Usage insights)
-          const personalPlayFrom = group('', block('Where songs play from', 'Your personal source order applies to every collection. A pinned song keeps its source.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-          const playback = group('Playback', ''
-            + row('Prefer full tracks', 'On a service\u2019s song page, Play plays that service, even a 30 s preview. With this on, a preview gives way to the full track from your Play from order.', `<input type="checkbox" class="switch" role="switch" id="preferfull" ${ns.prefer_full ? 'checked' : ''} aria-label="Prefer full tracks">`))
-            + group('Speakers and outputs', block('', `What this node can play to, found on your network. <a class="lnk" id="spkguide" href="${SPEAKERS_GUIDE}" target="_blank" rel="noopener">Which speakers work</a>`, `${outList}<div class="toolbar" style="margin-top:10px"><button class="btn" id="rescan" title="Look again for speakers, streamers and devices on your network">Look for speakers again</button><button class="btn ghost" id="netscan" title="Ask every UPnP and Cast device on the network and explain what answers">${icon('search')} Explain what is on the network</button></div><div id="netscanout"></div>`)
-              + block('Add a renderer by address', 'For a UPnP speaker or streamer the network scan doesn’t find: its IP address or its description URL. For a Linn: its IP address, MAC address and serial number, with spaces between.', `<div class="toolbar"><input class="input" id="rendaddr" placeholder="192.168.1.20" aria-label="Renderer address"><button class="btn" id="rendadd">${icon('plus')} Add renderer</button></div><div id="rendsaved" class="muted small"></div>`))
-            + group('Zones', zoneRows + '<div id="dspbox"></div>'
-              + block('Group outputs', 'Pick two or more of one kind to play as one zone, in sync; the first one checked leads.', shownOuts.filter(groupKind).length > 1 ? `<div id="groupouts" role="group" aria-label="Group outputs">${GROUP_KINDS.map(([k, label]) => { const os = shownOuts.filter((o) => groupKind(o) === k); return os.length ? `<div class="groupkind" role="group" aria-labelledby="groupkind-${k}"><div class="small muted" id="groupkind-${k}">${label}</div><div class="chips">${os.map((o) => `<label class="chip"><input type="checkbox" value="${esc(o.id)}" style="margin:0 6px 0 0"> ${esc(o.name)}</label>`).join('')}</div></div>` : ''; }).join('')}</div><p class="small muted" id="groupsync" role="status"></p><div class="toolbar" style="margin-top:10px"><input class="input" id="groupname" placeholder="Group name (Everywhere)" aria-label="Group name"><button class="btn" id="groupmake">${icon('plus')} Create group</button></div>` : '<p class="muted small">No two speakers of one kind yet. Sonos, HEOS and BluOS speakers group with their own kind, squeezelite players with each other, and so do the app\u2019s players on a DAC.</p>', 'groupcard'))
-            + group('Subsonic apps', row('Jukebox zone', 'The zone Subsonic apps (Symfonium, Feishin…) control with their jukebox mode.', `<select class="input" id="jukeboxzone" aria-label="Subsonic jukebox zone"><option value="" ${ns.jukebox_zone ? '' : 'selected'}>First zone by name</option>${zoneList().filter((z) => z.id !== BROWSER).map((z) => `<option value="${esc(z.id)}" ${ns.jukebox_zone === z.id ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`));
-          const accounts = group('Pubky', pk ? (
-              (!pk.user && hsHere ? row('Create your Pubky account on this node\u2019s homeserver', 'Your collections, bookmarks, tags and files stay on this machine. Pubky Ring creates the account here and signs this node in.', '<button class="btn primary" id="pkhscreate">Create account here</button>') : '')
-              + row(pk.user ? 'Signed in' : hsHere ? 'Use an existing homeserver' : 'Not signed in', pk.user ? keyHtml(pk.user) : hsHere ? 'Already have a Pubky account somewhere else? Sign in with Pubky Ring instead.' : 'Sign in with the Pubky Ring app to keep your collections, bookmarks and tags in your own Pubky storage.', pk.user ? (pk.needs_resign && !state.token ? '<button class="btn primary" id="pklogin">Approve in Pubky Ring</button>' : '') : `<button class="btn ${hsHere ? 'ghost' : 'primary'}" id="pklogin">Sign in</button>`)
-              + (pk.needs_resign ? resignNotice(pk).replace('<div class="notice warn resign"', '<div id="pkresign" class="notice warn resign"') : '')
-              + '<div id="pkurl"></div>'
-              // (signed out, the sign-in row above already says what signing in keeps: no second row to repeat it)
-              + (pk.user ? row('Your music', 'Your files on the homeserver, saving and tagging are in Your library.', '<button class="btn ghost" data-view-go="library">Open Your library</button>') : '')
-            ) : row('Pubky', 'Pubky is not set up on this node.', ''))
-            + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
-            + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
-            + group('Streaming services', row('TIDAL, Spotify, Deezer, Jamendo, your own servers', 'Sign in to them on Sources.', '<button class="btn ghost" data-goto-sources>Open Sources</button>'));
-          // What was typed and not saved yet stays through a redraw (Try again while Settings couldn't be read, a scan's redraw)
-          const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
-          const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
-          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read Discover' : ns.discovery ? 'Discover on' : (ns.contact || '').trim() ? 'Discover off: Save tries again' : 'Discover off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
-            + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
-          const backup = group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
-            + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
-            + group('Restore', block('', 'Replaces this node’s library and settings with the backup’s. Your music files are not touched.', `<label class="btn file-btn">${icon('upload')} Choose a backup file<input type="file" id="rsfile" accept=".pmbackup,.zip"></label><div id="rsout"></div>`));
-          const appearance = group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`)) + layoutGroup(group, row) + colourGroup(group, row);
-          const devDiag = appDiagRow();
-          const about = group('This node', row('Name', '', esc(info.name)) + row('Version', '', esc(info.version)) + row('Library', '', `${countOf(info.library.tracks, 'songs')} · ${countOf(info.library.albums, 'albums')} · ${countOf(info.library.artists, 'artists')}`) + row('Files', '', `${info.library.files}${info.library.missing_files ? ` · <span class="warn-text">${info.library.missing_files} missing</span>` : ''}`))
-            + (devDiag ? group('This device', devDiag) : '')
-            // (Log out, the browsers and apps signed in as you and the password for apps are on People & access)
-            + group('Access', row('Log in, sign-ins and the password for apps', 'Who can use this node, the browsers and apps signed in as you, Log out and the password for apps are in one place.', '<button class="btn ghost" data-settab="people">Open People &amp; access</button>'))
-            + group('For developers', row('Developer outputs', 'Show the Null output (it plays to nowhere, for testing) in the zone lists.', `<input type="checkbox" class="switch" role="switch" id="devouts" ${ns.dev_outputs ? 'checked' : ''} aria-label="Developer outputs">`))
-            + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
-          // You › Home: whose layout applies; edit it on Home itself
           const applies = (a) => (a === 'yours' ? 'Yours' : 'The node’s default');
           const homeL = prefs && prefs.home_layout;
           const homeTab = group('Your Home', row('Rows on Home', `${homeL ? `${applies(homeL.applies)}. ` : ''}Which rows show and in what order; change them with Edit Home on Home.`, `<button class="btn ghost" id="sethomeedit">${icon('settings')} Edit Home</button>${homeL && homeL.applies === 'yours' ? ' <button class="btn ghost" id="sethomereset">Use the node’s default</button>' : ''}`)
             + row('Saved on', prefs ? (prefs.saved_on === 'homeserver' ? 'Your homeserver, so it follows you to every node and device.' : 'This node for now; it goes to your homeserver once it can be reached.') : '', ''));
-          // This node › Home for everyone: the default, which Edit Home no longer writes (#123 follow-up).
-          // Yours is what Home holds right now when it has loaded (a save may still be on its way), else the prefs answer.
+          const qEntries = Object.entries((prefs && prefs.quality) || {});
+          const qualityGroup = qEntries.length
+            ? group('Playback quality', qEntries.map(([src, q]) => row(esc(SERVICE_NAMES[src] || srcName(src)), applies(q.applies), `<span class="pill">${esc(String(q.value == null ? '—' : q.value))}</span>${q.applies === 'yours' ? ` <button class="btn ghost sm" data-qreset="${esc(src)}">Use the node’s</button>` : ''}`)).join(''))
+            : '';
+          const personalPlayFrom = group('', block('Where songs play from', 'Your personal source order applies to every collection. A pinned song keeps its source.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
+          const playAdvOpen = (active === 'playback' && askedAdv) || openAdvs.has('playback');
+          const playbackPanel = personalPlayFrom
+            + qualityGroup
+            + group('Source behaviour', row('Prefer full tracks', 'On a service\u2019s song page, Play plays that service, even a 30 s preview. With this on, a preview gives way to the full track from your Play from order.', `<input type="checkbox" class="switch" role="switch" id="preferfull" ${ns.prefer_full ? 'checked' : ''} aria-label="Prefer full tracks">`))
+            + group('Speakers and outputs', block('', `What this node can play to, found on your network. <a class="lnk" id="spkguide" href="${SPEAKERS_GUIDE}" target="_blank" rel="noopener">Which speakers work</a>`, `${outList}<div class="toolbar" style="margin-top:10px"><button class="btn" id="rescan" title="Look again for speakers, streamers and devices on your network">Look for speakers again</button><button class="btn ghost" id="netscan" title="Ask every UPnP and Cast device on the network and explain what answers">${icon('search')} Explain what is on the network</button></div><div id="netscanout"></div>`))
+            + group('Zones', zoneRows + '<div id="dspbox"></div>'
+              + block('Group outputs', 'Pick two or more of one kind to play as one zone, in sync; the first one checked leads.', shownOuts.filter(groupKind).length > 1 ? `<div id="groupouts" role="group" aria-label="Group outputs">${GROUP_KINDS.map(([k, label]) => { const os = shownOuts.filter((o) => groupKind(o) === k); return os.length ? `<div class="groupkind" role="group" aria-labelledby="groupkind-${k}"><div class="small muted" id="groupkind-${k}">${label}</div><div class="chips">${os.map((o) => `<label class="chip"><input type="checkbox" value="${esc(o.id)}" style="margin:0 6px 0 0"> ${esc(o.name)}</label>`).join('')}</div></div>` : ''; }).join('')}</div><p class="small muted" id="groupsync" role="status"></p><div class="toolbar" style="margin-top:10px"><input class="input" id="groupname" placeholder="Group name (Everywhere)" aria-label="Group name"><button class="btn" id="groupmake">${icon('plus')} Create group</button></div>` : '<p class="muted small">No two speakers of one kind yet. Sonos, HEOS and BluOS speakers group with their own kind, squeezelite players with each other, and so do the app\u2019s players on a DAC.</p>', 'groupcard'))
+            + `<details class="set-adv" data-adv="playback" ${playAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
+            + group('Speakers by address', block('Add a renderer by address', 'For a UPnP speaker or streamer the network scan doesn’t find: its IP address or its description URL. For a Linn: its IP address, MAC address and serial number, with spaces between.', `<div class="toolbar"><input class="input" id="rendaddr" placeholder="192.168.1.20" aria-label="Renderer address"><button class="btn" id="rendadd">${icon('plus')} Add renderer</button></div><div id="rendsaved" class="muted small"></div>`))
+            + group('Subsonic apps', row('Jukebox zone', 'The zone Subsonic apps (Symfonium, Feishin…) control with their jukebox mode.', `<select class="input" id="jukeboxzone" aria-label="Subsonic jukebox zone"><option value="" ${ns.jukebox_zone ? '' : 'selected'}>First zone by name</option>${zoneList().filter((z) => z.id !== BROWSER).map((z) => `<option value="${esc(z.id)}" ${ns.jukebox_zone === z.id ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`))
+            + group('For developers', row('Developer outputs', 'Show the Null output (it plays to nowhere, for testing) in the zone lists.', `<input type="checkbox" class="switch" role="switch" id="devouts" ${ns.dev_outputs ? 'checked' : ''} aria-label="Developer outputs">`))
+            + '</details>';
+          const accAdvOpen = (active === 'accounts' && askedAdv) || openAdvs.has('accounts');
+          const accountsPanel = group('Pubky', pk ? (
+              (!pk.user && hsHere ? row('Create your Pubky account on this node\u2019s homeserver', 'Your collections, bookmarks, tags and files stay on this machine. Pubky Ring creates the account here and signs this node in.', '<button class="btn primary" id="pkhscreate">Create account here</button>') : '')
+              + row(pk.user ? 'Signed in' : hsHere ? 'Use an existing homeserver' : 'Not signed in', pk.user ? keyHtml(pk.user) : hsHere ? 'Already have a Pubky account somewhere else? Sign in with Pubky Ring instead.' : 'Sign in with the Pubky Ring app to keep your collections, bookmarks and tags in your own Pubky storage.', pk.user ? (pk.needs_resign && !state.token ? '<button class="btn primary" id="pklogin">Approve in Pubky Ring</button>' : '') : `<button class="btn ${hsHere ? 'ghost' : 'primary'}" id="pklogin">Sign in</button>`)
+              + (pk.needs_resign ? resignNotice(pk).replace('<div class="notice warn resign"', '<div id="pkresign" class="notice warn resign"') : '')
+              + '<div id="pkurl"></div>'
+              + (pk.user ? row('Your music', 'Your files on the homeserver, saving and tagging are in Your library.', '<button class="btn ghost" data-view-go="library">Open Your library</button>') : '')
+            ) : row('Pubky', 'Pubky is not set up on this node.', ''))
+            + group('Browsers and apps signed in as you', '<div id="pmine" class="pa-rows"></div>')
+            + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
+            + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
+            + `<details class="set-adv" data-adv="accounts" ${accAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
+            + homeTab
+            + group('Privacy', '<div id="usageme"></div>')
+            + '</details>';
+          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + diagGroup()
+            + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
+          const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
+          const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
+          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read Discover' : ns.discovery ? 'Discover on' : (ns.contact || '').trim() ? 'Discover off: Save tries again' : 'Discover off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
+            + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
+          const backup = `<div id="backupcard">${group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
+            + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
+            + group('Restore', block('', 'Replaces this node’s library and settings with the backup’s. Your music files are not touched.', `<label class="btn file-btn">${icon('upload')} Choose a backup file<input type="file" id="rsfile" accept=".pmbackup,.zip"></label><div id="rsout"></div>`))}</div>`;
+          const about = group('Overview', row('Name', '', esc(info.name)) + row('Version', '', esc(info.version)) + row('Library', '', `${countOf(info.library.tracks, 'songs')} · ${countOf(info.library.albums, 'albums')} · ${countOf(info.library.artists, 'artists')}`) + row('Files', '', `${info.library.files}${info.library.missing_files ? ` · <span class="warn-text">${info.library.missing_files} missing</span>` : ''}`));
           const mine = state.homeLayout || (homeL && homeL.value) || null;
           const shape = (l) => JSON.stringify([l.order || [], [...(l.hidden || [])].sort()]);
           const same = (x, y) => !!x && !!y && shape(x) === shape(y);
           const rowsOf = (l) => { if (!l) return 'Couldn’t read the node’s default'; const o = (l.order || []).length; const h = (l.hidden || []).length; if (!o && !h) return 'The built-in rows, in the built-in order'; return `${o ? `${countOf(o, 'rows')} arranged` : 'The built-in order'}${h ? `, ${countOf(h, 'rows')} hidden` : ''}`; };
-          const canSetDefault = !!mine && (!homeL || homeL.applies === 'yours') && !same(mine, nodeHome); // only a layout of your own; a copy of the default may be old
+          const canSetDefault = !!mine && (!homeL || homeL.applies === 'yours') && !same(mine, nodeHome);
           const whyDefault = !mine ? 'Your Home couldn’t be read.' : canSetDefault ? 'Copies your Home’s rows and order to the node; your own stays yours.' : homeL && homeL.applies !== 'yours' ? 'You haven’t arranged your own Home yet; use Edit Home on Home first.' : 'Your Home already is the default.';
-          const nodeHomeTab = group('The default Home', row('Rows on Home for everyone', `${rowsOf(nodeHome)}. What Home shows to everyone who hasn’t arranged their own.`, '')
-            + row('Make yours the default', `<span id="sethomedefault-why">${whyDefault}</span>`, `<button class="btn ghost" id="sethomedefault" aria-describedby="sethomedefault-why" ${canSetDefault ? '' : 'disabled'}>${icon('home')} Make my Home the default for everyone</button>`))
-            + group('Get started', row('First steps on Home', ns.first_steps_hidden ? 'Hidden for everyone on this node.' : 'Shown on Home until its steps are done or you hide them.', `<input type="checkbox" class="switch" role="switch" id="firststeps" ${ns.first_steps_hidden ? '' : 'checked'} aria-label="First steps on Home">`));
-          // You › Playback quality: your choice per service over the node's
-          const qEntries = Object.entries((prefs && prefs.quality) || {});
-          const qualityTab = group('Per service', qEntries.length
-            ? qEntries.map(([src, q]) => row(esc(SERVICE_NAMES[src] || srcName(src)), applies(q.applies), `<span class="pill">${esc(String(q.value == null ? '—' : q.value))}</span>${q.applies === 'yours' ? ` <button class="btn ghost sm" data-qreset="${esc(src)}">Use the node’s</button>` : ''}`)).join('')
-            : block('', 'Each service plays at the quality set on its page in Sources. Your own choice per service, over the node’s, comes here with the services’ quality choices.', '<button class="btn ghost" data-goto-sources>Open Sources</button>'));
-          // This node › Service apps: the apps the admin sets once for everyone
-          // Built in, or the admin's own app; the service's limits in plain words
-          const appFrom = (a) => a.from === 'settings' ? 'Your own app' : a.from === 'builtin' ? 'Built in' : a.from === 'config' ? 'Your own app, set in node.toml' : a.from ? 'Set' : '';
-          // Only what can be done here (owner, 2026-11-08): no row for an app with nothing to set and
-          // none in use, and no own-app form where the service hands none out (Qobuz, TIDAL's device
-          // clients); one saved here before keeps its Remove
-          const NO_OWN_APP = new Set(['qobuz', 'tidal-full']);
-          const ownAppForm = (a) => !!a.set && !NO_OWN_APP.has(a.id);
-          const appShown = (a) => a.configured || !!a.page || ownAppForm(a);
-          const appAdvanced = (a) => !ownAppForm(a) ? '' : `<details class="small app-adv"><summary>Use your own app</summary><form class="toolbar" data-appform="${esc(a.id)}">${(a.fields || []).map((f) => `<label class="sr-only" for="app-${esc(a.id)}-${esc(f.name)}">${esc(a.name)} ${esc(f.label)}</label><input id="app-${esc(a.id)}-${esc(f.name)}" name="${esc(f.name)}" class="input" type="${f.secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false" placeholder="${esc(f.label)}${f.optional ? ' (if your app has one)' : ''}" ${f.optional ? '' : 'required'}>`).join('')}<button class="btn primary">Save</button></form>${(a.redirects || []).length ? `<p class="muted small">Your app lists ${a.redirects.length > 1 ? 'one of these redirect addresses (the second only with a secret)' : 'this redirect address'}:</p><ul class="app-redirects">${a.redirects.map((r) => `<li><code class="path">${esc(r)}</code></li>`).join('')}</ul>` : ''}${webUrl(a.get_one) ? `<p class="muted small"><a href="${esc(webUrl(a.get_one))}" target="_blank" rel="noopener">${icon('external')} Where to make one</a></p>` : ''}</details>`;
-          // An app whose value lives on its own page (the AcoustID key with Identify): the way there, no form
-          const appGo = (a) => a.page === 'library:node' ? ` <button class="btn ghost sm" data-applib="node">Open Node library</button>` : '';
-          const appRow = (a) => `<div class="set-row"><div class="set-label"><div class="set-name">${esc(a.name)}</div>${help([appFrom(a), a.note ? esc(a.note) : ''].filter(Boolean).join(' · '))}${a.limits ? (() => { const [x, y] = splitNote(a.limits); return help(esc(x)) + (y ? `<details class="small morenote"><summary>More</summary><p class="set-help">${esc(y)}</p></details>` : ''); })() : ''}${appAdvanced(a)}</div><div class="set-ctl">${a.configured ? `<span class="pill ok">${a.from === 'builtin' ? 'Built in' : 'Set'}</span>` : '<span class="pill">Not set up</span>'}${a.from === 'settings' && a.set && (a.fields || []).length ? ` <button class="btn ghost sm" data-appreset="${esc(a.id)}">${a.builtin ? 'Use built-in' : 'Remove'}</button>` : ''}${appGo(a)}</div></div>`;
-          // Whose TIDAL, Qobuz and Spotify sign-ins people play with (owner, 2026-11-03) is chosen on
-          // People & access, with the rest of what the people you add can do: one line points there
-          const policyTab = group('For the people you add', row('Whose music services they play with', 'This node’s TIDAL, Qobuz and Spotify sign-ins or their own: chosen with the rest of what they can do.', '<button class="btn ghost" data-settab="people">Open People &amp; access</button>'));
-          const appsTab = policyTab + group('Set once, for everyone on this node', apps && apps.length ? apps.filter(appShown).map(appRow).join('') : block('', 'No list from this node.', ''));
-          // This homeserver: the bundled one
+          const defaultHomeGroup = group('The default Home', row('Rows on Home for everyone', `${rowsOf(nodeHome)}. What Home shows to everyone who hasn’t arranged their own.`, '')
+            + row('Make yours the default', `<span id="sethomedefault-why">${whyDefault}</span>`, `<button class="btn ghost" id="sethomedefault" aria-describedby="sethomedefault-why" ${canSetDefault ? '' : 'disabled'}>${icon('home')} Make my Home the default for everyone</button>`));
+          const getStartedGroup = group('Get started', row('First steps on Home', ns.first_steps_hidden ? 'Hidden for everyone on this node.' : 'Shown on Home until its steps are done or you hide them.', `<input type="checkbox" class="switch" role="switch" id="firststeps" ${ns.first_steps_hidden ? '' : 'checked'} aria-label="First steps on Home">`));
           const hsTab = bundled && bundled.configured ? group('The homeserver', row('Address', esc(bundled.icann_domain || ''), bundled.pubky_address ? `<code class="small">${esc(bundled.pubky_address)}</code>` : '')
             + row('Status', '', bundled.reachable ? `<span class="pill ok">Running${bundled.version ? ` · ${esc(bundled.version)}` : ''}</span>` : `<span class="pill bad">Not reachable</span>${bundled.error ? ` <span class="muted small">${esc(bundled.error)}</span>` : ''}`)
             + row('People', '', `${countOf(bundled.users || 0, 'accounts')}${bundled.disabled_users ? ` · ${bundled.disabled_users} turned off` : ''}`)
             + row('Invites', '', countOf(bundled.unused_invites || 0, 'unused invites'))
             + row('Storage', '', bundled.disk_used_mb != null ? `${bundled.disk_used_mb} MB used` : '—')) : '';
-          // This phone: the USB DAC this app plays through, what it takes, how it is played and who
-          // sets its level (read-only: one behaviour)
-          // The zone on this output: what its DAC does with what plays now
-          const dz = myOut ? zoneList().find((z) => z.output === myOut.id) : null;
-          const dline = dz && dz.now_playing ? dacLine(dz) : '';
-          const dacTab = !dv ? '' : group(esc(dv.name), row('Playing through it', esc(dline ? `${dline}.${/^Shared/.test(dline) ? ` ${DAC_HELP.shared}` : ''}` : `${DAC_MODE[dacMode(dv)]}.${dacMode(dv) === 'shared' ? ` ${DAC_HELP.shared}` : ''}`), '')
-            + (dacUnconfirmed(dv) ? `<div class="notice" role="status">${esc(dacUnconfirmed(dv))}</div>` : '')
-            + (dacCaps(dv) ? row('What it takes', esc(dacCaps(dv)), '') : '')
-            + (dv.note ? `<div class="notice" role="status">${esc(dv.note)}</div>` : '')
-            // Who sets the level, read-only: one behaviour, nothing to choose
-            + (dacVolumeWords(dv) ? row(esc(dacVolumeWords(dv)), dv.own_volume ? 'The app’s slider, the volume keys and Android’s volume panel set the DAC’s own volume; the music itself stays untouched. The first sound is quiet: the level you last played this DAC at, else a low one.' : 'This DAC has no volume of its own, so the app has no slider for it: set the level on the DAC or the amplifier. The music stays bit-perfect.', '') : '')
-            // Android's permission for Exclusive USB (the app's own USB driver) was not given: ask again
-            + (dv.usb_permission === false ? row('Exclusive USB', 'This app can drive the DAC itself with its own USB driver: bit-perfect on any Android, at the DAC’s own volume. Android asks you once to allow it.', '<button class="btn ghost sm" id="dvallow">Allow Exclusive USB</button>') : ''));
-          // Privacy and Usage insights: their rows start with one called Usage insights, so no group
-          // heading over them says it again (the tab's title names the page)
-          main.innerHTML = tabs.page(`${dv ? panel('dac', dacTab) : ''}${panel('playfrom', personalPlayFrom)}${panel('home', homeTab)}${panel('quality', qualityTab)}${panel('apps', appsTab)}${panel('nodehome', nodeHomeTab)}${hsTab ? panel('homeserver', hsTab) : ''}${panel('playback', playback)}${panel('accounts', accounts)}${panel('people', '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>')}${tunnel && tunnel.available ? panel('remote', '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>') : ''}${panel('discover', discover)}${panel('backup', backup)}${panel('appearance', appearance)}${panel('about', about)}${panel('privacy', group('', '<div id="usageme"></div>'))}${panel('usage', group('', '<div id="usagenode"></div>'))}`);
+          const nodeAdvOpen = (active === 'node' && askedAdv) || openAdvs.has('node');
+          const nodePanel = about
+            + '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>'
+            + getStartedGroup
+            + discover
+            + hsTab
+            + (tunnel && tunnel.available ? '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>' : '')
+            + `<details class="set-adv" data-adv="node" ${nodeAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
+            + defaultHomeGroup
+            + group('', '<div id="usagenode"></div>')
+            + backup
+            + '</details>';
+          main.innerHTML = tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`);
           if (typedContact != null) $('#contact').value = typedContact;
-          const showTab = tabs.wire(main, (k) => { state.settingsTab = k; });
-          wireAppDiag(main);
+          const showTab = tabs.wire(main, (k) => { state.settingsTab = k; state.openSvc = null; });
+          markConsumed();
+          let autoTop = null;
+          const jumpEl = (el, block = 'nearest') => {
+            if (!el || !el.isConnected || sDraw !== settingsDraw) return false;
+            if (autoTop !== null && Math.abs(main.scrollTop - autoTop) > 4) return false;
+            el.scrollIntoView({ block, behavior: 'instant' });
+            autoTop = main.scrollTop;
+            return true;
+          };
+          const jumpOwner = () => {
+            if (argJump) {
+              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode' }[argJump];
+              if (jSel) jumpEl($(jSel, main));
+            }
+          };
+          jumpOwner();
           state.drawnPage = 'settings';
-          // A row that points to another tab: the focus goes with it, to that tab's button
           const goTab = (b) => { b.onclick = () => { const k = b.dataset.settab; showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); }; };
           $$('[data-settab]', main).forEach(goTab);
-          // Usage insights (usage.js): yours, and the node's switch
-          if (window.PM_USAGE) { PM_USAGE.renderPersonal($('#usageme', main)); PM_USAGE.renderNode($('#usagenode', main)); }
-          // This phone: "Allow Exclusive USB" goes to the node, which passes it to the app's player,
-          // and Android shows its dialog
-          const dva = $('#dvallow', main); if (dva) dva.onclick = async () => { dva.disabled = true; try { await api('PUT', `/outputs/${encodeURIComponent(myOut.id)}/device`, { mode: 'exclusive' }); toast('Allow the DAC when Android asks: Exclusive USB from the next song'); refreshOutputs(); } catch (e) { dva.disabled = false; toast(e.message, 'error'); } };
-          $$('[data-goto-sources]', main).forEach((b) => b.onclick = () => setView('sources'));
+          const ownerAsync = [];
+          if (window.PM_USAGE) {
+            ownerAsync.push(Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))));
+            ownerAsync.push(Promise.resolve(PM_USAGE.renderNode($('#usagenode', main))));
+          }
+          const refreshSignIns = () => mountSignIns($('#pmine', main), {
+            control: state.token ? `<button class="btn" id="logout">${icon('logout')} Log out</button>` : '',
+            kept: keptSignIns(),
+            wire: (host) => wireLogOut($('#logout', host)),
+          });
+          refreshSignIns();
+          mountMusicServices($('#servicesbox', main), {
+            api,
+            apps,
+            askedSource,
+            sameSettings,
+            openAdv: (active === 'services' && askedAdv) || openAdvs.has('services'),
+            jumpApps: argJump === 'apps',
+            onSetTab: (k) => { showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); },
+          });
+          bindDac(myOut);
+          wireAppDiag(main);
+          $$('[data-goto-sources]', main).forEach((b) => b.onclick = () => showTab('services'));
           $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
           const he = $('#sethomeedit'); if (he) he.onclick = () => { state.homeEdit = true; setView('home'); };
-          // Service apps: Save sends the fields to the app's own route; Use built-in sends its first field empty
-          const appSend = async (a, body, msg) => { const [method, path] = a.set.split(' '); await api(method, path.replace(/^\/v1/, ''), body); toast(msg); render(); };
-          $$('[data-appform]').forEach((f) => { f.onsubmit = async (e) => { e.preventDefault(); const a = (apps || []).find((x) => x.id === f.dataset.appform); if (!a) return; const body = {}; for (const fl of a.fields || []) { const v = (f.elements[fl.name] && f.elements[fl.name].value || '').trim(); if (v || !fl.optional) body[fl.name] = v; } const b = f.querySelector('button'); b.disabled = true; try { await appSend(a, body, `${a.name}: your own app is in use`); } catch (err) { b.disabled = false; toast(err.message, 'error'); } }; });
-          $$('[data-applib]', main).forEach((b) => b.onclick = () => setView('library', b.dataset.applib));
-          $$('[data-appreset]').forEach((b) => { b.onclick = async () => { const a = (apps || []).find((x) => x.id === b.dataset.appreset); if (!a) return; b.disabled = true; try { await appSend(a, { [a.fields[0].name]: '' }, a.builtin ? `${a.name}: the built-in app is in use` : `${a.name}: your app is removed`); } catch (err) { b.disabled = false; toast(err.message, 'error'); } }; });
           const hd = $('#sethomedefault'); if (hd) hd.onclick = async () => { hd.disabled = true; try { await api('PUT', '/home/layout', { order: mine.order || [], hidden: mine.hidden || [] }); toast('Your Home is the default for everyone now'); render(); } catch (e) { hd.disabled = false; toast(e.message, 'error'); } };
           const hr = $('#sethomereset'); if (hr) hr.onclick = async () => { try { await api('PUT', '/me/prefs', { home_layout: null }); state.homeLayout = null; state.homeSaved = null; toast('Home follows the node’s default'); render(); } catch (e) { toast(e.message, 'error'); } };
           $$('[data-qreset]', main).forEach((b) => b.onclick = async () => { try { await api('PUT', '/me/prefs', { quality: { [b.dataset.qreset]: null } }); toast('Back to the node’s quality'); render(); } catch (e) { toast(e.message, 'error'); } });
@@ -401,7 +445,6 @@
           };
           loadLb();
           // ---- backup and restore (steward next-4, item 1)
-          const tb = $('#tobackup'); if (tb) tb.onclick = () => $('#backupcard').scrollIntoView({ behavior: glide(), block: 'start' });
           const authH = () => (state.token ? { authorization: 'Bearer ' + state.token } : {});
           const saveBlob = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
           $('#bkpass').oninput = () => { $('#bkpass2').hidden = !$('#bkpass').value; };
@@ -434,7 +477,7 @@
             const now = $('#bknow'); if (now) now.onclick = async () => { now.disabled = true; try { const r = await api('POST', '/backup/schedule/run'); toast(`Backup written: ${r.last_file}`); loadSched(); } catch (er) { toast(er.message, 'error'); now.disabled = false; } };
             const off = $('#bkoff'); if (off) off.onclick = () => put({ folder: '', passphrase: '' }, 'Scheduled backups off');
           };
-          loadSched();
+          ownerAsync.push(loadSched());
           $('#rsfile').onchange = async () => {
             const f = $('#rsfile').files[0]; const out = $('#rsout'); if (!f) return;
             const bytes = await f.arrayBuffer();
@@ -463,9 +506,15 @@
           };
           // Zones' "Group outputs…" opens this tab at its Group outputs form, the focus on its first speaker
           if (jumpHere('group')) { const gc = $('#groupcard'); if (gc) { gc.scrollIntoView({ block: 'start', behavior: 'instant' }); const f = $('#groupouts input:not(:disabled)'); if (f) f.focus({ preventScroll: true }); else { gc.tabIndex = -1; gc.focus({ preventScroll: true }); } } }
-          // Get started's Restore: the Backup card at the top, and the file picker (its last block) in sight too
-          // (on a short screen it wins: on a phone, above the bottom bars), the focus on it
-          if (jumpHere('restore')) { $('#backupcard').scrollIntoView({ block: 'start', behavior: 'instant' }); const rf = $('#rsfile'); rf.closest('label').scrollIntoView({ block: 'nearest', behavior: 'instant' }); rf.focus({ preventScroll: true }); }
+          let restoreFocus = false;
+          const jumpRestore = () => {
+            const bk = $('#backupcard');
+            if (bk) { const adv = bk.closest('details.set-adv'); if (adv) adv.open = true; jumpEl(bk, 'start'); }
+            const rf = $('#rsfile');
+            if (rf) { jumpEl(rf.closest('label'), 'nearest'); if (!restoreFocus) { restoreFocus = true; rf.focus({ preventScroll: true }); } }
+          };
+          const hadRestore = jumpHere('restore');
+          if (hadRestore) jumpRestore();
           loadOrder();
           const sy = $('#sync'); if (sy) sy.onclick = async () => { try { const r = await api('POST', '/pubky/sync'); syncToast(r); render(); } catch (e) { toast(e.message, 'error'); } };
           // ---- Settings › People & access (the `people` tab): who can use this node, adding and removing
@@ -621,8 +670,8 @@
             // 5. Whose TIDAL, Qobuz and Spotify sign-ins they play with (owner, 2026-11-03)
             const srcBody = !policyRow ? settingsErr('reload-services') : block('', `${policyRow[2]} Switching keeps every sign-in, yours and theirs.`, `<div class="chips pa-policy" role="radiogroup" aria-label="Whose music services the people you add play with">${SRC_POLICIES.map(([v, l]) => `<button class="chip scope ${policy === v ? 'on' : ''}" role="radio" aria-checked="${policy === v}" data-srcpolicy="${v}" data-fk="policy:${v}">${l}</button>`).join('')}</div>`);
 
-            // 6. The browsers and apps signed in as the owner; this one first, with Log out
-            const mineBody = '<div id="pmine" class="pa-rows"></div>';
+            // 6. Browsers and apps signed in as you live in Account alongside Log out
+            const mineBody = row('Your sign-ins and Log out', 'Manage every browser and app signed in as you, or log out.', '<button class="btn ghost" data-settab="accounts">Open Account</button>');
 
             // 7. Apps with a password of their own, then the password for apps (the node's API token)
             const appsBody = block('', 'Each app you connect (Home Assistant, a Subsonic app, a script) can have a password of its own. With it the app plays, controls and groups zones and browses the library and your collections; it can’t change settings, people or the library. Removing one stops that app alone.', '<div id="papps" class="pa-rows"></div>');
@@ -638,9 +687,7 @@
               + (zones.length ? block(parties.length ? 'Start another party' : 'Start a party', 'Anyone with the link adds songs from the library to one zone, without an account. Their songs play after the current one, in the order they came; the node checks the limits.', `<div class="toolbar"><select class="input" id="ptzone" aria-label="Party zone">${zones.map((z) => `<option value="${esc(z.id)}">${esc(z.name)}</option>`).join('')}</select><input class="input" id="ptname" placeholder="Name (optional)" aria-label="Party name"><select class="input" id="pthours" aria-label="How long the link works">${[[3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, 'A day'], [72, '3 days']].map(([h, l]) => `<option value="${h}" ${h === 6 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="toolbar pa-limits"><label class="small" for="ptadds">Songs per guest per hour</label><input class="input pa-num" id="ptadds" type="number" min="1" max="100" value="5"><label class="small" for="ptwait">Waiting at once</label><input class="input pa-num" id="ptwait" type="number" min="1" max="50" value="3"><button class="btn primary" id="ptgo">Start party</button></div>`) : row('Start a party', 'Needs a zone to play on.', ''));
 
             // 9. What belongs to this screen's subject but is set elsewhere
-            const rt = $('#settab-remote', main); const remoteTab = rt ? rt.textContent.trim() : ''; // (the tab is there only where a tunnel can be set up)
-            const moreBody = (remoteTab ? row('Use this node away from home', 'A tunnel or a domain, so you and the people you add reach it when not on your network.', `<button class="btn ghost" data-settab="remote">Open ${esc(remoteTab)}</button>`) : '')
-              + row('This node’s own Pubky identity', 'The Pubky account this node is signed in as: yours. Your bookmarks, collections and tags are kept on it.', '<button class="btn ghost" data-settab="accounts">Open My accounts</button>');
+            const moreBody = row('This node’s own Pubky account', 'The Pubky account this node is signed in as: yours. Your bookmarks, collections and tags are kept on it.', '<button class="btn ghost" data-settab="accounts">Open Account</button>');
 
             box.innerHTML = sec('who', 'Who can use this node', whoBody, true)
               + (r ? sec('invite', 'Add someone', addBody, !r.people.length || r.invites.length > 0) : '')
@@ -660,11 +707,6 @@
             // (the node's settings are read with the rest of Settings: the page is drawn again)
             $$('[data-pa-reload]', box).forEach((b) => b.onclick = () => render());
             mountAppPasswords($('#papps', box));
-            mountSignIns($('#pmine', box), {
-              control: state.token ? `<button class="btn" id="logout">${icon('logout')} Log out</button>` : '',
-              kept: keptSignIns(),
-              wire: (host) => wireLogOut($('#logout', host)),
-            });
 
             // ---- the people ----
             const personOf = (key) => (r && r.people.find((p) => p.key === key)) || halfGone.find((p) => p.key === key) || null;
@@ -862,7 +904,7 @@
                 state.tokenShown = made.token; showToken();
                 // The node just ended the owner's other browser log ins: the lists are read again
                 // (the new password stays shown: every draw of this screen shows it until the reload)
-                await loadPeople();
+                await Promise.all([loadPeople(), refreshSignIns()]);
                 const done = $('#tokendone', $('#peoplebox') || box); if (done) done.focus();
               } catch (e) { toast(e.message, 'error'); }
             };
@@ -933,7 +975,8 @@
           // (asked first: a note whose control this draw doesn't have ends here, so a later draw that has it
           // in the same navigation, a library scan's end, starts no sign-in by itself)
           if (jumpHere('create') && hc) { hc.click(); hc.scrollIntoView({ block: 'center' }); }
-          loadPeople(); loadRemote();
+          ownerAsync.push(loadPeople(), loadRemote());
+          Promise.allSettled(ownerAsync).then(() => { jumpOwner(); if (hadRestore) jumpRestore(); });
           if (jumpHere('resign') && pl) { pl.click(); pl.scrollIntoView({ block: 'center' }); }
           break;
         }

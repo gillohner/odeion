@@ -121,7 +121,7 @@ async function pauseThen(browser, width, how) {
     for (let i = 0; i < 100; i++) { const n = await page.evaluate(() => pmPlayer.now()); if (!n.paused && n.time > 0) break; await sleep(50); }
     await page.waitForFunction(() => !document.querySelector('#np .np-wait'));
     const row2 = page.locator('[data-qrow]').filter({ hasText: 'Song 2' }).locator('[data-qi]');
-    if (how === 'queue') { await page.click('.sidebar .nav-item[data-view="queue"]'); await row2.waitFor(); }
+    if (how === 'queue') { await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); }); await row2.waitFor(); }
     await sleep(1600); // (Song 1's Play press is over)
     await page.evaluate(() => { window.__pressAt = {}; document.addEventListener('click', (e) => { const b = e.target.closest('#next, #toggle, [data-qi]'); if (b) window.__pressAt[b.id || 'row'] = Date.now(); }, true); });
     await page.click('#toggle');
@@ -197,7 +197,7 @@ async function notPressedOnce(browser, width, how) {
       mark = await page.evaluate(() => Date.now());
       await page.mouse.click(spot.x, spot.y);
     } else {
-      await page.click('.sidebar .nav-item[data-view="queue"]');
+      await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); });
       const x = page.locator('[data-qrow="0"] [data-qrm]');
       await x.waitFor();
       mark = await page.evaluate(() => Date.now());
@@ -298,7 +298,7 @@ async function sameSongKeepsWait(browser, width) {
     await playRow(page, 1);
     const t0 = Date.now();
     await page.waitForFunction(() => document.querySelector('#np .np-wait'));
-    await page.click('.sidebar .nav-item[data-view="queue"]');
+    await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); });
     const cur = page.locator('[data-qrow]').filter({ hasText: 'Song 2' }).locator('[data-qi]');
     await cur.waitFor();
     await sleep(Math.max(0, t0 + 12000 - Date.now()));

@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Same simple navigation across desktop and phone, one first-start card, and a five-page Settings.** Both desktop sidebar and phone bottom bar use **Home**, **Discover**, **Collections**, **Library**, and **Zones** (only with a node; **Collections** is its own top-level place outside Library, shown in phone mode once phone mode offers collections; in `>= 600 px` phone mode **My songs** replaces **Library** in the sidebar when phone mode offers local songs without a node library). **Discover** renames the Search page while keeping `/search` working, and `/discover` and `/collections` open their views directly. With no music yet and no urgent token notice, Home starts with one **Connect your music** card (**TIDAL**, **Qobuz**, and **Add a folder** on a node), and **Get started** shows only the next unfinished step. Settings consolidates into at most five pages (**Account**, **Music services**, **Playback**, **This device**, and **This node** for the owner), with rarely used options folded under **Advanced** where present, old `/settings/*` and `/sources/*` addresses opening the right page, and phone-mode Settings pages mentioning nodes nowhere outside their single **Connect to a node** row. Tests: `tools/ui-simple-ux-places.js`, `crates/pm-api/tests/pages.rs`.
+
 ### 2026-12-24
 
 - **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. With a USB DAC or USB-C headset that can play unchanged, a notification now pauses the music for its length instead of lowering it. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.
@@ -70,7 +72,6 @@ Newest first. Dates are when the change landed on `main`.
 - **On a phone, a tap at the edge of Play stays on Play** in Bookmarks › From other services, and with Settings › Display › Layout on Phone the buttons of a song's row take a tap 52 px wide and high. Tests: `tools/ui-phone-shared-list-and-row-actions.js`, `tools/ui-phone-recently-tagged-and-track-reach.js`.
 - **A person's page shows initials where a picture under *Recently tagged* fails to load,** and the key in *Shared by* stays on one line. Tests: `tools/ui-phone-recently-tagged-and-track-reach.js`, `tools/ui-phone-shared-list-and-row-actions.js`.
 - **On a phone, a collection filtered down to one song no longer jumps.** Test: `tools/ui-select-one-row.js`.
-
 ### 2026-12-23
 
 - **Bookmarks › From other services can be queued from a row's menu.** *Play next* and *Add to queue* are there for music, and *Copy link* gives the link of the song's page on your node. *Open album* opens the album (it led to an unknown page), and when no service of yours plays the song, the menu to connect one opens at the row. Test: `tools/ui-bookmarks-other-menu.js`.

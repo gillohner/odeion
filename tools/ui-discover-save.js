@@ -27,7 +27,7 @@ const settings = (contact, discovery) => ({ body: { contact, discovery, token_re
 const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
 const homeFixtures = (ns) => ({
   '/node/settings': ns,
-  '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'play', done: false, optional: false }, { id: 'contact', done: false, optional: false }] } },
+  '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'play', done: true, optional: false }, { id: 'contact', done: false, optional: false }] } },
   '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
   '/listenbrainz': { body: { connected: false } },
   '/library/folders/suggest': { body: [] },
@@ -281,13 +281,13 @@ const pill = async (page) => ((await page.locator('#contact ~ .pill').textConten
           await page.click('#contactreload');
           for (let i = 0; i < 50 && outs === 0; i++) await page.waitForTimeout(100);
           check(outs > 0, `${T} Try again reads the outputs`);
-          await page.evaluate(() => document.querySelector('.nav-item[data-view="albums"]').click());
-          const albums = await page.waitForFunction(() => !document.getElementById('contact') && !!document.querySelector('#main .page-head, #main h1, #main h2'), null, { timeout: 5000 }).then(() => true, () => false);
-          check(albums, `${T} Albums is open`);
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
+          const libShown = await page.waitForFunction(() => !document.getElementById('contact') && !!document.querySelector('#main .page-head, #main h1, #main h2'), null, { timeout: 5000 }).then(() => true, () => false);
+          check(libShown, `${T} Library is open`);
           release(); check(await Promise.race([sent.then(() => true), page.waitForTimeout(5000).then(() => false)]), `${T} the slow read has failed`); await page.waitForTimeout(600);
           const failedPage = await page.locator('#main [data-failed]').count();
           const view = await page.evaluate(() => { const n = document.querySelector('.nav-item.on'); return n ? n.dataset.view : null; });
-          check(failedPage === 0 && view === 'albums', `${T} Albums stays drawn: no error page over it (error pages ${failedPage}, view ${view})`);
+          check(failedPage === 0 && view === 'library', `${T} Library stays drawn: no error page over it (error pages ${failedPage}, view ${view})`);
           await page.screenshot({ path: path.join(shots, `settings-left-${width}.png`) });
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }

@@ -734,7 +734,7 @@ impl StreamingService for Tidal {
         let status = if load_user(s, &who).is_some() || crate::tidal_unofficial::streams(s, &who) {
             "ready".to_string()
         } else if !creds(s).configured() {
-            "not configured: this build has no built-in TIDAL app; add one in Settings › This node › Service apps".to_string()
+            "not configured: this build has no built-in TIDAL app; add one in Settings › Music services › Advanced".to_string()
         } else {
             "needs sign-in".to_string()
         };
@@ -1567,7 +1567,7 @@ pub(crate) fn sign_in(
             advanced: true,
             available: c.configured(),
             reason: (!c.configured()).then(|| {
-                "This build has no built-in TIDAL app; add one in Settings › This node › Service apps."
+                "This build has no built-in TIDAL app; add one in Settings › Music services › Advanced."
                     .to_string()
             }),
         },
@@ -1841,7 +1841,7 @@ fn signed_in_user(s: &NodeState) -> Result<UserSession, ApiError> {
     load_user(s, &crate::accounts::asking()).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "sign in to TIDAL on the Sources page first",
+            "sign in to TIDAL under Settings › Music services first",
         )
     })
 }
@@ -2921,8 +2921,8 @@ pub(crate) fn parse_manifest(v: &Value) -> Result<ManifestInfo, String> {
 /// Why a track can't play for this person: they have no TIDAL sign-in of their own.
 pub(crate) fn not_connected(who: &Who) -> String {
     match who {
-        Who::Owner => "TIDAL: sign in on the Sources page first".into(),
-        Who::Listener(_) => "Connect TIDAL (Settings › You › Services) to play this".into(),
+        Who::Owner => "TIDAL: sign in under Settings › Music services first".into(),
+        Who::Listener(_) => "Connect TIDAL (Settings › Music services) to play this".into(),
         Who::ListenerOnNode(_) => "This node has no TIDAL sign-in: ask its owner to sign in".into(),
         Who::Nobody => "TIDAL plays with the account of whoever queued it, and this has none".into(),
     }

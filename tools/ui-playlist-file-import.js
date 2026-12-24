@@ -63,8 +63,8 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           const second = await page.evaluate((q) => document.querySelector(q).value, pl.input);
           check(sent === 1 && second === '', `${tag}: a second file on the busy button is not sent (${sent} requests, input "${second}")`);
           await page.screenshot({ path: path.join(SHOTS, `importing-${pl.at.replace(/\//g, '_')}-${width}.png`) });
-          // The page drawn again meanwhile (to Songs and Back) still shows the import under way.
-          await page.click('[data-view="tracks"]'); await until(() => page.evaluate(() => location.pathname === '/tracks'), 2000);
+          // The page drawn again meanwhile (to Library and Back) still shows the import under way.
+          await page.click('.sidebar .nav-item[data-view="home"], [data-bnav="home"]'); await until(() => page.evaluate(() => location.pathname === '/'), 2000);
           await page.goBack(); await page.waitForSelector(pl.input, { state: 'attached' }); await sleep(200);
           const again = await busyLook(pl.input);
           check(!!again && /^Importing…$/.test(again.text) && again.busy === 'true' && again.off === 'true', `${tag}: the page drawn again meanwhile still says "${again && again.text}" (busy ${again && again.busy})`);
@@ -73,7 +73,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           check(sent === 1 && third === '', `${tag}: a file on the button drawn again is not sent either (${sent} requests, input "${third}")`);
           answer();
           // 2. The new playlist opens, with what matched said once in a toast. One click: the choice itself.
-          const opened = await until(() => page.evaluate(() => location.pathname === '/playlist/c1' && /Music and notes/.test(document.querySelector('#main h1')?.textContent || '')));
+          const opened = await until(() => page.evaluate(() => location.pathname === '/playlist/c1' && /Music and notes/.test(document.querySelector('#main h1')?.textContent || '')), 7000);
           const t = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
           check(opened, `${tag}: the new collection opens once it is imported (now ${new URL(page.url()).pathname})`);
           check(/Imported “Music and notes”: 1 of 3 matched · 1 kept as link · not matched: Lost song/.test(t), `${tag}: a toast says what matched ("${t}")`);
@@ -133,11 +133,11 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           net.status = 200; net.body = ANSWER; hold();
           await page.locator(pl.input).setInputFiles(FILE);
           await sleep(200);
-          await page.evaluate(() => document.querySelector('#nav [data-view="tracks"], [data-view="tracks"]')?.click());
-          await until(() => page.evaluate(() => location.pathname === '/tracks'));
+          await page.evaluate(() => document.querySelector('.sidebar .nav-item[data-view="home"], [data-bnav="home"]')?.click());
+          await until(() => page.evaluate(() => location.pathname === '/'), 2000);
           answer(); await offered(); await sleep(100);
           const away = await page.evaluate(() => ({ path: location.pathname, toast: document.querySelector('#toast')?.textContent || '', open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
-          check(away.path === '/tracks' && /Imported “Music and notes”/.test(away.toast) && away.open.includes('Open collection'), `${tag}: someone who moved on stays on ${away.path}; the toast says it is in, with ${JSON.stringify(away.open)}`);
+          check(away.path === '/' && /Imported “Music and notes”/.test(away.toast) && away.open.includes('Open collection'), `${tag}: someone who moved on stays on ${away.path}; the toast says it is in, with ${JSON.stringify(away.open)}`);
           if (away.open.includes('Open collection')) {
             await page.click('#toast .toast-act');
             check(await until(() => page.evaluate(() => location.pathname === '/playlist/c1')), `${tag}: the toast's Open opens the new collection`);

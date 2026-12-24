@@ -168,7 +168,7 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
             await press(s.page, 'shuffle'); const waited = await disabled(s.page, 'shuffle');
             if (how.startsWith('Escape')) { await s.page.focus('#filter'); await s.page.keyboard.press('Escape'); } else {
               // (a spot of the side bar under its links: nothing there takes the focus)
-              const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.bottom - 60]; });
+              const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; });
               await s.page.mouse.click(x, y);
             }
             const gone = await focused(s.page);
@@ -215,7 +215,7 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
             for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - i * 30 }] }); await sleep(16); }
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           } else {
-            const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.bottom - 60]; });
+            const [x, y] = await s.page.evaluate(() => { const r = document.querySelector('aside.sidebar').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; });
             await s.page.touchscreen.tap(x, y);
           }
           await sleep(200);

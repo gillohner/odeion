@@ -31,7 +31,7 @@ const fixtures = {
   '/library/tracks/101/candidates': { body: needsContact(fixTrack) },
 };
 // Settings › Discover is open, its field has the keyboard
-const atContact = (page) => page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact');
+const atContact = (page) => page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact');
 
 (async () => {
   const browser = await chromium.launch();

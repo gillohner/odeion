@@ -34,7 +34,8 @@ const rows = (page, list) => page.$$eval(`[data-list="${list}"] .track`, (rs) =>
 const padL = (row) => row.evaluate((r) => getComputedStyle(r).paddingLeft);
 // Tab from row i-1's ⋯ on to row i's play button; true once it has the keyboard's focus (focus-visible)
 async function tabToPlay(page, rows, i) {
-  await rows.nth(i - 1).locator('[data-act="more"]').focus();
+  const m = rows.nth(i - 1).locator('[data-act="more"]');
+  await (await m.isVisible() ? m : rows.nth(i - 1).locator('[data-act="play"]')).focus();
   const kb = rows.nth(i).locator('[data-act="play"]');
   for (let k = 0; k < 10; k++) {
     await page.keyboard.press('Tab');

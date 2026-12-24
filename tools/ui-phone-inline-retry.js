@@ -186,18 +186,29 @@ const base = { ...library, ...artists, ...people, '/reviews': { body: { reviews:
         check(await label('#main .notice #irelretry') === 'Try again', `${at}: a View all page that couldn't be read says Try again (${JSON.stringify(await label('#main .notice #irelretry'))})`);
         look(await measure('#main .notice #irelretry'), 'a View all page\'s Try again ("The service isn’t answering right now")');
         await page.screenshot({ path: path.join(SHOTS, `releases-page-${width}.png`) }).catch(() => {});
-        // People & access with three lists failing: each row's Try again (a phone's sections folded: opened)
+        // Settings with three lists failing: each row's Try again (sign-ins live in Account, people & app passwords in This node)
         await fx.go(page, '/settings/people');
         await page.locator('#main [data-pa-error] [data-pa-retry]').first().waitFor({ timeout: 8000 }).catch(() => {});
         await page.evaluate(() => document.querySelectorAll('#main details[data-fold]').forEach((d) => { d.open = true; }));
-        for (const [sel, what, row] of [['#main [data-pa-error] [data-pa-retry]', 'who else can use this node', 'the people row'], ['#pmine [data-si-error] [data-si-retry]', 'the other sign-ins', 'the sign-ins row'], ['#papps [data-ap-error] [data-ap-retry]', 'the apps', 'the apps row']]) {
+        for (const [sel, what, row] of [['#main [data-pa-error] [data-pa-retry]', 'who else can use this node', 'the people row'], ['#papps [data-ap-error] [data-ap-retry]', 'the apps', 'the apps row']]) {
           await page.locator(sel).first().waitFor({ timeout: 8000 }).catch(() => {});
           await page.locator(sel).first().scrollIntoViewIfNeeded().catch(() => {});
-          check(await label(sel) === 'Try again', `${at}: People & access, "Couldn’t read ${what}" says Try again (${JSON.stringify(await label(sel))})`);
+          check(await label(sel) === 'Try again', `${at}: Settings › This node, "Couldn’t read ${what}" says Try again (${JSON.stringify(await label(sel))})`);
           const m = await measure(sel);
           if (!m) { check(false, `${at}: ${row}'s Try again is drawn`); continue; }
           if (phone) check(m.h >= 44, `${at}: ${row}'s Try again is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
           else check(m.h < 44, `${at}: ${row}'s Try again keeps its desktop size (${m.h} px)`);
+        }
+        await fx.go(page, '/settings/accounts');
+        {
+          const sel = '#pmine [data-si-error] [data-si-retry]';
+          await page.locator(sel).first().waitFor({ timeout: 8000 }).catch(() => {});
+          await page.locator(sel).first().scrollIntoViewIfNeeded().catch(() => {});
+          check(await label(sel) === 'Try again', `${at}: Settings › Account, "Couldn’t read the other sign-ins" says Try again (${JSON.stringify(await label(sel))})`);
+          const m = await measure(sel);
+          if (!m) { check(false, `${at}: the sign-ins row's Try again is drawn`); }
+          else if (phone) check(m.h >= 44, `${at}: the sign-ins row's Try again is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          else check(m.h < 44, `${at}: the sign-ins row's Try again keeps its desktop size (${m.h} px)`);
         }
         await page.screenshot({ path: path.join(SHOTS, `people-${width}.png`), fullPage: true }).catch(() => {});
         const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);

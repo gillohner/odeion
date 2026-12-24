@@ -259,7 +259,7 @@ const DESCRIBED = OTHER.map((u, i) => ({
         await fx.go(page, '/favourites');
         await page.waitForSelector('#favother .list-row');
         const at = await page.evaluate(async () => { const m = document.querySelector('#main'); m.style.scrollBehavior = 'auto'; m.scrollTop = 1200; await new Promise((r) => setTimeout(r, 300)); return Math.round(m.scrollTop); });
-        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="artists"]').click());
         await page.waitForFunction(() => location.pathname === '/artists' && !document.querySelector('#favother'));
         await page.goBack();
         await page.waitForSelector('#favother .list-row');
@@ -297,7 +297,7 @@ const DESCRIBED = OTHER.map((u, i) => ({
         await until(() => !!sock, 3000);
         sock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
         const at = await page.evaluate(async () => { const m = document.querySelector('#main'); m.style.scrollBehavior = 'auto'; m.scrollTop = 1200; await new Promise((r) => setTimeout(r, 300)); return Math.round(m.scrollTop); });
-        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="artists"]').click());
         await page.waitForFunction(() => location.pathname === '/artists' && !document.querySelector('#favother'));
         await page.goBack();
         await until(() => holds.length >= 1, 3000);

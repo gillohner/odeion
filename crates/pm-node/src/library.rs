@@ -334,7 +334,7 @@ pub fn restore(cfg: &NodeConfig, file: &Path) -> anyhow::Result<()> {
     {
         Hold::Taken(hold) => Some(hold),
         Hold::Held => anyhow::bail!(
-            "a node (or another restore) is running on {}: stop it first, or restore from Settings › Backup \
+            "a node (or another restore) is running on {}: stop it first, or restore from Settings › This node › Advanced \
              in the web app, which works while it runs",
             cfg.data_dir.display()
         ),
@@ -356,7 +356,7 @@ pub fn restore(cfg: &NodeConfig, file: &Path) -> anyhow::Result<()> {
         let parsed = pm_api::backup::parse(&bytes)?;
         write_staged(&staged, &parsed.database)?;
         if parsed.manifest.secrets.is_some() {
-            println!("note: sign-ins are restored only from Settings › Backup in the web app");
+            println!("note: sign-ins are restored only from Settings › This node › Advanced in the web app");
         }
         if !parsed.manifest.left_out.is_empty() {
             println!(

@@ -258,7 +258,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
           await fx.go(page, '/');
           await page.waitForSelector('#setuprestore');
           const m = await measureAll(page, '.setup-card a.lnk');
-          check(m.items.length === 3, `${at} Get started: all 3 links drawn (${m.items.length})`);
+          check(m.items.length === 2, `${at} Get started: both next-step links drawn (${m.items.length})`);
           for (const it of m.items) {
             check(it.underlined && it.fitsCard, `${at} Get started "${it.text}": underlined and inside card`);
             if (phone) {
@@ -278,8 +278,8 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
             await page.locator('#setuprestore').evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
             const rb = await page.locator('#setuprestore').boundingBox();
             await page.mouse.click(rb.x + rb.width / 2, rb.y + rb.height / 2 - 18);
-            const backed = await page.waitForFunction(() => location.pathname === '/settings/backup', null, { timeout: 4000 }).then(() => true, () => false);
-            check(backed, `${at} Get started: pressing top reach of Restore opens Settings › Backup`);
+            const backed = await page.waitForFunction(() => location.pathname === '/settings/node', null, { timeout: 4000 }).then(() => true, () => false);
+            check(backed, `${at} Get started: pressing top reach of Restore opens Settings › This node`);
           }
           check(!state.errors.length, `${at} Get started: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
@@ -408,7 +408,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
   const zoomed = await chromium.launch({ args: ZOOM_ARGS });
   try {
     for (const [route, sel, fixtures, want] of [
-      ['/', '.setup-card a.lnk', setupFixtures(true), 3],
+      ['/', '.setup-card a.lnk', setupFixtures(true), 2],
       ['/library', '.libstatus #stsave', libFixtures('error', true), 1],
       ['/library/node', '#acidrow .set-help a', libFixtures('saved', false, 'refused'), 1],
       ['/identify', '.idrel a', libFixtures('saved', false, 'ok'), 1],
@@ -422,7 +422,7 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
         await page.setViewportSize({ width: 360, height: 640 });
         await fx.go(page, route);
         // (each link is drawn with its own card's read: all of them first)
-        await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length >= n, [sel, want], { timeout: 6000 }).catch(() => {});
+        await page.waitForFunction(([s, n]) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).length >= n, [sel, want], { timeout: 6000 }).catch(() => {});
         const before = await measureAll(page, sel);
         await textZoom(page, 170);
         await page.waitForTimeout(150);

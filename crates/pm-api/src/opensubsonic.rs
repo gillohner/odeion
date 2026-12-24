@@ -88,7 +88,7 @@ fn server(s: &NodeState) -> Result<Server, ApiError> {
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::PRECONDITION_FAILED,
-                "connect your Subsonic server first (Sources › Your server)",
+                "connect your Subsonic server first (Settings › Music services)",
             )
         })
 }

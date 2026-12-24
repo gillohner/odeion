@@ -56,21 +56,21 @@ const SIZES = [[360, false], [412, false], [360, true], [1280, false]];
       if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
       try {
         await fx.go(page, '/settings');
-        await page.waitForSelector('.set-tab[data-stab="quality"]', { state: 'attached' });
+        await page.waitForSelector('.set-tab[data-stab="playback"]', { state: 'attached' });
         const list = await tabs(page);
         const by = Object.fromEntries(list.map((t) => [t.id, t]));
-        check(list.length >= 12 && list.every((t) => t.drawn), `${at}: every Settings row has an icon in the sprite (${list.filter((t) => !t.drawn).map((t) => t.name).join(', ') || list.length + ' rows'})`);
-        check(by.quality && by.playback && by.quality.icon !== by.playback.icon, `${at}: Playback quality's icon is not Zones and outputs' (${by.quality?.icon} | ${by.playback?.icon})`);
-        check(by.quality && by.quality.icon === '#i-wave', `${at}: Playback quality has the sound-bars icon (${by.quality?.icon})`);
-        check(by.apps && by.appearance && by.apps.icon === '#i-settings' && by.appearance.icon === '#i-sun', `${at}: Service apps keeps the settings icon, Display the sun (${by.apps?.icon} | ${by.appearance?.icon})`);
-        check(by.people && by.people.icon === '#i-people', `${at}: People & access has the two-person icon (${by.people?.icon})`);
-        check(by.accounts && by.accounts.icon === '#i-artist', `${at}: My accounts keeps the one-person icon, as the account button (${by.accounts?.icon})`);
+        check(list.length === 5 && list.every((t) => t.drawn), `${at}: every Settings row has an icon in the sprite (${list.filter((t) => !t.drawn).map((t) => t.name).join(', ') || list.length + ' rows'})`);
+        check(by.playback && by.playback.icon === '#i-wave', `${at}: Playback has the sound-bars icon (${by.playback?.icon})`);
+        check(by.device && by.device.icon === '#i-sun', `${at}: This device has the sun icon (${by.device?.icon})`);
+        check(by.node && by.node.icon === '#i-settings', `${at}: This node has the settings cog icon (${by.node?.icon})`);
+        check(by.accounts && by.accounts.icon === '#i-artist', `${at}: Account keeps the one-person icon (${by.accounts?.icon})`);
+        check(by.services && by.services.icon === '#i-archive', `${at}: Music services has the archive icon (${by.services?.icon})`);
         const twins = [];
-        for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (list[i].icon === list[j].icon && !related(list[i].id, list[j].id)) twins.push(`${list[i].name} = ${list[j].name}`);
-        check(!twins.length, `${at}: no two unrelated Settings rows share an icon (${twins.join('; ') || 'none'})`);
+        for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (list[i].icon === list[j].icon) twins.push(`${list[i].name} = ${list[j].name}`);
+        check(!twins.length, `${at}: no two Settings rows share an icon (${twins.join('; ') || 'none'})`);
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways overflow`);
         if (w < 600 && !android) {
-          const quality = page.locator('.set-tab[data-stab="quality"]'); await quality.scrollIntoViewIfNeeded();
+          const playback = page.locator('.set-tab[data-stab="playback"]'); await playback.scrollIntoViewIfNeeded();
           await page.screenshot({ path: path.join(shots, `settings-${at}.png`) });
         }
         // The cog is the same icon on the other places that mean settings

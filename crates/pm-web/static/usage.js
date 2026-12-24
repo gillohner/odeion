@@ -32,7 +32,7 @@
     'select_all', 'select_cancel', 'select_play', 'select_playlist', 'select_queue', 'select_remove', 'select_tag',
     'np_shuffle', 'np_prev', 'np_toggle', 'np_next', 'np_repeat', 'np_sheet_queue',
     'job_cancel', 'job_dismiss', 'job_pause', 'job_resume', 'job_retry',
-    'settings_accounts', 'settings_home', 'settings_quality', 'settings_playfrom', 'settings_privacy', 'settings_appearance', 'settings_dac', 'settings_apps', 'settings_people', 'settings_playback', 'settings_node_home', 'settings_usage', 'settings_remote', 'settings_discover', 'settings_backup', 'settings_about', 'settings_homeserver',
+    'settings_accounts', 'settings_home', 'settings_quality', 'settings_playfrom', 'settings_privacy', 'settings_appearance', 'settings_dac', 'settings_apps', 'settings_people', 'settings_playback', 'settings_node_home', 'settings_usage', 'settings_remote', 'settings_discover', 'settings_backup', 'settings_about', 'settings_homeserver', 'settings_services', 'settings_device', 'settings_node',
     'theme_pick', 'layout_pick',
     'key_search', 'key_toggle', 'key_prev', 'key_next', 'key_now_playing', 'key_help', 'key_escape',
     'usage_notice_dismiss', 'usage_notice_more', 'usage_stop', 'usage_share', 'usage_clear',
@@ -265,7 +265,7 @@
     n.querySelector('[data-usage="stop"]').onclick = async (e) => {
       const b = e.currentTarget; const had = n.contains(document.activeElement); b.disabled = true;
       // (a Stop the node didn't take still holds on this page; the notice says so and stays)
-      try { await choose(false); } catch (err) { if (err.stale) return; const p = n.querySelector('p'); if (p) { p.setAttribute('role', 'alert'); p.textContent = `${err.message || 'That didn’t work.'} Nothing more is recorded on this page; try again, or open Settings › Privacy.`; } b.disabled = false; if (had) b.focus(); return; }
+      try { await choose(false); } catch (err) { if (err.stale) return; const p = n.querySelector('p'); if (p) { p.setAttribute('role', 'alert'); p.textContent = `${err.message || 'That didn’t work.'} Nothing more is recorded on this page; try again, or open Settings › Account (Privacy under Advanced).`; } b.disabled = false; if (had) b.focus(); return; }
       seen();
       if (had && (document.activeElement === document.body || !document.activeElement)) { const m = document.getElementById('main'); if (m) m.focus({ preventScroll: true }); }
     };

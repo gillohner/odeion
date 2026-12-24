@@ -403,7 +403,7 @@ pub(crate) async fn tidal(
     if !tidal::streams(&p) {
         return err(
             StatusCode::PRECONDITION_FAILED,
-            "Sign in to TIDAL first (Settings › Streaming services)",
+            "Sign in to TIDAL first (Settings › Music services)",
         );
     }
     let st = pm_sources::tidal::full::load(p.store.as_ref());
@@ -468,7 +468,7 @@ pub(crate) async fn tidal(
             }
             Ok(None) => Fetch::Failed(
                 StatusCode::PRECONDITION_FAILED,
-                "Sign in to TIDAL first (Settings › Streaming services)".into(),
+                "Sign in to TIDAL first (Settings › Music services)".into(),
             ),
             Err(pm_sources::tidal::full::FullError::Mode(m)) => Fetch::Failed(StatusCode::PRECONDITION_FAILED, m),
             Err(pm_sources::tidal::full::FullError::Track(m)) => Fetch::Failed(StatusCode::NOT_FOUND, m),

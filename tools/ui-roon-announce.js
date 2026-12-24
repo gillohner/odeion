@@ -38,7 +38,7 @@ const LISTEN = () => {
 };
 // Leave Import for Songs and come Back, inside the app (the page is drawn again; nothing is reloaded).
 const away = async (page) => {
-  await page.click('[data-view="tracks"]'); await page.waitForFunction(() => location.pathname === '/tracks', null, { timeout: 4000 }).catch(() => {});
+  await page.click('[data-view="library"]'); await page.waitForFunction(() => location.pathname !== '/library/import', null, { timeout: 4000 }).catch(() => {});
   await page.goBack(); await page.waitForFunction(() => location.pathname === '/library/import' && !!document.querySelector('#roonfiles'), null, { timeout: 4000 }).catch(() => {});
 };
 // (the import's own words: not toasts, nor the page's name said by a navigation, #navstatus)

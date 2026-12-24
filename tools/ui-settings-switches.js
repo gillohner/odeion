@@ -28,10 +28,10 @@ const FIXTURES = {
 };
 // tab, control, the row's name, the request it sends and the value a press from the fixture's state sends
 const SWITCHES = [
-  ['playback', '#preferfull', 'Prefer full tracks', '/node/settings', (b) => b.prefer_full, false],
-  ['nodehome', '#firststeps', 'First steps on Home', '/node/settings', (b) => b.first_steps_hidden, true],
-  ['about', '#devouts', 'Developer outputs', '/node/settings', (b) => b.dev_outputs, true],
-  ['accounts', '#lbsubmit', 'Send what I play', '/listenbrainz', (b) => b.submit, false],
+  ['playback', '#preferfull', 'Prefer full tracks', '/node/settings', (b) => b.prefer_full, false, false],
+  ['node', '#firststeps', 'First steps on Home', '/node/settings', (b) => b.first_steps_hidden, true, false],
+  ['playback', '#devouts', 'Developer outputs', '/node/settings', (b) => b.dev_outputs, true, true],
+  ['accounts', '#lbsubmit', 'Send what I play', '/listenbrainz', (b) => b.submit, false, false],
 ];
 
 (async () => {
@@ -41,9 +41,10 @@ const SWITCHES = [
     const run = await fx.create(browser, w, { fixtures: FIXTURES, mobile });
     const { page: p, state, context } = run;
     const errors = []; p.on('pageerror', (e) => errors.push(e.message));
-    for (const [tab, sel, name, url, read, want] of SWITCHES) {
+    for (const [tab, sel, name, url, read, want, inAdv] of SWITCHES) {
       await fx.go(p, `/settings/${tab}`);
-      const found = await p.waitForSelector(sel, { timeout: 5000 }).then(() => true, () => false);
+      const found = await p.waitForSelector(sel, { state: 'attached', timeout: 5000 }).then(() => true, () => false);
+      if (found && inAdv) await p.$eval(sel, (e) => { const d = e.closest('details.set-adv'); if (d) d.open = true; });
       check(found, `${tag} Settings › ${tab} has ${name}`);
       if (!found) continue;
       const s = await p.evaluate((q) => {
@@ -62,13 +63,13 @@ const SWITCHES = [
       await p.locator(sel).scrollIntoViewIfNeeded();
       const n0 = state.hits.length;
       // (First steps: mark this switch, so its row is read and pictured only once the redraw is in)
-      if (tab === 'nodehome') await p.evaluate((q) => { document.querySelector(q).dataset.beforePress = '1'; }, sel);
+      if (sel === '#firststeps') await p.evaluate((q) => { document.querySelector(q).dataset.beforePress = '1'; }, sel);
       if (mobile) { const b = await p.locator(sel).boundingBox(); await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); } else await p.click(sel);
       let sent = []; for (let i = 0; i < 30 && !sent.length; i++) { await sleep(100); sent = state.hits.slice(n0).filter((h) => h.m === 'PUT' && h.v === url).map((h) => read(JSON.parse(h.body))); }
       check(sent.length === 1 && sent[0] === want, `${tag} a press on ${name} sends ${url} ${JSON.stringify(want)} once (${JSON.stringify(sent)})`);
       // First steps draws the page again from the node's answer (the fixture keeps it as it was), so
       // wait for the new switch before its row is pictured; the old one goes mid-screenshot otherwise
-      if (tab === 'nodehome') {
+      if (sel === '#firststeps') {
         const redrawn = await p.waitForFunction((q) => { const e = document.querySelector(q); return !!e && !e.dataset.beforePress; }, sel, { timeout: 5000 }).then(() => true, () => false);
         const now = await p.evaluate((q) => { const e = document.querySelector(q); return e ? `${e.dataset.beforePress ? 'old' : 'new'} switch, ${e.checked ? 'on' : 'off'}` : 'no switch'; }, sel);
         check(redrawn && now === 'new switch, on', `${tag} ${name}: the page is drawn again from the node's answer, still on (${now})`);

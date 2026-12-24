@@ -49,8 +49,8 @@ const libraryDrawn = (page) => page.waitForFunction(() => location.pathname === 
           await page.waitForFunction(() => location.pathname === '/tracks' && !!document.querySelector('.main .empty'), null, { timeout: 8000 });
           await page.waitForTimeout(1500); // (well past the first visit's slow read: that drawing is over)
           check(!(await page.evaluate(chooserOpen)), `${T}: nothing opens on Songs`);
-          // Your library from the menu (a phone's sidebar is hidden: the same button, pressed by script)
-          await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
+          // Your library from the Library chips bar
+          await page.evaluate(() => document.querySelector('#main .libnav [data-libnav="library"]').click());
           const drawn = await libraryDrawn(page);
           check(drawn, `${T}: Your library draws`);
           await page.waitForTimeout(500);

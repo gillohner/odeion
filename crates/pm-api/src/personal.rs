@@ -638,9 +638,9 @@ impl Copy {
 /// The answer a listener gets when the node can't write for them: connect (again) first.
 pub(crate) fn needs_connect(lost: bool) -> Response {
     let error = if lost {
-        "Your homeserver no longer lets this node in: approve it again (Settings › You › My homeserver)"
+        "Your homeserver no longer lets this node in: approve it again (Settings › Account)"
     } else {
-        "Connect your homeserver first (Settings › You › My homeserver): your bookmarks, collections and tags are kept there"
+        "Connect your homeserver first (Settings › Account): your bookmarks, collections and tags are kept there"
     };
     (
         StatusCode::CONFLICT,
@@ -991,7 +991,7 @@ fn listener_key(c: &crate::accounts::Caller) -> Result<String, ApiError> {
     match (c.role, &c.key) {
         (crate::accounts::Role::Listener, Some(k)) => Ok(k.trim_start_matches("pubky").to_string()),
         _ => Err(ApiError::bad_request(
-            "this is for listeners: the node's own homeserver is set in Settings › Pubky",
+            "this is for listeners: the node's own homeserver is set in Settings › Account",
         )),
     }
 }

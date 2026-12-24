@@ -41,9 +41,9 @@ const CASES = [
   { name: 'no-contact', comments: thread([], false), contact: '',
     says: 'Comments from people on Pubky show up here once the node has your email or website.', button: 'Add it', form: true, contactOpens: true },
   // a contact the node keeps but Discover is off all the same (its Pinakes/Nexus clients didn't
-  // start): it doesn't ask for an email or website it has; Settings › Discover (Save) is where to fix it
+  // start): it doesn't ask for an email or website it has; Settings › This node (Save) is where to fix it
   { name: 'discover-off', comments: thread([], false), contact: 'me@example.com', discovery: false,
-    says: 'Comments from people on Pubky can’t be read while Discover is off.', button: 'Open Settings › Discover', form: true, contactOpens: true,
+    says: 'Comments from people on Pubky can’t be read while Discover is off.', button: 'Open Settings › This node', form: true, contactOpens: true,
     not: 'once the node has your email or website' },
   // the node's settings didn't answer: it can't tell, so Try again
   { name: 'settings-unread', comments: thread([], false), settings: { body: { error: 'busy' }, status: 503 },
@@ -111,7 +111,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
               setTimeout(() => res(b.isConnected ? b.getAttribute('aria-busy') : 'gone from the page'), 60);
             }));
             check(busyNow === 'true', `${at}: ${c.button} shows its loader while Settings opens (aria-busy ${busyNow})`);
-            const opened = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
+            const opened = await page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
             check(opened, `${at}: ${c.button} opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
             if (opened) {
               check((await page.locator('#contact').inputValue()) === c.contact, `${at}: the field holds what the node keeps ("${c.contact}")`);

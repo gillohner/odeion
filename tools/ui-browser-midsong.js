@@ -145,7 +145,7 @@ async function samePlayedAgain(browser, width) {
     await playRow(1);
     const a = await past(page, 4);
     assert.equal(songOf(a.src), 2, `${width}: Song 2 plays (${a.src})`);
-    await page.evaluate(() => document.querySelector('.nav-item[data-view="queue"]').click());
+    await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); });
     await page.waitForSelector('[data-qi="0"]');
     await breakOff(page);
     const said = Date.now();
@@ -245,7 +245,7 @@ async function earlierSongRemoved(browser, width) {
     const a = await past(page, 1);
     assert.equal(songOf(a.src), 2, `${width}: Song 2 plays (${a.src})`);
     assert.equal(a.index, 1, `${width}: second in the queue (${a.index})`);
-    await page.evaluate(() => document.querySelector('.nav-item[data-view="queue"]').click());
+    await page.evaluate(() => { document.querySelector('#np').click(); const q = document.querySelector('#npq'); if (q) { q.click(); return; } let f = document.querySelector('#npqfull'); if (!f) { const b = [...document.querySelectorAll('#nowplaying [data-npsheet="queue"]')].find((e) => e.offsetParent !== null && !e.closest('[inert]')); if (b) b.click(); f = document.querySelector('#npqfull'); } if (f) f.click(); });
     await page.waitForSelector('[data-qrm="0"]', { state: 'attached' });
     const given = (await srcs(page)).length;
     await breakOff(page);

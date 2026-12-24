@@ -19,7 +19,7 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const GUIDE = /\/docs\/guides\/speakers\.md$/;
 const outputs = [{ id: 'upnp:kitchen', name: 'kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }];
-const steps = { show: true, hidden: false, steps: ['play', 'speakers'].map((id) => ({ id, done: false, optional: id !== 'play' })) };
+const steps = { show: true, hidden: false, steps: [{ id: 'play', done: true, optional: false }, { id: 'speakers', done: false, optional: true }] };
 
 (async () => {
   const browser = await chromium.launch();

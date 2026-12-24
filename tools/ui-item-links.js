@@ -79,7 +79,7 @@ async function enterOpens(page, sel, want, from, ready, where) {
   await page.waitForFunction(([f, r]) => location.pathname + location.search === f && document.querySelector(r), [from, ready]);
 }
 // Ctrl+click (Cmd on a Mac) opens the address in a new tab; this tab does not navigate
-const readyFor = (w) => (w.startsWith('/search') ? '#sresults, #stop' : w.startsWith('/sources') ? '.set-tab[aria-current="page"]' : '#iplay');
+const readyFor = (w) => (w.startsWith('/search') ? '#sresults, #stop' : w.startsWith('/settings/services') ? '.set-tab[aria-selected="true"]' : '#iplay');
 async function newTab(run, sel, want, from, where) {
   const opened = run.context.waitForEvent('page', { timeout: 3000 }).catch(() => null);
   await run.page.locator(sel).click({ modifiers: ['ControlOrMeta'] });
@@ -184,8 +184,8 @@ const connectFixtures = {
   ] },
   '/discover/play': { body: { uri: OTHER, plays_from: null, items: [], track_ids: [], connect: ['tidal'], reason: 'Not on your connected services' } },
 };
-// On Sources, the tab that is open (TIDAL's, or another one when no single service was named)
-const openTab = (page) => page.locator('.set-tab[aria-current="page"]').getAttribute('id');
+// On Settings, the tab that is open
+const openTab = (page) => page.locator('.set-tab[aria-selected="true"]').getAttribute('id');
 async function connectLinks(browser, width) {
   const run = await fx.create(browser, width, { fixtures: connectFixtures });
   const { page, state } = run;
@@ -195,55 +195,59 @@ async function connectLinks(browser, width) {
     // observers have run
     await page.addInitScript(() => { window.__lateRows = []; document.addEventListener('DOMContentLoaded', () => { new MutationObserver((recs) => { for (const r of recs) for (const n of r.addedNodes) { if (n.nodeType !== 1) continue; for (const el of [n, ...n.querySelectorAll('.clickable')]) if (el.matches('.clickable:not(button):not(a)') && el.tabIndex < 0) window.__lateRows.push(el.className); } }).observe(document.body, { childList: true, subtree: true }); }); });
     for (const [from, box, label, want, where] of [
-      ['/album/mb-nowhere', '#isongs', 'Connect TIDAL', '/sources/tidal', `album page Connect ${width}`],
-      ['/favourites', '#favother', 'Connect TIDAL', '/sources/tidal', `Bookmarks row Connect ${width}`],
-      ['/album/mb-either', '#isongs', 'Connect TIDAL or Spotify', '/sources', `album page Connect two ${width}`],
+      ['/album/mb-nowhere', '#isongs', 'Connect TIDAL', '/settings/services?source=tidal', `album page Connect ${width}`],
+      ['/favourites', '#favother', 'Connect TIDAL', '/settings/services?source=tidal', `Bookmarks row Connect ${width}`],
+      ['/album/mb-either', '#isongs', 'Connect TIDAL or Spotify', '/settings/services', `album page Connect two ${width}`],
     ]) {
-      const sel = `${box} a[href="${want}"]`;
+      const linkHref = want.startsWith('/settings/services?source=') ? `/sources/${want.split('source=')[1]}` : '/sources';
+      const sel = `${box} a[href="${linkHref}"]`;
+      const wantPath = want.split('?')[0];
       await fx.go(page, from);
       await page.locator(box).getByText(label).waitFor();
       const link = page.locator(box).getByText(label);
       assert.equal(await link.count(), 1, `${where}: the ${label} link is shown`);
-      assert.equal(await link.getAttribute('href'), want, `${where}: ${label} has the address ${want}`);
+      assert.equal(await link.getAttribute('href'), linkHref, `${where}: ${label} has the address ${linkHref}`);
       assert.deepEqual(await page.evaluate(() => window.__lateRows), [], `${where}: every clickable row could be reached by keyboard when it was drawn`);
       await tabOnto(page, sel, where);
       if (width === 1280) await page.screenshot({ path: path.join(shots, `connect-focus-${from.split('/').pop()}-${width}.png`) });
       await enterOpens(page, sel, want, from, sel, where);
       await mark(page);
       await page.locator(sel).click();
-      await page.waitForFunction((w) => location.pathname === w && document.querySelector('.set-tab[aria-current="page"]'), want);
+      await page.waitForFunction((w) => location.pathname + location.search === w && document.querySelector('.set-tab[aria-selected="true"]'), want);
       await inApp(page, `${where} click`);
-      if (want === '/sources/tidal') {
-        assert.equal(await openTab(page), 'srctab-tidal', `${where}: Sources opens on TIDAL's tab`);
+      if (want.includes('source=tidal')) {
+        assert.equal(await openTab(page), 'settab-services', `${where}: Music services opens`);
+        assert.equal(await page.locator('#servicesbox details[data-svc="tidal"]').evaluate((d) => d.open), true, `${where}: TIDAL is expanded`);
         if (width === 1280 && box === '#isongs') await page.screenshot({ path: path.join(shots, `connect-opens-tidal-${width}.png`) });
       }
       await page.goBack();
       await page.waitForFunction((f) => location.pathname === f, from);
       await page.locator(sel).waitFor();
-      await newTab(run, sel, want, from, where);
+      await newTab(run, sel, wantPath, from, where);
     }
-    // The Favourites row's Play, for a song no connected service has: its menu's Connect TIDAL opens TIDAL's tab
+    // The Favourites row's Play, for a song no connected service has: its menu's Connect TIDAL opens Music services at TIDAL
     await fx.go(page, '/favourites');
     await page.locator('#favother [data-dplay]').first().click();
     const item = page.locator('.pop-item', { hasText: 'Connect TIDAL' });
     await item.waitFor();
     await mark(page);
     await item.click();
-    await page.waitForFunction(() => location.pathname === '/sources/tidal' && document.querySelector('.set-tab[aria-current="page"]'))
-      .catch(() => assert.fail(`Play menu Connect ${width}: opens /sources/tidal (at ${path0(page)})`));
+    await page.waitForFunction(() => location.pathname + location.search === '/settings/services?source=tidal' && document.querySelector('.set-tab[aria-selected="true"]'))
+      .catch(() => assert.fail(`Play menu Connect ${width}: opens /settings/services?source=tidal (at ${path0(page)})`));
     await inApp(page, `Play menu Connect ${width}`);
-    assert.equal(await openTab(page), 'srctab-tidal', `Play menu Connect ${width}: Sources opens on TIDAL's tab`);
+    assert.equal(await openTab(page), 'settab-services', `Play menu Connect ${width}: Music services opens`);
+    assert.equal(await page.locator('#servicesbox details[data-svc="tidal"]').evaluate((d) => d.open), true, `Play menu Connect ${width}: TIDAL is expanded`);
     await fx.cleanCopy(page);
     assert.deepEqual(state.errors, [], `Connect ${width}: no page errors`);
   } finally { await run.context.close(); }
 }
 
 // An address that names a service this node doesn't list (an old link or bookmark, /sources/deezer)
-// opens Sources and the address becomes plain /sources, as the page shown is: a reload stays there
+// opens Music services and the address becomes plain /settings/services, as the page shown is: a reload stays there
 // and a copied link doesn't name it. A listed service keeps its address even when it is turned off,
 // and so does any address while the list of services can't be loaded (it may just be slow).
 const offFixtures = { ...connectFixtures, '/sources': { body: [...connectFixtures['/sources'].body, { id: 'qobuz', name: 'Qobuz', description: '', status: 'ready', enabled: false }] } };
-const sourcesDrawn = (page, want) => page.waitForFunction((w) => document.querySelector('.src-nav') && location.pathname === w, want, { timeout: 5000 })
+const sourcesDrawn = (page, want) => page.waitForFunction((w) => document.querySelector('#servicesbox #svc-list, #servicesbox [data-failed]') && location.pathname + location.search === w, want, { timeout: 5000 })
   .then(() => true, () => false);
 async function unknownSource(browser, width, mobile) {
   const where = `unknown service ${width}`;
@@ -253,21 +257,20 @@ async function unknownSource(browser, width, mobile) {
     await fx.go(page, '/album/mb-nowhere');
     await page.locator('#isongs').getByText('Connect TIDAL').waitFor();
     await fx.go(page, '/sources/deezer');
-    assert.ok(await sourcesDrawn(page, '/sources'), `${where}: /sources/deezer becomes /sources (at ${path0(page)})`);
-    assert.deepEqual(await page.evaluate(() => [history.state && history.state.v, history.state && history.state.arg, history.length]), ['sources', null, 3], `${where}: the same history entry (no new one), the Sources page's, names no service`);
-    if (mobile) assert.equal(await page.locator('.set-panel').count(), 0, `${where}: a phone shows the list of services`);
-    else assert.equal(await openTab(page), 'srctab-library', `${where}: Sources opens on Your library`);
+    assert.ok(await sourcesDrawn(page, '/settings/services'), `${where}: /sources/deezer becomes /settings/services (at ${path0(page)})`);
+    assert.deepEqual(await page.evaluate(() => [history.state && history.state.v, history.state && history.state.arg, history.length]), ['settings', 'services', 3], `${where}: the same history entry (no new one), Music services, names no service`);
+    assert.equal(await page.locator('#servicesbox details[data-svc][open]').count(), 0, `${where}: no unknown service expanded`);
     if (width === 1280 || mobile) await page.screenshot({ path: path.join(shots, `unknown-source-${width}.png`) });
     await page.reload();
-    assert.ok(await sourcesDrawn(page, '/sources'), `${where}: a reload stays on /sources (at ${path0(page)})`);
+    assert.ok(await sourcesDrawn(page, '/settings/services'), `${where}: a reload stays on /settings/services (at ${path0(page)})`);
     // Back goes to the page before (no extra entry was pushed), not to the address with the unknown service
     await page.goBack();
     await page.waitForFunction(() => location.pathname === '/album/mb-nowhere' && document.querySelector('#isongs'))
       .catch(() => assert.fail(`${where}: Back returns to the album (at ${path0(page)})`));
-    // A listed service that is turned off keeps its address and its tab
+    // A listed service that is turned off keeps its address and expands its details
     await fx.go(page, '/sources/qobuz');
-    assert.ok(await sourcesDrawn(page, '/sources/qobuz'), `${where}: /sources/qobuz (turned off) keeps its address (at ${path0(page)})`);
-    if (!mobile) assert.equal(await openTab(page), 'srctab-qobuz', `${where}: Qobuz's tab is open`);
+    assert.ok(await sourcesDrawn(page, '/settings/services?source=qobuz'), `${where}: /sources/qobuz (turned off) opens /settings/services?source=qobuz (at ${path0(page)})`);
+    assert.equal(await page.locator('#servicesbox details[data-svc="qobuz"]').evaluate((d) => d.open), true, `${where}: Qobuz is expanded`);
     await fx.cleanCopy(page);
     assert.deepEqual(state.errors, [], `${where}: no page errors`);
   } finally { await run.context.close(); }
@@ -275,8 +278,8 @@ async function unknownSource(browser, width, mobile) {
   run = await fx.create(browser, width, { fixtures: { ...offFixtures, '/sources': { status: 500, body: { error: 'busy' } } }, mobile });
   try {
     await fx.go(run.page, '/sources/tidal');
-    await run.page.locator('.src-nav').waitFor();
-    assert.equal(path0(run.page), '/sources/tidal', `${where}: with no list of services the address is kept`);
+    await run.page.locator('#servicesbox [data-failed]').waitFor();
+    assert.equal(path0(run.page), '/settings/services?source=tidal', `${where}: with no list of services the address is kept`);
     assert.deepEqual(run.state.errors, [], `${where}: no page errors without the list`);
   } finally { await run.context.close(); }
 }

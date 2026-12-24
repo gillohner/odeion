@@ -169,7 +169,9 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
         await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); await held; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: { ...list[0], id: 'c14', name: 'Slow Waves' }, playlist: { items: [] }, tracks: [], entries: [], local_tracks: [] }) }); });
         await fx.go(page, '/playlists');
         await page.fill('#plhead #filter', 'jazz'); await page.fill('#plname', 'Slow Waves'); await page.click('#plcreate');
-        await page.click('.sidebar .nav-item[data-view="artists"]');
+        await page.click('.nav-item[data-view="library"]');
+        await page.waitForSelector('#main .libnav [data-libnav="artists"]');
+        await page.click('#main .libnav [data-libnav="artists"]');
         await page.waitForFunction(() => location.pathname === '/artists' && !!document.querySelector('.page-head #filter'));
         await page.fill('.page-head #filter', 'jazz'); go();
         const said = await until(() => page.evaluate(() => /Created “Slow Waves”/.test(document.querySelector('#toast')?.textContent || '')));

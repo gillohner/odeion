@@ -125,7 +125,7 @@ pub(crate) fn ready(s: &NodeState, who: &Who) -> Result<(App, Session), ApiError
     if !st.enabled {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_FAILED,
-            "Qobuz is off: switch it on under Sources › Qobuz",
+            "Qobuz is off: switch it on under Settings › Music services",
         ));
     }
     let sess = st
@@ -137,8 +137,8 @@ pub(crate) fn ready(s: &NodeState, who: &Who) -> Result<(App, Session), ApiError
 /// Why Qobuz can't answer for this person: no sign-in of their own.
 pub(crate) fn not_connected(who: &Who) -> String {
     match who {
-        Who::Owner => "Sign in to Qobuz first (Sources › Qobuz)".into(),
-        Who::Listener(_) => "Connect Qobuz (Settings › You › Services) to play this".into(),
+        Who::Owner => "Sign in to Qobuz first (Settings › Music services)".into(),
+        Who::Listener(_) => "Connect Qobuz (Settings › Music services) to play this".into(),
         Who::ListenerOnNode(_) => "This node has no Qobuz sign-in: ask its owner to sign in".into(),
         Who::Nobody => "Qobuz plays with the account of whoever queued it, and this has none".into(),
     }
@@ -198,7 +198,7 @@ impl StreamingService for Qobuz {
         } else if st.session.is_none() {
             "needs sign-in".to_string()
         } else if !st.enabled {
-            "off: switch Qobuz (unofficial) on under Sources › Qobuz".to_string()
+            "off: switch Qobuz (unofficial) on under Settings › Music services".to_string()
         } else {
             "signed in".to_string()
         };
@@ -591,7 +591,7 @@ async fn stream_with_query(
             if !on {
                 return Err(fail(
                     404,
-                    "Qobuz is off: switch it on under Sources › Qobuz".into(),
+                    "Qobuz is off: switch it on under Settings › Music services".into(),
                 ));
             }
             let Some(account) = account else {

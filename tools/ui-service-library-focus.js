@@ -239,7 +239,7 @@ const armGate = (sim, kind) => {
       sim.delFail = true;
       await p.click('[data-svcdlcancel="j1"]');
       await sleep(80);
-      await p.click('.nav-item[data-view="queue"]');
+      await p.click('.nav-item[data-view="zones"]');
       await sleep(80);
       await p.click('.nav-item[data-view="library"]');
       await p.waitForSelector('[data-svcdlcancel="j1"]', { timeout: 5000 });
@@ -273,7 +273,7 @@ const armGate = (sim, kind) => {
       sim.delHold = [];
       await p.click('[data-svcdlcancel="j3"]');
       await sleep(80);
-      await p.click('.nav-item[data-view="queue"]');
+      await p.click('.nav-item[data-view="zones"]');
       await sleep(80);
       await p.click('.nav-item[data-view="library"]');
       await p.waitForSelector('[data-svcdlcancel="j3"]', { timeout: 5000 });

@@ -18,7 +18,7 @@ const pages = [
   ['/library', ['Sign in']],
   ['/albums', ['Add music']],
   ['/settings/library', ['Add folder', 'Scan now', 'Add share']],
-  ['/library/import', ['Choose a playlist file', 'Choose Roon export files', 'Import', 'Open Sources']],
+  ['/library/import', ['Choose a playlist file', 'Choose Roon export files', 'Import', 'Open Music services']],
   ['/zones', ['Group outputs']],
 ];
 
@@ -90,9 +90,9 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(row.length >= 2 && row.every(([w, h]) => Math.abs(w - h) < 1), `${at} /playlist/c1: the action row's icon buttons stay square (${row.map(([w, h]) => `${w.toFixed(0)}×${h.toFixed(0)}`).join(', ')})`);
 
         // Back keeps its height, so the panel under it stays where it was.
-        await fx.go(page, '/settings/appearance');
-        await page.waitForSelector('#set-appearance .set-back');
-        const back = await page.locator('#set-appearance .set-back').evaluate((el) => el.getBoundingClientRect().height);
+        await fx.go(page, '/settings/device');
+        await page.waitForSelector('#set-device .set-back');
+        const back = await page.locator('#set-device .set-back').evaluate((el) => el.getBoundingClientRect().height);
         check(back < 40, `${at}: Settings Back keeps its height (${back.toFixed(1)} px)`);
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

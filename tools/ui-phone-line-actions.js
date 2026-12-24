@@ -51,8 +51,8 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
       };
       try {
-        // Comments, Discover off: no email or website (Add it), then one the node keeps (Open Settings › Discover)
-        for (const [contact, label] of [['', 'Add it'], ['me@example.com', 'Open Settings › Discover']]) {
+        // Comments, Discover off: no email or website (Add it), then one the node keeps (Open Settings › This node)
+        for (const [contact, label] of [['', 'Add it'], ['me@example.com', 'Open Settings › This node']]) {
           await page.unroute('**/v1/node/settings').catch(() => {});
           await page.route('**/v1/node/settings', (r) => r.fulfill({ contentType: 'application/json', body: settings(contact) }));
           await fx.go(page, '/song/lib-1');

@@ -63,7 +63,7 @@ const notes = (page) => page.$$eval('.snote', (els) => els.map((e) => ({ text: e
         assert.ok(over <= 0, `no wider than the screen (${over} px over)`);
         // Keyboard: Enter on the button
         await add.focus(); await page.keyboard.press('Enter');
-        await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact');
+        await page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact');
         await page.screenshot({ path: path.join(shots, `owner-settings-${width}.png`) });
         await fx.cleanCopy(page);
         await page.goBack();
