@@ -14,7 +14,7 @@
   // Where the bar's song is, in seconds: a song held at its place whose file hasn't opened is
   // there, not at 0:00 (holdPlace)
   const browserTime = () => { const r = state.restoredAt; return r && r.it === state.browserQueue[state.browserIndex] && audio.readyState < 1 ? r.pos : audio.currentTime; };
-  const browserTransport = () => (audio.paused ? (browserTime() > 0 && !audio.ended ? 'paused' : 'stopped') : 'playing');
+  const browserTransport = () => (audio.paused ? (browserTime() > 0 && !audio.ended || (state.natOn && nat.status() && nat.status().transport === 'paused') ? 'paused' : 'stopped') : 'playing');
   const browserState = () => {
     const it = state.browserQueue[state.browserIndex];
     return {

@@ -81,7 +81,6 @@ class MediaControl private constructor() {
         private var artUrl = ""
         private var art: Bitmap? = null
         private var focusRequest: AudioFocusRequest? = null
-        private var focusDucks = true
         /// What the notification shows, and what it showed last.
         private var notifyKey = ""
         private var notified = ""
@@ -431,9 +430,7 @@ class MediaControl private constructor() {
                     abandon(am)
                     return@post
                 }
-                if (focusRequest != null && focusDucks == ducks) return@post
-                abandon(am)
-                focusDucks = ducks
+                if (focusRequest != null) return@post
                 // (Android 8 and later: the app's minSdk is 26)
                 val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(media)

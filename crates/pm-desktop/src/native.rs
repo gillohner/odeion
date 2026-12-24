@@ -148,7 +148,7 @@ fn push(app: &AppHandle, st: &Status) {
     if let Some(m) = crate::media_live::get() {
         m.native_changed(st);
     }
-    let active = st.transport == pm_app_player::Transport::Playing || st.opening;
+    let active = st.transport == pm_app_player::Transport::Playing || st.opening || st.retrying;
     let playing = st.transport == pm_app_player::Transport::Playing;
     let diag = diag_line(st);
     let transport_changed = LAST_TRANSPORT
@@ -195,14 +195,28 @@ static LOGGED_HERE: AtomicBool = AtomicBool::new(false);
 static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 fn scrub_diag_error(err: &str, device_name: Option<&str>) -> String {
+    for marker in [
+        " is no longer where this phone plays",
+        " was unplugged",
+        " is not where Android plays",
+        " went back to Android",
+        " went while going back to Android",
+        " is going back to Android",
+    ] {
+        if err.contains(marker) {
+            return "output device gone".to_string();
+        }
+    }
+    if err.starts_with("open ")
+        || err.starts_with("write to ")
+        || err.starts_with("flush: ")
+        || err.starts_with("drain: ")
+    {
+        return "output device error".to_string();
+    }
     let mut s = err.to_string();
     if let Some(name) = device_name.filter(|n| !n.is_empty()) {
         s = s.replace(name, "usb");
-    }
-    for marker in [" is no longer where this phone plays", " was unplugged"] {
-        if let Some(pos) = s.find(marker) {
-            return format!("usb{}", &s[pos..]);
-        }
     }
     s
 }
@@ -408,6 +422,7 @@ fn failed(message: impl Into<String>) -> LoadError {
     LoadError {
         refused: false,
         overtaken: false,
+        taken: false,
         message: message.into(),
     }
 }
@@ -418,6 +433,7 @@ fn not_here(message: impl Into<String>) -> LoadError {
     LoadError {
         refused: true,
         overtaken: false,
+        taken: false,
         message: message.into(),
     }
 }
@@ -538,6 +554,7 @@ mod tests {
             url: Some("http://n/x?</script>'\"".into()),
             transport: pm_app_player::Transport::Playing,
             opening: false,
+            retrying: false,
             position_ms: 5,
             duration_ms: None,
             ended: 2,
@@ -567,6 +584,7 @@ mod tests {
             url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret-token".into()),
             transport: pm_app_player::Transport::Playing,
             opening: false,
+            retrying: false,
             position_ms: 0,
             duration_ms: Some(1000),
             ended: 0,
@@ -685,6 +703,7 @@ mod tests {
             url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret-token".into()),
             transport: pm_app_player::Transport::Playing,
             opening: false,
+            retrying: false,
             position_ms: 0,
             duration_ms: Some(1000),
             ended: 0,
@@ -729,7 +748,7 @@ mod tests {
             ..st.clone()
         });
         assert!(
-            !gone_err.contains("FiiO") && gone_err.contains("usb is no longer"),
+            !gone_err.contains("FiiO") && gone_err.contains("(output device gone)"),
             "{gone_err}"
         );
         let unplug_err = diag_line(&Status {
@@ -738,9 +757,66 @@ mod tests {
             ..st
         });
         assert!(
-            !unplug_err.contains("FiiO") && unplug_err.contains("usb was unplugged"),
+            !unplug_err.contains("FiiO") && unplug_err.contains("(output device gone)"),
             "{unplug_err}"
         );
+    }
+
+    #[test]
+    fn diag_line_uses_fixed_text_for_any_output_or_dac_error() {
+        let st = Status {
+            url: Some("http://192.168.1.5:7788/v1/library/tracks/3/file?token=secret".into()),
+            transport: pm_app_player::Transport::Paused,
+            opening: false,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: Some(1000),
+            ended: 0,
+            advanced: 0,
+            error: None,
+            missed_seeks: 0,
+            refused: None,
+            taken: false,
+            broke: false,
+            from_device: false,
+            now_playing: None,
+            output: pm_app_player::OutputId::new("cpal", "Speaker"),
+            device: None,
+        };
+        for msg in [
+            "FiiO KA17 is no longer where this phone plays: paused",
+            "FiiO KA17 was unplugged",
+            "FiiO KA17 is not where Android plays now (busy)",
+            "FiiO KA17 went back to Android",
+            "FiiO KA17 went while going back to Android",
+            "FiiO KA17 is going back to Android: press Play again in a moment",
+        ] {
+            let line = diag_line(&Status {
+                error: Some(msg.into()),
+                ..st.clone()
+            });
+            assert!(!line.contains("FiiO"), "{msg} -> {line}");
+            assert!(
+                line.contains("(output device gone)"),
+                "expected fixed text for '{msg}': {line}"
+            );
+        }
+        for err_msg in [
+            "open cpal: FiiO KA17 busy",
+            "write to usb:1: timed out",
+            "flush: FiiO KA17 unplugged",
+            "drain: USB audio error",
+        ] {
+            let line = diag_line(&Status {
+                error: Some(err_msg.into()),
+                ..st.clone()
+            });
+            assert!(!line.contains("FiiO"), "{err_msg} -> {line}");
+            assert!(
+                line.contains("(output device error)"),
+                "expected fixed text for '{err_msg}': {line}"
+            );
+        }
     }
 
     #[test]

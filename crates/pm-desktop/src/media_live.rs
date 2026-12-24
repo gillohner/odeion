@@ -176,14 +176,21 @@ impl Media {
     pub fn native_changed(self: &Arc<Self>, n: &pm_app_player::Status) {
         {
             let mut st = self.state();
-            if ((n.url.is_some() || n.opening) && n.refused.is_none()) || st.native_player.is_some() {
-                st.native_player = Some(media::NativePlayback {
-                    url: n.url.clone().unwrap_or_default(),
-                    playing: n.transport == pm_app_player::Transport::Playing,
-                    opening: n.opening,
-                    position_ms: n.position_ms,
-                    duration_ms: n.duration_ms.unwrap_or(0),
-                });
+            if ((n.url.is_some() || n.opening || n.retrying) && n.refused.is_none())
+                || st.native_player.is_some()
+            {
+                if n.url.is_none() && !n.opening && !n.retrying && n.refused.is_none() {
+                    st.native_player = None;
+                } else {
+                    st.native_player = Some(media::NativePlayback {
+                        url: n.url.clone().unwrap_or_default(),
+                        playing: n.transport == pm_app_player::Transport::Playing,
+                        opening: n.opening,
+                        retrying: n.retrying,
+                        position_ms: n.position_ms,
+                        duration_ms: n.duration_ms.unwrap_or(0),
+                    });
+                }
             }
         }
         self.push();
@@ -311,15 +318,9 @@ impl Media {
     }
 
     /// Whether Android may lower the phone's zone itself (shared playback): bit-perfect and
-    /// Exclusive USB can't be lowered.
+    /// Exclusive USB can't be lowered, regardless of whether packets are confirmed yet.
     fn ducks() -> bool {
-        !pm_out_local::usb_dac::current().is_some_and(|d| {
-            d.confirmed
-                && matches!(
-                    d.mode,
-                    pm_zones::DeviceMode::BitPerfect | pm_zones::DeviceMode::Exclusive
-                )
-        })
+        media::ducks_for_mode(pm_out_local::usb_dac::current().map(|d| d.mode))
     }
 
     /// The session to the app's side when it changed; the cover when it is another; the audio
@@ -352,10 +353,15 @@ impl Media {
             if let Some(a) = &art {
                 st.art = a.clone();
             }
-            let native = st.native_player.as_ref().is_some_and(|n| n.playing || n.opening)
-                || crate::native::media_player().is_some_and(|p| p.focus_pending());
-            let want = native || Self::phone_zone_playing(&st).is_some() || !st.paused_for_now.is_empty();
-            let now = (want, want && Self::ducks());
+            let focus_pending = crate::native::media_player().is_some_and(|p| p.focus_pending());
+            let now = media::next_focus(
+                st.focus,
+                st.native_player.as_ref(),
+                focus_pending,
+                Self::phone_zone_playing(&st).is_some(),
+                !st.paused_for_now.is_empty(),
+                pm_out_local::usb_dac::current().map(|d| d.mode),
+            );
             let focus = (now != st.focus).then_some(now);
             if let Some(f) = focus {
                 st.focus = f;
@@ -709,6 +715,7 @@ impl Media {
             Err(e) => pm_app_player::LoadError {
                 refused: false,
                 overtaken: false,
+                taken: false,
                 message: format!("the app's play request did not finish: {e}"),
             },
             _ => return,
@@ -775,7 +782,7 @@ impl Media {
                 if !p.native
                     && crate::native::media_player().is_none_or(|p| {
                         let s = p.status();
-                        s.url.is_none() && !s.opening
+                        s.url.is_none() && !s.opening && !s.retrying
                     })
                 {
                     st.native_player = None;

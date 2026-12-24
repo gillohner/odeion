@@ -390,6 +390,48 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
     n = await now(page);
     const bar = await page.evaluate(() => document.querySelector('#np').innerText);
     check(n.paused && /the node plays on this device/.test(bar), `${at}: taken by the node: paused, and the bar says why`);
+    // Node takes the output while B loads: button shows Play (not Pause), bar says why, no retry, and Play starts B
+    {
+      const rTake = await open(browser, w, { nativePlayer: true, len: 60000, slow: 400 });
+      const pTake = rTake.page;
+      await pTake.evaluate((q) => window.pmPlayer.play(q.slice(0, 1)), queue(2));
+      await waitFor(async () => !(await now(pTake)).paused, 5000);
+      await pTake.evaluate(() => { window.__takeWhileLoading = true; });
+      await pTake.evaluate((q) => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+          if (cmd === 'native_load' && /tracks\/2\//.test(args.url || '') && window.__takeWhileLoading) {
+            window.__takeWhileLoading = false;
+            window.__calls.push([cmd, args || {}]);
+            await new Promise((r) => setTimeout(r, 150));
+            Object.assign(window.__app, {
+              url: args.url,
+              transport: 'paused',
+              position_ms: args.atMs || 0,
+              taken: true,
+              error: "the node plays on this device's zone now",
+              now_playing: null,
+            });
+            window.__send();
+            throw { refused: false, overtaken: false, taken: true, message: "the node plays on this device's zone now" };
+          }
+          return invoke(cmd, args);
+        };
+        return window.pmPlayer.play(q.slice(1, 2));
+      }, queue(2));
+      await sleep(500);
+      const loadsAfterTake = (await calls(pTake, 'native_load')).length;
+      const nTake = await now(pTake);
+      const btnLabel = await pTake.getAttribute('#toggle', 'aria-label');
+      const barTake = await pTake.evaluate(() => document.querySelector('#np').innerText);
+      check(nTake.paused && btnLabel === 'Play' && /the node plays on this device/.test(barTake), `${at}: taken while loading shows Play (not Pause) and says why (${JSON.stringify({ paused: nTake.paused, btnLabel, bar: barTake.slice(0, 80) })})`);
+      await sleep(2300);
+      check((await calls(pTake, 'native_load')).length === loadsAfterTake, `${at}: taken while loading triggers no retry (${loadsAfterTake} -> ${(await calls(pTake, 'native_load')).length})`);
+      await pTake.click('#toggle');
+      await waitFor(async () => !(await now(pTake)).paused && (await calls(pTake, 'native_play')).length > 0, 3000);
+      check((await now(pTake)).src === fileUrl(2) && !(await now(pTake)).paused, `${at}: pressing Play after taken while loading starts B (${JSON.stringify(await now(pTake))})`);
+      await rTake.context.close();
+    }
     // The phone's own zone is not a second entry
     await page.$eval('#zonebtn', (b) => b.click()); await sleep(300);
     const entries = await page.evaluate(() => [...document.querySelectorAll('#zonepop [data-zone]')].map((b) => b.dataset.zone));

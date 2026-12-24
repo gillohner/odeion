@@ -202,6 +202,7 @@
           try { await call('native_play'); } catch (e) {
             if (tok !== seq) return;
             opening = false; want = false; if (e && e.overtaken) return;
+            if (e && e.taken) { fire('pause'); return; }
             live = false; fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: pos });
             return;
           }
@@ -229,6 +230,7 @@
         try { await call('native_load', { url: u, atMs: Math.round(at * 1000), ahead: ahead || null }); } catch (e) {
           if (tok === seq) opening = false;
           if (src !== u || tok !== seq || (e && e.overtaken)) return;
+          if (e && e.taken) { want = false; fire('pause'); return; }
           want = false; live = false;
           // Said through the engine's own events, whoever pressed play (the bar, the lock screen,
           // a retry): only what the app can't play itself goes to <audio>; anything else may pass

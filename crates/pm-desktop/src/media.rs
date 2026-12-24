@@ -358,6 +358,7 @@ pub struct NativePlayback {
     pub url: String,
     pub playing: bool,
     pub opening: bool,
+    pub retrying: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
@@ -846,6 +847,38 @@ pub fn focus_action(change: i64, ducks: bool) -> FocusAction {
     }
 }
 
+/// Whether Android may lower the phone's audio itself for this output mode (shared playback can
+/// be ducked; bit-perfect and Exclusive USB cannot, regardless of whether packets are confirmed yet).
+pub fn ducks_for_mode(mode: Option<pm_app_player::DeviceMode>) -> bool {
+    !matches!(
+        mode,
+        Some(pm_app_player::DeviceMode::BitPerfect | pm_app_player::DeviceMode::Exclusive)
+    )
+}
+
+/// Decide the next `(want, ducks)` focus state while keeping an already-held focus request stable
+/// across ducking changes (a new ducking value takes effect on the next fresh request).
+pub fn next_focus(
+    held: (bool, bool),
+    native: Option<&NativePlayback>,
+    focus_pending: bool,
+    phone_zone_playing: bool,
+    paused_for_now: bool,
+    mode: Option<pm_app_player::DeviceMode>,
+) -> (bool, bool) {
+    let want = native.is_some_and(|n| n.playing || n.opening || n.retrying)
+        || focus_pending
+        || phone_zone_playing
+        || paused_for_now;
+    if !want {
+        return (false, false);
+    }
+    if held.0 {
+        return held;
+    }
+    (true, ducks_for_mode(mode))
+}
+
 /// The page's script for the app's side of the bridge, run before every page (the app's init
 /// script, on Android only): `window.OdeionAndroid` with exactly `controlling(zoneId)` and
 /// `setMediaVolume(value, kind?)`, over the app's message port (`OdeionAndroidPort`, which Android puts
@@ -902,6 +935,7 @@ mod tests {
             url: "/a".into(),
             playing: true,
             opening: false,
+            retrying: false,
             position_ms: 42_000,
             duration_ms: 180_000,
         };
@@ -1044,6 +1078,7 @@ mod tests {
             url: "/a".into(),
             playing: true,
             opening: false,
+            retrying: false,
             position_ms: 0,
             duration_ms: 1_000,
         };
@@ -1597,6 +1632,7 @@ mod tests {
             url: "/a".into(),
             playing: true,
             opening: false,
+            retrying: false,
             position_ms: 1_200,
             duration_ms: 30_000,
         });
@@ -1606,6 +1642,7 @@ mod tests {
             url: "/b".into(),
             playing: false,
             opening: true,
+            retrying: false,
             position_ms: 0,
             duration_ms: 0,
         };
@@ -1614,5 +1651,109 @@ mod tests {
         page_started(&mut page, &mut native);
         assert!(native.is_none());
         assert!(!session_for_page(&page, "This phone").active);
+    }
+
+    #[test]
+    fn a_change_of_ducking_never_gives_up_a_held_focus() {
+        use pm_app_player::DeviceMode;
+
+        // Idle: no focus wanted.
+        assert_eq!(
+            next_focus((false, false), None, false, false, false, None),
+            (false, false)
+        );
+        // Opening on Exclusive USB (even before confirmed=true) starts with ducks=false.
+        let opening = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: true,
+            retrying: false,
+            position_ms: 0,
+            duration_ms: 0,
+        };
+        let first = next_focus(
+            (false, false),
+            Some(&opening),
+            false,
+            false,
+            false,
+            Some(DeviceMode::Exclusive),
+        );
+        assert_eq!(
+            first,
+            (true, false),
+            "unconfirmed Exclusive must start non-ducking"
+        );
+
+        // Once held, a change of mode or confirmation never drops/re-requests focus.
+        assert_eq!(
+            next_focus(
+                (true, true),
+                Some(&opening),
+                false,
+                false,
+                false,
+                Some(DeviceMode::Exclusive),
+            ),
+            (true, true),
+            "held focus must not flip ducks while opening"
+        );
+        let playing = NativePlayback {
+            url: "/b".into(),
+            playing: true,
+            opening: false,
+            retrying: false,
+            position_ms: 500,
+            duration_ms: 30_000,
+        };
+        assert_eq!(
+            next_focus(
+                (true, false),
+                Some(&playing),
+                false,
+                false,
+                false,
+                Some(DeviceMode::Shared),
+            ),
+            (true, false),
+            "held focus must not flip ducks while playing"
+        );
+        // Retry grace keeps focus held too.
+        let retrying = NativePlayback {
+            url: "/b".into(),
+            playing: false,
+            opening: false,
+            retrying: true,
+            position_ms: 500,
+            duration_ms: 30_000,
+        };
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&retrying),
+                false,
+                false,
+                false,
+                Some(DeviceMode::BitPerfect),
+            ),
+            (true, false)
+        );
+        // Focus ends when nothing plays/opens/retries/resumes.
+        assert_eq!(
+            next_focus((true, false), None, false, false, false, Some(DeviceMode::Shared),),
+            (false, false)
+        );
+        // Next fresh request picks up the new mode.
+        assert_eq!(
+            next_focus(
+                (false, false),
+                Some(&playing),
+                false,
+                false,
+                false,
+                Some(DeviceMode::Shared),
+            ),
+            (true, true)
+        );
     }
 }

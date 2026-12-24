@@ -80,13 +80,112 @@ fn skip_secret(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, stop_
     }
 }
 
-/// Strip queries/fragments and secret-bearing fields (`Bearer ...`, `token=...`) from `raw`.
+/// Match a URL scheme prefix at byte `i` (`http://`, `https://`, `ws://`, `wss://`) on a token boundary.
+fn url_scheme_len(raw: &str, i: usize) -> Option<usize> {
+    if raw[..i]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return None;
+    }
+    let rest = &raw[i..];
+    for prefix in ["https://", "http://", "wss://", "ws://"] {
+        if rest
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        {
+            return Some(prefix.len());
+        }
+    }
+    None
+}
+
+/// If `raw[i..]` starts with a bare IPv4 (`1.2.3.4[:port]`) or IPv6 (`[::1][:port]` or `fe80::1`)
+/// token at a boundary, return its byte length.
+fn bare_ip_len(raw: &str, i: usize) -> Option<usize> {
+    let prev = raw[..i].chars().next_back();
+    if prev.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')) {
+        return None;
+    }
+    let rest = &raw[i..];
+    if rest.starts_with('[') && prev != Some(':') {
+        let end = rest.find(']')?;
+        let inner = &rest[1..end];
+        if inner.parse::<std::net::Ipv6Addr>().is_ok() {
+            let mut total = end + 1;
+            if let Some(after) = rest.get(total..).and_then(|s| s.strip_prefix(':')) {
+                let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digits > 0 {
+                    total += 1 + digits;
+                }
+            }
+            return Some(total);
+        }
+        return None;
+    }
+    let tok_len = rest
+        .char_indices()
+        .find(|&(_, c)| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '(' | ',' | ';' | '?' | '#' | '/')
+        })
+        .map_or(rest.len(), |(p, _)| p);
+    let trimmed = rest[..tok_len].trim_end_matches(['.', ':']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if prev != Some(':') && trimmed.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(trimmed.len());
+    }
+    let host = match trimmed.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => trimmed,
+    };
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Some(trimmed.len());
+    }
+    None
+}
+
+/// Strip URL origins (`scheme://host[:port]`), bare IPs, queries/fragments, and secret-bearing
+/// fields (`Bearer ...`, `token=...`) from `raw`.
 pub fn sanitize(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_DETAIL));
     let mut chars = raw.char_indices().peekable();
     while let Some((i, ch)) = chars.next() {
         if out.len() >= MAX_DETAIL {
             break;
+        }
+        if let Some(slen) = url_scheme_len(raw, i) {
+            for _ in 0..(slen - 1) {
+                chars.next();
+            }
+            while let Some(&(_, c)) = chars.peek() {
+                if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';' | '/' | '?' | '#') {
+                    break;
+                }
+                chars.next();
+            }
+            if !matches!(chars.peek(), Some(&(_, '/'))) {
+                out.push_str("[redacted]");
+            }
+            if matches!(chars.peek(), Some(&(_, '?' | '#'))) {
+                while let Some(&(_, c)) = chars.peek() {
+                    if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';') {
+                        break;
+                    }
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        if let Some(iplen) = bare_ip_len(raw, i) {
+            let end = i + iplen;
+            while matches!(chars.peek(), Some(&(p, _)) if p < end) {
+                chars.next();
+            }
+            out.push_str("[redacted]");
+            continue;
         }
         // Any query or fragment on a URL/path (`?token=...`, `#d=...`): drop until delimiter.
         if ch == '?' || ch == '#' {
@@ -180,6 +279,7 @@ mod tests {
         assert!(clean.contains("/v1/sources/tidal/stream/1001"), "{clean}");
         assert!(!clean.contains("secret-123"), "{clean}");
         assert!(!clean.contains("supersecret"), "{clean}");
+        assert!(clean.contains("Authorization: Bearer [redacted]"), "{clean}");
         assert!(!clean.contains("xyz"), "{clean}");
         assert!(!clean.contains("?token="), "{clean}");
         assert!(!clean.contains("#access_token"), "{clean}");
@@ -249,5 +349,25 @@ mod tests {
             "{dumped}"
         );
         assert!(!dumped.contains("hide"), "{dumped}");
+    }
+
+    #[test]
+    fn sanitize_strips_url_origin_and_bare_ips() {
+        let dirty_url = "connect failed on https://192.168.1.42:7788/v1/sources/tidal/stream/9?token=sec";
+        let clean_url = sanitize(dirty_url);
+        assert!(clean_url.contains("/v1/sources/tidal/stream/9"), "{clean_url}");
+        assert!(!clean_url.contains("192.168.1.42"), "{clean_url}");
+        assert!(!clean_url.contains("7788"), "{clean_url}");
+        assert!(!clean_url.contains("https://"), "{clean_url}");
+        assert!(!clean_url.contains("sec"), "{clean_url}");
+
+        let bare_ip =
+            sanitize("timeout talking to 10.0.0.7:7788, host:192.168.1.5. and [fd00::5]:7788 or fe80::1");
+        assert!(!bare_ip.contains("10.0.0.7"), "{bare_ip}");
+        assert!(!bare_ip.contains("192.168.1.5"), "{bare_ip}");
+        assert!(!bare_ip.contains("7788"), "{bare_ip}");
+        assert!(!bare_ip.contains("fd00::5"), "{bare_ip}");
+        assert!(!bare_ip.contains("fe80::1"), "{bare_ip}");
+        assert!(bare_ip.contains("[redacted]"), "{bare_ip}");
     }
 }
