@@ -630,10 +630,11 @@
   // A listener's own collection as what this library has of it, in its order: a song as itself, a
   // library album as its songs (as the node's Play on a zone queues it); `out` counts the items
   // with nothing here. Where songs play from is the owner's: no play-from for a listener.
-  const listenerSongs = async (d) => {
+  const listenerSongs = async (d, signal) => {
     const albums = new Map();
     const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
-    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`)).tracks || []); } catch { albums.set(aid, []); } }));
+    const opts = signal ? { signal } : undefined;
+    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } }));
     albums.forEach((ts) => rememberTracks(ts));
     rememberTracks(d.tracks);
     const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms });
@@ -655,26 +656,36 @@
     return [...n].map(([name, k]) => `${countOf(k, 'songs')} ${k === 1 ? 'plays' : 'play'} ${name ? `only through ${name}` : 'nowhere you are connected'}`).join('; ');
   };
   const playPlaylist = async (id) => {
-    // (This browser's: its number at the press, before the list and where it plays from are read)
-    const ask = isBrowser() ? pressAsk() : 0;
-    try {
-      if (isBrowser() && isListener()) {
-        const d = await api('GET', `/playlists/${encodeURIComponent(id)}`);
-        const { songs, out } = await listenerSongs(d);
-        if (!songs.length) return toast('None of its songs is in this library', 'error');
-        if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
+    const title = (state.playlists.find((x) => x.id === id) || {}).name || (state.view === 'playlist' && state.viewArg === id ? state.itemTitle : '') || '';
+    if (isBrowser()) {
+      if (isListener()) {
+        await readAndPlay(title, async (signal) => {
+          const d = await api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, signal ? { signal } : {});
+          return listenerSongs(d, signal);
+        }, async ({ songs, out }, ask, turn) => {
+          if (!songs.length) return toast('None of its songs is in this library', 'error');
+          if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
+          return playSongs(songs, 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask, ...(turn ? { turn } : {}) });
+        });
         return;
       }
-      if (isBrowser()) {
-        // The list's Play shortcut uses the same resolved sources as the detail
-        // page: d.tracks alone omits all service-only entries. Only a library song or a
-        // stream plays here: a pick with neither (Spotify Connect plays on Spotify's own
-        // devices) has just its canonical page, which is never audio, so it is left out and
-        // said so. Every other row keeps its place, duplicates included.
-        const finding = 'Finding where these songs play…'; const slow = setTimeout(() => toast(finding), 800);
-        let d, pf;
-        try { [d, pf] = await Promise.all([api('GET', `/playlists/${id}`), api('GET', `/playlists/${encodeURIComponent(id)}/play-from`)]); } finally { clearTimeout(slow); toastDone(finding); }
+      // The list's Play shortcut uses the same resolved sources as the detail
+      // page: d.tracks alone omits all service-only entries. Only a library song or a
+      // stream plays here: a pick with neither (Spotify Connect plays on Spotify's own
+      // devices) has just its canonical page, which is never audio, so it is left out and
+      // said so. Every other row keeps its place, duplicates included.
+      const finding = 'Finding where these songs play…';
+      await readAndPlay(title, async (signal, ask) => {
+        let showed = false;
+        const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; toast(finding); } }, 800);
+        const opts = signal ? { signal } : undefined;
+        try {
+          return await Promise.all([
+            api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, opts),
+            api('GET', `/playlists/${encodeURIComponent(id)}/play-from`, undefined, opts),
+          ]);
+        } finally { clearTimeout(slow); if (showed && lastAsked(BROWSER, ask)) toastDone(finding); }
+      }, async ([d, pf], ask, turn) => {
         rememberTracks(d.tracks); rememberTracks(d.local_tracks);
         const elsewhere = [];
         const songs = pf.items.flatMap((r, k) => {
@@ -690,19 +701,21 @@
         if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
-        await playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask });
-        return;
-      }
+        return playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask, ...(turn ? { turn } : {}) });
+      });
+      return;
+    }
+    try {
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
       const zid = state.zone; askQueue(zid);
-      const wait = startWait('play', zid, (state.playlists.find((x) => x.id === id) || {}).name || '', true, true);
+      const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
       try {
         // (asked whenever the node has the mode, not only when this app sees it on: what the zone's
         // earlier changes left may not be in yet; the node does nothing when it is off already)
-        const r = await zoneOp(zid, async (t) => { startSending(wait, zid); if ('shuffle' in (state.zones[zid] || {})) await setZoneShuffle(false, zid, t.signal); return api('POST', `/playlists/${id}/play`, { zone: zid }, { signal: t.signal }); });
+        const r = await zoneOp(zid, async (t) => { startSending(wait, zid); if ('shuffle' in (state.zones[zid] || {})) await setZoneShuffle(false, zid, t.signal); return api('POST', `/playlists/${encodeURIComponent(id)}/play`, { zone: zid }, { signal: t.signal }); });
         startSent(wait);
         toast(`Queued ${r.queued} song${r.queued === 1 ? '' : 's'}${r.missing.length ? `; ${r.missing.length} not playable here` : ''}`);
       } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }

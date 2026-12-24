@@ -428,6 +428,8 @@
     const kept = was && (redrawing('library:mine') || was.next || Date.now() - was.at < 15000) ? was : null;
     const st = kept || { q: '', files: [], count: 0, bytes: 0, gen: 0, local: null, at: 0, loaded: false };
     state.mineSt = st;
+    const oldSpinAnchor = redrawing('library:mine') && state.starting && state.starting.anchor && state.starting.anchor.hasAttribute('data-mplay') ? state.starting.anchor : null;
+    const oldSpinPath = oldSpinAnchor ? oldSpinAnchor.closest('.mrow')?.dataset.mpath : null;
     // (the search field stays while a search asked before waits: the next letters go into it)
     box.innerHTML = `<div class="toolbar mmsearch"${st.typed != null || st.q || st.count > 20 ? '' : ' hidden'}><label class="sr-only" for="mmq">Find in your files</label><input class="input" id="mmq" type="search" placeholder="Find in your files" autocomplete="off"></div><div id="mmlist"></div>`;
     const list = $('#mmlist', box);
@@ -435,7 +437,7 @@
     list.addEventListener('focusin', () => { st.moreFocus = false; });
     const match = (f) => { const q = st.q.toLowerCase(); return [f.name, f.song && f.song.title, f.song && f.song.artist, f.song && f.song.album].some((x) => x && String(x).toLowerCase().includes(q)); };
     const cover = (f) => (f.song.album_id ? `<img class="thumb" src="${esc(imgSrc(`/v1/library/albums/${f.song.album_id}/cover`))}" alt="" loading="lazy" data-err="hide">` : '<span class="thumb"></span>');
-    const songRow = (f, k) => `<div class="list-row mrow" data-mrow="${k}">${cover(f)}<button class="icon-btn" data-mplay="${f.song.id}" aria-label="Play ${esc(f.song.title)}" title="Play">${icon('play')}</button><div class="grow"><div class="name">${esc(f.song.title)}${f.song.edited ? ' <span class="pill" title="Tags edited on this node">edited</span>' : ''}</div><div class="sub">${esc([f.song.artist, f.song.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${f.song.duration_ms ? fmt(f.song.duration_ms) : ''}</span><span class="muted small msize">${fileSize(f.size)}</span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-mmore="${k}" aria-label="More for ${esc(f.song.title)}" title="More">${icon('more')}</button></div>`;
+    const songRow = (f, k) => `<div class="list-row mrow" data-mrow="${k}" data-mpath="${esc(f.path)}">${cover(f)}<button class="icon-btn" data-mplay="${f.song.id}" aria-label="Play ${esc(f.song.title)}" title="Play">${icon('play')}</button><div class="grow"><div class="name">${esc(f.song.title)}${f.song.edited ? ' <span class="pill" title="Tags edited on this node">edited</span>' : ''}</div><div class="sub">${esc([f.song.artist, f.song.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${f.song.duration_ms ? fmt(f.song.duration_ms) : ''}</span><span class="muted small msize">${fileSize(f.size)}</span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-mmore="${k}" aria-label="More for ${esc(f.song.title)}" title="More">${icon('more')}</button></div>`;
     const looseRow = (f, k) => `<div class="list-row mrow"><div class="grow"><div class="name">${esc(f.name)}</div><div class="sub">${f.removed ? 'Taken out of the library: Node library brings it back.' : 'Not in the library yet: it is read with the next scan.'}</div></div><span class="muted small msize">${fileSize(f.size)}</span><button class="btn sm ghost" data-mdel="${k}" aria-label="Delete ${esc(f.name)} from your homeserver">Delete</button></div>`;
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
@@ -450,13 +452,24 @@
       // (more rows under the ones shown: a row's button that has the focus keeps it)
       const on = document.activeElement; const onRow = st.moreAt != null && on && list.contains(on) ? on.closest('.mrow') : null;
       const place = !onRow ? null : on.dataset.mdel != null ? `[data-mdel="${on.dataset.mdel}"]` : `[data-mrow="${onRow.dataset.mrow}"] [${on.hasAttribute('data-mplay') ? 'data-mplay' : 'data-mmore'}]`;
+      const spinningPath = state.starting && state.starting.anchor && state.starting.anchor.hasAttribute('data-mplay')
+        ? (list.contains(state.starting.anchor) ? state.starting.anchor.closest('.mrow')?.dataset.mpath : (state.starting.anchor === oldSpinAnchor ? oldSpinPath : null))
+        : null;
       const files = st.files; const songs = files.filter((f) => f.song); const loose = files.filter((f) => !f.song);
       if (!st.count && !st.q) { list.innerHTML = `<div class="card mmempty"><p>No music on your homeserver yet.</p><div class="row-btns"><button class="btn primary" data-libup>${icon('upload')} Upload files</button><button class="btn" data-mmcopy>${icon('upload')} Copy from this node…</button></div></div>`; }
       else if (!files.length) list.innerHTML = '<p class="muted">Nothing matches.</p>';
       else list.innerHTML = (songs.length ? `<section class="section"><div class="section-head"><h3>On your homeserver</h3><span class="muted small">${st.q ? `${countOf(st.count, 'matches', 'match')}` : countOf(st.count, 'files')}</span></div><div class="list">${songs.map((f) => songRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (loose.length ? `<section class="section"><div class="section-head"><h3>${loose.every((f) => f.removed) ? 'Not in the library' : 'Being added'}</h3></div><div class="list">${loose.map((f) => looseRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
-      $$('[data-mplay]', list).forEach((b) => b.onclick = async () => { b.classList.add('starting'); const ask = pressAsk(); try { await playTracks([await api('GET', `/library/tracks/${b.dataset.mplay}`)], true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); } finally { b.classList.remove('starting'); } });
+      $$('[data-mplay]', list).forEach((b) => b.onclick = () => {
+        const row = b.closest('.mrow'); const f = row && files[Number(row.dataset.mrow)];
+        return readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn) => playTracks([t], true, 'end', { ask, ...(turn ? { turn } : {}) }));
+      });
+      if (spinningPath != null && state.starting) {
+        const row = $$('.mrow', list).find((r) => r.dataset.mpath === spinningPath);
+        const nb = row && $('[data-mplay]', row);
+        if (nb) { nb.classList.add('starting'); state.starting.anchor = nb; }
+      }
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => keepMenuRowFocus(b, {}, () => delFile(files[Number(b.dataset.mdel)])));
       $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => keepMenuRowFocus(b, {}, () => editTrackTags(f.song.id)) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => keepMenuRowFocus(b, {}, () => delFile(f)) }]); });
       const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true); };

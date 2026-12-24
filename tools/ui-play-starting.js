@@ -74,6 +74,13 @@ const slowCases = [
   ['Item page album tile', '/artist/lib-11', '#ialbums [data-tileplay]', '/item/album/lib-7', {}],
   ['Search album Top result', '/search?q=Journey', '#stop [data-splaytop]', '/item/album/lib-7', { searchHits: [{ kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', sources: ['library'], exact: true }] }],
   ['Tag page album tile', '/tag/ambient', '[data-hgrid] [data-tileplay]', '/discover/play', { '/home/tag': { body: { items: [{ kind: 'album', title: 'Tag Album', artist: 'Sefa', uri: 'https://musicbrainz.org/release-group/a1', page: 'https://musicbrainz.org/release-group/a1' }], tags: [] } }, '/discover/play': { body: { uri: 'https://musicbrainz.org/release-group/a1', plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: [1], connect: [] } } }],
+  ['Collections list Play', '/playlists', '[data-plplay]', '/playlists/c1/play-from', {}],
+  ['Listener collections list Play', '/playlists', '[data-plplay]', '/library/albums/7/tracks', {
+    '/me': { body: { role: 'listener', key: null, zones: null } },
+    '/playlists': { body: [fx.summary] },
+    '/playlists/c1': { body: { summary: fx.summary, playlist: { ...fx.summary, items: [{ uri: 'https://musicbrainz.org/release-group/a1' }] }, tracks: [null], entries: [{ kind: 'album', album: { id: 7, title: 'Journey' } }], local_tracks: [] } },
+    '/library/albums/7/tracks': { body: { tracks: [fx.track] } },
+  }],
 ];
 
 async function runSlowFetches(browser, width) {
@@ -602,6 +609,125 @@ async function runNodeZoneStaleAndSwitch(browser) {
       check(!!phoneVis && phoneVis.top !== phoneVis.plBg && phoneVis.top !== phoneVis.bg && phoneVis.top === phoneVis.fg, `390 ${kind} phone mini-player Play: spinner arc contrasts with bar (${JSON.stringify(phoneVis)})`);
       check(!state.errors.length, `${kind} Play spinners: no page errors ${state.errors.join(' | ')}`);
     } finally { letGo(); await context.close(); }
+  }
+  // Stale collection Play on This browser: a newer Play supersedes slow /play-from without
+  // showing "Finding where these songs play…", empty/error toast, or overwriting the queue
+  for (const mode of ['empty', 'fail']) {
+    const emptyPf = { order: { order: ['library'], services: [] }, own_order: false, items: [{ index: 0, uri: fx.LINK, plays_from: null, sources: [] }] };
+    let goPf; const heldPf = new Promise((r) => { goPf = r; });
+    const c2 = { ...fx.summary, id: 'c2', name: 'Second mix' };
+    const pfC2 = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: fx.SONG2, title: fx.track2.title, artist: 'Sefa, Dr. Peacock', track_id: 2, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] };
+    const detC2 = { summary: c2, playlist: { ...c2, items: [{ uri: fx.SONG2 }] }, tracks: [fx.track2], entries: [{ kind: 'track', uri: fx.SONG2 }], local_tracks: [] };
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1, s2],
+      collections: [fx.summary, c2],
+      fixtures: {
+        ...FIXTURES,
+        '/playlists/c1': fx.twoSongs['/playlists/c1'],
+        '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'],
+        '/playlists/c2': { body: detC2 },
+        '/playlists/c2/play-from': { body: pfC2 },
+      },
+    });
+    let pfCalls = 0;
+    await page.route('**/v1/playlists/c1/play-from', async (r) => {
+      pfCalls++;
+      if (pfCalls === 1) {
+        await Promise.race([heldPf, new Promise((res) => setTimeout(res, 10000))]);
+        if (mode === 'fail') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'stale collection failure' }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(emptyPf) });
+      }
+      return r.fallback();
+    });
+    try {
+      await fx.go(page, '/playlists');
+      await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      await page.click('[data-plplay="c1"]');
+      const spun = await page.waitForFunction(() => !!document.querySelector('[data-plplay="c1"].starting'), null, { timeout: 2000 }).then(() => true, () => false);
+      check(spun, `1280 Stale collection Play (${mode}): [data-plplay="c1"] spins while /play-from waits`);
+      await page.click('[data-plplay="c2"]');
+      const songSrc = await page.waitForFunction(() => {
+        const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
+        return /\/library\/tracks\/2\//.test(src) ? src : '';
+      }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+      check(!!songSrc, `1280 Stale collection Play (${mode}): newer collection Play loads track 2 (${songSrc})`);
+      // Wait past 800 ms so the old slow timer would have fired if unguarded, then release the stale response
+      await page.waitForTimeout(950);
+      const toastBefore = await page.locator('#toast').innerText();
+      goPf();
+      await page.waitForTimeout(300);
+      const toastAfter = await page.locator('#toast').innerText();
+      const srcAfter = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
+      check(!/Finding where|Nothing here plays|stale collection failure/.test(toastBefore + ' ' + toastAfter), `1280 Stale collection Play (${mode}): no stale finding/error toast shown (${toastAfter.trim()})`);
+      check(/\/library\/tracks\/2\//.test(srcAfter), `1280 Stale collection Play (${mode}): newer queue kept (${srcAfter})`);
+      check(!state.errors.length, `1280 Stale collection Play (${mode}): no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Collections list Play pressed on This browser, then switched to Kitchen mid-fetch: still plays on This browser
+  {
+    let goPf; const heldPf = new Promise((r) => { goPf = r; });
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1],
+      zone: 'browser',
+      collections: [fx.summary],
+      fixtures: {
+        ...FIXTURES,
+        '/zones': { body: [kitchen] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+      },
+    });
+    await kitchenEvents(context);
+    await page.route('**/v1/playlists/c1/play-from', async (r) => { await Promise.race([heldPf, new Promise((res) => setTimeout(res, 10000))]); return r.fallback(); });
+    try {
+      await fx.go(page, '/playlists');
+      await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      await page.click('[data-plplay="c1"]');
+      await page.click('#zonebtn');
+      await page.click('#zonepop [data-zone="kitchen"]');
+      await page.waitForFunction(() => localStorage.getItem('pm.zone') === 'kitchen', null, { timeout: 2000 });
+      goPf();
+      await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      const sentKitchen = state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v)).length;
+      const src = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
+      check(sentKitchen === 0 && /\/library\/tracks\/1\//.test(src), `1280 Collections list Play (Browser -> Kitchen mid-fetch): stays on This browser (kitchen=${sentKitchen}, src=${src})`);
+      check(!state.errors.length, `1280 Collections list Play (Browser -> Kitchen mid-fetch): no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Two slow collection Plays on This browser: first finishing does not clear second's "Finding where these songs play…"
+  {
+    let goPf1, goPf2;
+    const held1 = new Promise((r) => { goPf1 = r; });
+    const held2 = new Promise((r) => { goPf2 = r; });
+    const c2 = { ...fx.summary, id: 'c2', name: 'Second mix' };
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1, s2],
+      collections: [fx.summary, c2],
+      fixtures: {
+        ...FIXTURES,
+        '/playlists/c1': fx.twoSongs['/playlists/c1'],
+        '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'],
+        '/playlists/c2': fx.twoSongs['/playlists/c1'],
+        '/playlists/c2/play-from': fx.twoSongs['/playlists/c1/play-from'],
+      },
+    });
+    await page.route('**/v1/playlists/c1/play-from', async (r) => { await Promise.race([held1, new Promise((res) => setTimeout(res, 10000))]); return r.fallback(); });
+    await page.route('**/v1/playlists/c2/play-from', async (r) => { await Promise.race([held2, new Promise((res) => setTimeout(res, 10000))]); return r.fallback(); });
+    try {
+      await fx.go(page, '/playlists');
+      await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      await page.click('[data-plplay="c1"]');
+      await page.waitForTimeout(900);
+      await page.click('[data-plplay="c2"]');
+      await page.waitForFunction(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 2500 });
+      goPf1();
+      await page.waitForTimeout(250);
+      const keptToast = await page.evaluate(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#toast').classList.contains('show'));
+      check(keptToast, '1280 Two slow collection Plays: stale first collection settling keeps second\'s "Finding where these songs play…" visible');
+      goPf2();
+      await page.waitForFunction(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 3000 });
+      check(!state.errors.length, `1280 Two slow collection Plays: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
   }
 }
 
