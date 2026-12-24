@@ -581,17 +581,18 @@
     if (at) {
       const i = action.action === 'next' ? at.index + 1 : action.action === 'previous' && at.pos <= 3 ? Math.max(0, at.index - 1) : at.index;
       if (i === at.index) state.browserQueue[i].moved = true;
-      browserPlay(i, action.action === 'toggle' ? at.pos : 0, action.action === 'toggle'); renderBar(); return;
+      browserPlay(i, action.action === 'toggle' ? at.pos : 0, action.action === 'toggle'); renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }
     // Songs queued while nothing played (Add to queue, Play next): Play starts the queue at its
     // first song (before, it played nothing and showed Pause)
-    if (action.action === 'toggle' && !state.browserQueue[state.browserIndex]) { browserPlay(0, 0, true); return; }
+    if (action.action === 'toggle' && !state.browserQueue[state.browserIndex]) { browserPlay(0, 0, true); if (!$('#nowplaying').hidden) renderNowPlaying(); return; }
     if (action.action === 'toggle') { if (audio.paused) browserResume(true); else browserPause(); }
     else if (action.action === 'next') browserPlay(state.browserIndex + 1);
     else if (action.action === 'previous') { if (browserTime() > 3) browserSeek(0); else browserPlay(Math.max(0, state.browserIndex - 1)); }
     else if (action.action === 'seek') browserSeek(action.position_ms / 1000);
     else if (action.action === 'play' && action.index != null) browserPlay(action.index);
     renderBar();
+    if (!$('#nowplaying').hidden) renderNowPlaying();
   };
   const transportAsk = new Map();
   const transport = async (action) => {
@@ -603,7 +604,8 @@
     const playerEl = $('.player');
     const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
     const shownToggle = $('#toggle');
-    const shownAction = shownStale && action.action === 'toggle' ? (shownToggle && shownToggle.getAttribute('aria-label') === 'Pause' ? 'pause' : 'play') : null;
+    const shownLabel = action.action === 'toggle' ? (action.shown || (shownStale && shownToggle ? shownToggle.getAttribute('aria-label') : null)) : null;
+    const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
     if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && state.zoneChoice.browserPicked)) {
       const ok = await state.whenZonesReady(5000);
       if (!state.alongPending) ensureZone();
@@ -612,12 +614,16 @@
       const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
       if (changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
     }
+    const curZ = currentZone();
+    if (curZ && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {
+      renderBar();
+      if (!$('#nowplaying').hidden) renderNowPlaying();
+      return;
+    }
     if (isBrowser()) { browserStep(action); return; }
     if (!needZone(state.zone)) return;
     const zid = state.zone;
     const zt = state.zones[zid];
-    if (shownAction === 'pause' && zt.transport !== 'playing') { renderBar(); return; }
-    if (shownAction === 'play' && zt.transport === 'playing') { renderBar(); return; }
     if (steps && zoneEmpty(zt)) { emptyQueue(); return; }
     // The button says what it does: pause while it shows pause. A toggle pressed twice, or
     // pressed while the shown state was behind, played again instead of pausing
@@ -1028,7 +1034,7 @@
   };
   $('#repeatbtn').onclick = cycleRepeat;
   $('#shufflebtn').onclick = toggleShuffle;
-  $('#toggle').onclick = () => transport({ action: 'toggle' });
+  $('#toggle').onclick = () => transport({ action: 'toggle', shown: $('#toggle').getAttribute('aria-label') });
   // Next and Previous pressed twice skip twice: they don't wait for the last press (data-repeat)
   $('#next').dataset.repeat = ''; $('#prev').dataset.repeat = '';
   $('#next').onclick = () => transport({ action: 'next' });

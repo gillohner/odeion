@@ -613,7 +613,9 @@
     q.lastSentAt = Date.now();
     q.lastSuppressedVol = undefined;
     try {
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
       await api('POST', `/zones/${encodeURIComponent(zid)}/volume`, { volume: body });
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
       q.rollbackVol = sentObj;
       if (!q.pending) {
         q.rollbackVol = undefined;

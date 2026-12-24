@@ -672,10 +672,11 @@
   // Now playing, as on a phone; with a mouse its title and artist are links of their own
   const barPlain = () => shellMode() !== 'desktop' || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const coarsePhone = () => !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+  const smallScreen = () => typeof screen === 'undefined' || !screen || !screen.width || !screen.height || Math.min(screen.width, screen.height) < 600;
   const shellFor = (w, pref) => {
     if (pref === 'phone' || w < (pref === 'desktop' ? 480 : 600)) return 'phone';
     const h = window.innerHeight || w;
-    if (pref !== 'desktop' && coarsePhone() && w > h && w >= 660 && w < 1000 && h <= 440) return 'phone';
+    if (pref !== 'desktop' && coarsePhone() && smallScreen() && w > h && w >= 660 && w < 1000 && h <= 440) return 'phone';
     return 'desktop';
   };
   const shellMode = () => document.documentElement.dataset.shell || 'desktop';

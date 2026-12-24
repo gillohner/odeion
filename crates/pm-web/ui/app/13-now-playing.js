@@ -85,7 +85,9 @@
           setTimeout(() => { m.classList.remove('snap'); m.style.transform = `translateX(${dx < 0 ? w * 0.4 : -w * 0.4}px)`; void m.offsetWidth; m.classList.add('snap'); m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }, 200);
         } else { m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }
       } else if (m) { m.classList.remove('dragging'); m.style.transform = ''; m.style.opacity = ''; }
+      if (g.dir && el === overlay) endNpPress(false);
       if (run) run(g.from);
+      if (g.dir && el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
     });
     el.addEventListener('pointercancel', (e) => { if (s && e.pointerId === s.id) reset(); });
     // (its own capture only: taking it makes the pressed child lose its implicit one, which bubbles here)
@@ -285,7 +287,7 @@
     clearTimeout(npPress.waitTimer);
     clearTimeout(npPress.maxTimer);
     npPress = null;
-    if (flush && !overlay.hidden && state.npNeedsRedraw) renderNowPlaying();
+    if (flush && !overlay.hidden && state.npNeedsRedraw) npStale();
   };
   overlay.addEventListener('pointerdown', (e) => {
     if (overlay.hidden || !e.isPrimary || e.button !== 0) return;
@@ -298,7 +300,7 @@
   overlay.addEventListener('click', () => {
     if (!npPress) return;
     endNpPress(false);
-    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) renderNowPlaying(); }, 0);
+    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 0);
   }, true);
   document.addEventListener('pointerup', (e) => {
     if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
@@ -449,10 +451,10 @@
     const nv = $('#npvol', overlay); if (nv) { applyVol(nv, zoneVolume(z)); bindVolSlider(nv, currentZone); bindVolSteps(overlay); syncVolumeSliders(z); }
     else if (z && z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = loadOutputs().then(() => { if (!overlay.hidden) renderNowPlaying(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     // (Mute: as the popover's, the zone's mute; a refused one puts the button back)
-    const nm = $('#npmute', overlay); if (nm) nm.onclick = () => setZoneMute(currentZone(), nm.getAttribute('aria-pressed') !== 'true');
+    const nm = $('#npmute', overlay); if (nm) nm.onclick = () => { if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; } setZoneMute(currentZone(), nm.getAttribute('aria-pressed') !== 'true'); };
     // The bar's own handlers, called directly; the modes' state comes from renderModes (as the bar's)
-    const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: () => transport({ action: 'toggle' }), next: () => transport({ action: 'next' }) };
-    $$('[data-npt]', overlay).forEach((b) => b.onclick = () => npAct[b.dataset.npt]());
+    const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: (b) => transport({ action: 'toggle', shown: b.getAttribute('aria-label') }), next: () => transport({ action: 'next' }) };
+    $$('[data-npt]', overlay).forEach((b) => b.onclick = () => { if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; } return npAct[b.dataset.npt](b); });
     renderModes();
     sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}` : fmt((sk.value / 1000) * (np.duration_ms || 0))); });
     // (a seek refused puts the thumb and the time back where the song is)

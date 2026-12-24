@@ -266,6 +266,7 @@ function startStandInServer() {
       });
       console.log(`format matrix [${ENGINE} ${vp.name}]:`, JSON.stringify(codecs));
 
+      const flacBefore = standIn.flacRequests.length;
       await page.click('#iplay, #aplay, [data-act="play"]');
       const mediaResult = await until(async () => {
         return await page.evaluate(() => {
@@ -276,11 +277,15 @@ function startStandInServer() {
           return null;
         });
       }, 4000);
-      console.log(`library FLAC playback [${ENGINE} ${vp.name}]:`, JSON.stringify(mediaResult), `requests=${standIn.flacRequests.length}`);
-      check(standIn.flacRequests.length >= 1, `${ENGINE} [${vp.name}]: library FLAC requested over HTTP (count=${standIn.flacRequests.length}, range=${standIn.flacRequests[0]?.range})`);
+      const flacAdded = standIn.flacRequests.slice(flacBefore);
+      console.log(`library FLAC playback [${ENGINE} ${vp.name}]:`, JSON.stringify(mediaResult), `requests=${flacAdded.length}`);
+      check(flacAdded.length >= 1, `${ENGINE} [${vp.name}]: library FLAC requested over HTTP (count=${flacAdded.length}, range=${flacAdded[0]?.range})`);
+      if (isWebkit) {
+        check(!!codecs.flac, `${ENGINE} [${vp.name}]: WebKit reports FLAC codec support (canPlayType=${JSON.stringify(codecs.flac)})`);
+      }
       if (codecs.flac) {
         check(!!mediaResult && !mediaResult.err && mediaResult.ready >= 1, `${ENGINE} [${vp.name}]: library FLAC loaded/decoded cleanly (${JSON.stringify(mediaResult)})`);
-      } else {
+      } else if (!isWebkit) {
         console.log(`skip ${ENGINE} [${vp.name}]: canPlayType('audio/flac') is empty in this headless runtime`);
       }
 
