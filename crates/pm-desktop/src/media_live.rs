@@ -67,7 +67,7 @@ struct State {
     native_focus_route: Option<u64>,
     native_request: u64,
     pushed: String,
-    session_diag: Option<(bool, String, &'static str, u64)>,
+    session_diag: Option<(bool, &'static str, &'static str, u64)>,
     art: Option<String>,
     /// The audio focus as last asked: held, and whether Android may duck it.
     focus: (bool, bool),

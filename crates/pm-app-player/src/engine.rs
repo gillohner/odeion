@@ -284,24 +284,29 @@ impl Page {
                     self.missed_seeks += u64::from(its_own);
                     return its_own.into();
                 }
-                // During a switch's HTTP open, or for the song before the new one, ignore the
-                // replaced song's error.
-                let before = self.started.is_some() && self.started != self.current;
-                if replacing_in_open || (message.starts_with("decode:") && before) {
-                    return false.into();
-                }
-                // A stream we ourselves cancelled for a new load that was then refused stops
-                // cleanly rather than reporting a mid-song network break.
+                // A stream we ourselves cancelled for a new load: stop the zone cleanly so an
+                // `ahead` track cannot start behind it. During Phase 1 of a switch (`replacing_in_open`)
+                // stay silent and keep `opening`; if the new load was already refused (`!replacing_in_open`),
+                // end cleanly without falsely marking `broke_at` or incrementing `ended`.
                 if message.starts_with("decode:")
                     && self.current.is_some()
                     && self.current == self.cancelled_item
                 {
                     self.cancelled_item = None;
-                    self.opening = None;
+                    self.breaking = true;
+                    if !replacing_in_open {
+                        self.opening = None;
+                    }
                     return Heard {
-                        tell: true,
+                        tell: !replacing_in_open,
                         stop: true,
                     };
+                }
+                // During a switch's HTTP open, or for the song before the new one, ignore the
+                // replaced song's error.
+                let before = self.started.is_some() && self.started != self.current;
+                if replacing_in_open || (message.starts_with("decode:") && before) {
+                    return false.into();
                 }
                 self.opening = None;
                 self.error = Some(message.clone());
@@ -454,7 +459,13 @@ impl AppPlayer {
 
     pub fn status(&self) -> Status {
         let z = self.zone_state();
-        let mut st = self.page().status(z.as_ref(), &*self.inner.output);
+        let mut p = self.page();
+        if let Some(z) = z.as_ref() {
+            let playing = z.now_playing.as_ref().map(|np| (np.item.id, np.position_ms));
+            p.note(playing, z.transport);
+        }
+        let mut st = p.status(z.as_ref(), &*self.inner.output);
+        drop(p);
         st.from_device = st.now_playing.is_some()
             && st
                 .url
@@ -524,6 +535,11 @@ impl AppPlayer {
             }
             self.inner.sources.cancel_zone_opens();
             p.cancelled_item = p.current;
+            if let Some((_, ahead_id)) = p.ahead.take() {
+                if let Some(z) = self.inner.zone.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    z.remove(ahead_id);
+                }
+            }
             p.loading = true;
             p.hold = false;
             p.want_ahead = ahead.map(str::to_string);
@@ -1009,6 +1025,9 @@ fn watch(player: Weak<Inner>, zone: &Zone) {
                                     return None;
                                 }
                                 pg.opening = None;
+                                pg.current = None;
+                                pg.ahead = None;
+                                pg.want_ahead = None;
                                 pg.generation += 1;
                                 if let Some(c) = pg.load_cancel.take() {
                                     c.cancel();
@@ -2607,6 +2626,8 @@ mod tests {
 
             match way {
                 Way::Refused => {
+                    let (uc, asked_c) = serve(b.clone(), "audio/wav", Mode::default());
+                    p.ahead(Some(&uc));
                     let (ur, _) = serve(b"<html>nope</html>".to_vec(), "text/html", Mode::default());
                     let err = p.load(&ur, 0, None).unwrap_err();
                     assert!(err.refused, "{err:?}");
@@ -2614,7 +2635,15 @@ mod tests {
                     let st = wait(&p, "refused settles", |s| {
                         !s.opening && s.transport == Transport::Stopped
                     });
-                    assert!(!st.opening && !st.broke, "{st:?}");
+                    assert!(
+                        !st.opening && !st.broke && st.ended == 0 && st.advanced == 0,
+                        "{st:?}"
+                    );
+                    assert!(
+                        st.url.as_deref() != Some(uc.as_str()),
+                        "cancelled song must not advance to ahead track: {st:?}"
+                    );
+                    let _ = asked_c;
                 }
                 Way::DidntOpen => {
                     let bad_now = Now::new(false);

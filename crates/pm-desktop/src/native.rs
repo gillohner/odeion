@@ -194,6 +194,19 @@ static LOGGED_HERE: AtomicBool = AtomicBool::new(false);
 /// Which 5 s stretch the position was last logged in.
 static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
+fn scrub_diag_error(err: &str, device_name: Option<&str>) -> String {
+    let mut s = err.to_string();
+    if let Some(name) = device_name.filter(|n| !n.is_empty()) {
+        s = s.replace(name, "usb");
+    }
+    for marker in [" is no longer where this phone plays", " was unplugged"] {
+        if let Some(pos) = s.find(marker) {
+            return format!("usb{}", &s[pos..]);
+        }
+    }
+    s
+}
+
 fn format_line(st: &Status, include_device_name: bool) -> String {
     let what = st
         .url
@@ -233,12 +246,22 @@ fn format_line(st: &Status, include_device_name: bool) -> String {
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default()
     };
+    let err = st.error.as_deref().map(|e| {
+        if include_device_name {
+            format!(" ({e})")
+        } else {
+            format!(
+                " ({})",
+                scrub_diag_error(e, st.device.as_ref().map(|d| d.name.as_str()))
+            )
+        }
+    });
     format!(
         "the app's own player: {} {what}{here}{}{}{}",
         state_label,
         path.unwrap_or_default(),
         dev.unwrap_or_default(),
-        st.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default(),
+        err.unwrap_or_default(),
     )
 }
 
@@ -700,6 +723,24 @@ mod tests {
         let diag = diag_line(&st);
         assert!(!diag.contains("FiiO"), "{diag}");
         assert!(diag.contains("to usb (BitPerfect, confirmed)"), "{diag}");
+        let gone_err = diag_line(&Status {
+            device: None,
+            error: Some("FiiO KA17 is no longer where this phone plays: paused".into()),
+            ..st.clone()
+        });
+        assert!(
+            !gone_err.contains("FiiO") && gone_err.contains("usb is no longer"),
+            "{gone_err}"
+        );
+        let unplug_err = diag_line(&Status {
+            device: None,
+            error: Some("FiiO KA17 was unplugged".into()),
+            ..st
+        });
+        assert!(
+            !unplug_err.contains("FiiO") && unplug_err.contains("usb was unplugged"),
+            "{unplug_err}"
+        );
     }
 
     #[test]

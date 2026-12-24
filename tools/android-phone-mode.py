@@ -594,7 +594,7 @@ def run_slow_load_bg(label, tid, track_title, album_title, search_term, expect_p
         # During a tap switch, #1307 cancels the old stream right away so AudioTrack may stop
         # while the engine enters `opening` (STATE_BUFFERING). Assert we actually stayed active.
         at_home_states = [m.group(1) for m in NATIVE.finditer(logcat()[mark_b:])]
-        if not at_home_states and not service_foreground():
+        if not any(s in ("opening", "playing") for s in at_home_states):
             raise RuntimeError(f"case not tested: {label} not active at HOME")
     with STATE_LOCK:
         finished_at_home = tid in MEDIA_FINISHED
