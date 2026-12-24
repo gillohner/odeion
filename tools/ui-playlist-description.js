@@ -164,6 +164,120 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
         } finally { await context.close(); }
       }
     }
+    // 4. Saved rename still confirms and redraws when the background list refresh fails
+    {
+      const at = '1280 rename with GET /playlists 500';
+      const renamed = { ...fx.detail, summary: { ...fx.summary, name: 'Renamed Mix' }, playlist: { ...fx.detail.playlist, name: 'Renamed Mix' } };
+      const run = await fx.create(browser, 1280, { collections: [fx.summary], fixtures: { '/playlists/c1': { body: withDesc(null) } } });
+      const { page, context, state } = run;
+      let failList = false;
+      await page.route('**/v1/playlists', (r) => {
+        if (r.request().method() === 'GET' && failList) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'List refresh failed' }) });
+        return r.fallback();
+      });
+      await page.route('**/v1/playlists/c1', (r) => {
+        if (r.request().method() === 'PUT') { failList = true; state.fixtures = { '/playlists/c1': { body: renamed } }; }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plmore');
+        await page.click('#plmore');
+        await page.waitForSelector('.menu');
+        await page.locator('.menu').getByText('Rename…').click();
+        await page.waitForSelector('dialog.dialog[open] [data-field]');
+        await page.locator('dialog.dialog[open] [data-field]').fill('Renamed Mix');
+        await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
+        await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.trim() === 'Renamed Mix', null, { timeout: 5000 }).catch(() => {});
+        const h1 = await page.evaluate(() => document.querySelector('#main h1')?.textContent.trim() || '');
+        const toastMsg = await page.evaluate(() => document.querySelector('#toast')?.textContent.trim() || '');
+        const toastErr = await page.evaluate(() => !!document.querySelector('#toast.error'));
+        check(h1 === 'Renamed Mix' && /Renamed to “Renamed Mix”/.test(toastMsg) && !toastErr, `${at}: heading updated and confirmation shown (${h1}, "${toastMsg}", err=${toastErr})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+      } finally { await context.close(); }
+    }
+    // 5. Emptying description while user moves focus during slow save keeps user's chosen focus
+    {
+      const at = '1280 clear description while focus moved';
+      const run = await fx.create(browser, 1280, { collections: [fx.summary], fixtures: { '/playlists/c1': { body: withDesc(WORDS) } } });
+      const { page, context, state } = run;
+      let releasePut; const putStarted = new Promise((res) => { releasePut = res; }); let holdResolve;
+      await page.route('**/v1/playlists/c1', async (r) => {
+        if (r.request().method() === 'PUT') {
+          state.fixtures = { '/playlists/c1': { body: withDesc('') } };
+          releasePut();
+          await new Promise((res) => { holdResolve = res; });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#pldesc');
+        await page.focus('#pldesc');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.dialog[open] [data-field]');
+        await page.locator('dialog.dialog[open] [data-field]').fill('');
+        await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).press('Enter');
+        await putStarted;
+        await page.locator('.topbar').click({ position: { x: 200, y: 4 } }); // user click outside #main leaves activeElement on BODY
+        holdResolve();
+        await page.waitForFunction(() => !document.querySelector('#pldesc'), null, { timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(100);
+        const focusTag = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(focusTag === 'BODY', `${at}: focus is not pulled back to #plmore after user clicked elsewhere (${focusTag})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+      } finally { await context.close(); }
+    }
+    // 6. Navigating away while slow Rename PUT is in flight does not fire a late render() on the new page
+    {
+      const at = '1280 navigate away while slow rename PUT is in flight';
+      const c2 = { id: 'c2', name: 'Other Mix', items: 0, covers: [], visibility: 'private', synced: false, layout: 'list' };
+      const c2Detail = { summary: c2, playlist: { ...c2, items: [] }, tracks: [], entries: [], local_tracks: [] };
+      const renamed = { ...fx.detail, summary: { ...fx.summary, name: 'Renamed Mix' }, playlist: { ...fx.detail.playlist, name: 'Renamed Mix' } };
+      const run = await fx.create(browser, 1280, {
+        collections: [fx.summary, c2],
+        fixtures: {
+          '/playlists/c1': { body: withDesc(null) },
+          '/playlists/c2': { body: c2Detail },
+          '/playlists/c2/play-from': { body: { order: { order: ['library'], services: [] }, own_order: false, items: [] } },
+        },
+      });
+      const { page, context, state } = run;
+      let releasePut; const putStarted = new Promise((res) => { releasePut = res; }); let holdPut;
+      let c2Reads = 0;
+      await page.route('**/v1/playlists/c2', (r) => {
+        if (r.request().method() === 'GET') c2Reads++;
+        return r.fallback();
+      });
+      await page.route('**/v1/playlists/c1', async (r) => {
+        if (r.request().method() === 'PUT') {
+          state.fixtures = { ...state.fixtures, '/playlists/c1': { body: renamed } };
+          releasePut();
+          await new Promise((res) => { holdPut = res; });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plmore');
+        await page.click('#plmore');
+        await page.waitForSelector('.menu');
+        await page.locator('.menu').getByText('Rename…').click();
+        await page.waitForSelector('dialog.dialog[open] [data-field]');
+        await page.locator('dialog.dialog[open] [data-field]').fill('Renamed Mix');
+        await page.locator('dialog.dialog[open]').getByRole('button', { name: 'Save' }).click();
+        await putStarted;
+        await page.click('[data-back="playlists"]');
+        await page.waitForSelector('[data-pl="c2"]');
+        await page.click('[data-pl="c2"]');
+        await page.waitForFunction(() => document.querySelector('#main h1')?.textContent.trim() === 'Other Mix', null, { timeout: 5000 });
+        const readsBefore = c2Reads;
+        holdPut();
+        await page.waitForTimeout(250);
+        check(c2Reads === readsBefore, `${at}: late PUT completion does not re-render /playlist/c2 (${readsBefore} vs ${c2Reads})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' ')}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

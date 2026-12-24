@@ -472,10 +472,21 @@
             const r = await choiceDialog({ title: key === 'name' ? 'Rename collection' : 'Collection description', field: { label, value: value || '' }, choices: [{ label: 'Save', value: 'save', primary: true }] });
             if (!r) return;
             if (key === 'name' && !r.text) { toast('Give the collection a name', 'error'); return; }
-            try { await api('PUT', `/playlists/${d.summary.id}`, { [key]: r.text }); state.playlists = await api('GET', '/playlists'); toast(key === 'name' ? `Renamed to “${r.text}”` : 'Description saved'); await render();
+            const gen = navGen;
+            let acted = false;
+            const mark = (e) => { if (!e.repeat) acted = true; };
+            if (key === 'description') for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+            try {
+              await api('PUT', `/playlists/${d.summary.id}`, { [key]: r.text });
+              state.playlists = await api('GET', '/playlists').then((x) => { state.playlistsFailed = false; return x; }, () => { state.playlistsFailed = false; return Array.isArray(state.playlists) ? state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: r.text } : p)) : []; });
+              toast(key === 'name' ? `Renamed to “${r.text}”` : 'Description saved');
+              if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+              await render();
               // (a description emptied with its Edit takes its section away, and Edit with it: the
               // focus goes on to the collection's ⋯, where Add a description… is, not to the page)
-              const fa = document.activeElement; if (key === 'description' && (!fa || fa === document.body) && state.view === 'playlist' && state.viewArg === plId) { const to = $('#pldesc') || $('#plmore'); if (to) to.focus({ preventScroll: true }); } } catch (er) { toast(er.message, 'error'); }
+              if (key === 'description' && !acted && gen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) { const to = $('#pldesc') || $('#plmore'); if (to) to.focus({ preventScroll: true }); }
+            } catch (er) { toast(er.message, 'error'); }
+            finally { if (key === 'description') for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
           $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [{ label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },

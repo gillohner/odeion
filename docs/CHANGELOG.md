@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Renaming or describing a collection now confirms and updates even when refreshing the collections list fails, and keeps your focus where you moved it.** Emptying a description while moving elsewhere no longer pulls keyboard focus back to More. On song, album, and artist pages, expanding more sources without links moves keyboard focus forward instead of jumping backwards or dropping it. Tests: `tools/ui-playlist-description.js`, `tools/ui-item-links.js`.
+
 ### 2026-12-24
 
 - **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.

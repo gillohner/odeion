@@ -383,6 +383,72 @@ async function albumColumnWidened(browser) {
   } finally { await run.context.close(); }
 }
 
+async function concertAndSourceMore(browser, width) {
+  const artistExtra = {
+    related: [], similar: [], collections: null,
+    concerts: [{ title: 'Live at Paradiso', description: 'Amsterdam', site: 'ra.co', page: 'https://ra.co/events/99' }],
+  };
+  const songUnhealthy = {
+    ...songPage, id: 'lib-1',
+    link: 'https://example.com/song-1',
+    also_on: [{ source: 'bandcamp', label: 'Bandcamp', page: null, url: null, uri: null }],
+  };
+  const run = await fx.create(browser, width, {
+    fixtures: {
+      ...fixtures,
+      '/item/artist/lib-11': { body: plain('artist', 'lib-11', 'Sefa') },
+      '/item/artist/lib-11/extras': { body: artistExtra },
+      '/item/song/lib-1': { body: songUnhealthy },
+      '/play-order': { body: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] } },
+    },
+  });
+  const { page, state } = run;
+  const where = `concert & srcmore ${width}`;
+  try {
+    await page.addInitScript(() => {
+      window.__openedUrls = [];
+      window.open = (u) => { window.__openedUrls.push(u); return null; };
+    });
+    await fx.go(page, '/artist/lib-11');
+    const row = page.locator('[data-iconcert="0"]');
+    await row.waitFor();
+    const attrs = await row.evaluate((el) => ({ tabIndex: el.tabIndex, role: el.getAttribute('role') }));
+    assert.deepEqual(attrs, { tabIndex: 0, role: 'link' }, `${where}: concert row has role="link" and tabindex="0"`);
+    await tabOnto(page, '[data-iconcert="0"]', where);
+    await page.keyboard.press('Enter');
+    const opened = await page.evaluate(() => window.__openedUrls);
+    assert.deepEqual(opened, ['https://ra.co/events/99'], `${where}: Enter on concert row opens concert URL`);
+
+    await fx.go(page, '/song/lib-1');
+    const smore = page.locator('[data-srcmore]');
+    await smore.waitFor();
+    await smore.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('[data-srcmore]'), null, { timeout: 3000 });
+    const afterFocus = await page.evaluate(() => {
+      const a = document.activeElement;
+      return { id: a && a.id, isBody: !a || a === document.body, inMain: !!(document.querySelector('#main')?.contains(a)) };
+    });
+    assert.equal(afterFocus.isBody, false, `${where}: expanding more sources without inner links does not drop focus to body`);
+    assert.equal(afterFocus.id, 'iglobal', `${where}: expanding more sources moves focus forward to #iglobal instead of backwards (${JSON.stringify(afterFocus)})`);
+
+    // When #iglobal is absent and #iplay is disabled (unavailable), focus lands on #izone instead of skipping to #imore
+    await page.route('**/v1/item/song/lib-1', (r) => r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...songUnhealthy, song_uri: null, link: null, unavailable: 'Not available' }),
+    }));
+    await fx.go(page, '/song/lib-1');
+    await smore.waitFor();
+    await smore.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('[data-srcmore]'), null, { timeout: 3000 });
+    const unavailFocus = await page.evaluate(() => document.activeElement?.id || '');
+    assert.equal(unavailFocus, 'izone', `${where}: unavailable song moves focus forward to #izone instead of skipping to #imore (${unavailFocus})`);
+    assert.deepEqual(state.errors, [], `${where}: no page errors`);
+  } finally { await run.context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0; let passed = 0;
@@ -399,6 +465,7 @@ async function albumColumnWidened(browser) {
       await run(`${width}: unknown service address`, () => unknownSource(browser, width, false));
       await run(`${width}: breadcrumb links`, () => crumbLinks(browser, width));
       await run(`${width}: Songs album link`, () => albumColumn(browser, width));
+      await run(`${width}: concert row & more sources focus`, () => concertAndSourceMore(browser, width));
     }
     await run('390 → 1280: Songs album link after widening', () => albumColumnWidened(browser));
     for (const width of [360, 412]) await run(`${width} phone: unknown service address`, () => unknownSource(browser, width, true));

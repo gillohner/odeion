@@ -363,7 +363,7 @@
           $$('[data-vplay]', main).forEach((b) => b.onclick = () => { const v = pg.versions[Number(b.dataset.vplay)]; return playVersion(v, b, (v.label || '').split(' · ')[0]); });
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playVersion(pg.also_on[Number(b.dataset.aplay)], b));
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));
-          const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); const first = $('a[href], button', rest); if (first) first.focus(); };
+          const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const had = keyedLast && document.activeElement === smore; const rest = smore.nextElementSibling; rest.hidden = false; smore.remove(); if (!had) return; const first = [...$$('a[href], button', rest), ...$$('#iglobal, #htags button, .actions button', main)].find((el) => shown(el) && !el.disabled); if (first) first.focus(); };
           $$('[data-vpage]', main).forEach((a) => a.onclick = inAppClick(() => setView('item', { kind, id: pg.versions[Number(a.dataset.vpage)].page })));
           // (the keyboard's way is the row's link; words selected in the row don't open it)
           $$('[data-vrow]', main).forEach((r) => r.onclick = (e) => { const s = getSelection(); if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (String(s) && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return; setView('item', { kind, id: pg.versions[Number(r.dataset.vrow)].page }); });
