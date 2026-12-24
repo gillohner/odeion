@@ -4,10 +4,21 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
-- **Renaming or describing a collection now confirms and updates even when refreshing the collections list fails, and keeps your focus where you moved it.** Emptying a description while moving elsewhere no longer pulls keyboard focus back to More. On song, album, and artist pages, expanding more sources without links moves keyboard focus forward instead of jumping backwards or dropping it. Tests: `tools/ui-playlist-description.js`, `tools/ui-item-links.js`.
-
 ### 2026-12-24
 
+- **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
+- **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
+- ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.
+- **A renamed collection has its new name everywhere, also when the list of collections can't be read again.** If you click elsewhere while a description is being saved, the focus stays there. Test: `tools/ui-playlist-description.js`.
+- **On a song's page, *more* in the source line hands the keyboard's place on to the next button.** Test: `tools/ui-item-links.js`.
+- **A song that isn't matched yet has *Match* on its page.** It asks which song it is, and the keyboard goes on to the song's tags. Test: `tools/ui-phone-song-match-and-tag-focus.js`.
+- **After you add a tag, the keyboard's place goes to Try again when your tags can't be read.** On a phone, the keyboard shows *Done* in the tag box. Test: `tools/ui-phone-song-match-and-tag-focus.js`.
+- **Play is off in a collection with no songs,** also in the bar at the top while you scroll. Test: `tools/ui-phone-playlist-empty-and-shared.js`.
+- **When a source filter in a collection goes away, the keyboard's place goes to another filter or to a song.** Test: `tools/ui-phone-playlist-empty-and-shared.js`.
+- **A collection you saved a copy of is in *Add to collection* right away.** An empty shared collection says *Nothing to play yet*. Test: `tools/ui-phone-shared-copy.js`.
+- **In Albums, Try again shows that it is reading your bookmarks** and asks only once. The keyboard's place then goes to the first album, or to the Bookmarks filter. Test: `tools/ui-library-sort.js`.
+- **A tag you put on your whole library is suggested on song pages right away.** Test: `tools/ui-library-add-steady.js`.
+- **In Safari, TIDAL and Qobuz songs start while they still load,** when the node knows how long the file is. Before, Safari waited for the whole file. Safari's short first request no longer ends the download of the song it is about to play. Songs whose length isn't known yet start as before. Tests: in `crates/pm-api/src/growing.rs`.
 - **Shared Pubky collections open and play wherever they show up.** On tag pages, Home and *Tagged alike on Pubky*, a collection someone shares opens its page here, and Play plays its songs. Search opens its page too. Before, neither worked. Songs that play only elsewhere are left out, and the message says how many. A post that is no collection says so. Test: `tools/ui-phone-shared-discovery.js`.
 - **Songs under *On this node only* can be identified from their menu.** *Which song is this?…* is there now instead of *Wrong match?…*. The song moves to the collection's Songs, and the keyboard's place goes with it. Test: `tools/ui-playlist-local-only.js`.
 - **Add to collection shows the new count and order right away** when you add again, from a menu or with Select. Test: `tools/ui-collection-picker-first.js`.
