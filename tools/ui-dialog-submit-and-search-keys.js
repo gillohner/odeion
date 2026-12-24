@@ -259,6 +259,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       await page.locator('.popover.menu .pop-item').filter({ hasText: 'Add a description' }).click();
       await page.waitForSelector('dialog[open] [data-field]');
       await page.fill('dialog[open] [data-field]', 'Late night ambient mix');
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the rename's error may still be there: errors stay 2.5 s)
       await page.locator('dialog[open] .choice').filter({ hasText: 'Save' }).click();
       await until(() => page.evaluate(() => /Collection save failed/.test((document.querySelector('#toast') || {}).textContent || '')));
       check(await page.evaluate(() => !!document.querySelector('dialog[open]') && document.querySelector('dialog[open] [data-field]').value === 'Late night ambient mix'),

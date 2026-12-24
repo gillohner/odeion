@@ -180,6 +180,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await rForm.locator('textarea').fill('A keyboard reply');
         await rForm.locator('button').focus();
         failPost = true;
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the first post's error says the same words and may still be there)
         await page.keyboard.press('Enter');
         await page.locator('.toast.error', { hasText: 'Homeserver busy' }).waitFor();
         check(await page.evaluate(() => document.activeElement?.matches('#icomments .comment-sub > form.comment-form button')), `${at}: failed reply Post keeps focus on reply Post`);

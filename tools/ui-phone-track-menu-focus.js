@@ -391,6 +391,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await pickMenuItemByKey(page, 'Remove from library');
     await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
     await page.locator('dialog[open] button.choice.primary').focus();
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (the first Remove said the same words)
     await page.keyboard.press('Enter');
     await until(() => gone1 > gone0); await said(page, 'emoved');
     listGate = null;
