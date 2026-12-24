@@ -276,6 +276,26 @@ async function runListener(browser, width) {
   await c2.context.close();
 }
 
+// The keyboard is on + while Pubky's tags are read, and Pubky doesn't answer: + keeps it, so Enter opens the tag box
+async function runPlusKept(browser, width) {
+  const where = `song ${width}px, on + while Pubky fails`;
+  const ctx = await setup(browser, width, 'song', 'lib-1', { pubTags: [] });
+  const { page, state } = ctx;
+  const g = gate(); ctx.pubHold = g.p; const was = ctx.pubAsks;
+  await page.reload();
+  await page.waitForSelector(`${GROUP} [data-htag-plus]`);
+  for (let i = 0; i < 100 && ctx.pubAsks === was; i++) await page.waitForTimeout(50);
+  check(!(await groupState(page)).pub, `${where}: Pubky hasn't answered yet`);
+  await page.focus(`${GROUP} [data-htag-plus]`);
+  g.go();
+  await page.waitForSelector(PUB);
+  check(await focusOn(page, `${GROUP} [data-htag-plus]`), `${where}: the focus is on + still (${(await groupState(page)).focus})`);
+  await page.keyboard.press('Enter');
+  check(await focusOn(page, `${GROUP} input[data-htag-add="song"]`), `${where}: Enter opens the tag box (${(await groupState(page)).focus})`);
+  check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+  await ctx.context.close();
+}
+
 // A draft input open in the group hides `+`: when Pubky Try again is pressed via keyboard and
 // disappears, focus must land on the newly loaded tag (or on the visible draft input when no tags
 // came back), never on the hidden `+`.
@@ -312,6 +332,7 @@ async function runDraftPubRetry(browser, width) {
     await runSending(browser, 768);
     await runSending(browser, 1280, 200);
     await runDraftPubRetry(browser, 1280);
+    await runPlusKept(browser, 1280);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

@@ -89,7 +89,8 @@ async function checkLocalMenuAndIdentify(browser) {
 
     // 2. Keyboard cancel keeps focus on #pllocal [data-smore="0"]; identify promotes to #plsongs and focuses promoted song
     let promoted = false;
-    let delayPlaylist = false;
+    let holdPlaylist = null; let openPlaylist = () => {}; let held = 0;
+    const holdReads = (ctx) => ctx.route(/\/v1\/playlists\/lo(\?|$)/, async (r) => { if (holdPlaylist) { held++; await holdPlaylist; } return r.fallback(); });
     const promotedTrack = { ...local[0], title: 'Matched Tape 1', mbid: REC1, canonical_uri: REC_URI };
     const dynFixtures = {
       ...fixtures,
@@ -98,7 +99,8 @@ async function checkLocalMenuAndIdentify(browser) {
       '/playlists/lo': { get body() { return promoted ? listOf('lo', [promotedTrack], local.slice(1)).fixtures['/playlists/lo'].body : fixtures['/playlists/lo'].body; } },
       '/playlists/lo/play-from': { get body() { return pfOf(promoted ? [promotedTrack] : []); } },
     };
-    const { context, page, state } = await fx.create(browser, width, { fixtures: dynFixtures, delay: (v) => (v === '/playlists/lo' && delayPlaylist ? 250 : 0), collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    const { context, page, state } = await fx.create(browser, width, { fixtures: dynFixtures, collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    await holdReads(context);
     const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
     await fx.go(page, '/playlist/lo');
     await page.waitForSelector('#pllocal [data-smore="0"]');
@@ -114,38 +116,45 @@ async function checkLocalMenuAndIdentify(browser) {
     await openMenuByKey(page, '#pllocal [data-smore="0"]');
     check(await pickWhichSongMenu(page), `${tag}: keyboard re-opens Which song is this?…`);
     await page.waitForSelector('dialog[open] .choice.primary');
-    promoted = true;
+    promoted = true; holdPlaylist = new Promise((res) => { openPlaylist = res; });
     await page.keyboard.press('Enter');
     const acceptHit = await until(() => state.hits.some((h) => h.v === '/library/suggestions/1/accept' && h.m === 'POST'));
     check(acceptHit, `${tag}: accepting suggestion calls POST /library/suggestions/1/accept`);
-    const promotedFocus = await until(() => page.evaluate((isPhone) => {
+    // The node moves the song at its next read, so the places below it shift: no Remove by place until the new list is here
+    const still = await until(() => held > 0 && page.evaluate(() => document.querySelector('#pllocal').inert && document.querySelectorAll('#pllocal .srow').length === 3));
+    check(still, `${tag}: the rows take no press while the collection is read again`);
+    await page.evaluate(() => { const b = document.querySelector('#pllocal [data-lrm="0"]'); const r = b.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); if (at && b.contains(at)) b.click(); });
+    check(!state.hits.some((h) => h.m === 'DELETE'), `${tag}: Remove on a row there removes nothing`);
+    holdPlaylist = null; openPlaylist();
+    const promotedFocus = await until(() => page.evaluate(() => {
       const a = document.activeElement;
       const row = document.querySelector('#plsongs [data-tid="101"]');
       if (!a || !row || !row.contains(a)) return false;
-      return isPhone ? a.matches('[data-smore]') : a.matches('[data-ssong]');
-    }, phone));
-    check(promotedFocus, `${tag}: focus moves onto promoted row 101 in #plsongs (${phone ? '[data-smore]' : '[data-ssong]'})`);
+      return a.matches('[data-smore]');
+    }));
+    check(promotedFocus, `${tag}: focus moves onto promoted row 101 in #plsongs ([data-smore])`);
     const postCounts = await page.evaluate(() => ({ songs: document.querySelectorAll('#plsongs .srow').length, local: document.querySelectorAll('#pllocal .srow').length }));
     check(postCounts.songs === 1 && postCounts.local === 2, `${tag}: track 101 moved from On this node only (${postCounts.local}) to Songs (${postCounts.songs})`);
     check(!errors.length, `${tag}: no page errors during identify`);
     await context.close();
 
     // 3. User-acted-elsewhere guard during slow playlist re-render after identify
-    promoted = false;
-    delayPlaylist = false;
-    const { context: c2, page: p2 } = await fx.create(browser, width, { fixtures: dynFixtures, delay: (v) => (v === '/playlists/lo' && delayPlaylist ? 250 : 0), collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    promoted = false; held = 0;
+    const { context: c2, page: p2 } = await fx.create(browser, width, { fixtures: dynFixtures, collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    await holdReads(c2);
     await fx.go(p2, '/playlist/lo');
     await p2.waitForSelector('#pllocal [data-smore="0"]');
     await openMenuByKey(p2, '#pllocal [data-smore="0"]');
     await pickWhichSongMenu(p2);
     await p2.waitForSelector('dialog[open] .choice.primary');
-    promoted = true;
-    delayPlaylist = true;
+    promoted = true; holdPlaylist = new Promise((res) => { openPlaylist = res; });
     await p2.keyboard.press('Enter');
-    await until(() => p2.evaluate(() => !document.querySelector('dialog[open]')));
+    await until(() => held > 0);
     await p2.locator('#plmore').focus();
     await p2.keyboard.press('Shift');
-    await until(() => p2.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 1));
+    check(await p2.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 0), `${tag}: the collection is still being read`);
+    holdPlaylist = null; openPlaylist();
+    check(await until(() => p2.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 1 && !document.querySelector('#pllocal').inert)), `${tag}: the song is in Songs, and the rows take presses again`);
     await sleep(80);
     const stayedOnMore = await p2.evaluate(() => document.activeElement?.id === 'plmore');
     check(stayedOnMore, `${tag}: focus stays on #plmore when user acted during slow redraw`);

@@ -157,7 +157,7 @@
             // page's place (Back goes where search was opened from). A playlist gone or a homeserver that
             // doesn't answer still says so here. (the box changed meanwhile: its own text decides; emptied
             // on a phone, the Search tab's empty page, as emptying it there gives)
-            if (e.status === 422) notPlaylists.set(`${a.user}/${a.id}`, Date.now());
+            if (e.status === 422) noPlaylist(a);
             if (a.q && e.status === 422) {
               const sb = $('#search'); const typed = sb && document.activeElement === sb ? sb.value.trim() : a.q;
               if (typed === a.q) {
@@ -186,13 +186,11 @@
             // One its owner deleted or made private again (an old link or bookmark) says so in words, not
             // "no shared playlist with that id", and offers no Try again: asking again can't bring it
             // back. A homeserver that doesn't answer keeps its Try again.
-            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This collection isn’t shared any more.</div>' : e && e.status === 422 ? '<div class="notice" role="status" data-gone>This post is not a collection.</div>' : failedHtml(e)); break;
+            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? `<div class="notice" role="status" data-gone>${SHARED_GONE}</div>` : e && e.status === 422 ? `<div class="notice" role="status" data-gone>${SHARED_NONE}</div>` : failedHtml(e)); break;
           }
           if (!live()) return;
           state.itemTitle = sp.summary.name;
-          // A web page or a post plays nowhere: its card, in its place (review of #155, M4)
-          const cardOf = (k) => { const e = sp.entries && sp.entries[k]; if (!e || (e.kind !== 'link' && e.kind !== 'post')) return null; return { no: k + 1, card: true, title: (() => { try { return new URL(e.uri).hostname.replace(/^www\./, ''); } catch { return e.uri; } })(), page: e.uri }; };
-          const songs = sp.play_from.items.map((r, k) => { const card = cardOf(k); if (card) return card; const lib = r.plays_from && r.plays_from.service === 'library'; return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services') }; });
+          const songs = sharedSongs(sp);
           const playable = songs.filter((t) => !t.unavailable && !t.card);
           const songCount = songs.filter((t) => !t.card).length; const linkCount = songs.length - songCount;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
@@ -284,7 +282,7 @@
           // checked against: a read that also brings another device's change asks again, so a song
           // added in it gets its name and where it plays. A page opened afresh asks again)
           const listIs = (uris) => !!uris && uris.length === d.playlist.items.length && uris.every((u, k) => u === d.playlist.items[k].uri);
-          const pfReread = again && !!cachedPf && !pfFits && !mine && listIs(state.plPf.reread);
+          const pfReread = again && !!cachedPf && !pfFits && !mine && listIs(state.plPf && state.plPf.reread);
           const pfAfterRead = !!cachedPf && !pfFits && !mine && !pfReread;
           if (pfAfterRead) pfP = askPf();
           let pf = (pfFits && cachedPf) || (pfMoved ? undefined : await Promise.race([pfP, new Promise((r) => setTimeout(() => r(undefined), 1200))]));
@@ -445,7 +443,18 @@
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
           // Playlist rows can also be removed together (highest index first, so positions hold)
           enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
-          if (localSongs.length) bindSongRows($('#pllocal'), localSongs, { unmatched: true });
+          // (a song on this node only that is identified joins the Songs card with the next read, so the songs
+          // after it move up a place: no change by place until then, plWrite. The focus follows the song)
+          const identifyLocal = async (k) => {
+            const done = await whichSong(d.local_tracks[k]); if (!done) return;
+            toast(`Identified: ${songTitle(done)}`); state.plPf = null;
+            if (state.view !== 'playlist' || state.viewArg !== plId) return;
+            const at = document.activeElement; // (the ⋯ the dialog gave the focus back to; not where they went since)
+            const uri = trackHasId(done) && at && at.matches(`#pllocal [data-smore="${k}"]`) ? uriOf('song', trackPageId(done)) : null;
+            const uris = d.playlist.items.map((it) => it.uri);
+            return plWrite(plId, async () => {}, uri ? plSongFocus('plsongs', [...uris, uri], uris.length, PL_MORE) : null);
+          };
+          if (localSongs.length) bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); return plWrite(plId, (signal) => api('DELETE', `/playlists/${d.summary.id}/local/${b.dataset.lrm}`, undefined, { signal }), document.activeElement === b ? plNextFocus('pllocal', localKeys, Number(b.dataset.lrm), 'button[data-lrm]') || plSongFocus('plsongs', keys, keys.length - 1, PL_MORE) : null); });
           // Cards (web pages, posts) play nowhere: Play and Shuffle play the songs around them

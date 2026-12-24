@@ -166,7 +166,8 @@
     }
     return { acted: () => acted, stop: () => ctl && ctl.abort() };
   };
-  const retryPage = (draw) => {
+  // (`pick`: a better place than the heading, when the page could be read)
+  const retryPage = (draw, pick = null) => {
     const had = main.contains(document.activeElement); const gen = navGen;
     const act = watchAct(had);
     const out = draw();
@@ -174,7 +175,8 @@
       act.stop();
       if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
       const b = [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
-      if (b) b.focus({ preventScroll: true }); else focusPage();
+      const to = b || (pick && pick());
+      if (!to) focusPage(); else if (/^H\d$/.test(to.tagName)) focusPage(to); else to.focus({ preventScroll: true });
     };
     Promise.resolve(out).then(place, place);
     return out;

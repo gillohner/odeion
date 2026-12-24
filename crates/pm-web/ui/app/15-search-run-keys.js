@@ -214,6 +214,7 @@
   // (a node updated meanwhile may read that form)
   const notPlaylists = new Map(); const NOT_PL_MS = 600000;
   const notPlaylist = (key) => Date.now() - (notPlaylists.get(key) ?? -Infinity) < NOT_PL_MS;
+  const noPlaylist = (ref) => { notPlaylists.set(`${ref.user}/${ref.id}`, Date.now()); };
   // The services a search can go to, as the source chips show them: switched on, searching, set up
   const searchServices = () => (state.sources || []).filter((x) => x.enabled !== false && (!x.features || x.features.includes('search')) && !/^not configured/.test(x.status) && x.status !== 'needs_config' && x.status !== 'browser');
   // A source a search can't go to here: Library or Pubky where not offered; in the app with no node,
@@ -241,7 +242,7 @@
     // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
     // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
     // known to be none is searched at once, notPlaylists. A reload of its search takes its entry)
-    const post = !/[?#]/.test(q) ? sharedCollectionRef(q.replace(/\/+$/, '')) : null;
+    const post = /\/posts\/[^\s/?#]+\/?$/.test(q) ? sharedCollectionRef(q) : null;
     if (post && canOpenShared() && !notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');

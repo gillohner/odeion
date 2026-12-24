@@ -258,19 +258,15 @@
           // Either redraws the page: the keyboard stays there, on the next × (the one before for the
           // last), or on the heading once one tag is left and the row is gone
           const redraw = (b, rest) => {
-            const focused = document.activeElement === b; const i = labels.indexOf(b.dataset.tagRm);
-            const targetArg = rest.join(',');
-            let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
-            if (focused) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true });
-            const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
-            return setView('tag', targetArg, 'replace').then(() => {
-              clear();
-              if (!focused || acted || !lostFocus() || state.view !== 'tag' || state.viewArg !== targetArg) return;
+            const focused = document.activeElement === b; const i = labels.indexOf(b.dataset.tagRm); const arg = rest.join(',');
+            const drawn = setView('tag', arg, 'replace'); const act = watchAct(focused); // (after it: a page opened ends the watch)
+            return drawn.then(() => {
+              if (!focused || act.acted() || !lostFocus() || state.view !== 'tag' || state.viewArg !== arg) return;
               const next = rest.length > 1 && i >= 0 ? rest[Math.min(i, rest.length - 1)] : null;
               const to = (next != null && $$('[data-tag-rm]', main).find((x) => x.dataset.tagRm === next)) || $('.page-head h2', main);
               if (!to) return;
               if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true });
-            });
+            }).finally(act.stop);
           };
           $$('[data-tag-rm]', main).forEach((b) => b.onclick = () => redraw(b, labels.filter((l) => l !== b.dataset.tagRm)));
           $$('[data-tag-solo]', main).forEach((b) => b.onclick = () => redraw(b, [b.dataset.tagSolo]));

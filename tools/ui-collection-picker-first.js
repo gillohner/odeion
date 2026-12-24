@@ -35,6 +35,12 @@ async function openPicker(page, phone) {
     return { placeholder: q.placeholder, label: q.getAttribute('aria-label'), row: d.querySelector('[data-ppnew]').textContent.trim(), listed: d.querySelectorAll('[data-ppi]').length };
   });
 }
+// Presses (`press`) and waits until the page has said `words`
+const says = async (page, words, press) => {
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await press();
+  await page.waitForFunction((w) => document.querySelector('#toast').textContent.includes(w), words);
+};
 const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' && h.v === '/playlists').map((h) => { try { return JSON.parse(h.body).name; } catch { return null; } });
 
 (async () => {
@@ -109,9 +115,7 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
         await page.waitForSelector('dialog[open] [data-ppi]');
         // c2 ("Newer mix", updated_at 200) is first (ppi=0), c1 ("Older mix", updated_at 100) is second (ppi=1)
-        await tap('dialog[open] [data-ppi="1"]');
-        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        await page.waitForTimeout(200);
+        await says(page, 'Added to “Older mix”', () => tap('dialog[open] [data-ppi="1"]'));
         // Reopen picker without navigating to /playlists: c1 should now be first with 3 items
         await tap('#main .track [data-act="more"]');
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
@@ -130,9 +134,7 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await tap('.selbar [data-sel="playlist"]');
         await page.waitForSelector('dialog[open] [data-ppi]');
         const newerBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Newer mix' }).first();
-        await (phone ? newerBtn.tap() : newerBtn.click());
-        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        await page.waitForTimeout(200);
+        await says(page, 'added to “Newer mix”', () => (phone ? newerBtn.tap() : newerBtn.click()));
         await tap('#isongs [data-selstart]');
         await page.locator('#isongs .selbox input').first().check();
         await tap('.selbar [data-sel="playlist"]');
@@ -167,9 +169,7 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await tap('.selbar [data-sel="playlist"]');
         await page.waitForSelector('dialog[open] [data-ppi]');
         const olderBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Older mix' }).first();
-        await (phone ? olderBtn.tap() : olderBtn.click());
-        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        await page.waitForTimeout(200);
+        await says(page, 'Failed uris', () => (phone ? olderBtn.tap() : olderBtn.click()));
         await tap('.selbar [data-sel="playlist"]');
         await page.waitForSelector('dialog[open] [data-ppi]');
         const partialRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
@@ -187,13 +187,38 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForSelector('dialog[open] [data-ppi]');
         state.collections = [{ ...cOlder, items: 4, updated_at: 500 }, { ...cNewer, items: 7, updated_at: 600 }];
         const fbBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Newer mix' }).first();
-        await (phone ? fbBtn.tap() : fbBtn.click());
-        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await says(page, 'Added to “Newer mix”', () => (phone ? fbBtn.tap() : fbBtn.click()));
         await tap('#main .track [data-act="more"]');
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
         await page.waitForSelector('dialog[open] [data-ppi]');
         const fbRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
         check(fbRefreshed.length === 2 && fbRefreshed[0].name === 'Newer mix' && /7 items/.test(fbRefreshed[0].sub), `${at} summary-less POST awaits /playlists refresh (${JSON.stringify(fbRefreshed)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 9. a collection deleted while songs are being added to it: the add's late answer doesn't put it back
+        let letAdd; const held = new Promise((res) => { letAdd = res; }); let asked = false;
+        await page.unroute('**/v1/playlists/c1/items');
+        await page.route('**/v1/playlists/c1/items', async (r) => { asked = true; await held; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...cOlder, items: 9, updated_at: 900 } }) }); });
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const gone = page.locator('dialog[open] [data-ppi]', { hasText: 'Older mix' }).first();
+        await (phone ? gone.tap() : gone.click());
+        for (let i = 0; i < 100 && !asked; i++) await page.waitForTimeout(50);
+        state.collections = [{ ...cNewer, items: 7, updated_at: 600 }];
+        await page.evaluate(() => { history.pushState({ v: 'playlists', depth: 1 }, '', '/playlists'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForFunction(() => /Newer mix/.test(document.querySelector('#main').textContent) && !/Older mix/.test(document.querySelector('#main').textContent));
+        await says(page, 'Added to “Older mix”', async () => letAdd());
+        await page.evaluate(() => { history.pushState({ v: 'tracks', depth: 2 }, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const after = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi] .name')].map((b) => b.textContent.trim()));
+        check(asked && JSON.stringify(after) === '["Newer mix"]', `${at} a collection deleted while an add to it runs isn't offered again (${JSON.stringify(after)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 

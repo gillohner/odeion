@@ -422,6 +422,13 @@
     return { songs, out };
   };
 
+  // What is left out of a collection's Play, in words: `from`, for each song, the service it plays from
+  // (null: from none of yours)
+  const elsewhereWords = (from) => {
+    const n = new Map();
+    for (const p of from) { const name = p ? `${SERVICE_NAMES[p.service] || srcName(p.service)}${p.mode === 'connect' ? ' Connect' : ''}` : ''; n.set(name, (n.get(name) || 0) + 1); }
+    return [...n].map(([name, k]) => `${countOf(k, 'songs')} ${k === 1 ? 'plays' : 'play'} ${name ? `only through ${name}` : 'nowhere you are connected'}`).join('; ');
+  };
   const playPlaylist = async (id) => {
     // (This browser's: its number at the press, before the list and where it plays from are read)
     const ask = isBrowser() ? pressAsk() : 0;
@@ -444,18 +451,17 @@
         let d, pf;
         try { [d, pf] = await Promise.all([api('GET', `/playlists/${id}`), api('GET', `/playlists/${encodeURIComponent(id)}/play-from`)]); } finally { clearTimeout(slow); toastDone(finding); }
         rememberTracks(d.tracks); rememberTracks(d.local_tracks);
-        const elsewhere = new Map();
+        const elsewhere = [];
         const songs = pf.items.flatMap((r, k) => {
           if (['link', 'post'].includes(d.entries && d.entries[k] && d.entries[k].kind)) return [];
-          if (!r.plays_from) { elsewhere.set('', (elsewhere.get('') || 0) + 1); return []; }
+          if (!r.plays_from) { elsewhere.push(null); return []; }
           const lib = r.plays_from.service === 'library'; const t = lib ? d.tracks[k] : null;
           const song = { uri: r.stream_uri || null, track_id: lib ? (r.track_id ?? (t && t.id)) : null, artists: t ? t.artists : undefined, title: r.title, artist: r.artist, album: r.album, duration_ms: r.duration_ms, image: r.image };
           if (song.track_id != null || song.uri) return [song];
-          const svc = r.plays_from.service; const name = `${SERVICE_NAMES[svc] || srcName(svc)}${r.plays_from.mode === 'connect' ? ' Connect' : ''}`;
-          elsewhere.set(name, (elsewhere.get(name) || 0) + 1); return [];
+          elsewhere.push(r.plays_from); return [];
         });
         const local = (d.local_tracks || []).map((t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms }));
-        const left = [...elsewhere].map(([name, n]) => (name ? `${countOf(n, 'songs')} ${n === 1 ? 'plays' : 'play'} only through ${name}` : `${countOf(n, 'songs')} ${n === 1 ? 'plays' : 'play'} nowhere you are connected`)).join('; ');
+        const left = elsewhereWords(elsewhere);
         if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);

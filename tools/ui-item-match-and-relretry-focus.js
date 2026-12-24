@@ -58,7 +58,9 @@ const artistPayload = (mode) => {
       const loose2 = { ...loose, id: 78, title: 'Another Loose Song' };
       const loose3 = { ...loose, id: 79, title: 'Menu Loose Song' };
       const loose4 = { ...loose, id: 80, title: 'Redrawn Menu Loose Song' };
-      const libTracks = [loose, loose2, loose3, loose4];
+      const loose5 = { ...loose, id: 81, title: 'Redrawn Loose Song' };
+      const libTracks = [loose, loose2, loose3, loose4, loose5];
+      const set = (id, t) => { libTracks[libTracks.findIndex((x) => x.id === id)] = t; return t; };
       const matched = {
         ...loose,
         canonical: [{ kind: 'recording', mbid: MBID }],
@@ -72,11 +74,12 @@ const artistPayload = (mode) => {
       let itemCalls = 0;
 
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: libTracks });
+      let sock = null; await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
       await context.addInitScript(([q, a]) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', a); }, [
         JSON.stringify([{ id: loose4.id, uri: 'track:80', track_id: 80, title: loose4.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 }]),
         JSON.stringify({ index: 0, id: 80, pos: 0 }),
       ]);
-      await context.route(/\/v1\/library\/tracks\/80(\?|$)/, (r) => json(r, libTracks[3]));
+      await context.route(/\/v1\/library\/tracks\/80(\?|$)/, (r) => json(r, libTracks.find((t) => t.id === 80)));
       await context.route(/\/v1\/library\/tracks(\?|$)/, (r) => {
         if (r.request().method() !== 'GET') return r.fallback();
         return json(r, { tracks: libTracks });
@@ -88,7 +91,7 @@ const artistPayload = (mode) => {
           track: t,
           needs_contact: false,
           suggestions: [
-            { id: id === 78 ? 902 : id === 79 ? 903 : id === 80 ? 904 : 901, recording_mbid: MBID, title: t.title, artist: 'Sefa', release_title: 'Journey', score: 0.95 },
+            { id: id === 78 ? 902 : id === 79 ? 903 : id === 80 ? 904 : id === 81 ? 905 : 901, recording_mbid: MBID, title: t.title, artist: 'Sefa', release_title: 'Journey', score: 0.95 },
           ],
         });
       });
@@ -96,13 +99,12 @@ const artistPayload = (mode) => {
         const sid = Number(new URL(r.request().url()).pathname.split('/')[4]);
         if (sid === 902 && acceptGate) await acceptGate;
         if (sid === 903) {
-          libTracks[2] = { ...loose3, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG };
-          return json(r, libTracks[2]);
+          return json(r, set(79, { ...loose3, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG }));
         }
         if (sid === 904) {
-          libTracks[3] = { ...loose4, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG };
-          return json(r, libTracks[3]);
+          return json(r, set(80, { ...loose4, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG }));
         }
+        if (sid === 905) return json(r, { ...loose5, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG });
         return json(r, sid === 902 ? { ...loose2, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG } : matched);
       });
       await context.route(new RegExp(`/v1/item/artist/${ARTIST_ID}(\\?|$)`), async (r) => {
@@ -151,37 +153,40 @@ const artistPayload = (mode) => {
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        await page.click('#search');
-        await page.evaluate(() => document.getElementById('search')?.blur());
+        await page.keyboard.press('Tab'); // (a key: a click alone already keeps the focus where it is)
+        await page.evaluate(() => document.activeElement?.blur());
         relAccept();
         await until(() => page.evaluate(() => !document.querySelector('.track[data-tid="78"] [data-act="identify"]')));
         check(await page.evaluate(() => document.activeElement === document.body), `${tag}: Match does not steal focus after user interacted and blurred`);
 
-        // 1b-bis. Background list redraw during open Match dialog still restores focus to fresh row on cancel
-        await page.waitForSelector('.track[data-tid="79"] [data-act="identify"]', { state: 'attached' });
-        await page.hover('.track[data-tid="79"]');
-        await page.focus('.track[data-tid="79"] [data-act="identify"]');
-        await page.keyboard.press('Enter');
-        await page.waitForSelector('dialog[open] [data-ci="0"]');
-        await page.evaluate(() => document.querySelector('.track[data-tid="79"] [data-act="identify"]')?.remove());
-        // Simulate background replacement of track 79's identify button before closing modal
-        await page.evaluate(() => {
-          const row = document.querySelector('.track[data-tid="79"]');
-          if (row) {
-            const b = document.createElement('button');
-            b.className = 'lnk'; b.dataset.act = 'identify'; b.textContent = 'Match';
-            row.querySelector('.title')?.appendChild(b);
-          }
-        });
+        // 1b-bis. The list drawn again while the Match dialog is open (another device changed the library, and a
+        // song came in above): cancel goes back to that song's Match, accept to its link, and only that row is changed
+        const redrawn = async (tid) => {
+          await page.focus(`.track[data-tid="${tid}"] [data-act="identify"]`);
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('dialog[open] [data-ci="0"]');
+          await page.evaluate((t) => { window.__old = document.querySelector(`.track[data-tid="${t}"]`); }, tid);
+          libTracks.unshift({ ...loose, id: 60 + libTracks.length, title: `Came in ${libTracks.length}` });
+          sock.send(JSON.stringify({ type: 'library_changed' }));
+          return until(() => page.evaluate((t) => { const r = document.querySelector(`.track[data-tid="${t}"]`); return !!r && r !== window.__old; }, tid));
+        };
+        const where = () => page.evaluate(() => { const a = document.activeElement; return `${a?.dataset?.act} ${a?.closest('.track')?.dataset?.tid}`; });
+        check(await redrawn(79), `${tag}: the list is drawn again while the Match dialog is open`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        check(await until(() => page.evaluate(() => {
-          const a = document.activeElement;
-          return a?.dataset?.act === 'more' || (a?.dataset?.act === 'identify' && a?.closest('.track')?.dataset?.tid === '79');
-        })), `${tag}: Match cancel after row replacement restores focus to row`);
+        check(await until(async () => (await where()) === 'identify 79'), `${tag}: Match cancelled after that: focus on that song's Match (${await where()})`);
+        check(await redrawn(81), `${tag}: the list is drawn again while the next Match dialog is open`);
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => !document.querySelector('.track[data-tid="81"] [data-act="identify"]')));
+        check(await until(async () => (await where()) === 'song 81'), `${tag}: Match accepted after that: focus on that song's link (${await where()})`);
+        const links = await page.evaluate(() => [...document.querySelectorAll('.track')].map((r) => `${r.dataset.tid} ${/mb-/.test(r.querySelector('[data-act="song"]').getAttribute('href'))}`));
+        check(links.includes('81 true') && links.filter((l) => l.endsWith('true')).length === 1 + (links.includes('77 true') ? 1 : 0) + (links.includes('78 true') ? 1 : 0), `${tag}: only that song's row got its link (${links.join(', ')})`);
+        await page.keyboard.press('Enter');
+        check(await until(() => page.evaluate((m) => location.pathname === `/song/mb-${m}`, MBID)), `${tag}: Enter there opens the song's page`);
+        await fx.go(page, '/tracks');
       }
 
-      // 1c. Row menu "Which song is this?…" (keyboard, including phone): cancel -> [data-act="more"]; accept -> phone stays on [data-act="more"], desktop recovers [data-act="song"]
+      // 1c. Row menu "Which song is this?…" (keyboard, including phone): cancel -> [data-act="more"]; accept -> [data-act="more"] too
       const pickMenuMatch = async (tid = 79) => {
         await page.waitForSelector(`.track[data-tid="${tid}"] [data-act="more"]`, { state: 'attached' });
         await page.focus(`.track[data-tid="${tid}"] [data-act="more"]`);
@@ -202,22 +207,24 @@ const artistPayload = (mode) => {
         return a?.dataset?.act === 'more' && a?.closest('.track')?.dataset?.tid === '79';
       })), `${tag}: menu "Which song is this?…" cancel restores focus to [data-act="more"]`);
 
-      // When anchor detaches while dialog is open (dropped focus), accept on phone must stay on [data-act="more"] (not tabindex=-1 [data-act="song"]), desktop focuses [data-act="song"]
+      // When the ⋯ detaches while the dialog is open (dropped focus), accept goes to the ⋯ of the song's row as it is drawn then
       await pickMenuMatch(79);
       await page.evaluate(() => document.querySelector('.track[data-tid="79"] [data-act="more"]')?.remove());
       await page.keyboard.press('Enter');
       await until(() => page.evaluate((m) => document.querySelector('.track[data-tid="79"] [data-act="song"]')?.getAttribute('href') === `/song/mb-${m}`, MBID));
-      const expectedAct = phone ? 'more' : 'song';
-      const recoveredMenuMatch = await page.evaluate(() => {
+      let recoveredMenuMatch = {};
+      const readFocus = () => page.evaluate(() => {
         const a = document.activeElement;
         return { act: a?.dataset?.act || null, tid: a?.closest('.track')?.dataset?.tid || null, tabIndex: a?.tabIndex ?? null };
       });
-      check(recoveredMenuMatch.act === expectedAct && recoveredMenuMatch.tid === '79' && recoveredMenuMatch.tabIndex >= 0, `${tag}: menu "Which song is this?…" recovers focus to [data-act="${expectedAct}"] (${JSON.stringify(recoveredMenuMatch)})`);
+      await until(async () => { recoveredMenuMatch = await readFocus(); return recoveredMenuMatch.act === 'more' && recoveredMenuMatch.tid === '79'; });
+      check(recoveredMenuMatch.act === 'more' && recoveredMenuMatch.tid === '79' && recoveredMenuMatch.tabIndex >= 0, `${tag}: menu "Which song is this?…" recovers focus to [data-act="more"] (${JSON.stringify(recoveredMenuMatch)})`);
 
       // 1d. Queue page "Which song is this?…" recovers focus to [data-qmore="0"] after Queue redraw
       await fx.go(page, '/queue');
       await page.waitForSelector('.list-row[data-qrow="0"] [data-qmore="0"]');
       await page.focus('.list-row[data-qrow="0"] [data-qmore="0"]');
+      await page.evaluate(() => { window.__old = document.activeElement; });
       await page.keyboard.press('Enter');
       await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
       await page.evaluate(() => {
@@ -228,7 +235,7 @@ const artistPayload = (mode) => {
       await page.waitForSelector('dialog[open] [data-ci="0"]');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-      check(await until(() => page.evaluate(() => document.activeElement?.dataset?.qmore === '0')), `${tag}: Queue menu "Which song is this?…" recovers focus to [data-qmore="0"]`);
+      check(await until(() => page.evaluate(() => { const a = document.activeElement; return a?.dataset?.qmore === '0' && a !== window.__old; })), `${tag}: Queue menu "Which song is this?…" puts the focus on the ⋯ of the row as it is drawn after it`);
       if (phone) {
         check(!state.errors.length, `${tag}: no page errors (${state.errors.join('; ')})`);
         await context.close();

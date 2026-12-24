@@ -10,7 +10,6 @@ const SHOTS = path.resolve(process.argv[3] || '/tmp/tag-retry-focus-shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 let passed = 0; let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   const browser = await chromium.launch();
@@ -21,30 +20,32 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       //    retry without acting -> cleans up tabindex="-1" on #tagbody after blur;
       //    solo chip -> focuses h2 temporarily and cleans up tabindex="-1" on blur.
       {
-        let plan = { status: 502, body: { error: 'Pubky did not answer' }, wait: 0 };
+        let plan = { status: 502, body: { error: 'Pubky did not answer' } };
+        let open = () => {}; const gate = () => new Promise((res) => { open = res; }); // (an answer waits until the test opens it)
         const { context, page, state } = await fx.create(browser, width);
         await page.route('**/v1/home/tag**', async (r) => {
           const p = { ...plan };
-          if (p.wait) await sleep(p.wait);
+          if (p.hold) await p.hold;
           return r.fulfill({ status: p.status, contentType: 'application/json', body: JSON.stringify(p.body) });
         });
         try {
           await fx.go(page, '/tag/music,live');
           await page.waitForSelector('#tagbody [data-hretry]');
-          plan = { status: 200, body: { tag: 'music,live', items: [{ kind: 'track', title: 'On music and live', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [['chill', 2]] }, wait: 200 };
+          plan = { status: 200, body: { tag: 'music,live', items: [{ kind: 'track', title: 'On music and live', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [['chill', 2]] }, hold: gate() };
           await page.focus('#tagbody [data-hretry]');
           await page.keyboard.press('Enter');
           await page.waitForSelector('#tagbody .skeleton');
           await page.focus('#search');
+          open();
           await page.waitForSelector('#tagbody [data-srow="0"]');
           const keptSearch = await page.evaluate(() => document.activeElement?.id === 'search');
           check(keptSearch, `${at} Try again while user moves to #search keeps focus on #search`);
 
           // Retry without acting elsewhere -> focuses #tagbody, and blurring removes tabindex="-1"
-          plan = { status: 502, body: { error: 'Pubky down' }, wait: 0 };
+          plan = { status: 502, body: { error: 'Pubky down' } };
           await fx.go(page, '/tag/music,live');
           await page.waitForSelector('#tagbody [data-hretry]');
-          plan = { status: 200, body: { tag: 'music,live', items: [{ kind: 'track', title: 'On music and live', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [] }, wait: 80 };
+          plan = { status: 200, body: { tag: 'music,live', items: [{ kind: 'track', title: 'On music and live', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [] } };
           await page.focus('#tagbody [data-hretry]');
           await page.keyboard.press('Enter');
           await page.waitForSelector('#tagbody [data-srow="0"]');
@@ -77,8 +78,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           // Acting while picked-tag redraw is pending (with a transient layer open so popPending defers setView)
           // keeps focus dropped to document.body instead of stealing focus onto h2 or [data-tag-rm]
           await fx.go(page, '/tag/music,live');
-          await page.waitForSelector('[data-tag-rm="live"]');
+          await page.waitForSelector('#tagbody [data-srow="0"]');
           await page.evaluate(() => {
+            window.__old = document.querySelector('#tagbody [data-srow="0"]');
             history.pushState({ transient: true, layer: true }, '', location.pathname);
             const rm = document.querySelector('[data-tag-rm="live"]');
             rm.focus();
@@ -87,8 +89,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             document.querySelector('.sidebar .brand').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
             rm.blur();
           });
-          await page.waitForFunction(() => location.pathname === '/tag/music');
-          await sleep(150);
+          await page.waitForFunction(() => { const r = document.querySelector('#tagbody [data-srow="0"]'); return location.pathname === '/tag/music' && !!r && r !== window.__old; });
           const keptLost = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
           check(keptLost, `${at} acting on non-focusable area during picked-tag redraw does not steal focus onto h2`);
 
@@ -97,7 +98,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           await page.route('**/v1/home/trending-songs**', async (r) => {
             hsCalls++;
             if (hsCalls === 1) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Pubky down' }) });
-            await sleep(80);
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'trending-songs', items: [{ kind: 'track', title: 'Song One', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [] }) });
           });
           await fx.go(page, '/home/trending-songs');
@@ -113,19 +113,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
           // Home (/) library Try again: does not steal focus if user clicks elsewhere while loading,
           // and cleans up tabindex="-1" on blur when retried without acting
-          let homeLibCalls = 0;
+          let homeLibCalls = 0; let libHold = null;
           await page.route('**/v1/library/home**', async (r) => {
             homeLibCalls++;
             if (homeLibCalls === 1 || homeLibCalls === 3) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Library down' }) });
-            await sleep(160);
+            if (libHold) await libHold;
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ recently_played: [{ id: 7, title: 'Journey', artists: [{ id: 11, name: 'Sefa' }] }], recently_added: [], forgotten: [] }) });
           });
           await fx.go(page, '/');
           await page.waitForSelector('#h-played [data-hretry]');
+          libHold = gate();
           await page.focus('#h-played [data-hretry]');
           await page.keyboard.press('Enter');
           await page.waitForSelector('#h-played .skeleton');
           await page.click('.sidebar .brand');
+          open(); libHold = null;
           await page.waitForSelector('#h-played .tile');
           const keptHomeLost = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
           check(keptHomeLost, `${at} Home Try again while user clicks elsewhere keeps focus off #h-played`);

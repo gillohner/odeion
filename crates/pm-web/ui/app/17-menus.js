@@ -182,20 +182,13 @@
   };
   // The toast names the playlist picked (as a new one's "Created “…”" does), so with many of them
   // you can tell which row the tap hit
-  const syncPlaylistSummary = (plId, d) => {
-    if (signedOut() || accountForgotten) return;
-    if (d && d.summary) {
-      const i = state.playlists.findIndex((x) => x.id === plId);
-      if (i >= 0) state.playlists[i] = d.summary; else state.playlists.push(d.summary);
-      state.playlistsFailed = false;
-      return;
-    }
-    return api('GET', '/playlists').then((l) => { if (!signedOut() && !accountForgotten && Array.isArray(l)) { state.playlists = l; state.playlistsFailed = false; } }, () => {});
-  };
+  // (what the node answers has the collection's count and date as they are now: Add to collection… lists it
+  // with them. One no longer in the list, deleted meanwhile, isn't put back: the list is read again)
   const postPlaylistItems = async (plId, body) => {
     const d = await api('POST', `/playlists/${encodeURIComponent(plId)}/items`, body);
-    await syncPlaylistSummary(plId, d);
-    return d;
+    if (signedOut() || accountForgotten) return;
+    const i = d && d.summary ? state.playlists.findIndex((x) => x.id === plId) : -1;
+    if (i >= 0) state.playlists[i] = d.summary; else await readPlaylists(true);
   };
   const addToPlaylist = async (pl, tracks, uris) => {
     const to = pl.name ? `“${pl.name}”` : 'collection';

@@ -205,21 +205,8 @@
     const t = e.target; const own = t.closest && t.closest('a, button, input'); const menuTakes = !menuEl.hidden && !menuEl.contains(t);
     clickWas = clickLast; clickLast = menuTakes || (own && !own.matches('[data-act="play"], [data-splay], .src-tracks [data-aplay]')) ? '' : rowSpot(t);
   }, true);
-  const trackRowFor = (tid, idx) => (idx != null && document.querySelector(`.track[data-tid="${tid}"][data-i="${CSS.escape(String(idx))}"]`)) || document.querySelector(`.track[data-tid="${tid}"]`);
-  const focusableEl = (el) => !!(el && el.isConnected && shown(el) && el.tabIndex >= 0);
-  // Run fn (which may open choiceDialog) and report whether focus can safely return on the same page
-  const runIdentify = async (had, fn) => {
-    const gen = navGen; let acted = false;
-    const mine = (e) => { if (!e.repeat && !(e.target && e.target.closest && e.target.closest('dialog[open]'))) acted = true; };
-    const evs = ['pointerdown', 'keydown'];
-    evs.forEach((ev) => document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal }));
-    try {
-      const done = await fn();
-      return { done, keepFocus: gen === navGen && !acted && had };
-    } finally {
-      evs.forEach((ev) => document.removeEventListener(ev, mine, { capture: true }));
-    }
-  };
+  // (a song's row as the list has it now: in its place, else wherever it is)
+  const trackRowNow = (tid, k) => { const s = `.track[data-tid="${CSS.escape(String(tid))}"]`; return $(`${s}[data-i="${k}"]`, main) || $(s, main); };
   const bindTrackRows = (container, pageLists) => {
     rowLists = pageLists; if (rowsBound) return; rowsBound = true;
     // A song row's second click of a double click selects no word of it (the first one plays). This
@@ -256,17 +243,20 @@
       if (act === 'album') { if (btn.tagName === 'A') { if (opensElsewhere(e)) return; e.preventDefault(); } if (phoneMode() && !offers('library')) { setView('item', { kind: 'album', id: 'lib-' + btn.dataset.album }); return; } setView('album', Number(btn.dataset.album)); return; }
       if (act === 'identify') {
         const t = tracks[i]; if (!t) return;
-        const done = await whichSong(t);
+        const gen = navGen; const watch = watchAct(true, 'dialog'); let done;
+        try { done = await whichSong(t); } finally { watch.stop(); }
+        // (the list may have been drawn again while the dialog was open: its row now)
+        const cur = row.isConnected ? row : trackRowNow(t.id, i);
+        const [match, song, more] = ['identify', 'song', 'more'].map((a) => cur && $(`[data-act="${a}"]`, cur));
         if (done) {
-          tracks[i] = done;
-          const songLink = row && $('[data-act="song"]', row);
-          if (songLink) songLink.href = pathFor('item', { kind: 'song', id: trackPageId(done) });
-          btn.remove();
-          if (keyedLast && lostFocus() && songLink && songLink.isConnected) songLink.focus({ preventScroll: true });
+          // (nor is another song's place in the list taken: a filter typed meanwhile fills the same list anew)
+          if (cur) { const box = cur.closest('[data-list]'); const now = rowLists[box ? box.dataset.list : 'tr'] || []; const k = Number(cur.dataset.i); if (now[k] && now[k].id === t.id) now[k] = done; }
+          if (song) song.href = pathFor('item', { kind: 'song', id: trackPageId(done) });
+          if (match) match.remove();
           toast(`Identified: ${songTitle(done)}`);
-        } else if (keyedLast && lostFocus() && btn.isConnected) {
-          btn.focus({ preventScroll: true });
         }
+        const to = (done ? [song, more] : [match, more, song]).find((el) => el && shown(el) && el.tabIndex >= 0);
+        if (to && keyedLast && !watch.acted() && gen === navGen && lostFocus()) to.focus({ preventScroll: true });
         return;
       }
       if (act === 'song') {
@@ -289,33 +279,12 @@
       }
     });
   };
-  // Artist releases Try again sets `refresh = 1` (triggering loading()), so restore keyboard focus
-  // once the latest draw settles unless the user acted elsewhere or navigated away.
-  const wireRelRetry = (rr, resetTries = true) => {
-    if (!rr) return;
-    rr.onclick = () => {
-      const had = document.activeElement === rr; const gen = navGen;
-      let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
-      if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mine, { capture: true, passive: true, signal: navCtl.signal });
-      const clear = () => { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mine, { capture: true }); };
-      if (resetTries) state.viewArg.tries = 0;
-      state.viewArg.refresh = 1;
-      render();
-      let drawing = lastDrawing;
-      const finish = async () => {
-        try {
-          while (gen === navGen && drawing && drawing !== lastDrawing) {
-            drawing = lastDrawing;
-            await drawing.done.catch(() => {});
-          }
-          if (!had || acted || gen !== navGen || !lostFocus()) return;
-          const to = $('#irelretry', main) || [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main);
-          if (to) { if (to.tagName === 'H3') focusPage(to); else to.focus({ preventScroll: true }); }
-          else focusPage();
-        } finally { clear(); }
-      };
-      Promise.resolve(drawing && drawing.done).then(finish, finish);
-    };
+  // Try again on an artist's releases (the artist's page and View all) reads the page again: the focus goes
+  // to the new Try again, else to the first group of releases or the page's heading (retryPage)
+  const bindRelRetry = () => {
+    const rr = $('#irelretry', main); if (!rr) return;
+    rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
+      () => $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main));
   };
   const fmtOf = (id) => (state.formats && state.formats.get(id)) || null;
   const fmtBadge = (id) => { const f = fmtOf(id); return f ? `<span class="fmt ${f.dsd || f.hi_res ? 'hi' : f.lossless ? '' : 'lossy'}" title="Best file on this album">${esc(f.label)}</span>` : ''; };
@@ -641,17 +610,14 @@
       }
     }
   };
-  const visIn = (box, sel) => [...box.querySelectorAll(sel)].find(shown) || null;
-  const heroTagFallback = (box, scope, pubFirst = false) => {
-    const first = pubFirst ? `[data-htag-pubretry="${scope}"]` : `[data-htag-retry="${scope}"]`;
-    const second = pubFirst ? `[data-htag-retry="${scope}"]` : `[data-htag-pubretry="${scope}"]`;
-    const open = `.tgroup[data-tag-scope="${scope}"] [data-htag-open]`;
-    const add = `input[data-htag-add="${scope}"]`;
-    return visIn(box, first)
-      || visIn(box, second)
-      || visIn(box, `[data-htag-plus="${scope}"]`)
-      || visIn(box, pubFirst ? open : add)
-      || visIn(box, pubFirst ? add : open);
+  const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
+  // Where the focus goes in a group of tags drawn again: its Try again, its +, else (a tag being typed hides
+  // the +) the box it is typed in or the group's first tag; for Pubky's part (`pub`) its own Try again
+  // first, and a tag before the box
+  const heroTagFallback = (box, scope, pub = false) => {
+    const first = (l) => l.map((s) => firstShown(s, box)).find(Boolean) || null;
+    const retry = [`[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`]; const rest = [`input[data-htag-add="${scope}"]`, `.tgroup[data-tag-scope="${scope}"] [data-htag-open]`];
+    return first([...(pub ? retry.reverse() : retry), `[data-htag-plus="${scope}"]`, ...(pub ? rest.reverse() : rest)]);
   };
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
@@ -659,7 +625,6 @@
     $$('[data-htag-open]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen }));
     $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
     $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
-    const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
     const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     $$('[data-htag-del]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
       const g = groupOf(b.dataset.htagDel); if (!g || b.disabled) return;
@@ -792,7 +757,8 @@
     if (fbScope && lostFocus()) {
       const want = fbSel && box.querySelector(fbSel);
       const more = fbSel && box.querySelector(`[data-htag-more="${fbScope}"]`);
-      const to = (want && shown(want) && want)
+      const plus = fb.matches('[data-htag-plus]') && firstShown(`[data-htag-plus="${fbScope}"]`, box); // (the + keeps it, whatever Pubky answered)
+      const to = plus || (want && shown(want) && want)
         || (more && shown(more) && more)
         || heroTagFallback(box, fbScope, fbPub);
       // (nothing to press in it now, a listener's group with no tags: the group itself, no ring; else the tags)

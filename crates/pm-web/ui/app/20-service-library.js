@@ -289,10 +289,10 @@
   };
   // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
   const playItemPage = async (it, anchor, o = {}) => {
-    const shared = rowSharedOf(it);
+    const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, o);
     if (it.kind === 'artist') return openDiscovered(it);
-    if (!['track', 'song', 'album'].includes(it.kind)) {
+    if (webOnly(it)) {
       const u = webUrl(it.page || it.uri);
       if (u) { openWeb(u); return true; }
       toast('Nothing here plays on your services', 'error');
@@ -300,7 +300,7 @@
     }
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
-    const kind = it.kind === 'track' ? 'song' : it.kind;
+    const kind = itemSeg(it.kind);
     const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal);
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });

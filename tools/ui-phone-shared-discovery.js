@@ -68,9 +68,12 @@ const connectThenTrackBody = {
   },
 };
 
-const clearBrowserQueue = (page) => page.evaluate(() => {
-  localStorage.removeItem('pm.browserQueue');
-});
+// (each page starts with an empty queue, so what plays after a press is that press's)
+const startEmpty = (context) => context.addInitScript(() => { localStorage.removeItem('pm.browserQueue'); localStorage.removeItem('pm.browserAt'); });
+const nothingYet = async (page, label) => {
+  const had = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').length);
+  check(had === 0, `${label}: nothing in the queue before the press (${had})`);
+};
 
 const playedTrack = (page, title) => until(() => page.evaluate((t) => {
   const playerText = document.querySelector('.player')?.textContent || '';
@@ -148,8 +151,8 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
           },
           [`/shared/${PK}/playlists/${SH}`]: { body: sharedBody },
           [`/shared/${PK}/playlists/${SH_EMPTY}`]: { body: connectThenTrackBody },
-          '/bookmarks': { body: { uris: [POST_URI], tracks: [], albums: [], artists: [], other: [{ uri: POST_URI }] } },
-          '/favourites': { body: { uris: [POST_URI], tracks: [], albums: [], artists: [], other: [{ uri: POST_URI }] } },
+          '/bookmarks': { body: { uris: [POST_URI], tracks: [], albums: [], artists: [], other: [POST_URI] } },
+          '/favourites': { body: { uris: [POST_URI], tracks: [], albums: [], artists: [], other: [POST_URI] } },
         },
       });
       await context.route('**/v1/discover/describe', (r) => r.fulfill({
@@ -167,6 +170,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
           counts: [],
         }) + '\n',
       }));
+      await startEmpty(context);
       await page.setViewportSize({ width, height });
       if (android) {
         await context.addInitScript(() => {
@@ -192,7 +196,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await fx.go(page, '/tag/dub');
       await page.waitForSelector('#tagbody [data-tile="0"]');
       if (mobile) await checkPhoneFitsAndTargets(page, `${label} /tag/dub`, ['#tagbody [data-tile="0"]', '#tagbody [data-tileplay="0"]', '#tagbody [data-hopen="0"]']);
-      await clearBrowserQueue(page);
+      await nothingYet(page, label);
       const sharedBeforeTagPlay = state.hits.filter((h) => h.v === `/shared/${PK}/playlists/${SH}`).length;
       if (mobile) await page.locator('#tagbody [data-tileplay="0"]').tap();
       else await page.locator('#tagbody [data-tileplay="0"]').click();
@@ -230,7 +234,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       // 1b. Item page Tagged alike on Pubky playlist tile Play & Open
       await fx.go(page, '/song/lib-1');
       await page.waitForSelector('#isimilar [data-tile="0"]');
-      await clearBrowserQueue(page);
+      await nothingYet(page, label);
       const sharedBeforeSimPlay = state.hits.filter((h) => h.v === `/shared/${PK}/playlists/${SH}`).length;
       if (mobile) await page.locator('#isimilar [data-tileplay="0"]').tap();
       else await page.locator('#isimilar [data-tileplay="0"]').click();
@@ -264,6 +268,12 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         `${label} Search Collections: tapping Pubky collection opens /shared/${PK}/${SH}`,
       );
 
+      // (a link with words after it is searched as text)
+      await page.locator('#search').fill(`${POST_URI}/ and more`);
+      await page.locator('#search').press('Enter');
+      const asText = await until(() => page.evaluate(() => (location.pathname === '/search' && new URLSearchParams(location.search).get('q')) || location.pathname.startsWith('/shared/') && 'opened'));
+      check(asText === `${POST_URI}/ and more`, `${label} a collection's link with words after it is searched (${asText})`);
+
       // 1d. Bookmarks -> From other services Play, row tap, and ... menu (both kind='other' and kind='playlist')
       for (const dk of ['other', 'playlist']) {
         describeKind = dk;
@@ -271,7 +281,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         await page.waitForSelector('#favother [data-ditem="0"]');
         if (mobile && dk === 'other') await checkPhoneFitsAndTargets(page, `${label} /favourites`, ['#favother [data-ditem="0"]', '#favother [data-dplay="0"]', '#favother [data-dmore="0"]']);
         if (dk === 'other') {
-          await clearBrowserQueue(page);
+          await nothingYet(page, label);
           const sharedBeforeFavPlay = state.hits.filter((h) => h.v === `/shared/${PK}/playlists/${SH}`).length;
           if (mobile) await page.locator('#favother [data-dplay="0"]').tap();
           else await page.locator('#favother [data-dplay="0"]').click();
@@ -314,7 +324,6 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       // and Connect-only leading track in shared collection does not hijack remaining songs into discoverPlay
       await fx.go(page, '/home');
       await page.waitForSelector('#h-new [data-tile="0"]');
-      await clearBrowserQueue(page);
       await context.route('**/v1/home/tag?*', (r) => r.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -325,6 +334,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       }));
       await fx.go(page, '/tag/connect');
       await page.waitForSelector('#tagbody [data-tileplay="0"]');
+      await nothingYet(page, label);
       if (mobile) await page.locator('#tagbody [data-tileplay="0"]').tap();
       else await page.locator('#tagbody [data-tileplay="0"]').click();
       check(!!(await playedTrack(page, fx.track.title)), `${label} Connect-leading shared collection Play: plays remaining library track`);
@@ -343,6 +353,25 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         retry: !!document.querySelector('[data-retry]'),
       }));
       check(/not a collection/.test(gone422.text) && !gone422.retry, `${label} /shared 422: shows non-retryable notice (${gone422.text})`);
+
+      // 1f. A bookmarked post that is no collection: Play says so (once asked, its row is a plain link's: its details)
+      const NOT_ID = '0035WKVKQDHSV'; const NOT_URI = `pubky://${PK}/pub/social/v1/posts/${NOT_ID}`; const GONE_ID = '0035WKVKQDHSW'; const GONE_URI = `pubky://${PK}/pub/social/v1/posts/${GONE_ID}`;
+      const posts = [{ uri: NOT_URI, kind: 'other', title: 'Just a post', site: 'Pubky' }, { uri: GONE_URI, kind: 'other', title: 'Private again', site: 'Pubky' }];
+      for (const p of ['/bookmarks', '/favourites']) state.fixtures[p] = { body: { uris: posts.map((x) => x.uri), tracks: [], albums: [], artists: [], other: posts.map((x) => x.uri) } };
+      await context.route('**/v1/discover/describe', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(posts) }));
+      let asks = 0;
+      await context.route(`**/v1/shared/${PK}/playlists/${NOT_ID}`, (r) => { asks++; return r.fulfill({ status: 422, contentType: 'application/json', body: JSON.stringify({ error: 'raw words' }) }); });
+      await context.route(`**/v1/shared/${PK}/playlists/${GONE_ID}`, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'raw words' }) }));
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="1"]');
+      const press = (sel) => (mobile ? page.locator(sel).tap() : page.locator(sel).click());
+      const said = (words) => until(() => page.evaluate((w) => document.querySelector('#toast').textContent.includes(w), words));
+      await press('#favother [data-dplay="1"]');
+      check(!!(await said('This collection isn’t shared any more.')), `${label} Play on one made private again says so (${await page.locator('#toast').innerText()})`);
+      await press('#favother [data-dplay="0"]');
+      check(!!(await said('This post is not a collection.')) && asks === 1, `${label} Play on a post that is no collection says so (${await page.locator('#toast').innerText()}, asked ${asks} times)`);
+      await press('#favother [data-ditem="0"] .name');
+      check(!!(await until(() => page.evaluate((id) => !location.pathname.startsWith('/shared/') && location.pathname !== '/favourites', NOT_ID))) && asks === 1, `${label} its row then opens its details, not a collection's page (${await page.evaluate(() => location.pathname)})`);
 
       check(
         !state.hits.some((h) => h.v === '/discover/play'),
@@ -383,14 +412,15 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
           },
           [`/shared/${PK}/playlists/${SH}`]: { body: sharedBody },
           [`/shared/${PK}/playlists/${SH_EMPTY}`]: { body: emptySharedBody },
-          '/bookmarks': { body: { uris: [POST_URI, POD_URL], tracks: [], albums: [], artists: [], other: [{ uri: POST_URI }, { uri: POD_URL }] } },
-          '/favourites': { body: { uris: [POST_URI, POD_URL], tracks: [], albums: [], artists: [], other: [{ uri: POST_URI }, { uri: POD_URL }] } },
+          '/bookmarks': { body: { uris: [POST_URI, POD_URL], tracks: [], albums: [], artists: [], other: [POST_URI, POD_URL] } },
+          '/favourites': { body: { uris: [POST_URI, POD_URL], tracks: [], albums: [], artists: [], other: [POST_URI, POD_URL] } },
           '/discover/describe': { body: [
             { uri: POST_URI, kind: 'other', title: 'Dub Vibes', artist: 'Ada', site: 'Pubky' },
             { uri: POD_URL, kind: 'other', title: 'Synth Cast', site: 'example.com', playable: true },
           ] },
         },
       });
+      await startEmpty(context);
       await page.setViewportSize({ width, height });
       if (android) {
         await context.addInitScript(() => {
@@ -407,6 +437,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await checkPhoneFitsAndTargets(page, label, ['#h-new [data-tile="0"]', '#h-new [data-tileplay="0"]']);
 
       // 2a. Shared Pubky collection tile Play -> fetches /v1/shared/... & plays
+      await nothingYet(page, label);
       await page.locator('#h-new [data-tileplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)), `${label} #h-new shared collection Play: starts playback (${fx.track.title})`);
       check(
@@ -421,7 +452,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
 
       // 2c. External podcast Play -> opens web link instead of 400 /item/podcast/...
       await page.locator('#h-new [data-tileplay="2"]').tap();
-      await sleep(150);
+      await until(() => page.evaluate(() => window.__opened.length > 0));
       const opened = await page.evaluate(() => window.__opened.map((x) => x.u));
       check(opened.includes(POD_URL), `${label} #h-new external podcast Play: opens web URL (${opened.join(', ')})`);
 
@@ -467,7 +498,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.keyboard.press('Escape');
       await page.locator('.popover.menu').waitFor({ state: 'hidden' });
       await page.locator('#favother [data-dplay="1"]').tap();
-      await sleep(150);
+      await until(() => page.evaluate(() => window.__opened.length > 0));
       const openedOther = await page.evaluate(() => window.__opened.map((x) => x.u));
       check(
         openedOther.includes(POD_URL) && !state.hits.some((h) => h.v.startsWith('/item/other/')),
@@ -475,7 +506,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       );
       await page.evaluate(() => { window.__opened = []; });
       await page.locator('#favother [data-ditem="1"]').tap({ position: { x: 12, y: 12 } });
-      await sleep(150);
+      await until(() => page.evaluate(() => window.__opened.length > 0));
       const openedOtherRow = await page.evaluate(() => window.__opened.map((x) => x.u));
       check(
         openedOtherRow.includes(POD_URL) && !state.hits.some((h) => h.v.startsWith('/item/other/')),
@@ -492,13 +523,13 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         `${label} #favother kind=other menu: offers single Open in example.com without duplicate Play or Details in mode: phone (${otherMenuLabels.join(', ')})`,
       );
       await page.locator('.popover.menu .pop-item', { hasText: 'Open in example.com' }).click();
-      await sleep(150);
+      await until(() => page.evaluate(() => window.__opened.length > 0));
       const openedFromMenu = await page.evaluate(() => window.__opened.map((x) => x.u));
       check(
         openedFromMenu.includes(POD_URL) && !state.hits.some((h) => h.v === '/discover/play'),
         `${label} #favother menu "Open in example.com": opens link cleanly instead of /discover/play`,
       );
-      await clearBrowserQueue(page);
+      await nothingYet(page, label);
       await page.locator('#favother [data-dplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)), `${label} #favother Play: starts playback in mode: phone`);
       await page.locator('#favother [data-ditem="0"]').tap();
@@ -509,28 +540,70 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       );
 
       // 2g. Superseded shared collection fetch does not toast or steal playback after newer Play
-      await clearBrowserQueue(page);
       await fx.go(page, '/home');
       await page.waitForSelector('#h-new [data-tile="1"]');
-      let slowSharedDone = false;
+      await nothingYet(page, label);
+      let letSlow; const slowHeld = new Promise((res) => { letSlow = res; }); let slowAsked = false;
       const slowRoute = new RegExp(`/v1/shared/${PK}/playlists/${SH_EMPTY}$`);
       await page.route(slowRoute, async (route) => {
-        await sleep(350);
-        slowSharedDone = true;
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(emptySharedBody) });
+        slowAsked = true; await slowHeld;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(emptySharedBody) }).catch(() => {});
       });
       await page.locator('#h-new [data-tileplay="1"]').tap();
-      await sleep(60);
+      check(!!(await until(async () => slowAsked)), `${label} superseded shared collection Play: the first Play asks for its collection`);
       await page.locator('#h-new [data-tileplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)), `${label} superseded shared collection Play: newer Play starts playback`);
-      await until(async () => slowSharedDone, 3000);
-      await sleep(150);
+      // (the late answer has reached the page, or its request was ended, and what it starts has run)
+      const reached = (e) => page.waitForEvent(e, { predicate: (q) => slowRoute.test(q.url()), timeout: 10000 }).then(() => true, () => false);
+      const over = Promise.race([reached('requestfinished'), reached('requestfailed')]);
+      letSlow();
+      check(await over, `${label} superseded shared collection Play: its late answer reached the page`);
+      await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 100); }));
       const staleToast = await page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Nothing in “Empty Shared” plays here/.test(t.textContent || '')));
       check(!staleToast, `${label} superseded shared collection Play: late empty response does not show stale toast`);
       await page.unroute(slowRoute);
 
       const finalBad = state.hits.filter((h) => /^\/item\/(playlist|podcast|other|concert)\//.test(h.v) || h.v === '/discover/play');
       check(!finalBad.length, `${label}: zero /item/playlist, /item/podcast, /item/other, /item/concert, or /discover/play requests sent`);
+      check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
+
+    // 3. A phone without a node as it is today (CAPABILITIES in crates/pm-offline/src/phone/mod.rs): no collections, no
+    // /discover/describe, so every bookmark is only its link.
+    // A song's link keeps its page and plays from it; any other link opens its site
+    {
+      const label = '360-phone-alone'; const SONG = 'https://tidal.com/track/12345';
+      const links = { body: { uris: [SONG, POD_URL, POST_URI], tracks: [], albums: [], artists: [], other: [SONG, POD_URL, POST_URI] } };
+      const { context, page, state } = await fx.create(browser, 360, {
+        mobile: true, touch: true,
+        fixtures: {
+          '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'service-downloads'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
+          '/bookmarks': links, '/favourites': links,
+          '/item/song/tidal-12345': { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), id: 'tidal-12345' } },
+        },
+      });
+      await startEmpty(context);
+      await context.route('**/v1/discover/describe', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'This needs an Odeion node' }) }));
+      await page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="2"]');
+      await nothingYet(page, label);
+      await page.locator('#favother [data-dplay="0"]').tap();
+      check(!!(await playedTrack(page, fx.track.title)) && state.hits.some((h) => h.v === '/item/song/tidal-12345'), `${label} Play on a bookmarked TIDAL song plays it from its page`);
+      await page.locator('#favother [data-dmore="0"]').tap();
+      await page.waitForSelector('.popover.menu .pop-item');
+      const items = await page.locator('.popover.menu .pop-item').allInnerTexts();
+      check(items.some((t) => t.trim() === 'Details, tags and notes'), `${label} its menu keeps Details, tags and notes (${items.join(', ')})`);
+      await page.keyboard.press('Escape');
+      await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+      await page.locator('#favother [data-ditem="1"] .name').tap();
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), POD_URL))), `${label} another link opens its site`);
+      await page.locator('#favother [data-ditem="2"] .name').tap();
+      check(!!(await until(() => page.evaluate(() => /Nothing to open here/.test(document.querySelector('#toast').textContent)))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} a collection's link, which this phone can't open, says so`);
+      await page.locator('#favother [data-ditem="0"] .name').tap();
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/song/tidal-12345'))), `${label} a bookmarked TIDAL song opens its page here (${await page.evaluate(() => location.pathname)})`);
+      check((await page.evaluate(() => window.__opened)).length === 1, `${label} and no site beside it (${await page.evaluate(() => window.__opened.join(', '))})`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
