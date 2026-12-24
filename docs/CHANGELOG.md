@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **In the Tag dialog on a phone, the add button and close button stay easy to tap, and the tag field fits narrow screens.** Long tag names in *Your tags* wrap onto another line instead of being cut off at the edge when the text is large. Test: `tools/ui-phone-tagdlg-and-yourtags.js`.
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.
