@@ -3571,3 +3571,308 @@ async fn fast_clicks_on_a_node_zone_cancel_past_opens_and_keep_one_download_per_
     assert!(asked.contains(&"122338".to_string()), "{asked:?}");
     zone.stop();
 }
+
+/// A TIDAL that sends its songs in segments (DASH): the initialization segment `0`, then `1` to `4`.
+#[derive(Default)]
+struct SegmentedMock {
+    /// Segments 2 to 4 wait for this.
+    go: std::sync::atomic::AtomicBool,
+    /// How it answers an ask for a segment's size: `ok`; `refused`; `head` (only a HEAD says it);
+    /// `none` (without one); `wrong` (the last one's is 10 too few); `huge` (100 MB each); `held` (it doesn't).
+    sizes: std::sync::Mutex<&'static str>,
+    /// The size asks, and the segments sent.
+    size_asks: std::sync::Mutex<Vec<String>>,
+    sent: std::sync::Mutex<Vec<usize>>,
+}
+
+impl SegmentedMock {
+    async fn segment(
+        self: Arc<Self>,
+        parts: Arc<Vec<Vec<u8>>>,
+        k: usize,
+        method: axum::http::Method,
+        headers: axum::http::HeaderMap,
+    ) -> axum::response::Response {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (len, head) = (parts[k].len(), method == axum::http::Method::HEAD);
+        let answer = |status: u16, name: &str, value: String, body: Vec<u8>| {
+            axum::response::Response::builder()
+                .status(status)
+                .header(name, value)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        if head || headers.contains_key("range") {
+            let how = *self.sizes.lock().unwrap();
+            self.size_asks.lock().unwrap().push(format!("{method} {k}"));
+            let len = if how == "wrong" && k + 1 == parts.len() {
+                len - 10
+            } else {
+                len
+            };
+            return match how {
+                "held" => std::future::pending().await,
+                "ok" | "wrong" if !head => answer(
+                    206,
+                    "content-range",
+                    format!("bytes 0-0/{len}"),
+                    vec![parts[k][0]],
+                ),
+                "head" if head => answer(200, "content-length", len.to_string(), Vec::new()),
+                "none" if !head => answer(206, "content-range", "bytes 0-0/*".into(), vec![parts[k][0]]),
+                "huge" if !head => answer(
+                    206,
+                    "content-range",
+                    "bytes 0-0/99999999".into(),
+                    vec![parts[k][0]],
+                ),
+                _ => answer(403, "x-why", "no".into(), Vec::new()),
+            };
+        }
+        while k >= 2 && !self.go.load(SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        self.sent.lock().unwrap().push(k);
+        answer(200, "x-segment", k.to_string(), parts[k].clone())
+    }
+}
+
+/// A node signed in to such a TIDAL as `account`: the node, its address, and the whole song.
+async fn segmented_tidal(
+    dir: &std::path::Path,
+    account: &str,
+) -> (Arc<NodeState>, String, Arc<SegmentedMock>, Vec<u8>) {
+    use super::segmented_streams::{init_segment, media_segment};
+    use base64::Engine;
+    let mock = Arc::new(SegmentedMock::default());
+    *mock.sizes.lock().unwrap() = "ok";
+    let parts: Vec<Vec<u8>> = std::iter::once(init_segment())
+        .chain((0..4).map(media_segment))
+        .collect();
+    let (song, parts) = (parts.concat(), Arc::new(parts));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let mpd = format!(
+        r#"<MPD><Period><AdaptationSet mimeType="audio/mp4"><Representation codecs="flac" audioSamplingRate="8000"><SegmentTemplate timescale="8000" initialization="{base}/seg/0" media="{base}/seg/$Number$" startNumber="1"><SegmentTimeline><S d="8000" r="3"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+    );
+    let info = serde_json::json!({"assetPresentation": "FULL", "audioQuality": "LOSSLESS", "manifestMimeType": "application/dash+xml", "manifest": base64::engine::general_purpose::STANDARD.encode(mpd)});
+    let m2 = mock.clone();
+    let app = Router::new()
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move || async move { Json(info) }),
+        )
+        .route(
+            "/seg/{k}",
+            get(
+                move |Path(k): Path<usize>, method: axum::http::Method, headers: axum::http::HeaderMap| {
+                    m2.segment(parts, k, method, headers)
+                },
+            ),
+        );
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let s = state(dir, None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "AT".into(),
+            expires_at: pm_library::db::now_unix() + 3600,
+            user_id: Some(account.into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = format!("http://{}/v1/sources/tidal/stream", l.local_addr().unwrap());
+    let app = router(s.clone());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (s, node, mock, song)
+}
+
+/// `GET` of `url` for `range`, as a browser does (a real connection: what a body that breaks off
+/// looks like to it).
+async fn ranged(url: &str, range: &str) -> reqwest::Response {
+    let r = reqwest::Client::new().get(url).header("range", range).send();
+    tokio::time::timeout(std::time::Duration::from_secs(20), r)
+        .await
+        .expect("answered")
+        .unwrap()
+}
+
+/// Safari's first request for a TIDAL song in segments (`bytes=0-1`) is answered while the later
+/// ones still come: the length is the segments' sizes together. A part of the song, and the rest
+/// of it, are the right bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn safari_starts_a_segmented_tidal_song_before_it_is_whole() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for (how, id) in [("ok", "122401"), ("head", "122402")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, node, mock, song) = segmented_tidal(dir.path(), &format!("safari-{how}-1224")).await;
+        *mock.sizes.lock().unwrap() = how;
+        let (url, n) = (format!("{node}/{id}"), song.len());
+        let r = ranged(&url, "bytes=0-1").await;
+        assert_eq!(r.status().as_u16(), 206);
+        assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{n}"));
+        assert_eq!(r.headers()["cache-control"], "private, no-store", "as it comes");
+        assert_eq!(&r.bytes().await.unwrap()[..], &song[..2]);
+        assert!(
+            !mock.sent.lock().unwrap().contains(&2),
+            "answered with segment 2 still held"
+        );
+        let r = ranged(&url, "bytes=100-299").await;
+        assert_eq!(r.headers()["content-range"], format!("bytes 100-299/{n}"));
+        assert_eq!(&r.bytes().await.unwrap()[..], &song[100..300]);
+        // The rest, as Safari asks for it, begins now and ends with the song
+        let r = ranged(&url, &format!("bytes=2-{}", n - 1)).await;
+        assert_eq!(r.status().as_u16(), 206);
+        assert_eq!(r.headers()["content-length"], (n - 2).to_string());
+        assert!(!mock.sent.lock().unwrap().contains(&2));
+        mock.go.store(true, SeqCst);
+        assert!(
+            r.bytes().await.unwrap()[..] == song[2..],
+            "{how}: the song's own bytes"
+        );
+        let mut asks = mock.size_asks.lock().unwrap().clone();
+        asks.sort();
+        let each = |m: &str| (0..5).map(|k| format!("{m} {k}")).collect::<Vec<_>>();
+        let want = match how {
+            "ok" => each("GET"),
+            _ => [vec!["GET 0".to_string()], each("HEAD")].concat(),
+        };
+        assert_eq!(asks, want, "{how}: each size asked once");
+        // Kept: again from what is there, with the same length
+        let r = ranged(&url, "bytes=0-1").await;
+        assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{n}"));
+        assert_eq!(mock.sent.lock().unwrap().len(), 5);
+    }
+}
+
+/// Sizes TIDAL refuses, doesn't know, doesn't answer, or that are more than the node holds: Safari's
+/// first request waits for the whole song, as before, and then has the right length (asks still
+/// open then are let go).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_segmented_tidal_song_without_sizes_is_answered_whole() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for (how, id) in [
+        ("refused", "122411"),
+        ("none", "122412"),
+        ("held", "122413"),
+        ("huge", "122414"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, node, mock, song) = segmented_tidal(dir.path(), &format!("no-size-{how}-1224")).await;
+        *mock.sizes.lock().unwrap() = how;
+        let url = format!("{node}/{id}");
+        let asked = tokio::spawn(async move { ranged(&url, "bytes=0-1").await });
+        let since = std::time::Instant::now();
+        while mock.size_asks.lock().unwrap().is_empty() || !mock.sent.lock().unwrap().contains(&1) {
+            assert!(
+                since.elapsed() < std::time::Duration::from_secs(20),
+                "{how}: asked"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // (past the start buffer's wait, 2 s, so the first bytes are there to answer with)
+        tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+        assert!(!asked.is_finished(), "{how}: no length, no answer yet");
+        mock.go.store(true, SeqCst);
+        let r = asked.await.unwrap();
+        assert_eq!(r.status().as_u16(), 206);
+        assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{}", song.len()));
+        assert_eq!(
+            r.headers()["cache-control"],
+            "private, max-age=600",
+            "{how}: whole"
+        );
+        assert_eq!(&r.bytes().await.unwrap()[..], &song[..2]);
+    }
+}
+
+/// One size TIDAL said is wrong: the answer that said the length breaks off, and the next request
+/// waits for the whole song and gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_segmented_tidal_song_with_a_wrong_size_breaks_off_then_plays_whole() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, node, mock, song) = segmented_tidal(dir.path(), "wrong-size-1224").await;
+    *mock.sizes.lock().unwrap() = "wrong";
+    let url = format!("{node}/122421");
+    let r = ranged(&url, "bytes=0-1").await;
+    let said = song.len() - 10;
+    assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{said}"));
+    let r = ranged(&url, "bytes=0-").await;
+    assert_eq!(r.headers()["content-length"], said.to_string());
+    mock.go.store(true, SeqCst);
+    assert!(r.bytes().await.is_err(), "not a complete song");
+    let asks = mock.size_asks.lock().unwrap().len();
+    let r = ranged(&url, "bytes=0-1").await;
+    assert_eq!(r.headers()["content-range"], format!("bytes 0-1/{}", song.len()));
+    assert_eq!(
+        mock.size_asks.lock().unwrap().len(),
+        asks,
+        "its sizes aren't asked again"
+    );
+    let r = ranged(&url, "bytes=0-").await;
+    assert!(r.bytes().await.unwrap()[..] == song[..]);
+}
+
+/// Nobody but a player that needs the length has the sizes asked: not a zone, nor a browser that
+/// plays from the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zone_and_a_play_from_the_start_ask_tidal_for_no_sizes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, node, mock, song) = segmented_tidal(dir.path(), "no-asks-1224").await;
+    // With segment `n` of all the plays sent and the next one held, there is time to ask for sizes
+    let held_after = async |n: usize| {
+        let since = std::time::Instant::now();
+        while mock.sent.lock().unwrap().len() < n {
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "{n} sent");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(mock.sent.lock().unwrap().len(), n, "the next one is held");
+        let asks = mock.size_asks.lock().unwrap().clone();
+        assert!(asks.is_empty(), "{asks:?}");
+        mock.go.store(true, SeqCst);
+    };
+    let zone = s
+        .zones
+        .create("seg-zone", Arc::new(pm_zones::outputs::NullOutput::realtime()));
+    zone.enqueue(
+        vec![pm_zones::QueueItem::new("tidal:track:122431".to_string())],
+        pm_zones::Insert::End,
+    );
+    zone.play_index(0);
+    held_after(2).await;
+    let since = std::time::Instant::now();
+    while mock.sent.lock().unwrap().len() < 5 || zone.state().transport != pm_zones::Transport::Playing {
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(20),
+            "the zone plays it: {:?}, {:?}",
+            zone.state(),
+            mock.sent.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    zone.stop();
+    for range in [None, Some("bytes=0-")] {
+        let mut ask = reqwest::Client::new().get(format!(
+            "{node}/{}",
+            if range.is_some() { "122432" } else { "122433" }
+        ));
+        if let Some(r) = range {
+            ask = ask.header("range", r);
+        }
+        let n = mock.sent.lock().unwrap().len();
+        mock.go.store(false, SeqCst);
+        let (r, ()) = tokio::join!(ask.send(), held_after(n + 2));
+        let r = r.unwrap();
+        assert!(r.status().is_success());
+        assert!(r.bytes().await.unwrap()[..] == song[..]);
+    }
+    assert_eq!(mock.sent.lock().unwrap().len(), 15);
+    let asks = mock.size_asks.lock().unwrap().clone();
+    assert!(asks.is_empty(), "{asks:?}");
+}

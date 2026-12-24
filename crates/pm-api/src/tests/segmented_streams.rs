@@ -35,7 +35,7 @@ fn sample(f: u32) -> i16 {
 }
 
 /// `ftyp` + `moov` for one stereo 16-bit PCM (`sowt`) track at `RATE`, fragmented.
-fn init_segment() -> Vec<u8> {
+pub(super) fn init_segment() -> Vec<u8> {
     let matrix: Vec<u8> = [0x0001_0000u32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000]
         .iter()
         .flat_map(|v| v.to_be_bytes())
@@ -121,7 +121,7 @@ fn init_segment() -> Vec<u8> {
 }
 
 /// Media segment `k` (from 0): `moof` + `mdat` with frames `k * SEG ..`.
-fn media_segment(k: u32) -> Vec<u8> {
+pub(super) fn media_segment(k: u32) -> Vec<u8> {
     let mfhd = full(b"mfhd", 0, 0, &(k + 1).to_be_bytes());
     // default-base-is-moof, default duration (1) and size (4 bytes a frame)
     let mut tfhd = 1u32.to_be_bytes().to_vec();

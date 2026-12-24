@@ -479,6 +479,116 @@ pub fn get_cancellable(
     })
 }
 
+/// How many segments' sizes are asked at once.
+const SIZES_AT_ONCE: usize = 6;
+
+/// How a segment's size is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeBy {
+    /// Its first byte: the answer's `Content-Range` ends with the size.
+    FirstByte,
+    Head,
+}
+
+async fn size_of(client: reqwest::Client, url: String, by: SizeBy) -> Result<u64, String> {
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+    let req = match by {
+        SizeBy::FirstByte => client.get(&url).header(RANGE, "bytes=0-0"),
+        SizeBy::Head => client.head(&url),
+    };
+    // (as it is stored: a packed answer's length is another one)
+    let resp = req
+        .header(ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = resp.status().as_u16();
+    let said = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
+    // (one the client unpacked itself no longer says so, but has no length either)
+    let plain = said(CONTENT_ENCODING).is_none_or(|e| e.eq_ignore_ascii_case("identity"));
+    let one_byte = resp.content_length() == Some(1);
+    let size = match by {
+        SizeBy::FirstByte if status == 206 && one_byte => {
+            said(CONTENT_RANGE).and_then(|r| r.trim().strip_prefix("bytes 0-0/"))
+        }
+        SizeBy::Head if status == 200 => said(CONTENT_LENGTH),
+        _ => None,
+    };
+    let size = size
+        .filter(|_| plain)
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("{by:?} answered {status} without a size"))?;
+    if by == SizeBy::FirstByte {
+        // (its one byte read, the connection takes the next ask)
+        let _ = resp.bytes().await;
+    }
+    Ok(size)
+}
+
+/// How many bytes `urls` (a segmented stream's, all of them) are together, asked of their server
+/// within `within`, a few at a time, beside `download`, the same stream's own: it goes by that
+/// one's turn of the account, which is handed on only once no ask is left, and ends at once with
+/// it or when this thread's open is given up. An error when any size is not known for certain (with
+/// no address in it: a signed one is a credential), and beside a download opened without
+/// [`set_cancel`]. Blocking, never on an async runtime's thread.
+pub fn total_size(urls: &[String], download: &Control, within: Duration) -> Result<u64, String> {
+    let ends = Ends::of(&cancel_flag().unwrap_or_default());
+    const OVER: &str = "the download ended first";
+    // (until every ask is over)
+    let Some(_asking) = download.asking() else {
+        return Err(OVER.into());
+    };
+    let over = async {
+        loop {
+            // (made before the look, as in `Ends::wait`)
+            let n = wake_notify().notified();
+            if ends.now() || download.ended() {
+                return;
+            }
+            n.await;
+        }
+    };
+    let (rt, client) = async_http();
+    let mut asked = tokio::task::JoinSet::new();
+    let all = async {
+        let (first, rest) = urls.split_first().ok_or("no segments")?;
+        // The first says which way the server answers; the others are asked that way
+        let mut by = SizeBy::FirstByte;
+        let mut total = match size_of(client.clone(), first.clone(), by).await {
+            Ok(n) => n,
+            Err(e) => {
+                by = SizeBy::Head;
+                let n = size_of(client.clone(), first.clone(), by).await;
+                n.map_err(|e2| format!("{e}; {e2}"))?
+            }
+        };
+        let mut rest = rest.iter();
+        loop {
+            while asked.len() < SIZES_AT_ONCE {
+                let Some(url) = rest.next() else { break };
+                asked.spawn(size_of(client.clone(), url.clone(), by));
+            }
+            let Some(size) = asked.join_next().await else {
+                return Ok(total);
+            };
+            let size = size.map_err(|_| "an ask broke off")??;
+            total = total.checked_add(size).ok_or("too long")?;
+        }
+    };
+    let total = rt.block_on(async {
+        tokio::select! {
+            biased;
+            _ = over => Err(OVER.to_string()),
+            r = tokio::time::timeout(within, all) => {
+                r.unwrap_or_else(|_| Err(format!("not all of them within {} ms", within.as_millis())))
+            }
+        }
+    });
+    rt.block_on(asked.shutdown());
+    total
+}
+
 /// Open a streaming HTTP GET body whose reads abort immediately when `cancel` is set.
 pub fn open_stream_cancellable(
     client: &reqwest::blocking::Client,
@@ -619,6 +729,8 @@ struct State {
     hold: Option<Hold>,
     /// Bytes downloaded so far.
     fetched: u64,
+    /// The asks for sizes that go by its turn ([`total_size`]).
+    asking: usize,
 }
 
 struct Shared {
@@ -691,6 +803,33 @@ impl Control {
         let st = self.0.lock();
         (st.fetched, matches!(st.end, Some(Ok(()))))
     }
+
+    /// Whether the download has ended, well or not.
+    fn ended(&self) -> bool {
+        self.0.lock().end.is_some()
+    }
+
+    /// Asks beside the download, which keeps its turn until this is dropped; `None` once it has
+    /// ended or was told to, and for one opened without a cancel flag (that one lets its turn go
+    /// before its thread has ended).
+    fn asking(&self) -> Option<Asking> {
+        let mut st = self.0.lock();
+        if st.end.is_some() || st.stop || st.gone || self.0.cancel.is_none() {
+            return None;
+        }
+        st.asking += 1;
+        Some(Asking(self.0.clone()))
+    }
+}
+
+/// See [`Control::asking`].
+struct Asking(Arc<Shared>);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.lock().asking -= 1;
+        self.0.cv.notify_all();
+    }
 }
 
 /// A read error with no URL in it (a signed stream URL is a credential).
@@ -713,6 +852,7 @@ impl ReadAhead {
                 handoff: false,
                 hold,
                 fetched: 0,
+                asking: 0,
             }),
             cv: Condvar::new(),
             cfg,
@@ -745,10 +885,16 @@ impl ReadAhead {
                             .unwrap_or_else(|| Err("the stream broke off".to_string()));
                         let hold = {
                             let mut st = self.sh.lock();
-                            st.src_done = true;
                             if st.end.is_none() {
                                 st.end = Some(end);
                             }
+                            self.sh.cv.notify_all();
+                            // The asks that go by its turn end before it is handed on
+                            wake_notify().notify_waiters();
+                            while st.asking > 0 {
+                                st = self.sh.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                            }
+                            st.src_done = true;
                             self.sh.cv.notify_all();
                             if st.handoff {
                                 None
@@ -1292,6 +1438,330 @@ mod tests {
         };
         assert!(went);
         assert!(started.elapsed() >= Duration::from_millis(100 * u64::from(SAVING_WAITS)));
+    }
+
+    /// What a segment host was asked (`<method> <range or -> <path>`), and how many asks were open
+    /// together at most.
+    #[derive(Default)]
+    struct Asked {
+        log: Mutex<Vec<String>>,
+        open: std::sync::atomic::AtomicUsize,
+        most: std::sync::atomic::AtomicUsize,
+    }
+
+    /// A host whose answer to an ask is what `say` makes of its line in [`Asked::log`] (`None`: it
+    /// never answers), 20 ms after it.
+    fn segment_host(say: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> (String, Arc<Asked>) {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (asked, say) = (Arc::new(Asked::default()), Arc::new(say));
+        let a2 = asked.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let (mut c, asked, say) = (c.unwrap(), a2.clone(), say.clone());
+                std::thread::spawn(move || {
+                    let (mut req, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match c.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let req = String::from_utf8(req).unwrap();
+                    let mut words = req.split(' ');
+                    let (method, path) = (words.next().unwrap(), words.next().unwrap());
+                    let range = req
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: ").map(str::to_string));
+                    let line = format!("{method} {} {path}", range.as_deref().unwrap_or("-"));
+                    asked.log.lock().unwrap().push(line.clone());
+                    let open = asked.open.fetch_add(1, Ordering::SeqCst) + 1;
+                    asked.most.fetch_max(open, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    match say(&line) {
+                        Some(answer) => {
+                            asked.open.fetch_sub(1, Ordering::SeqCst);
+                            let _ = write!(c, "HTTP/1.1 {answer}");
+                        }
+                        // (until the asker goes)
+                        None => {
+                            let _ = c.read(&mut buf);
+                            asked.open.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        (base, asked)
+    }
+
+    /// The answer to a first-byte ask for a segment of `size` bytes.
+    fn first_byte(size: impl std::fmt::Display) -> String {
+        format!("206 Partial Content\r\ncontent-range: bytes 0-0/{size}\r\ncontent-length: 1\r\nconnection: close\r\n\r\nx")
+    }
+
+    const REFUSED: &str = "403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    /// `/0` .. `/{n - 1}` there.
+    fn segments_at(base: &str, n: usize) -> Vec<String> {
+        (0..n).map(|k| format!("{base}/{k}?sig=secret")).collect()
+    }
+
+    /// The path's number, from a line of [`Asked::log`].
+    fn segment_of(line: &str) -> usize {
+        let path = line.rsplit('/').next().unwrap();
+        path.split('?').next().unwrap().parse().unwrap()
+    }
+
+    /// A download that goes on until it is dropped.
+    fn long_download() -> ReadAhead {
+        let slow = Bursty {
+            burst: 1000,
+            gap: Duration::from_millis(50),
+            left: usize::MAX,
+            in_burst: 1000,
+        };
+        with_context(Some(Arc::default()), false, || {
+            ReadAhead::spawn(Box::new(slow), None, Config::NODE)
+        })
+    }
+
+    #[test]
+    fn a_segmented_streams_length_is_its_segments_sizes_together() {
+        let download = long_download();
+        let (base, asked) = segment_host(|line| Some(first_byte(1000 + segment_of(line))));
+        let total = total_size(
+            &segments_at(&base, 40),
+            &download.control(),
+            Duration::from_secs(20),
+        );
+        assert_eq!(total, Ok(40 * 1000 + (0..40).sum::<u64>()));
+        let log = asked.log.lock().unwrap().clone();
+        assert_eq!(log.len(), 40, "each once: {log:?}");
+        assert!(log.iter().all(|l| l.starts_with("GET bytes=0-0 /")), "{log:?}");
+        let most = asked.most.load(Ordering::SeqCst);
+        assert!((2..=SIZES_AT_ONCE).contains(&most), "{most} at once");
+    }
+
+    #[test]
+    fn sizes_are_asked_by_head_where_the_first_byte_is_refused() {
+        let download = long_download();
+        let (base, asked) = segment_host(|line| {
+            Some(if line.starts_with("HEAD - ") {
+                format!(
+                    "200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    500 + segment_of(line)
+                )
+            } else {
+                REFUSED.to_string()
+            })
+        });
+        let total = total_size(
+            &segments_at(&base, 5),
+            &download.control(),
+            Duration::from_secs(20),
+        );
+        assert_eq!(total, Ok(5 * 500 + 10));
+        let log = asked.log.lock().unwrap().clone();
+        let gets = log.iter().filter(|l| l.starts_with("GET")).count();
+        assert_eq!(
+            (gets, log.len()),
+            (1, 6),
+            "only the first was tried both ways: {log:?}"
+        );
+    }
+
+    #[test]
+    fn a_size_that_is_not_certain_gives_no_length() {
+        let download = long_download();
+        let ask = |say: fn(&str) -> Option<String>, within: Duration| {
+            let (base, asked) = segment_host(say);
+            let e = total_size(&segments_at(&base, 5), &download.control(), within).unwrap_err();
+            assert!(!e.contains("secret") && !e.contains("http"), "{e}");
+            let n = asked.log.lock().unwrap().len();
+            (e, n)
+        };
+        let long = Duration::from_secs(20);
+        // Refused both ways: the others aren't asked at all
+        assert_eq!(ask(|_| Some(REFUSED.to_string()), long).1, 2);
+        // One of them not known, empty, the whole segment instead of its first byte, or packed
+        let one = |odd: &'static str| -> fn(&str) -> Option<String> {
+            match odd {
+                "unknown" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        first_byte("*")
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                "empty" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        first_byte(0)
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                "gone" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        REFUSED.to_string()
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                "whole" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        "200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\n123456789".to_string()
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                "gzip" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        "206 Partial Content\r\ncontent-encoding: gzip\r\ncontent-range: bytes 0-0/7\r\ncontent-length: 1\r\nconnection: close\r\n\r\nx".to_string()
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                "packed" => |l| {
+                    Some(if segment_of(l) == 3 {
+                        "206 Partial Content\r\ncontent-encoding: br\r\ncontent-range: bytes 0-0/7\r\ncontent-length: 1\r\nconnection: close\r\n\r\nx".to_string()
+                    } else {
+                        first_byte(9)
+                    })
+                },
+                _ => unreachable!(),
+            }
+        };
+        for odd in ["unknown", "empty", "gone", "whole", "gzip", "packed"] {
+            let (e, _) = ask(one(odd), long);
+            assert!(e.contains("without a size"), "{odd}: {e}");
+        }
+        // A HEAD that says no length
+        let (e, n) = ask(
+            |l| {
+                Some(if l.starts_with("HEAD") {
+                    "200 OK\r\nconnection: close\r\n\r\n".to_string()
+                } else {
+                    REFUSED.to_string()
+                })
+            },
+            long,
+        );
+        assert!(
+            e.contains("Head answered 200 without a size") && n == 2,
+            "{e} ({n})"
+        );
+        // Nobody there
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let e = total_size(&segments_at(&base, 5), &download.control(), long).unwrap_err();
+        assert!(!e.contains("secret") && !e.contains(&base), "{e}");
+        // One that never answers: only so long
+        let since = Instant::now();
+        let (e, _) = ask(
+            |l| (segment_of(l) != 3).then(|| first_byte(9)),
+            Duration::from_millis(600),
+        );
+        assert!(e.contains("within"), "{e}");
+        assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+    }
+
+    /// The asks go by the download's turn of the account: with it over, or given up, none is left.
+    #[test]
+    fn sizes_are_asked_only_while_the_download_runs() {
+        let given_up = Arc::new(AtomicBool::new(false));
+        for by_flag in [false, true] {
+            let (base, asked) = segment_host(|l| (segment_of(l) == 0).then(|| first_byte(9)));
+            let mut download = Some(long_download());
+            let control = download.as_ref().unwrap().control();
+            let (urls, flag, c2) = (segments_at(&base, 5), given_up.clone(), control.clone());
+            let asking = std::thread::spawn(move || {
+                with_context(Some(flag), false, || {
+                    total_size(&urls, &c2, Duration::from_secs(60))
+                })
+            });
+            let since = Instant::now();
+            while asked.open.load(Ordering::SeqCst) < 4 {
+                assert!(since.elapsed() < Duration::from_secs(20), "four were asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(control.0.lock().asking, 1, "the download knows of them");
+            let since = Instant::now();
+            if by_flag {
+                given_up.store(true, Ordering::SeqCst);
+                wake();
+            } else {
+                drop(download.take());
+            }
+            assert_eq!(
+                asking.join().unwrap(),
+                Err("the download ended first".to_string())
+            );
+            assert_eq!(control.0.lock().asking, 0);
+            assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+            while asked.open.load(Ordering::SeqCst) > 0 {
+                assert!(since.elapsed() < Duration::from_secs(10), "none is left open");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// The account's next download waits until the asks beside this one are over, however it ended.
+    #[test]
+    fn a_download_keeps_its_turn_until_the_asks_beside_it_are_over() {
+        for way in ["read to its end", "dropped", "taken over"] {
+            let acc = account_for(&format!("asks-beside-{way}"));
+            let song = Box::new(std::io::Cursor::new(vec![1u8; 1000]));
+            let hold = Some(acquire(&acc).unwrap());
+            let gate = Arc::new((Mutex::new(false), Condvar::new()));
+            // (its last read waits for `gate`, so the ask begins while it runs)
+            struct Last(Box<dyn Read + Send>, Arc<(Mutex<bool>, Condvar)>);
+            impl Read for Last {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    let n = self.0.read(buf)?;
+                    if n == 0 {
+                        let open = self.1 .0.lock().unwrap();
+                        drop(self.1 .1.wait_while(open, |open| !*open).unwrap());
+                    }
+                    Ok(n)
+                }
+            }
+            let g2 = gate.clone();
+            let mut r = with_context(Some(Arc::default()), false, || {
+                ReadAhead::spawn(Box::new(Last(song, g2)), hold, Config::NODE)
+            });
+            let asking = r.control().asking().expect("it runs");
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+            if way == "read to its end" {
+                // The song itself ends at once
+                let mut got = Vec::new();
+                r.read_to_end(&mut got).unwrap();
+                assert_eq!(got.len(), 1000);
+                assert!(r.control().asking().is_none(), "no ask begins after its end");
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                match way {
+                    "dropped" => drop(r),
+                    "taken over" => drop(r.control().stop_and_take_hold()),
+                    _ => {}
+                }
+                set_ahead(true);
+                tx.send(acquire(&acc).is_ok()).unwrap();
+            });
+            assert!(
+                rx.recv_timeout(Duration::from_millis(300)).is_err(),
+                "{way}: handed on beside an open ask"
+            );
+            drop(asking);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "{way}");
+        }
+        // One without a cancel flag lets its turn go at once: nothing is asked beside it
+        let plain = ReadAhead::spawn(Box::new(std::io::repeat(1)), None, Config::PHONE);
+        assert!(plain.control().asking().is_none());
     }
 
     /// A host that answers with `sent` of a longer body and then nothing more.
