@@ -122,8 +122,7 @@
       toast(val.undo ? 'Back to the file’s tags' : 'Saved on this node'); libraryChangedNow(); if (state.mineSt) { state.mineSt.gen++; Object.assign(state.mineSt, { next: null, loaded: false, local: null }); } if (state.view === 'library') render();
     });
   };
-  // (anchor: the ⋯ it was chosen from; on a search result, the focus goes on to the next result's ⋯
-  // once the song leaves the list, else to the search box, not to the page's top)
+  // (anchor: kept for callers; keyboard focus across the redraw is handled by keepMenuRowFocus)
   const removeFromLibrary = async (id, title, anchor) => {
     // (its file, asked while the question is open: Bring back names the file, not the song, and the
     // node has no file for it once it is out)
@@ -138,12 +137,8 @@
       const mark = { id: Number(id), path: null, back: false, since: restoredPaths.length }; removedTracks.push(mark);
       file.then((f) => { mark.path = f; if (f && restoredPaths.slice(mark.since).includes(f)) mark.back = true; });
       for (const r of searchRuns.values()) for (const [src, a] of Object.entries(r.answers)) r.answers[src] = withoutTrack(a, src, id);
-      const at = anchor ? $$('#sresults [data-smore]').indexOf(anchor) : -1;
-      const focused = at >= 0 && document.activeElement === anchor;
       libraryChangedNow();
-      // (waited for only then: another page's redraw can take long, or never end when left meanwhile)
-      const drawn = render();
-      if (focused) { await drawn; if ((!document.activeElement || document.activeElement === document.body) && state.view === 'search') ($$('#sresults [data-smore]')[at] || search).focus(); }
+      await render();
     } catch (e) { toast(e.message, 'error'); }
   };
   const editAlbumTags = async (albumId, title, artist) => {

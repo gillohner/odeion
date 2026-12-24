@@ -475,7 +475,7 @@
           $('#amenu').onclick = (e) => { e.stopPropagation(); const b = e.currentTarget; showMenu(b, [{ title: it.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => uriMenu(b, playable.map((q) => q.uri), it.title) }] : []),
+            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, playable.map((q) => q.uri), it.title)) }] : []),
             ...((source === 'tidal' || source === 'qobuz') ? svcDlItems({ svc: source, id }, it.title) : [])]); };
           const ah = $('#aheart'); if (ah) ah.onclick = async () => { const on = state.favUris.has(it.url); try { if (await setFavourite({ uri: it.url }, !on)) render(); } catch (er) { toast(er.message, 'error'); } };
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playFrom(Number(b.dataset.aplay), true));
@@ -507,7 +507,7 @@
           $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; showMenu(b, [{ title: t.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems([qitems[i]], false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => add1(i) },
-            ...(keepsPlaylists() ? [{ label: 'Add to collection…', icon: 'playlist', run: () => uriMenu(b, [t.url], t.title) }] : [])]); });
+            ...(keepsPlaylists() ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [t.url], t.title)) }] : [])]); });
           break;
         }
         case 'radio': {

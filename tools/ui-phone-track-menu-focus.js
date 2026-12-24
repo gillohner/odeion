@@ -1,0 +1,595 @@
+// Song row ⋯ menus (trackMenu and itemMenu) keyboard focus across dialogs and redraws on phones and desktop:
+//   1. Bookmarks (/favourites): Remove from Bookmarks on the last song moves focus to #favartists or
+//      .empty > .btn; on a filtered list with hidden rows it moves to the next visible song instead of
+//      jumping out of #favsongs; From other services (#favother) Add to collection… cancel and
+//      Remove from Bookmarks advance focus cleanly; Add to Bookmarks keeps focus on the row's ⋯;
+//      touch taps leave focus alone.
+//   2. Songs (/tracks): Which song is this?… and Edit tags… keep focus on the row's ⋯ on cancel
+//      (even when a background library_changed redraw replaced the old ⋯ node while candidates/tags
+//      loaded) and on accept/save; Add to collection… cancel keeps focus; Remove from library returns
+//      focus on cancel and moves to the next song's ⋯ or .empty > .btn on confirm (even when a stale
+//      background redraw was already in flight).
+//   3. Collection (/playlist/c1), Album (/album/lib-7), and Search (/search) itemMenu: Add to Bookmarks,
+//      Edit tags… save, and Remove from library (including removing the last of 2 results -> previous
+//      result, then last result -> #search) keep or advance keyboard focus.
+//   4. Queue (/queue): Which song is this?… keeps focus on [data-qmore] across the queue redraw.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-phone-track-menu-focus.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-track-menu-focus-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let passed = 0;
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 5000) => { const t0 = Date.now(); for (;;) { const v = await Promise.resolve(fn()).catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return null; await sleep(40); } };
+const go = async (page, p) => {
+  await until(() => page.evaluate(() => !(history.state && history.state.transient)), 2000);
+  await fx.go(page, p);
+};
+const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+
+const unmatched = { ...fx.track, id: 3, title: 'Unmatched Song', mbid: null, canonical_uri: null };
+const matched = { ...unmatched, mbid: '00000000-0000-4000-8000-000000000003', canonical_uri: 'https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000003' };
+
+const openMenuByKey = async (page, sel) => {
+  const btn = page.locator(sel);
+  await btn.waitFor({ state: 'visible' });
+  await btn.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.popover.menu:not([hidden])').waitFor({ state: 'visible' });
+};
+
+const pickMenuItemByKey = async (page, label) => {
+  const item = page.locator('.popover.menu .pop-item', { hasText: label });
+  await item.waitFor({ state: 'visible' });
+  await item.focus();
+  await page.keyboard.press('Enter');
+};
+
+async function runWidth(browser, { width, mobile = false, android = false }) {
+  const at = `${width}${android ? ' Android' : mobile ? ' phone' : ' desktop'}`;
+  let favTracks = [fx.track];
+  let favUris = ['track:1'];
+  let favAlbums = [];
+  let favArtists = [{ id: 11, name: 'Sefa' }];
+  let favOther = [];
+  let libTracks = [fx.track, unmatched];
+  let mineFiles = [
+    { path: '/priv/pubky.music/files/0.flac', name: '0.flac', size: 30e6, song: { id: 1, title: 'Journey', artist: 'Sefa', album: 'Journey' } },
+    { path: '/priv/pubky.music/files/1.flac', name: '1.flac', size: 30e6, song: { id: 3, title: 'Unmatched Song', artist: 'Sefa', album: 'Journey' } },
+  ];
+  let candGate = null;
+  let editGate = null;
+  let listGate = null;
+  let mineGate = null;
+  let sock = null;
+
+  const { context, page, state } = await fx.create(browser, width, {
+    mobile,
+    touch: mobile,
+    tracks: libTracks,
+    zone: 'browser',
+    fixtures: {
+      '/library/suggestions/sug-3/accept': { body: matched },
+      '/playlists': { body: [fx.summary] },
+      '/playlists/c1': {
+        body: {
+          summary: { ...fx.summary, items: 3 },
+          playlist: { ...fx.summary, items: [{ uri: fx.SONG }, { uri: fx.SONG2 }, { uri: fx.SONG }] },
+          tracks: [fx.track, fx.track2, fx.track],
+          entries: [{ kind: 'track', uri: fx.SONG }, { kind: 'track', uri: fx.SONG2 }, { kind: 'track', uri: fx.SONG }],
+          local_tracks: [],
+        },
+      },
+      '/sources': { body: [{ id: 'soundcloud', name: 'SoundCloud', enabled: true, status: 'signed in' }] },
+      '/sources/soundcloud/likes': { body: { tracks: [], playlists: [{ id: 'abc', title: 'Journey', creator: 'Sefa' }] } },
+      '/sources/soundcloud/playlists': { body: [] },
+      '/sources/soundcloud/items/abc': {
+        body: {
+          title: 'Journey',
+          creator: 'Sefa',
+          year: 2020,
+          url: 'https://soundcloud.com/sefa/sets/journey',
+          image: null,
+          tracks: [{ url: 'https://example.com/s1', title: 'First Track', track_no: 1, duration_ms: 200000, format: 'mp3' }],
+        },
+      },
+      '/pubky': { body: { user: 'pkuser123456789012345678901234567890123456789012345678' } },
+      '/storage': { body: { homeserver: { mode: 'remote', quota_mb: 10000, used_bytes: 0 }, saving: { state: 'idle', pending: 0 } } },
+      '/home/trending-songs': {
+        body: {
+          section: 'trending-songs',
+          items: [{ kind: 'track', title: 'Home Song', artist: 'Sefa', page: 'https://example.com/home-1', uri: 'https://example.com/home-1' }],
+          tags: [],
+        },
+      },
+      '/home/tag': {
+        body: {
+          items: [{ kind: 'track', title: 'Tag Song', artist: 'Sefa', page: 'https://example.com/tag-1', uri: 'https://example.com/tag-1' }],
+          tags: [],
+        },
+      },
+    },
+  });
+  try {
+    if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      sock = ws;
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+    });
+
+    await page.route('**/v1/favourites*', async (r) => {
+      const m = r.request().method();
+      if (m === 'DELETE') {
+        const sp = new URL(r.request().url()).searchParams;
+        const uri = sp.get('uri');
+        const qid = sp.get('track_id');
+        let body = null; try { body = r.request().postDataJSON(); } catch { body = null; }
+        const id = qid != null ? Number(qid) : (body && body.track_id != null ? Number(body.track_id) : (uri && uri.startsWith('track:') ? Number(uri.slice(6)) : null));
+        favTracks = id != null ? favTracks.filter((t) => t.id !== id) : [];
+        favUris = id != null ? favUris.filter((u) => u !== `track:${id}`) : uri ? favUris.filter((u) => u !== uri) : [];
+        if (uri) favOther = favOther.filter((u) => u !== uri);
+        return json(r, {});
+      }
+      if (m === 'PUT') {
+        let body = null; try { body = r.request().postDataJSON(); } catch { body = null; }
+        const added = body && body.track_id != null ? `track:${body.track_id}` : (body && body.uri) || 'track:1';
+        if (added === 'track:1') favTracks = [fx.track];
+        favUris = [...new Set([...favUris, added])];
+        return json(r, { uri: added });
+      }
+      return json(r, { uris: favUris, tracks: favTracks, albums: favAlbums, artists: favArtists, other: favOther });
+    });
+
+    await page.route('**/v1/discover/describe', (r) => json(r, favOther.map((u, i) => ({
+      uri: u,
+      page: u,
+      title: `Other Track ${i + 1}`,
+      site: 'example.com',
+      also_on: [],
+      kind: 'track',
+    }))));
+
+    await page.route(/\/v1\/library\/tracks(\/|$|\?)/, async (r) => {
+      const u = new URL(r.request().url());
+      const p = u.pathname;
+      if (p === '/v1/library/tracks') {
+        if (listGate) await listGate;
+        return json(r, { tracks: libTracks, next: null });
+      }
+      if (p === '/v1/library/tracks/3/candidates') {
+        if (candGate) await candGate;
+        return json(r, {
+          needs_contact: false,
+          suggestions: [{ id: 'sug-3', recording_mbid: matched.mbid, title: 'Matched Song', artist: 'Sefa', release_title: 'Journey', score: 0.99 }],
+        });
+      }
+      if (p === '/v1/library/tracks/3/edit' || p === '/v1/library/tracks/1/edit') {
+        if (editGate && p === '/v1/library/tracks/3/edit') await editGate;
+        if (r.request().method() === 'PUT') return json(r, { ok: true });
+        return json(r, { file: { title: unmatched.title, artist: 'Sefa', album: 'Journey', album_artist: 'Sefa' }, edit: {} });
+      }
+      if (p === '/v1/library/tracks/3' && r.request().method() === 'DELETE') {
+        libTracks = libTracks.filter((t) => t.id !== 3);
+        return json(r, {});
+      }
+      if (p === '/v1/library/tracks/1' && r.request().method() === 'DELETE') {
+        libTracks = libTracks.filter((t) => t.id !== 1);
+        return json(r, {});
+      }
+      if (p === '/v1/library/tracks/3') return json(r, libTracks.find((t) => t.id === 3) || unmatched);
+      if (p === '/v1/library/tracks/1') return json(r, libTracks.find((t) => t.id === 1) || fx.track);
+      return r.fallback();
+    });
+
+    await page.route('**/v1/search*', async (r) => {
+      const hits = libTracks.map((t) => ({ kind: 'song', id: `lib-${t.id}`, title: t.title, subtitle: 'Sefa, Dr. Peacock', album: 'Journey', track_id: t.id, uri: `track:${t.id}`, keys: [`track:${t.id}`] }));
+      return r.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library' }, body: JSON.stringify({ source: 'library', status: 'ok', hits, counts: [] }) + '\n' });
+    });
+
+    await page.route('**/v1/me/music*', async (r) => {
+      if (mineGate) await mineGate;
+      return json(r, {
+        files: mineFiles,
+        count: mineFiles.length,
+        bytes: mineFiles.reduce((s, f) => s + (f.size || 0), 0),
+      });
+    });
+
+    await page.route('**/v1/pubky/files*', async (r) => {
+      if (r.request().method() === 'DELETE') {
+        let body = null; try { body = r.request().postDataJSON(); } catch { body = null; }
+        const paths = (body && body.paths) || [];
+        mineFiles = mineFiles.filter((f) => !paths.includes(f.path));
+        return json(r, {});
+      }
+      return r.fallback();
+    });
+
+    // 1a. Bookmarks: removing the last song in #favsongs when #favartists remains moves focus to #favartists [data-artist]
+    await go(page, '/favourites');
+    await openMenuByKey(page, '#favsongs .track[data-i="0"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const focusedArtist = await until(() => page.evaluate(() => document.activeElement?.matches('#favartists [data-artist]') || false));
+    check(!!focusedArtist, `${at}: Bookmarks Remove from Bookmarks on last song moves focus to #favartists`);
+    await fx.cleanCopy(page);
+
+    // 1b. Bookmarks: filtered list with hidden rows moves focus to the next visible song instead of leaving #favsongs
+    favTracks = [
+      fx.track,
+      { ...fx.track2, id: 4, title: 'Hidden Alpha', album: { id: 9, title: 'Other Album' } },
+      { ...fx.track2, id: 5, title: 'Journey Finale' },
+    ];
+    favUris = ['track:1', 'track:4', 'track:5'];
+    favAlbums = Array.from({ length: 10 }, (_, k) => ({ id: 100 + k, title: `Extra Album ${k}`, album_artist: 'Other' }));
+    await go(page, '/favourites');
+    await page.locator('#filter').fill('Journey');
+    await page.locator('#favsongs .track[data-tid="4"]').waitFor({ state: 'hidden' });
+    await openMenuByKey(page, '#favsongs .track[data-tid="1"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const focusedVisNext = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '5' && document.activeElement?.dataset.act === 'more'));
+    check(!!focusedVisNext, `${at}: Bookmarks filtered Remove from Bookmarks stays on next visible song`);
+
+    // 1c. Bookmarks: removing the last song when nothing else remains moves focus to .empty > .btn
+    favTracks = [fx.track];
+    favUris = ['track:1'];
+    favAlbums = [];
+    favArtists = [];
+    await go(page, '/favourites');
+    await openMenuByKey(page, '#favsongs .track[data-i="0"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const focusedEmpty = await until(() => page.evaluate(() => document.activeElement?.matches('.empty > .btn') || false));
+    check(!!focusedEmpty, `${at}: Bookmarks Remove from Bookmarks when empty moves focus to .empty > .btn`);
+
+    // 1d (regression guard). Touch/pointer tap on Remove from Bookmarks does not force keyboard focus
+    favTracks = [fx.track];
+    favUris = ['track:1'];
+    await go(page, '/favourites');
+    await page.locator('#favsongs .track[data-i="0"] [data-act="more"]').click();
+    await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+    await page.locator('.empty > .btn').waitFor({ state: 'visible' });
+    await sleep(100);
+    const noTouchFocus = await page.evaluate(() => !document.activeElement || document.activeElement === document.body);
+    check(noTouchFocus, `${at}: Bookmarks Remove from Bookmarks by click leaves focus alone (regression guard)`);
+
+    // 1e. Bookmarks #favother: Add to collection… cancel restores focus to [data-dmore],
+    // plus regression guards for #favother middle/last removal focus restoration
+    favTracks = [];
+    favOther = ['https://example.com/other-1', 'https://example.com/other-2', 'https://example.com/other-3'];
+    favUris = [...favOther];
+    await go(page, '/favourites');
+    await openMenuByKey(page, '#favother [data-ditem="1"] [data-dmore]');
+    await pickMenuItemByKey(page, 'Add to collection…');
+    await page.locator('dialog[open] [data-ppclose]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptOtherCol = await until(() => page.evaluate(() => document.activeElement?.closest('[data-ditem]')?.dataset.ditem === '1' && document.activeElement?.hasAttribute('data-dmore')));
+    check(!!keptOtherCol, `${at}: Bookmarks #favother Add to collection… cancel restores focus to [data-dmore]`);
+
+    await openMenuByKey(page, '#favother [data-ditem="1"] [data-dmore]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const movedOtherNext = await until(() => page.evaluate(() => {
+      const rows = document.querySelectorAll('#favother [data-ditem]');
+      return rows.length === 2 && document.activeElement?.closest('[data-ditem]')?.dataset.ditem === '1' && document.activeElement?.hasAttribute('data-dmore');
+    }));
+    check(!!movedOtherNext, `${at}: Bookmarks #favother Remove middle row advances focus to replacement [data-ditem="1"] ⋯ (regression guard)`);
+
+    await openMenuByKey(page, '#favother [data-ditem="1"] [data-dmore]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const movedOtherPrev = await until(() => page.evaluate(() => document.activeElement?.closest('[data-ditem]')?.dataset.ditem === '0' && document.activeElement?.hasAttribute('data-dmore')));
+    check(!!movedOtherPrev, `${at}: Bookmarks #favother Remove row 2 of 2 moves focus to remaining row ⋯ (regression guard)`);
+    favOther = [];
+
+    // 2a. Songs (/tracks): Which song is this?... cancel across a real background redraw keeps focus on redrawn row's ⋯
+    await go(page, '/tracks');
+    await until(() => !!sock);
+    let releaseCand;
+    candGate = new Promise((res) => { releaseCand = res; });
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Which song is this?…');
+    await sleep(40);
+    await page.evaluate(() => { window.__oldBtn = document.querySelector('.track[data-tid="3"] [data-act="more"]'); });
+    sock.send(JSON.stringify({ type: 'library_changed' }));
+    const redrawnDuringCand = await until(() => page.evaluate(() => {
+      const b = document.querySelector('.track[data-tid="3"] [data-act="more"]');
+      return !!b && b !== window.__oldBtn;
+    }));
+    check(!!redrawnDuringCand, `${at}: background library_changed redrew row while candidates waited`);
+    releaseCand();
+    candGate = null;
+    await page.locator('dialog[open] button.choice').first().waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptCancel = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptCancel, `${at}: Songs Which song is this?… cancel after redraw restores focus to row ⋯`);
+
+    // 2b. Songs (/tracks): Which song is this?... accept keeps focus on matched row's ⋯
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Which song is this?…');
+    await page.locator('dialog[open] button.choice').first().waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice').first().focus();
+    await page.keyboard.press('Enter');
+    const keptAccept = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptAccept, `${at}: Songs Which song is this?… accept restores focus to row ⋯`);
+
+    // 2c. Songs (/tracks): Edit tags… cancel across background redraw + save restore focus to row ⋯
+    let releaseEdit;
+    editGate = new Promise((res) => { releaseEdit = res; });
+    await sleep(1100); // pass onLibraryChanged 1s throttle
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await sleep(40);
+    await page.evaluate(() => { window.__oldEditBtn = document.querySelector('.track[data-tid="3"] [data-act="more"]'); });
+    sock.send(JSON.stringify({ type: 'library_changed' }));
+    await until(() => page.evaluate(() => {
+      const b = document.querySelector('.track[data-tid="3"] [data-act="more"]');
+      return !!b && b !== window.__oldEditBtn;
+    }));
+    releaseEdit();
+    editGate = null;
+    await page.locator('dialog[open] [data-close]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptEdit = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptEdit, `${at}: Songs Edit tags… cancel after redraw restores focus to row ⋯`);
+
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] [data-save]').focus();
+    await page.keyboard.press('Enter');
+    const keptEditSave = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptEditSave, `${at}: Songs Edit tags… save restores focus to row ⋯`);
+
+    // 2d. Songs (/tracks): Add to collection… cancel restores focus to row ⋯
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Add to collection…');
+    await page.locator('dialog[open] [data-ppclose]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptColCancel = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptColCancel, `${at}: Songs Add to collection… cancel restores focus to row ⋯`);
+
+    // 2e (regression guard). Songs (/tracks): Add to Bookmarks keeps focus on row ⋯
+    await openMenuByKey(page, '.track[data-tid="1"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    const keptBookmarkAdd = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '1' && document.activeElement?.dataset.act === 'more'));
+    check(!!keptBookmarkAdd, `${at}: Songs Add to Bookmarks keeps focus on row ⋯ (regression guard)`);
+
+    // 2f. Songs (/tracks): Remove from library while a stale background redraw is already in flight advances to .empty > .btn
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Remove from library');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedToFirst = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '1' && document.activeElement?.dataset.act === 'more'));
+    check(!!movedToFirst, `${at}: Songs Remove from library moves focus to remaining row ⋯`);
+
+    await sleep(1100);
+    let releaseList;
+    listGate = new Promise((res) => { releaseList = res; });
+    sock.send(JSON.stringify({ type: 'library_changed' }));
+    await sleep(40);
+    await openMenuByKey(page, '.track[data-tid="1"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Remove from library');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    await sleep(40);
+    listGate = null;
+    releaseList();
+    const movedToEmpty = await until(() => page.evaluate(() => document.activeElement?.matches('.empty > .btn') || false));
+    check(!!movedToEmpty, `${at}: Songs Remove from library on last song during stale redraw moves focus to .empty > .btn`);
+
+    // 3. Collection (/playlist/c1), Album (/album/lib-7), and Search (/search) itemMenu
+    libTracks = [fx.track, unmatched];
+    await go(page, '/playlist/c1');
+    await openMenuByKey(page, '#plmore');
+    await pickMenuItemByKey(page, 'Rename…');
+    await page.locator('dialog[open] [data-ci="-1"]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptPlMore = await until(() => page.evaluate(() => document.activeElement?.id === 'plmore'));
+    check(!!keptPlMore, `${at}: Collection #plmore Rename… cancel restores focus to #plmore`);
+
+    await openMenuByKey(page, '#plsongs [data-srow="2"] [data-smore]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] [data-save]').focus();
+    await page.keyboard.press('Enter');
+    const keptCollEdit = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.srow === '2' && document.activeElement?.hasAttribute('data-smore')));
+    check(!!keptCollEdit, `${at}: Collection itemMenu Edit tags… save on duplicate track keeps focus on row 2 ⋯`);
+
+    await go(page, '/album/lib-7');
+    await openMenuByKey(page, '#isongs [data-srow="0"] [data-smore]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] [data-save]').focus();
+    await page.keyboard.press('Enter');
+    const keptAlbumEdit = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.np === 'track:1' && document.activeElement?.hasAttribute('data-smore')));
+    check(!!keptAlbumEdit, `${at}: Album itemMenu Edit tags… save restores focus to row ⋯`);
+
+    await go(page, '/search?q=Journey');
+    // Removing the second/last of 2 Search results moves focus to the remaining previous result's ⋯
+    await openMenuByKey(page, '#sresults [data-np="track:3"] [data-smore]');
+    await pickMenuItemByKey(page, 'Remove from library');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedSearchPrev = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.np === 'track:1' && document.activeElement?.hasAttribute('data-smore')));
+    check(!!movedSearchPrev, `${at}: Search itemMenu Remove last-of-2 moves focus to remaining result ⋯`);
+
+    await openMenuByKey(page, '#sresults [data-np="track:1"] [data-smore]');
+    await pickMenuItemByKey(page, 'Remove from library');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedSearchBox = await until(() => page.evaluate(() => document.activeElement?.id === 'search'));
+    check(!!movedSearchBox, `${at}: Search itemMenu Remove last result moves focus to #search (regression guard)`);
+
+    // 4. Queue (/queue): Add to queue from ⋯, then Which song is this?... accept keeps focus on [data-qmore="0"]
+    libTracks = [unmatched];
+    await go(page, '/tracks');
+    await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
+    await pickMenuItemByKey(page, 'Add to queue');
+    await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').length > 0));
+    await go(page, '/queue');
+    await openMenuByKey(page, '[data-qmore="0"]');
+    await pickMenuItemByKey(page, 'Which song is this?…');
+    await page.locator('dialog[open] button.choice').first().waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice').first().focus();
+    await page.keyboard.press('Enter');
+    const keptQMore = await until(() => page.evaluate(() => document.activeElement?.dataset.qmore === '0'));
+    check(!!keptQMore, `${at}: Queue Which song is this?… accept restores focus to [data-qmore="0"]`);
+
+    // 5. Sources album (source-item): #amenu and [data-amore1] Add to collection… cancel restore focus
+    await go(page, '/sources/soundcloud');
+    await page.click('[data-sitem="abc"]');
+    await page.locator('[data-amore1="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#amenu');
+    await pickMenuItemByKey(page, 'Add to collection…');
+    await page.locator('dialog[open] [data-ppclose]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptAlbumHeaderMore = await until(() => page.evaluate(() => document.activeElement?.id === 'amenu'));
+    check(!!keptAlbumHeaderMore, `${at}: Source item #amenu Add to collection… cancel restores focus to #amenu`);
+
+    await openMenuByKey(page, '[data-amore1="0"]');
+    await pickMenuItemByKey(page, 'Add to collection…');
+    await page.locator('dialog[open] [data-ppclose]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptSourceMore = await until(() => page.evaluate(() => document.activeElement?.dataset.amore1 === '0'));
+    check(!!keptSourceMore, `${at}: Source item Add to collection… cancel restores focus to [data-amore1="0"]`);
+
+    // 6. My music (/library): [data-mmore] Edit tags… cancel/save (including delayed reload >15s),
+    // Delete moving to remaining [data-mmore] / loose file [data-mdel], and [data-libup] when empty
+    await go(page, '/library');
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    const keptMineCancel = await until(() => page.evaluate(() => document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist')));
+    check(!!keptMineCancel, `${at}: My music Edit tags… cancel restores focus to [data-mmore="0"]`);
+
+    let releaseMine;
+    mineGate = new Promise((res) => { releaseMine = res; });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Edit tags…');
+    await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
+    // Advance clock past mineList's 15 s kept window so render() reloads #mmlist through skelRows
+    await page.evaluate(() => {
+      const realNow = Date.now.bind(Date);
+      window.__restoreDateNow = Date.now;
+      Date.now = () => realNow() + 20000;
+    });
+    await page.locator('dialog[open] [data-save]').focus();
+    await page.keyboard.press('Enter');
+    await sleep(60);
+    mineGate = null;
+    releaseMine();
+    await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
+    const keptMineSave = await until(() => page.evaluate(() => document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist')));
+    check(!!keptMineSave, `${at}: My music Edit tags… save (>15s reload) restores focus to [data-mmore="0"]`);
+
+    await openMenuByKey(page, '#mmlist [data-mmore="1"]');
+    await pickMenuItemByKey(page, 'Delete from my homeserver');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedMinePrev = await until(() => page.evaluate(() => {
+      const rows = document.querySelectorAll('#mmlist [data-mmore]');
+      return rows.length === 1 && document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist');
+    }));
+    check(!!movedMinePrev, `${at}: My music Delete row 2 of 2 moves focus to remaining [data-mmore="0"]`);
+
+    // Replace last song with a song + loose file row to check [data-mdel] fallback, then empty
+    mineFiles = [
+      { path: '/priv/pubky.music/files/0.flac', name: '0.flac', size: 30e6, song: { id: 1, title: 'Journey', artist: 'Sefa', album: 'Journey' } },
+      { path: '/priv/pubky.music/files/loose.flac', name: 'loose.flac', size: 10e6, song: null },
+    ];
+    await go(page, '/library');
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Delete from my homeserver');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedMineLoose = await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-mdel') && !!document.activeElement?.closest('#mmlist')));
+    check(!!movedMineLoose, `${at}: My music Delete song when loose file remains moves focus to [data-mdel]`);
+
+    // Deleting the remaining loose file directly via [data-mdel] with the keyboard moves focus to [data-libup]
+    await page.keyboard.press('Enter');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedLooseEmpty = await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-libup') || false));
+    check(!!movedLooseEmpty, `${at}: My music [data-mdel] Delete loose file moves focus to [data-libup]`);
+
+    mineFiles = [{ path: '/priv/pubky.music/files/0.flac', name: '0.flac', size: 30e6, song: { id: 1, title: 'Journey', artist: 'Sefa', album: 'Journey' } }];
+    await go(page, '/library');
+    await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#mmlist [data-mmore="0"]');
+    await pickMenuItemByKey(page, 'Delete from my homeserver');
+    await page.locator('dialog[open] button.choice.primary').waitFor({ state: 'visible' });
+    await page.locator('dialog[open] button.choice.primary').focus();
+    await page.keyboard.press('Enter');
+    const movedMineEmpty = await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-libup') || false));
+    check(!!movedMineEmpty, `${at}: My music Delete last song moves focus to [data-libup]`);
+
+    // 6b. Song item page (/song/lib-1): #imore Add to Bookmarks updates #ifav and restores focus to #imore
+    favUris = [];
+    await go(page, '/song/lib-1');
+    await openMenuByKey(page, '#imore');
+    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    const keptSongItemHeart = await until(() => page.evaluate(() => document.activeElement?.id === 'imore' && document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'));
+    check(!!keptSongItemHeart, `${at}: Song item #imore Add to Bookmarks updates #ifav and keeps focus on #imore`);
+
+    // 7. Home (/home), Home section (/home/trending-songs), and Tag (/tag/live):
+    // Add/Remove from Bookmarks keeps focus on the non-library song row's [data-smore]
+    await go(page, '/home');
+    await page.locator('#h-trending-songs [data-smore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
+    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    const keptHomeAdd = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
+    check(!!keptHomeAdd, `${at}: Home Add to Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
+
+    await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
+    await pickMenuItemByKey(page, 'Remove from Bookmarks');
+    const keptHomeRem = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
+    check(!!keptHomeRem, `${at}: Home Remove from Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
+
+    await go(page, '/home/trending-songs');
+    await page.locator('#hsfull [data-smore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#hsfull [data-smore="0"]');
+    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    const keptHomeSec = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#hsfull')));
+    check(!!keptHomeSec, `${at}: Home section Add to Bookmarks keeps focus on #hsfull [data-smore="0"]`);
+
+    await go(page, '/tag/live');
+    await page.locator('#tagbody [data-smore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#tagbody [data-smore="0"]');
+    await pickMenuItemByKey(page, 'Add to Bookmarks');
+    const keptTag = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#tagbody')));
+    check(!!keptTag, `${at}: Tag page Add to Bookmarks keeps focus on #tagbody [data-smore="0"]`);
+
+    await page.screenshot({ path: path.join(SHOTS, `${width}${android ? '-android' : ''}.png`) });
+    check(state.errors.length === 0, `${at}: no page errors (${state.errors.join('; ')})`);
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await runWidth(browser, { width: 360, mobile: true });
+    await runWidth(browser, { width: 412, mobile: true, android: true });
+    await runWidth(browser, { width: 1280, mobile: false });
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
