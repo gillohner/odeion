@@ -174,11 +174,99 @@
       if (button.left < row.left + parseFloat(padding.paddingLeft) || button.right > row.right - parseFloat(padding.paddingRight)) chips.scrollLeft += (button.left + button.right - row.left - row.right) / 2;
     }
   };
+  const searchItemIds = (it, extra = '') => {
+    const ids = it ? [it.track_id != null ? `t:${it.track_id}` : '', it.id, it.page, it.uri, ...(it.keys || [])].filter(Boolean) : [];
+    if (extra) ids.push(extra);
+    return { ids: [...new Set(ids)], title: (it && it.title) || '' };
+  };
+  const SROW_CTRLS = ['[data-ssong]', '[data-salbum]', '[data-sver]', '[data-splay]', '[data-sfav]', '[data-snext]', '[data-sadd]', '[data-smore]', '[data-cmore]', '.selbox input'];
+  const captureSearchFocus = (box, prev) => {
+    const content = $('#scontent', box); const af = document.activeElement;
+    if (!content || !af || !content.contains(af)) return null;
+    if (af.matches('[data-sretry]')) return { kind: 'retry', src: af.dataset.sretry || '' };
+    if (af.matches('[data-scontact]')) return { kind: 'contact' };
+    if (af.matches('[data-stag]')) return { kind: 'stag', label: af.dataset.stag };
+    if (af.matches('[data-facet]')) return { kind: 'facet', key: af.dataset.facet };
+    if (af.matches('[data-sopen="top"]')) return { kind: 'topOpen' };
+    if (af.matches('[data-splaytop]')) return { kind: 'topPlay' };
+    if (af.matches('[data-sallsongs]')) return { kind: 'allSongs' };
+    if (af.matches('[data-selstart]')) return { kind: 'selstart' };
+    if (af.matches('[data-sother]')) {
+      const [skind, n] = af.dataset.sother.split(':'); const h = prev && prev.byKind && prev.byKind[skind]?.[Number(n)];
+      return { kind: 'other', skind, match: searchItemIds(h), idx: Number(n) };
+    }
+    const tile = af.closest('.tile[data-tile]');
+    if (tile) {
+      const skind = tile.closest('[data-skind]')?.dataset.skind || ''; const idx = Number(tile.dataset.tile);
+      const it = prev && prev.shown && prev.shown[skind]?.[idx];
+      return { kind: 'tile', skind, match: searchItemIds(it), idx, play: af.matches('[data-tileplay]') };
+    }
+    const row = af.closest('.srow[data-srow]');
+    if (row) {
+      const idx = Number(row.dataset.srow); const it = prev && prev.songs?.[idx];
+      const ctrl = af === row ? { self: true }
+        : af.matches('[data-artist-credit]') ? { artist: af.dataset.artistCredit || '' }
+        : { sel: SROW_CTRLS.find((s) => af.matches(s)) || null };
+      return { kind: 'srow', match: searchItemIds(it, row.dataset.np || ''), idx, ctrl };
+    }
+    return null;
+  };
+  const restoreSearchFocus = (saved, box, cur, run) => {
+    if (!saved) return;
+    if (saved.kind === 'retry' || saved.kind === 'contact') {
+      if (document.activeElement && document.activeElement.isConnected && box.contains(document.activeElement)) return;
+      const again = saved.kind === 'contact' ? $('[data-scontact]', box) : $$('[data-sretry]', box).find((b) => (b.dataset.sretry || '') === saved.src);
+      (again || search).focus({ preventScroll: true });
+      return;
+    }
+    // Clicking "See all N songs" removes the button and moves focus onto row 6 in its own handler.
+    if (saved.kind === 'allSongs' && run.allSongs && !$('[data-sallsongs]', box)) return;
+    if (!lostFocus()) return;
+    const focusableIn = (root) => root && $$('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])', root).find((el) => el.getClientRects().length);
+    const byKey = (list, match, idx) => {
+      if (!list || !list.length) return -1;
+      if (match && match.ids.length) {
+        const k = list.findIndex((it) => { const curIds = searchItemIds(it).ids; return match.ids.some((id) => curIds.includes(id)); });
+        if (k >= 0) return k;
+      }
+      if (match && match.title) {
+        const k = list.findIndex((it) => it && it.title === match.title);
+        if (k >= 0) return k;
+      }
+      return Math.min(Math.max(idx, 0), list.length - 1);
+    };
+    let to = null;
+    if (saved.kind === 'stag') to = $$('[data-stag]', box).find((b) => b.dataset.stag === saved.label) || $('#stags [data-stag]', box);
+    else if (saved.kind === 'facet') to = $$('[data-facet]', box).find((b) => b.dataset.facet === saved.key) || $('.facets [data-facet]', box);
+    else if (saved.kind === 'topOpen') to = $('[data-sopen="top"]', box);
+    else if (saved.kind === 'topPlay') to = $('[data-splaytop]', box);
+    else if (saved.kind === 'allSongs') to = $('[data-sallsongs]', box);
+    else if (saved.kind === 'selstart') to = $('[data-skind="song"] [data-selstart]', box);
+    else if (saved.kind === 'other') {
+      const list = (cur.byKind[saved.skind] || []).slice(0, 10); const k = byKey(list, saved.match, saved.idx);
+      to = (k >= 0 && $(`[data-sother="${saved.skind}:${k}"]`, box)) || $(`[data-skind="${saved.skind}"] [data-sother]`, box);
+    } else if (saved.kind === 'tile') {
+      const list = (cur.shown[saved.skind] || []).slice(0, 12); const k = byKey(list, saved.match, saved.idx);
+      const t = k >= 0 ? $(`[data-skind="${saved.skind}"] [data-tile="${k}"]`, box) : null;
+      to = (t && saved.play && $('[data-tileplay]', t)) || t || $(`[data-skind="${saved.skind}"] [data-tile]`, box);
+    } else if (saved.kind === 'srow') {
+      const list = cur.songs || []; const k = byKey(list, saved.match, saved.idx);
+      const row = k >= 0 ? $(`[data-skind="song"] .srow[data-srow="${k}"]`, box) : null;
+      if (row) {
+        if (saved.ctrl.self) to = row;
+        else if (saved.ctrl.artist != null) to = $$('[data-artist-credit]', row).find((a) => a.dataset.artistCredit === saved.ctrl.artist) || $('[data-artist-credit]', row);
+        else if (saved.ctrl.sel) to = $(saved.ctrl.sel, row);
+        if (!to || !to.getClientRects().length || to.disabled) to = $('[data-smore], [data-cmore]', row) || focusableIn(row);
+      } else to = focusableIn($('[data-skind="song"]', box));
+    }
+    if (!to || !to.getClientRects().length) to = focusableIn(box) || search;
+    if (to) { if (to.matches(UNTAGGED)) keyable(to); to.focus({ preventScroll: true }); }
+  };
   const renderSearchBody = (run) => {
     if (!currentSearch(run)) return;
     const chips = $('#scopechips'); const box = $('#sresults'); if (!chips || !box) return;
+    const savedFocus = shownSearch === run ? captureSearchFocus(box, run.lastShown) : null;
     shownSearch = run;
-    const retryFocus = $('[data-sretry]:focus, [data-scontact]:focus', box);
     const scope = run.scope;
     if (!state.sources && !state.sourcesLoading) { state.sourcesLoading = true; api('GET', '/sources').then((l) => { state.sources = l; state.sourcesLoading = false; applySourcesOff(); renderSearchBody(displayedSearch()); }).catch(() => { state.sourcesLoading = false; }); }
     const allKinds = mergeSearch(run);
@@ -345,5 +433,7 @@
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)
     $$('[data-scontact]', box).forEach((b) => b.onclick = openContact);
-    if (retryFocus && !retryFocus.isConnected) { const again = 'scontact' in retryFocus.dataset ? $('[data-scontact]', box) : $$('[data-sretry]', box).find((b) => b.dataset.sretry === retryFocus.dataset.sretry); (again || search).focus(); }
+    const songList = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle }));
+    run.lastShown = { byKind, shown, songs: songList };
+    restoreSearchFocus(savedFocus, box, run.lastShown, run);
   };

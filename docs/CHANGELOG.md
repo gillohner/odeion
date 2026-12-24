@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Search keeps keyboard focus while results load, and item ratings and notes keep your place.** When late sources or tag suggestions arrive on Search, focus stays on the tag chip, result row, or tile you reached instead of jumping back to the page. On item pages, rating stars and Save notes wait for an in-flight save before starting another, failed redraws after saving move focus to Try again, Cancel discards unsaved note edits, and Escape closes the notes box back to Edit notes. Test: `tools/ui-search-redraw-focus-and-review.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
