@@ -183,7 +183,7 @@
             const refs = p.about.filter(isRef);
             const credit = aboutCredit(p);
             if (!refs.length && !credit) return '';
-            return `<details class="section idetails" id="idetails"${window.innerWidth >= 600 ? ' open' : ''}><summary><h3>Details</h3></summary>${credit}${refs.length ? `<dl class="kv">${refs.map((f) => `<dt>${esc(f.label)}</dt><dd>${factValue(f)}</dd>`).join('')}</dl>` : ''}</details>`;
+            return `<details class="section idetails" id="idetails"${wasDetailsOpen ? ' open' : ''}><summary><h3>Details</h3></summary>${credit}${refs.length ? `<dl class="kv">${refs.map((f) => `<dt>${esc(f.label)}</dt><dd>${factValue(f)}</dd>`).join('')}</dl>` : ''}</details>`;
           };
           const aboutHtml = (p) => {
             const at = p.about_text;
@@ -195,6 +195,12 @@
             if (!blurbText && !credit && !p.about.length) return '<section class="section" id="iabout" hidden></section>';
             return `<section class="section" id="iabout"><div class="section-head"><h3>About</h3></div>${blurbText ? `<p class="blurb${clamp ? ' clamp' : ''}" id="iblurb"${at && at.lang ? ` lang="${esc(at.lang)}"` : ''}>${esc(blurbText)}</p>${clamp ? '<button type="button" class="lnk small" id="iblurbmore" aria-controls="iblurb" aria-expanded="false" hidden>More</button>' : ''}` : ''}${credit}${p.about.length ? `<dl class="kv">${p.about.map((f) => `<dt>${esc(f.label)}</dt><dd>${webUrl(f.href) ? `<a href="${esc(webUrl(f.href))}" target="_blank" rel="noopener">${esc(f.value)}</a>` : fileFact(f)}</dd>`).join('')}</dl>` : ''}</section>`;
           };
+          const oldColls = again ? $('#icollections', main) : null;
+          const oldConcerts = again ? $('#iconcerts', main) : null;
+          const prevDetails = again ? $('#idetails', main) : null;
+          const wasDetailsOpen = prevDetails ? prevDetails.open : window.innerWidth >= 600;
+          const wasBlurbOpen = again ? !!($('#iblurbmore', main) && $('#iblurb', main) && !$('#iblurb', main).classList.contains('clamp')) : false;
+          const wasNotesOpen = again ? !!($('#notesmore', main) && $('#notes', main) && !$('#notes', main).classList.contains('clamp')) : false;
           const place = again ? keepPlace() : null;
           main.innerHTML = `<div class="pagebar">${backBtn(parent ? `item:${parent.kind}:${parent.id}` : pg.section, parent ? parent.name : sectionName)}${crumbBar}</div>`
             + (pg.reading ? `<p class="muted small reading">Reading this link on Pinakes… versions and tags appear in a moment.</p>` : '')
@@ -217,15 +223,19 @@
             + (commentUri && can('owner_music') ? `<section class="section" id="icomments" data-curi="${esc(commentUri)}"><div class="section-head"><h3>Comments</h3></div><div class="comments-body"><div class="skeleton" style="height:48px"></div></div></section>` : '')
             + (aboutTop ? aboutDetailsHtml(pg) : aboutHtml(pg));
           $('[data-back]', main).onclick = () => goBack(pg.section);
+          if (oldColls) { const s = $('#icollections-slot', main); if (s) s.replaceWith(oldColls); }
+          if (oldConcerts) { const s = $('#iconcerts-slot', main); if (s) s.replaceWith(oldConcerts); }
           // The article's opening is clamped to a few lines; More shows it all. Whether it is cut off
           // is measured again when its width or the text size changes (zoom, rotation, a late font)
-          const bindBlurb = () => { const bl = $('#iblurb', main); const bm = $('#iblurbmore', main);
+          const bindBlurb = (open = false) => { const bl = $('#iblurb', main); const bm = $('#iblurbmore', main);
             if (bl && bm) {
               const sync = () => { if (bl.classList.contains('clamp')) bm.hidden = !(bl.scrollHeight > bl.clientHeight + 2); };
-              bm.onclick = () => { const open = bl.classList.toggle('clamp') === false; bm.textContent = open ? 'Less' : 'More'; bm.setAttribute('aria-expanded', String(open)); };
-              sync(); if (window.ResizeObserver) new ResizeObserver(sync).observe(bl);
+              const setOpen = (on) => { bl.classList.toggle('clamp', !on); bm.textContent = on ? 'Less' : 'More'; bm.setAttribute('aria-expanded', String(on)); };
+              bm.onclick = () => setOpen(bl.classList.contains('clamp'));
+              if (open) { sync(); if (!bm.hidden) setOpen(true); } else sync();
+              if (window.ResizeObserver) new ResizeObserver(sync).observe(bl);
             } };
-          bindBlurb();
+          bindBlurb(wasBlurbOpen);
           // One way back: on wide screens the breadcrumb stands in for Back when Back goes to a crumb
           { const bk = $('.pagebar > [data-back]', main);
             const same = bk && $$('[data-crumb-id]', main).find((c) => bk.textContent.trim().endsWith(c.textContent.trim()));
@@ -246,7 +256,7 @@
             const ss = $('#isimilar-slot'); if (ss) (async () => {
               let fm = null;
               if (kind === 'artist' && target.artist_id != null) { try { fm = await api('GET', `/library/artists/${target.artist_id}/similar`); } catch { fm = null; } }
-              if (!ss.isConnected) return;
+              if (!live() || !ss.isConnected) return;
               const mine = ex.similar || []; const fmArtists = (fm && fm.artists) || [];
               const mineSongs = kind === 'song' ? mine.map((h) => ({ ...h, artist: h.subtitle })) : [];
               const mineTiles = kind === 'song' ? [] : mine.map((h) => ({ ...h, year: h.subtitle || h.year || '' }));
@@ -271,17 +281,51 @@
             // item, from Pinakes; the count, the first few (yours first, marked), each opening the
             // collection. No row while Pinakes doesn't list them, or nothing holds it. Bookmarks stay
             // private: the heart above is only your own, never a count of other people's
-            const cl = $('#icollections-slot'); if (cl) {
-              const ic = ex.collections;
-              if (!ic || !ic.count || !ic.items.length) cl.remove();
-              else {
-                const nameOf = (c) => c.name || `Collection by ${shortKey(c.author)}`;
-                cl.outerHTML = `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${ic.count - ic.items.length} more</p>` : ''}</section>`;
-                $$('[data-icoll]', main).forEach((r) => r.onclick = () => { const c = ic.items[Number(r.dataset.icoll)]; setView('shared', { user: c.author, id: c.id }); });
+            const replaceExtra = (el, secId, html, bindFn) => {
+              if (!el) return;
+              const had = el.contains(document.activeElement);
+              if (!html) {
+                el.remove();
+                if (had && lostFocus()) {
+                  if (state.placeHold) state.placeHold();
+                  const to = $('#imore', main) || $('[data-back]', main);
+                  if (to) to.focus({ preventScroll: true });
+                  else focusPage();
+                }
+                return;
               }
+              const back = had ? keepPlace() : null;
+              el.outerHTML = html;
+              if (bindFn) bindFn();
+              if (back) back();
+              if (had && lostFocus()) {
+                if (state.placeHold) state.placeHold();
+                const sec = $(`#${secId}`, main);
+                const to = (sec && $('button, a[href], [tabindex]:not([tabindex="-1"])', sec)) || $('#imore', main) || $('[data-back]', main);
+                if (to) to.focus({ preventScroll: true });
+                else focusPage();
+              }
+            };
+            const cl = $('#icollections-slot, #icollections', main);
+            if (cl) {
+              const ic = ex.collections;
+              const nameOf = (c) => c.name || `Collection by ${shortKey(c.author)}`;
+              const html = ic && ic.count && ic.items.length
+                ? `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${ic.count} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${ic.count - ic.items.length} more</p>` : ''}</section>`
+                : '';
+              replaceExtra(cl, 'icollections', html, () => {
+                $$('[data-icoll]', main).forEach((r) => r.onclick = () => { const c = ic.items[Number(r.dataset.icoll)]; setView('shared', { user: c.author, id: c.id }); });
+              });
             }
-            const cs = $('#iconcerts-slot'); if (cs) { cs.outerHTML = (pg.concerts && pg.concerts.length ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>` : ''); }
-            $$('[data-iconcert]', main).forEach((r) => r.onclick = () => { const c = pg.concerts[Number(r.dataset.iconcert)]; openWeb(c.page || c.uri); });
+            const cs = $('#iconcerts-slot, #iconcerts', main);
+            if (cs) {
+              const html = pg.concerts && pg.concerts.length
+                ? `<section class="section" id="iconcerts"><div class="section-head"><h3>Upcoming concerts</h3></div><div class="list">${pg.concerts.map((c, k) => `<div class="list-row clickable" data-iconcert="${k}" tabindex="0" role="link"><div class="grow"><div class="name">${esc(itemName(c))}</div><div class="sub">${esc([c.description, c.site].filter(Boolean).join(' · '))}</div></div>${icon('external')}</div>`).join('')}</div></section>`
+                : '';
+              replaceExtra(cs, 'iconcerts', html, () => {
+                $$('[data-iconcert]', main).forEach((r) => r.onclick = () => { const c = pg.concerts[Number(r.dataset.iconcert)]; openWeb(c.page || c.uri); });
+              });
+            }
           }).catch(() => { /* extras are a bonus */ });
           if (offers('tags')) drawHeroTags(ht);
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
@@ -316,7 +360,13 @@
           };
           ht.askPub = askPub;
           for (const g of tagGroups) if (g.pub.state === 'loading' || g.pub.kept) askPub(g);
-          if (myReview !== undefined) bindReviewRow(target, myReview);
+          if (myReview !== undefined) {
+            bindReviewRow(target, myReview);
+            if (wasNotesOpen) {
+              const nb = $('#notes', main); const nm = $('#notesmore', main);
+              if (nb && nm && !nm.hidden) { nb.classList.remove('clamp'); nm.textContent = 'Less'; nm.setAttribute('aria-expanded', 'true'); }
+            }
+          }
           $$('[data-view="sources"]', main).forEach((a) => a.onclick = inAppClick(() => openConnect(a)));
           const ia = $('#iartist'); if (ia) ia.onclick = inAppClick(() => setView('item', { kind: 'artist', id: pg.artist.id }));
           if (creditTrack != null) hydrateArtistCredits($('.item-hero', main) || main);
