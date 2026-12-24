@@ -175,6 +175,9 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         // Tap card row to select it, verify count updates, and verify More button still does not toggle selection
         await page.locator('#plsongs [data-srow="2"] .grow').click();
         check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: tapping card row in Select mode ticks its checkbox`);
+        const wantCount = cfg.phone || cfg.coarse ? '2 songs selected' : '1 song selected';
+        const gotCount = (await page.locator('.selbar .selcount').textContent()).trim();
+        check(gotCount === wantCount, `${cfg.name}: Select bar count updates after card tap ("${gotCount}")`);
         // (on a phone, and up to 720 px, Open and More step aside while selecting)
         if (cfg.phone || cfg.w <= 720) check(!(await page.locator('#plsongs [data-srow="2"] [data-cmore]').isVisible()), `${cfg.name}: a card's More steps aside while selecting`);
         else {

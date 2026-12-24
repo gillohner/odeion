@@ -815,6 +815,8 @@ html[data-shell="phone"] .tile-play { opacity: 1; transform: none; width: 44px; 
 html[data-shell="phone"] .chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win) .chip:not(.ptag, .srcchip) { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 html[data-shell="phone"] .chip:is([data-facet], [data-ptag]) > .muted { flex: none; } /* (its count stays in one piece) */
 html[data-shell="phone"] :is(.facets .facet, .hero.person > div:not(.art)) { max-width: 100%; min-width: 0; }
+html[data-shell="phone"] .hero.person .actions > .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+html[data-shell="phone"] .hero.person .actions > .btn > .ic { flex: none; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .chips.tabs { margin-bottom: var(--sp-1); }
 .chip.on { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); font-weight: var(--fw-semibold); }
@@ -1956,7 +1958,7 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 .set-rows #pkfiles .list { margin-top: var(--sp-1h); }
 .nowrap { white-space: nowrap; }
 .page-head h2 { min-width: 0; max-width: 100%; }
-.page-head h2 .nowrap { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.page-head h2 .nowrap { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
 code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; vertical-align: middle; }
 .pkey code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

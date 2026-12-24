@@ -80,6 +80,7 @@ const fixtures = {
             keyText: nw ? nw.textContent.trim() : '',
             keyRects: keyLines,
             spanRects: nw ? nw.getClientRects().length : 0,
+            nwTruncated: nw ? nw.scrollWidth > nw.clientWidth + 1 : true,
             h2Overflow: nw ? nw.getBoundingClientRect().right > document.querySelector('.page-head').getBoundingClientRect().right + 1 : true,
             docOv,
             mainOv,
@@ -87,8 +88,12 @@ const fixtures = {
             rowRole: row ? row.getAttribute('role') : null,
           };
         });
-        check(res.hasNowrap && res.keyText.includes('…'), `${cfg.name}: /shared/<user> wraps short key in .nowrap`);
-        check(res.keyRects === 1 && res.spanRects === 1, `${cfg.name}: short key stays on one line without splitting mid-key (${res.keyRects} line, ${res.spanRects} span rect)`);
+        check(res.hasNowrap && res.keyText.includes('…') && res.keyText.endsWith('31o') && !res.nwTruncated, `${cfg.name}: /shared/<user> wraps full short key in .nowrap without truncating ("${res.keyText}")`);
+        if (cfg.zoom > 1) {
+          check(res.keyRects >= 1 && res.keyRects <= 2 && res.spanRects === 1, `${cfg.name}: zoomed short key wraps cleanly inside .nowrap without mid-line split (${res.keyRects} lines, ${res.spanRects} span rect)`);
+        } else {
+          check(res.keyRects === 1 && res.spanRects === 1, `${cfg.name}: short key stays on one line without splitting mid-key (${res.keyRects} line, ${res.spanRects} span rect)`);
+        }
         check(!res.h2Overflow && res.docOv <= 0 && res.mainOv <= 0, `${cfg.name}: /shared/<user> fits viewport without overflow (doc=${res.docOv}, main=${res.mainOv})`);
         check(res.rowTab === '0' && res.rowRole === 'button', `${cfg.name}: [data-shpl] row carries tabindex="0" and role="button"`);
         check(!state.errors.length, `${cfg.name}: no page errors (${state.errors.join('; ')})`);

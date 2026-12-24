@@ -151,9 +151,7 @@ async function checkSectionHeads(browser, label, width, { android = false, zoom 
           heads,
         };
       });
-      if (pgName !== 'person' || width >= 360) {
-        check(data.sw <= data.vw && data.msw <= data.mcw, `${label} ${pgName}: no horizontal overflow (${data.sw}/${data.vw}, main ${data.msw}/${data.mcw})`);
-      }
+      check(data.sw <= data.vw && data.msw <= data.mcw, `${label} ${pgName}: no horizontal overflow (${data.sw}/${data.vw}, main ${data.msw}/${data.mcw})`);
       if (pgName === 'song' || pgName === 'genres') check(data.heads.length > 0, `${label} ${pgName}: has a heading with a note (${data.heads.length})`);
       if (pgName === 'song' && zoom >= 2) check(data.heads.some((h) => h.wrapped && h.flushLeft), `${label} song: a long note goes under its heading (${JSON.stringify(data.heads.map((h) => [h.title, h.wrapped]))})`);
       for (const h of data.heads) {
