@@ -153,14 +153,23 @@
   // goes to the new Try again when the read failed again, else to the page's heading. (only when the
   // focus was in the page and nothing else took it meanwhile; not after another page opened, or after
   // a click or key of theirs meanwhile)
+  const watchAct = (on = true) => {
+    let acted = false;
+    const ctl = on ? new AbortController() : null;
+    if (ctl) {
+      const mark = (ev) => { if (!ev.repeat) { acted = true; ctl.abort(); } };
+      for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
+      navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });
+    }
+    return { acted: () => acted, stop: () => ctl && ctl.abort() };
+  };
   const retryPage = (draw) => {
     const had = main.contains(document.activeElement); const gen = navGen;
-    let acted = false; const mine = () => { acted = true; };
-    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: navCtl.signal });
+    const act = watchAct(had);
     const out = draw();
     const place = () => {
-      for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
-      if (!had || acted || gen !== navGen || !lostFocus()) return;
+      act.stop();
+      if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
       const b = [...main.querySelectorAll('[data-failed] [data-retry]')].find(shown);
       if (b) b.focus({ preventScroll: true }); else focusPage();
     };
@@ -179,13 +188,13 @@
   // one of that id.
   const holdFocus = (box0) => {
     const had = box0.contains(document.activeElement); const gen = navGen;
-    let acted = false; let done = false; const mine = () => { acted = true; };
-    for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: navCtl.signal }); // (gone with the page, too)
-    return (again) => {
+    let done = false; const act = watchAct(had);
+    return (again, nextBox = null) => {
       if (done) return; done = true;
-      for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
-      const box = box0.isConnected ? box0 : box0.id ? document.getElementById(box0.id) : null;
-      if (!had || acted || gen !== navGen || !box || !lostFocus()) return;
+      act.stop();
+      const b0 = nextBox || box0;
+      const box = b0.isConnected ? b0 : b0.id ? document.getElementById(b0.id) : null;
+      if (!had || act.acted() || gen !== navGen || !box || !lostFocus()) return;
       const b = again && box.querySelector(again);
       if (b) { b.focus({ preventScroll: true }); return; }
       const mark = !box.hasAttribute('tabindex'); const unmark = () => { box.removeAttribute('tabindex'); delete box.dataset.navfocus; };

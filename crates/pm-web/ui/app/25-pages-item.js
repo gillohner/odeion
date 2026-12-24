@@ -11,9 +11,12 @@
           const refresh = state.viewArg.refresh ? '?refresh=1' : ''; delete state.viewArg.refresh;
           const pageKey = `item:${kind}:${id}`; const again = !refresh && redrawing(pageKey);
           if (!again) loading();
+          const hadFocus = again && main.contains(document.activeElement) && document.activeElement !== main;
+          const act = watchAct(hadFocus);
           let pg; let rk;
           try { [pg, rk] = await Promise.all([api('GET', `/item/${kind}/${encodeURIComponent(id)}${refresh}`), loadSvcRank()]); }
           catch (e) {
+            act.stop();
             if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
             // A library item the node doesn't have (removed or merged by a rescan, an old link or
             // bookmark, or the page open while it went) says so in words, not "no album 7", and
@@ -21,8 +24,10 @@
             const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
             const back = { artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums'];
             main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>` : failedHtml(e));
+            if (hadFocus && !act.acted() && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); }
             break;
           }
+          act.stop();
           if (!live()) return;
           // The node leaves empty lists out of its answer.
           for (const k of ['songs', 'albums', 'versions', 'also_on', 'about', 'open_on', 'connect']) pg[k] = pg[k] || [];
@@ -329,7 +334,29 @@
           };
           const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
           $('#imore').onclick = (e) => itemMenu(e.currentTarget, { kind, target, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
-          const playVersion = async (v, b) => { if (v.source === 'library') { if (v.uri && v.uri.startsWith('track:')) { const ask = pressAsk(); const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`); return playTracks([t], true, 'end', { ask }); } return setView('item', { kind: 'album', id: 'lib-' + v.id }); } if (v.uri) return playSourceItems([qOf({ uri: v.uri, title: pg.title }, fallback)], true); if (ytOf(v.url)) return playSourceItems([qOf({ uri: `youtube:video:${ytOf(v.url)}`, title: pg.title }, fallback)], true); return discoverPlay({ uri: v.url, page: v.url, title: pg.title, artist: fallback.artist }, null, b); };
+          const playVersion = async (v, b, o = {}) => {
+            if (v.source === 'library') {
+              if (v.uri && v.uri.startsWith('track:')) {
+                { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; }
+                if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playVersion(v, b, o2)); o = { ...o, turn: hereTurn() }; }
+                const rw = readWait(zoneOf(o), (v.label && v.label.split(' · ')[0]) || pg.title || '', o.turn && o.turn.signal);
+                try {
+                  const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+                  if (!passedOver(o)) rw.keep();
+                  return await playTracks([t], true, 'end', o);
+                } catch (er) {
+                  if ((!er || er.name !== 'AbortError') && !passedOver(o)) toast(er.message, 'error');
+                  return false;
+                } finally {
+                  rw.drop();
+                }
+              }
+              return setView('item', { kind: 'album', id: 'lib-' + v.id });
+            }
+            if (v.uri) return playSourceItems([qOf({ uri: v.uri, title: pg.title }, fallback)], true);
+            if (ytOf(v.url)) return playSourceItems([qOf({ uri: `youtube:video:${ytOf(v.url)}`, title: pg.title }, fallback)], true);
+            return discoverPlay({ uri: v.url, page: v.url, title: pg.title, artist: fallback.artist }, null, b);
+          };
           $$('[data-vplay]', main).forEach((b) => b.onclick = () => playVersion(pg.versions[Number(b.dataset.vplay)], b));
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playVersion(pg.also_on[Number(b.dataset.aplay)], b));
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));

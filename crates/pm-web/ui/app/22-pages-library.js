@@ -89,7 +89,7 @@
           // Local rows first: recently played, recently added, forgotten favourites
           // A row that didn't answer says so with Try again (retryOn); the library's three rows come in one answer
           const LOCAL = ['played', 'added', 'forgotten'];
-          const loadLocal = (kept) => api('GET', '/library/home?limit=12').then((h) => {
+          const loadLocal = (kept, hold = null) => api('GET', '/library/home?limit=12').then((h) => {
             if (!here()) return;
             const albumRow = (k, list, emptyText) => {
               const el = $(`#h-${k} .hbody`); if (!el) return;
@@ -124,9 +124,9 @@
               if (said) { el.innerHTML = ''; sect.hidden = true; continue; }
               said = true; const k = sect.id.slice(2);
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
-              retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? k : null); });
+              retryOn(el, (kept) => { const h = kept ? holdFocus(el) : null; holdRow(el); loadLocal(kept ? k : null, h); });
             }
-          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept} .hbody`) || $('#h-played .hbody'), true); });
+          }).then(() => { if (hold && here()) { const next = $(`#h-${kept} .hbody`) || $('#h-played .hbody'); hold('[data-hretry]', next ? next.closest('.section') || next : null); } });
           loadLocal(null);
           // ListenBrainz's picks for the user, when connected (Settings › ListenBrainz).
           api('GET', '/listenbrainz').then(async (lb) => {
@@ -192,12 +192,14 @@
           };
           const askAgain = (kept) => {
             const names = [...pubkyFail.keys()]; const lead = failLine(); pubkyFail.clear();
+            const hold = kept && lead ? holdFocus(lead) : null;
             if (lead) holdRow(lead);
             pubkyAsking++;
             Promise.all(names.map((n) => loadPubky(n).catch((e) => console.error(e)))).then(() => {
               pubkyAsking--; if (pubkyAsking) return;
               const line = failLine();
-              if (kept) focusRetry(line || (lead && lead.isConnected ? lead : null), true);
+              const next = line || (lead && lead.isConnected ? lead : null);
+              if (hold && here()) hold('[data-hretry]', next ? next.closest('.section') || next : null);
             });
           };
           const loadPubky = (name) => loadHomeSection(name, name.startsWith('trending') ? win : null).then((sc) => {
@@ -230,15 +232,15 @@
           $$('[data-win]', main).forEach((b) => b.onclick = () => setView('home-section', { section, window: b.dataset.win }, 'replace'));
           // (an answer for a window since left, or a page since left, draws nothing)
           const shown = state.viewArg;
-          const fill = async (kept) => {
+          const fill = async (place) => {
             const sc = await loadHomeSection(section, section.startsWith('trending') ? window || '7d' : null, 60);
             const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el) return;
             saveCityDraft(el);
             el.innerHTML = homeBody(sc, section, true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { holdRow(el); fill(k); });
-            focusRetry(el, kept);
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); });
+            if (place) place('[data-hretry]');
           };
-          await fill(false);
+          await fill(null);
           break;
         }
         case 'tag': {
@@ -262,8 +264,7 @@
               const next = rest.length > 1 && i >= 0 ? rest[Math.min(i, rest.length - 1)] : null;
               const to = (next != null && $$('[data-tag-rm]', main).find((x) => x.dataset.tagRm === next)) || $('.page-head h2', main);
               if (!to) return;
-              if (to.tagName === 'H2') to.tabIndex = -1;
-              to.focus({ preventScroll: true });
+              if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true });
             });
           };
           $$('[data-tag-rm]', main).forEach((b) => b.onclick = () => redraw(b, labels.filter((l) => l !== b.dataset.tagRm)));
@@ -273,7 +274,7 @@
           // A read that didn't answer has Try again, as Home's rows: it asks again in place (the
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
-          const fill = async (kept) => {
+          const fill = async (place) => {
             const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
             if (state.view !== 'tag' || !el.isConnected) return;
             sc.items = sc.items || []; sc.tags = sc.tags || [];
@@ -282,10 +283,10 @@
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { holdRow(el); fill(k); });
-            focusRetry(el, kept);
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); });
+            if (place) place('[data-hretry]');
           };
-          await fill(false);
+          await fill(null);
           break;
         }
         case 'tags': {
