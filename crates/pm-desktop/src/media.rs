@@ -867,6 +867,22 @@ pub fn ducks_for_modes(modes: Option<&[pm_app_player::DeviceMode]>) -> bool {
     })
 }
 
+/// Whether a zone paused for a call/prompt stays queued to resume when focus comes back.
+pub fn keep_paused_for_now(zone: Option<&Value>, ours: Option<u64>) -> bool {
+    let Some(z) = zone else {
+        return false;
+    };
+    let Some(n) = ours else {
+        return true;
+    };
+    let paused = z.get("transport").and_then(Value::as_str) == Some("paused");
+    let acked = z.get("acked").and_then(Value::as_u64).unwrap_or(0);
+    if acked < n {
+        return true;
+    }
+    paused && acked <= n
+}
+
 /// Decide the next `(want, ducks)` focus state while keeping an already-held focus request stable
 /// across ducking changes (a new ducking value takes effect on the next fresh request).
 pub fn next_focus(
@@ -1836,5 +1852,26 @@ mod tests {
             focus_action_held(FOCUS_LOSS_TRANSIENT_CAN_DUCK, (false, false)),
             FocusAction::Nothing
         );
+    }
+
+    #[test]
+    fn a_zone_state_from_before_our_pause_keeps_the_zone_for_the_calls_end() {
+        let playing_old = serde_json::json!({ "transport": "playing", "acked": 4 });
+        let playing_same = serde_json::json!({ "transport": "playing", "acked": 5 });
+        let paused_same = serde_json::json!({ "transport": "paused", "acked": 5 });
+        let paused_newer = serde_json::json!({ "transport": "paused", "acked": 6 });
+        let playing_newer = serde_json::json!({ "transport": "playing", "acked": 6 });
+
+        // acked < ours: zone state is from before our pause -> keep even while still "playing".
+        assert!(keep_paused_for_now(Some(&playing_old), Some(5)));
+        // acked == ours: keep only while it says paused.
+        assert!(keep_paused_for_now(Some(&paused_same), Some(5)));
+        assert!(!keep_paused_for_now(Some(&playing_same), Some(5)));
+        // acked > ours: someone else chose -> drop regardless of transport.
+        assert!(!keep_paused_for_now(Some(&paused_newer), Some(5)));
+        assert!(!keep_paused_for_now(Some(&playing_newer), Some(5)));
+        // ours = None (pause request in flight): keep while zone exists; drop if zone vanished.
+        assert!(keep_paused_for_now(Some(&playing_old), None));
+        assert!(!keep_paused_for_now(None, None));
     }
 }

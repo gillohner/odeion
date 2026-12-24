@@ -156,6 +156,9 @@ struct Opening {
     /// Position threshold once the zone starts playing; `opening` ends only once `position_ms`
     /// moves past this point.
     sound_past_ms: u64,
+    /// Set only by `resume_after_focus` so stale pre-pause `Playing` positions never clear
+    /// `opening`/`resuming` before the zone emits `Resumed` or `TrackStarted`.
+    awaits_resume: bool,
 }
 
 /// Where the page and the zone stand.
@@ -243,14 +246,17 @@ impl Page {
 
     /// What the zone says plays now (its id and position): where the current song is.
     fn note(&mut self, playing: Option<(u64, u64)>, transport: Transport) {
-        // Playing again: a play from the pause is over (whatever the order its events came in)
-        if transport == Transport::Playing {
+        let awaiting_resume = self.opening.as_ref().is_some_and(|o| o.awaits_resume);
+        // Playing again: a play from the pause is over (whatever the order its events came in),
+        // unless `resume_after_focus` still awaits the zone's `Resumed` or `TrackStarted`.
+        if transport == Transport::Playing && !awaiting_resume {
             self.resuming = None;
         }
         if let Some((id, at)) = playing {
             if Some(id) == self.current {
                 self.heard_at = at;
                 if transport == Transport::Playing
+                    && !awaiting_resume
                     && self
                         .opening
                         .as_ref()
@@ -311,6 +317,7 @@ impl Page {
                             zone_at: None,
                             at_ms: 0,
                             sound_past_ms: 0,
+                            awaits_resume: false,
                         });
                     }
                     // (a load under way keeps what the page said comes after its song)
@@ -331,6 +338,11 @@ impl Page {
                 // while `opening` itself remains active until audio actually sounds.
                 if let Some(o) = self.opening.as_mut().filter(|o| o.item_id == Some(item.id)) {
                     o.zone_at = None;
+                    if o.awaits_resume {
+                        o.awaits_resume = false;
+                        o.at_ms = 0;
+                        o.sound_past_ms = 0;
+                    }
                 }
                 self.error = None;
                 self.refused = None;
@@ -452,10 +464,10 @@ impl Page {
                 self.resuming = None;
                 true.into()
             }
-            // Playing again: output/DAC reopened (disarm open timer); an old reason no longer applies
+            // Playing again: output/DAC reopened; a pause-resume is underway no more; an old reason no longer applies
             ZoneEvent::Resumed => {
                 if let Some(o) = self.opening.as_mut().filter(|o| o.item_id.is_some()) {
-                    o.zone_at = None;
+                    o.awaits_resume = false;
                 }
                 self.resuming = None;
                 self.retry_until = None;
@@ -722,6 +734,7 @@ impl AppPlayer {
                 zone_at: None,
                 at_ms,
                 sound_past_ms: if at_ms > 1_000 { at_ms } else { 0 },
+                awaits_resume: false,
             };
             p.pending_open = Some(op.clone());
             p.opening = Some(op);
@@ -837,6 +850,7 @@ impl AppPlayer {
                 zone_at: Some(Instant::now()),
                 at_ms: effective_at,
                 sound_past_ms: sound_past,
+                awaits_resume: false,
             })
         };
         p.ahead = ahead.zip(ids.get(1).copied());
@@ -1021,6 +1035,7 @@ impl AppPlayer {
             zone_at: None,
             at_ms,
             sound_past_ms: at_ms,
+            awaits_resume: true,
         });
         // Queue under the same lock as listener commands. A later Pause/Seek/Stop revokes
         // entitlement before a later focus gain, and its command stays after this Play.
@@ -1549,6 +1564,21 @@ mod tests {
             }
             assert!(Instant::now() < until, "{what}: {st:?}");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_cv<T>(
+        gate: &(std::sync::Mutex<T>, std::sync::Condvar),
+        label: &str,
+        mut done: impl FnMut(&T) -> bool,
+    ) {
+        let (lock, cv) = gate;
+        let mut g = lock.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done(&g) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out after 15 s waiting for {label}");
+            g = cv.wait_timeout(g, left).unwrap().0;
         }
     }
 
@@ -3383,6 +3413,7 @@ mod tests {
                 zone_at: Some(Instant::now()),
                 at_ms: 0,
                 sound_past_ms: 0,
+                awaits_resume: false,
             });
             // Now tap B while A hasn't sounded (`hold: false, replacing: false`).
             pg.loading = true;
@@ -3395,6 +3426,7 @@ mod tests {
                 zone_at: None,
                 at_ms: 0,
                 sound_past_ms: 0,
+                awaits_resume: false,
             });
             assert!(
                 !pg.on(&ZoneEvent::TrackStarted {
@@ -3436,6 +3468,7 @@ mod tests {
                 zone_at: Some(Instant::now()),
                 at_ms: 0,
                 sound_past_ms: 0,
+                awaits_resume: false,
             });
             assert!(!pg.on(&ZoneEvent::Paused { position_ms: 0 }).tell);
             assert!(!pg.on(&ZoneEvent::Stopped { queue_ended: true }).tell);
@@ -3480,6 +3513,7 @@ mod tests {
                 zone_at: Some(Instant::now()),
                 at_ms: 0,
                 sound_past_ms: 0,
+                awaits_resume: false,
             }),
             ..Page::default()
         };
@@ -3500,6 +3534,7 @@ mod tests {
             zone_at: None,
             at_ms: 0,
             sound_past_ms: 0,
+            awaits_resume: false,
         });
         assert!(pg.on_test(&ZoneEvent::Stopped { queue_ended: true }));
         assert!(pg.opening.is_none(), "B's own Stopped must end opening");
@@ -3512,6 +3547,7 @@ mod tests {
             zone_at: None,
             at_ms: 0,
             sound_past_ms: 0,
+            awaits_resume: false,
         });
         assert!(pg.on_test(&ZoneEvent::Error {
             message: "decode: failed".into(),
@@ -3622,7 +3658,7 @@ mod tests {
         let p = AppPlayer::with_open_timeout(
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
-            Duration::from_millis(80),
+            Duration::from_secs(1),
         );
         p.load(&u, 0, None).unwrap();
         wait(&p, "zone started track", |_| {
@@ -3631,8 +3667,8 @@ mod tests {
                 .as_ref()
                 .is_some_and(|o| o.item_id.is_some() && o.zone_at.is_none())
         });
-        // Hold body past the 80 ms open limit: opening stays active without timing out.
-        std::thread::sleep(Duration::from_millis(180));
+        // Hold body past the 1 s open limit: opening stays active without timing out.
+        std::thread::sleep(Duration::from_millis(1_500));
         let mid = p.status();
         assert!(mid.opening && mid.error.is_none(), "{mid:?}");
 
@@ -3711,15 +3747,10 @@ mod tests {
 
         p.resume_after_focus();
         // While output reopen is held on resume, `focus_resume` is already cleared AND `opening`
-        // stays true so Android never drops focus/service before audio sounds again.
+        // (with `awaits_resume`) stays set so Android never drops focus/service before audio sounds again.
         assert!(!p.focus_pending());
-        {
-            let (lock, cv) = &*gate;
-            let mut g = lock.lock().unwrap();
-            while *g < 1 {
-                g = cv.wait(g).unwrap();
-            }
-        }
+        assert!(p.page().opening.as_ref().is_some_and(|o| o.awaits_resume));
+        wait_cv(&gate, "ResumeGatedOutput open", |g| *g >= 1);
         let immediate = p.status();
         assert!(immediate.opening, "{immediate:?}");
 
@@ -3868,7 +3899,7 @@ mod tests {
         );
         let seen = recorder(&p);
         p.load(&ua, 0, None).unwrap();
-        wait(&p, "stream broke", |s| s.broke && s.retrying);
+        wait(&p, "stream broke", |s| s.broke);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let pushed = {
@@ -4064,13 +4095,7 @@ mod tests {
         h.join().unwrap().unwrap();
 
         // Now in Phase 2 (`loading == false`, `opening == true`) while GatedOutput blocks open():
-        {
-            let (lock, cv) = &*gate;
-            let mut g = lock.lock().unwrap();
-            while *g < 1 {
-                g = cv.wait(g).unwrap();
-            }
-        }
+        wait_cv(&gate, "GatedOutput open", |g| *g >= 1);
         assert!(!p.page().loading && p.status().opening && p.status().transport == Transport::Stopped);
         let asks_before = asked.lock().unwrap().len();
         p.play().unwrap();
@@ -4153,21 +4178,15 @@ mod tests {
         let p = AppPlayer::with_open_timeout(
             Arc::new(NullOutput::realtime()),
             OutputOwner::new(),
-            Duration::from_millis(80),
+            Duration::from_secs(1),
         );
         p.load(&ua, 0, Some(&ub)).unwrap();
         wait(&p, "advanced to slow handed-ahead track", |s| {
             s.url.as_deref() == Some(ub.as_str()) && s.advanced >= 1 && s.opening
         });
-        {
-            let (lock, cv) = &*asked;
-            let mut seen_req = lock.lock().unwrap();
-            while !*seen_req {
-                seen_req = cv.wait(seen_req).unwrap();
-            }
-        }
-        // Hold the network open longer than the 80 ms open limit.
-        std::thread::sleep(Duration::from_millis(180));
+        wait_cv(&asked, "handed-ahead HTTP request", |seen_req| *seen_req);
+        // Hold the network open longer than the 1 s open limit.
+        std::thread::sleep(Duration::from_millis(1_500));
         let mid = p.status();
         assert!(
             mid.opening && mid.error.is_none() && mid.url.as_deref() == Some(ub.as_str()),
@@ -4241,7 +4260,7 @@ mod tests {
                 gate: gate.clone(),
             }),
             OutputOwner::new(),
-            Duration::from_millis(80),
+            Duration::from_secs(1),
         );
         p.load(&u, 0, None).unwrap();
         let before = wait(&p, "playing past 400 ms", |s| {
@@ -4252,15 +4271,9 @@ mod tests {
         wait(&p, "paused for call", |s| s.transport == Transport::Paused);
         p.resume_after_focus();
 
-        {
-            let (lock, cv) = &*seen;
-            let mut got = lock.lock().unwrap();
-            while !*got {
-                got = cv.wait(got).unwrap();
-            }
-        }
-        // Hold resume longer than the 80 ms open limit.
-        std::thread::sleep(Duration::from_millis(180));
+        wait_cv(&seen, "SlowResumeOutput reopen", |got| *got);
+        // Hold resume longer than the 1 s open limit.
+        std::thread::sleep(Duration::from_millis(1_500));
         let mid = p.status();
         {
             let (lock, cv) = &*gate;
@@ -4297,6 +4310,7 @@ mod tests {
                 zone_at: None,
                 at_ms: 1_200,
                 sound_past_ms: 1_200,
+                awaits_resume: false,
             }),
             ..Page::default()
         };
@@ -4387,6 +4401,7 @@ mod tests {
                 zone_at: None,
                 at_ms: 1_500,
                 sound_past_ms: 1_500,
+                awaits_resume: false,
             });
             pg.opening = None;
         }
@@ -4408,5 +4423,101 @@ mod tests {
         });
         assert!(!resumed.taken && resumed.error.is_none(), "{resumed:?}");
         p.stop();
+    }
+
+    #[test]
+    fn a_block_from_before_the_pause_never_ends_opening() {
+        let item = |id| QueueItem {
+            id,
+            ..QueueItem::new("a")
+        };
+        let format = pm_model::AudioFormat::pcm(44_100, 16, 2);
+        let signal_path = pm_model::SignalPath { stages: vec![] };
+
+        // First half: stale Playing block arrives before Paused, then zone sends Resumed, then plays past old place.
+        let mut pg = Page {
+            url: Some("a".into()),
+            current: Some(1),
+            started: Some(1),
+            heard_at: 1_200,
+            resuming: Some(1_200),
+            opening: Some(Opening {
+                generation: 1,
+                replacing: false,
+                target_url: "a".into(),
+                item_id: Some(1),
+                zone_at: None,
+                at_ms: 1_200,
+                sound_past_ms: 1_200,
+                awaits_resume: true,
+            }),
+            ..Page::default()
+        };
+        pg.note(Some((1, 1_400)), Transport::Playing);
+        assert!(
+            pg.opening.is_some() && pg.resuming == Some(1_200),
+            "stale pre-pause Playing block must keep both opening and resuming"
+        );
+        assert!(!pg.on(&ZoneEvent::Paused { position_ms: 1_400 }).tell);
+        assert!(pg.opening.is_some() && pg.resuming == Some(1_200));
+
+        assert!(pg.on(&ZoneEvent::Resumed).tell);
+        assert!(
+            pg.opening.as_ref().is_some_and(|o| !o.awaits_resume) && pg.resuming.is_none(),
+            "Resumed must clear awaits_resume and resuming while keeping opening until sound moves"
+        );
+        pg.note(Some((1, 1_600)), Transport::Playing);
+        assert!(
+            pg.opening.is_none(),
+            "sound past threshold after Resumed must end opening"
+        );
+
+        // Second half: zone restarts track from near 0 (`TrackStarted`) instead of emitting `Resumed`.
+        let mut pg = Page {
+            url: Some("a".into()),
+            current: Some(1),
+            started: Some(1),
+            heard_at: 30_000,
+            resuming: Some(30_000),
+            opening: Some(Opening {
+                generation: 1,
+                replacing: false,
+                target_url: "a".into(),
+                item_id: Some(1),
+                zone_at: None,
+                at_ms: 30_000,
+                sound_past_ms: 30_000,
+                awaits_resume: true,
+            }),
+            ..Page::default()
+        };
+        pg.note(Some((1, 30_200)), Transport::Playing);
+        assert!(pg.opening.is_some() && pg.resuming == Some(30_000));
+        assert!(!pg.on(&ZoneEvent::Paused { position_ms: 30_200 }).tell);
+        assert!(pg.opening.is_some() && pg.resuming == Some(30_000));
+
+        assert!(
+            pg.on(&ZoneEvent::TrackStarted {
+                item: item(1),
+                index: 0,
+                source_format: format,
+                output_format: format,
+                signal_path,
+                gapless: false,
+            })
+            .tell
+        );
+        let op = pg
+            .opening
+            .as_ref()
+            .expect("TrackStarted keeps opening until sound moves");
+        assert!(!op.awaits_resume && op.at_ms == 0 && op.sound_past_ms == 0);
+        assert!(pg.resuming.is_none());
+
+        pg.note(Some((1, 200)), Transport::Playing);
+        assert!(
+            pg.opening.is_none(),
+            "sound near 0 after TrackStarted must end opening"
+        );
     }
 }

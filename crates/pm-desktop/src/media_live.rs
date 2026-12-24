@@ -322,20 +322,11 @@ impl Media {
     fn push(&self) {
         let art = {
             let mut st = self.state();
-            // A zone a call paused: any command since ours (from any controller), or another state,
-            // means the listener chose, and the call's end leaves it be
+            // A zone a call paused: any command since ours (from any controller), or another state at
+            // that count, means the listener chose; an older poll (`acked < n`) stays queued.
             let zones = std::mem::take(&mut st.zones);
-            st.paused_for_now.retain(|(z, ours)| {
-                let Some(z) = zones.get(z.as_str()) else {
-                    return false;
-                };
-                let Some(ours) = ours else {
-                    return true;
-                };
-                let paused = z.get("transport").and_then(Value::as_str) == Some("paused");
-                let acked = z.get("acked").and_then(Value::as_u64).unwrap_or(0);
-                paused && acked <= *ours
-            });
+            st.paused_for_now
+                .retain(|(z, ours)| media::keep_paused_for_now(zones.get(z.as_str()), *ours));
             st.zones = zones;
             let s = Self::session(&st);
             let json = serde_json::to_string(&s).unwrap_or_default();
