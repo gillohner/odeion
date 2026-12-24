@@ -40,6 +40,8 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       let plName = 'Music and notes';
       let plDesc = null;
       let albumTitle = 'Journey';
+      let songTitle = fx.track.title;
+      let mineDelay = 0;
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -47,6 +49,8 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
         collections: [fx.summary],
         fixtures: {
           '/pubky': { body: { user: PK, sync: { running: false } } },
+          '/storage': { body: { homeserver: { mode: 'bundled' }, saving: { state: 'saved' } } },
+          '/node/settings': { body: { contact: 'me@example.com', discovery: true } },
           '/library/tracks/1/edit': { body: { file: { title: fx.track.title, artist: 'Sefa', album: 'Journey', album_artist: 'Sefa' }, edit: {} } },
         },
       });
@@ -61,9 +65,24 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       await page.route(/\/v1\/library\/tracks\/1\/edit$/, async (r) => {
         if (r.request().method() !== 'PUT') return r.fallback();
         trackEditCalls++;
+        const b = r.request().postDataJSON();
         if (trackGate) await trackGate;
         if (trackEditStatus !== 200) return json(r, { error: 'Disk busy' }, trackEditStatus);
+        if (b && b.title) songTitle = b.title;
         return json(r, { ok: true });
+      });
+      await page.route(/\/v1\/item\/song\/(1|lib-1)$/, async (r) => {
+        const pg = fx.itemPage('song', 'lib-1', [fx.track, fx.track2]);
+        pg.title = songTitle;
+        return json(r, pg);
+      });
+      await page.route(/\/v1\/me\/music(\?.*)?$/, async (r) => {
+        if (mineDelay) await sleep(mineDelay);
+        return json(r, {
+          files: [{ path: '/a.flac', name: 'a.flac', size: 1024, song: { id: 1, title: songTitle, artist: 'Sefa', album: 'Journey', album_id: 7, duration_ms: 240000, edited: true } }],
+          count: 1,
+          bytes: 1024,
+        });
       });
       await page.route(/\/v1\/library\/albums\/7\/edit$/, async (r) => {
         if (r.request().method() !== 'PUT') return r.fallback();
@@ -178,7 +197,30 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       check(trackEditCalls === 2, `${at} Edit tags: duplicate Save while in flight is dropped (${trackEditCalls})`);
       releaseTrack(); trackGate = null;
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && /Saved on this node/.test((document.querySelector('#toast') || {}).textContent || '')));
-      check(await page.evaluate(() => !document.querySelector('dialog[open]')), `${at} Edit tags: closes once PUT succeeds`);
+      check(await page.evaluate(() => !document.querySelector('dialog[open]') && document.querySelector('#main h1')?.textContent.trim() === 'New Title'), `${at} Edit tags: closes once PUT succeeds and updates song page heading via libraryRedraw`);
+
+      // 2b. Edit tags on My music: cancelled while saving keeps keyboard focus on row More after My music reloads
+      await fx.go(page, '/library');
+      await page.waitForSelector('#mmfiles [data-mmore="0"]');
+      await page.focus('#mmfiles [data-mmore="0"]');
+      await page.keyboard.press('Enter');
+      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog[open] [data-k="title"]');
+      await page.fill('dialog[open] [data-k="title"]', 'Late My Music Title');
+      let relMineEdit; trackGate = new Promise((res) => { relMineEdit = res; });
+      const mineCalls0 = trackEditCalls;
+      await page.focus('dialog[open] [data-save]');
+      await page.keyboard.press('Enter');
+      await until(async () => trackEditCalls === mineCalls0 + 1);
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && document.activeElement?.matches('#mmfiles [data-mmore="0"]')));
+      // Hold /me/music past keepPlace()'s 6 s MutationObserver so only editTrackTags's loadP wait restores row focus
+      mineDelay = 6500;
+      relMineEdit(); trackGate = null;
+      const mineRestored = await until(() => page.evaluate(() => document.querySelector('#mmfiles .mrow .name')?.textContent.includes('Late My Music Title') && document.activeElement?.matches('#mmfiles [data-mmore="0"]')), 12000);
+      mineDelay = 0;
+      check(!!mineRestored, `${at} Edit tags on My music: cancelled while saving restores focus to row ⋯ after slow reload`);
 
       // 3. Rename album…: blank keeps open + focuses field; PUT failure preserves typed title; keyboard success restores focus to #imore
       await fx.go(page, '/album/lib-7');
@@ -405,6 +447,34 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       }));
       check(afterTab.focusId !== 'search' && afterTab.kfocus === 0 && afterTab.ad === null,
         `${at} Search keys: Tab out of #search clears .kfocus and aria-activedescendant (${JSON.stringify(afterTab)})`);
+
+      // Phone hiding its soft keyboard (blur with relatedTarget=null and document.hasFocus()=false) keeps .kfocus
+      await page.focus('#search');
+      await page.keyboard.press('ArrowDown');
+      const keptKbHide = await page.evaluate(() => {
+        const real = document.hasFocus;
+        document.hasFocus = () => false;
+        try {
+          document.querySelector('#search').blur();
+          return {
+            kfocus: document.querySelectorAll('#sresults .kfocus').length,
+            ad: document.querySelector('#search').getAttribute('aria-activedescendant'),
+          };
+        } finally {
+          document.hasFocus = real;
+        }
+      });
+      check(keptKbHide.kfocus === 1 && !!keptKbHide.ad, `${at} Search keys: blurring #search when hiding phone keyboard keeps .kfocus (${JSON.stringify(keptKbHide)})`);
+
+      // Clicking a result / inside page (blur with document.hasFocus()=true) clears .kfocus and aria-activedescendant
+      await page.focus('#search');
+      await page.keyboard.press('ArrowDown');
+      await page.locator('#sresults .section-head h3').first().click();
+      const clearedClick = await page.evaluate(() => ({
+        kfocus: document.querySelectorAll('#sresults .kfocus').length,
+        ad: document.querySelector('#search').getAttribute('aria-activedescendant'),
+      }));
+      check(clearedClick.kfocus === 0 && clearedClick.ad === null, `${at} Search keys: clicking result area clears .kfocus and aria-activedescendant (${JSON.stringify(clearedClick)})`);
 
       await page.evaluate(() => window.pmSendLateSearch && window.pmSendLateSearch());
       await page.waitForSelector('#sresults [data-sother="person:0"]');

@@ -51,9 +51,9 @@ const albumItem = {
   id: 'lib-7',
   source: 'Your library',
   source_id: 'library',
-  uri: null,
+  uri: 'https://musicbrainz.org/release/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07',
   song_uri: null,
-  link: null,
+  link: 'https://musicbrainz.org/release/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07',
   target: { album_id: 7 },
   title: 'Journey',
   artist: { id: 'lib-11', name: 'Sefa' },
@@ -239,7 +239,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           headers: { 'content-type': 'application/x-ndjson', 'x-pm-sources': 'pubky,library' },
           // Pubky answers first with 2 albums + 10 people; then library inserts song + Journey + 1 person before them!
           body: [
-            JSON.stringify({ source: 'pubky', ms: 5, status: 'ok', hits: [...(r.request().url().includes('songcheck') ? Array.from({ length: 6 }, (_, k) => ({ kind: 'song', id: `tidal-95${k}`, title: `Pushed Song ${k}`, subtitle: 'Bicep', keys: [`tidal:95${k}`], uri: `https://tidal.com/track/95${k}` })) : []), ...(r.request().url().includes('topcheck') ? [{ kind: 'album', id: 'tidal-970', title: 'Topcheck', subtitle: 'Bicep', keys: ['tidal:970'] }] : []), pubkyHits[1], extraPubAlbum, ...extraPeople], counts: [] }),
+            JSON.stringify({ source: 'pubky', ms: 5, status: 'ok', hits: [...(r.request().url().includes('songcheck') ? Array.from({ length: 6 }, (_, k) => ({ kind: 'song', id: `tidal-95${k}`, title: `Pushed Song ${k}`, subtitle: 'Bicep', keys: [`tidal:95${k}`], uri: `https://tidal.com/track/95${k}` })) : []), ...(r.request().url().includes('topcheck') ? [{ kind: 'album', id: 'tidal-970', title: 'Topcheck', subtitle: 'Bicep', keys: ['tidal:970'] }] : []), ...(r.request().url().includes('disabledcheck') ? [{ kind: 'album', id: 'tidal-980', title: 'Disabledcheck', subtitle: 'Bicep', keys: ['tidal:980'], exact: true }] : []), pubkyHits[1], extraPubAlbum, ...extraPeople], counts: [] }),
             JSON.stringify({ source: 'library', ms: 20, status: 'ok', hits: [...(r.request().url().includes('topcheck') ? [{ kind: 'song', id: 'lib-60', track_id: 60, title: 'Topcheck', subtitle: 'Ada', keys: ['track:60'], exact: true }] : []), libHits[0], libHits[8], libHits[9], ...lateLibPeople], counts: [] }),
           ].join('\n') + '\n',
         }));
@@ -267,21 +267,39 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.waitForSelector('[data-sother="playlist:0"]');
         check(await page.evaluate(() => /Pushed Song 4/.test(document.querySelector('[data-skind="song"] .srow[data-srow="5"]').textContent) && document.activeElement?.matches('[data-sallsongs]')), `${tag}: a song pushed out of the list hands the focus to See all`);
 
-        // Another Top result: on to its title, not to its Play
+        // Another Top result: on to the section heading, not the link or Play of the item now in its place
         await fx.go(page, '/search?q=topcheck');
         await page.waitForSelector('[data-splaytop]'); await page.focus('[data-splaytop]');
         check(await page.evaluate(() => /Album/.test(document.querySelector('#stop .sub').textContent)), `${tag}: the album is the Top result first`);
         await page.evaluate(() => window.pmReleaseSecond());
         await page.waitForSelector('[data-sother="playlist:0"]');
-        check(await page.evaluate(() => /Song/.test(document.querySelector('#stop .sub').textContent) && document.activeElement?.matches('[data-sopen="top"]')), `${tag}: another Top result gets the focus on its title, not on Play`);
+        check(await page.evaluate(() => /Song/.test(document.querySelector('#stop .sub').textContent) && document.activeElement?.matches('#stop .section-head h3[data-navfocus]')), `${tag}: another Top result moves focus to Top result heading, not its link or Play`);
 
-        // Verify pushed-past-slice People row stays in People section rather than jumping to #search
+        // Verify pushed-past-slice People row moves focus to People section heading rather than another person's row
         await fx.go(page, '/search?q=slicecheck');
         await page.waitForSelector('[data-sother="person:9"]');
         await page.focus('[data-sother="person:9"]');
         await page.evaluate(() => window.pmReleaseSecond());
         await page.waitForSelector('[data-sother="playlist:0"]');
-        check(await page.evaluate(() => !!document.activeElement?.closest('[data-skind="person"] [data-sother]')), `${tag}: People row pushed past 10-item cap keeps focus inside People`);
+        check(await page.evaluate(() => !!document.activeElement?.matches('[data-skind="person"] .section-head h3[data-navfocus]')), `${tag}: People row pushed past 10-item cap moves focus to People heading`);
+
+        // Same Top result whose Play comes back disabled moves focus to its link (next control), not body
+        await fx.go(page, '/search?q=disabledcheck');
+        await page.waitForSelector('[data-splaytop]');
+        await page.evaluate(() => {
+          const orig = Element.prototype.insertAdjacentHTML;
+          Element.prototype.insertAdjacentHTML = function (pos, html) {
+            orig.call(this, pos, html);
+            const b = this.querySelector && this.querySelector('[data-splaytop]');
+            if (b) b.disabled = true;
+          };
+          window.__restoreIAH = () => { Element.prototype.insertAdjacentHTML = orig; };
+        });
+        await page.focus('[data-splaytop]');
+        await page.evaluate(() => window.pmReleaseSecond());
+        await page.waitForSelector('[data-sother="playlist:0"]');
+        await page.evaluate(() => { window.__restoreIAH && window.__restoreIAH(); });
+        check(await page.evaluate(() => document.activeElement?.matches('[data-sopen="top"]')), `${tag}: disabled Top Play moves focus to Top result link`);
         check(!state.errors.length, `${tag}: no page errors in Search reorder`);
         await context.close();
       }
@@ -458,6 +476,89 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.keyboard.press('Enter');
         const starRetried = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')));
         check(!!starRetried, `${tag}: failed redraw after star rating moves focus to Try again (guard)`);
+        failItemGet = false;
+        await page.click('[data-failed] [data-retry]');
+        await page.waitForSelector('#stars [data-rate="8"]');
+
+        // 3d. Star pressed while notes box is open keeps #notesedit open and preserves draft words
+        await page.click('#notesbtn');
+        await page.fill('#notestext', 'Unsaved note draft');
+        await page.focus('#stars [data-rate="6"]');
+        await page.keyboard.press('Enter');
+        await until(async () => (await page.locator('#ratingval').textContent()) === '3 of 5');
+        await quiet();
+        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Unsaved note draft'), `${tag}: star pressed while notes box is open keeps typed draft words`);
+        await page.click('#notescancel');
+
+        // 3e. Rating save redraw waits while a comment is being typed, then redraws once comment typing finishes
+        await page.waitForSelector('#icomments textarea');
+        await page.fill('#icomments textarea', 'Typing a comment');
+        const askedWhileTyping = itemAsked;
+        await page.click('#stars [data-rate="10"]');
+        await until(() => review && review.rating === 10);
+        await sleep(350);
+        check(itemAsked === askedWhileTyping && await page.evaluate(() => document.querySelector('#icomments textarea')?.value === 'Typing a comment'), `${tag}: rating save waits to redraw while comment draft is present`);
+        await page.fill('#icomments textarea', '');
+        await page.focus('#icomments textarea');
+        await page.evaluate(() => document.querySelector('#stars [data-rate="8"]').click());
+        await until(() => review && review.rating === 8);
+        await sleep(350);
+        check(itemAsked === askedWhileTyping && await page.evaluate(() => document.activeElement?.matches('#icomments textarea')), `${tag}: rating save waits to redraw while empty comment textarea has focus`);
+        await page.evaluate(() => document.querySelector('#icomments textarea').blur());
+        check(!!(await until(async () => itemAsked > askedWhileTyping && (await page.locator('#ratingval').textContent()) === '4 of 5')), `${tag}: rating redraw runs once comment typing finishes`);
+        await quiet();
+
+        // 3f. Notes saved while item was left and opened again: star pressed before catch-up redraw keeps saved notes
+        review = { rating: null, text: '' };
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#notesbtn');
+        await page.click('#notesbtn');
+        await page.fill('#notestext', 'Saved away');
+        let relSaveAway; putGate = new Promise((res) => { relSaveAway = res; });
+        const putsBeforeAway = putCalls;
+        await page.click('#notessave');
+        await until(() => putCalls === putsBeforeAway + 1);
+        await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
+        await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
+        // Hold goBack()'s GET /item so PUT /reviews settles while goBack() is still loading; then bindReviewRow runs with s.n === 0
+        let relBackItem; itemGate = new Promise((res) => { relBackItem = res; });
+        await page.goBack();
+        await sleep(60);
+        putGate = null; relSaveAway();
+        await page.waitForFunction(() => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
+        // Now hold the catch-up redraw's GET /item, then let goBack()'s GET /item complete
+        let relCatchUp; const nextGate = new Promise((res) => { relCatchUp = res; });
+        itemGate = nextGate;
+        const askedBeforeBackDraw = itemAsked;
+        relBackItem();
+        await page.waitForSelector('#stars [data-rate="6"]');
+        check(await page.evaluate(() => document.getElementById('notesedit').hidden && document.getElementById('notesbtn').disabled === false), `${tag}: returning after away-save settles leaves notes editor closed`);
+        const catchUpAsked = await until(() => itemAsked > askedBeforeBackDraw);
+        check(!!catchUpAsked, `${tag}: catch-up redraw after away-save started`);
+        await page.click('#stars [data-rate="6"]');
+        itemGate = null; relCatchUp();
+        await until(() => putCalls === putsBeforeAway + 2);
+        await quiet();
+        const afterAwayPut = puts[puts.length - 1];
+        check(afterAwayPut.rating === 6 && afterAwayPut.text === 'Saved away' && review.text === 'Saved away', `${tag}: star pressed before catch-up redraw keeps notes saved while away (${JSON.stringify(afterAwayPut)})`);
+
+        // 3g. Away rating save still updates #ratingval when #notesedit is open with a draft (without dropping draft)
+        await page.click('#notesbtn');
+        await page.fill('#notestext', 'Open draft');
+        let relAwayRate; putGate = new Promise((res) => { relAwayRate = res; });
+        const putsBeforeAwayRate = putCalls;
+        await page.click('#stars [data-rate="10"]');
+        await until(() => putCalls === putsBeforeAwayRate + 1);
+        await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
+        await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
+        await page.goBack();
+        await page.waitForSelector('#notesedit:not([hidden])');
+        await page.evaluate(() => document.getElementById('notestext').blur());
+        putGate = null; relAwayRate();
+        check(!!(await until(async () => (await page.locator('#ratingval').textContent()) === '5 of 5')), `${tag}: away rating catch-up updates #ratingval even with #notesedit open`);
+        check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Open draft'), `${tag}: away rating catch-up preserves open #notesedit draft`);
+        await page.click('#notescancel');
+
         await page.screenshot({ path: path.join(SHOTS, `review-failed-${tag}.png`) });
 
         check(!state.errors.length, `${tag}: no page errors in Review`);

@@ -183,11 +183,15 @@
   const captureSearchFocus = (box, prev) => {
     const content = $('#scontent', box); const af = document.activeElement;
     if (!content || !af || !content.contains(af)) return null;
+    if (af.matches('.section-head h3')) {
+      const sec = af.closest('#stop, #stags, [data-skind]');
+      return sec ? { kind: 'secHead', id: sec.id || '', skind: sec.dataset.skind || '' } : null;
+    }
     if (af.matches('[data-sretry]')) return { kind: 'retry', src: af.dataset.sretry || '' };
     if (af.matches('[data-scontact]')) return { kind: 'contact' };
     if (af.matches('[data-stag]')) return { kind: 'stag', label: af.dataset.stag };
     if (af.matches('[data-facet]')) return { kind: 'facet', key: af.dataset.facet };
-    if (af.matches('[data-sopen="top"]')) return { kind: 'topOpen' };
+    if (af.matches('[data-sopen="top"]')) return { kind: 'topOpen', match: searchItemIds(prev && prev.top) };
     if (af.matches('[data-splaytop]')) return { kind: 'topPlay', match: searchItemIds(prev && prev.top) };
     if (af.matches('[data-sallsongs]')) return { kind: 'allSongs' };
     if (af.matches('[data-selstart]')) return { kind: 'selstart' };
@@ -222,7 +226,9 @@
     // Clicking "See all N songs" removes the button and moves focus onto row 6 in its own handler.
     if (saved.kind === 'allSongs' && run.allSongs && !$('[data-sallsongs]', box)) return;
     if (!lostFocus()) return;
+    const avail = (el) => !!el && el.getClientRects().length > 0 && !el.disabled;
     const focusableIn = (root) => root && $$('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])', root).find((el) => el.getClientRects().length);
+    const secHead = (sel) => $(`${sel} .section-head h3`, box);
     // (`same`: only the item itself, not the one in its place)
     const byKey = (list, match, idx, same = false) => {
       if (!list || !list.length) return -1;
@@ -237,21 +243,35 @@
       }
       return Math.min(Math.max(idx, 0), list.length - 1);
     };
-    let to = null;
-    if (saved.kind === 'stag') to = $$('[data-stag]', box).find((b) => b.dataset.stag === saved.label) || $('#stags [data-stag]', box);
-    else if (saved.kind === 'facet') to = $$('[data-facet]', box).find((b) => b.dataset.facet === saved.key) || $('.facets [data-facet]', box);
-    else if (saved.kind === 'topOpen') to = $('[data-sopen="top"]', box);
-    // (never on to Play of another item, here and in the tiles and songs: an Enter just then would play it)
-    else if (saved.kind === 'topPlay') to = (cur.top && byKey([cur.top], saved.match, 0, true) === 0 && $('[data-splaytop]', box)) || $('[data-sopen="top"]', box);
-    else if (saved.kind === 'allSongs') to = $('[data-sallsongs]', box);
-    else if (saved.kind === 'selstart') to = $('[data-skind="song"] [data-selstart]', box);
-    else if (saved.kind === 'other') {
-      const list = (cur.byKind[saved.skind] || []).slice(0, 10); const k = byKey(list, saved.match, saved.idx);
-      to = (k >= 0 && $(`[data-sother="${saved.skind}:${k}"]`, box)) || $(`[data-skind="${saved.skind}"] [data-sother]`, box);
+    let to = null; let head = null;
+    if (saved.kind === 'secHead') {
+      head = secHead(saved.id ? `#${CSS.escape(saved.id)}` : `[data-skind="${CSS.escape(saved.skind)}"]`);
+    } else if (saved.kind === 'stag') {
+      to = $$('[data-stag]', box).filter(avail).find((b) => b.dataset.stag === saved.label) || $$('#stags [data-stag]', box).find(avail);
+      if (!to) head = secHead('#stags');
+    } else if (saved.kind === 'facet') {
+      to = $$('[data-facet]', box).filter(avail).find((b) => b.dataset.facet === saved.key) || $$('.facets [data-facet]', box).find(avail);
+    } else if (saved.kind === 'topOpen') {
+      if (cur.top && byKey([cur.top], saved.match, 0, true) === 0) to = $('[data-sopen="top"]', box);
+      if (!avail(to)) { to = null; head = secHead('#stop'); }
+    } else if (saved.kind === 'topPlay') {
+      // (never on to Play or the link of another item, here and in the tiles and rows: an Enter just then would play or open it)
+      if (cur.top && byKey([cur.top], saved.match, 0, true) === 0) to = avail($('[data-splaytop]', box)) ? $('[data-splaytop]', box) : $('[data-sopen="top"]', box);
+      if (!avail(to)) { to = null; head = secHead('#stop'); }
+    } else if (saved.kind === 'allSongs') {
+      to = $('[data-sallsongs]', box);
+      if (!avail(to)) { to = null; head = secHead('[data-skind="song"]'); }
+    } else if (saved.kind === 'selstart') {
+      to = $('[data-skind="song"] [data-selstart]', box);
+      if (!avail(to)) { to = null; head = secHead('[data-skind="song"]'); }
+    } else if (saved.kind === 'other') {
+      const list = (cur.byKind[saved.skind] || []).slice(0, 10); const k = byKey(list, saved.match, saved.idx, true);
+      if (k >= 0) to = $(`[data-sother="${saved.skind}:${k}"]`, box);
+      if (!avail(to)) { to = null; head = secHead(`[data-skind="${saved.skind}"]`); }
     } else if (saved.kind === 'tile') {
-      const list = (cur.shown[saved.skind] || []).slice(0, 12); const k = byKey(list, saved.match, saved.idx);
-      const t = k >= 0 ? $(`[data-skind="${saved.skind}"] [data-tile="${k}"]`, box) : null;
-      to = (t && saved.play && byKey(list, saved.match, saved.idx, true) === k && $('[data-tileplay]', t)) || t || $(`[data-skind="${saved.skind}"] [data-tile]`, box);
+      const list = (cur.shown[saved.skind] || []).slice(0, 12); const k = byKey(list, saved.match, saved.idx, true);
+      if (k >= 0) { const t = $(`[data-skind="${saved.skind}"] [data-tile="${k}"]`, box); if (t) to = (saved.play && avail($('[data-tileplay]', t)) && $('[data-tileplay]', t)) || (avail(t) ? t : focusableIn(t)); }
+      if (!avail(to)) { to = null; head = secHead(`[data-skind="${saved.skind}"]`); }
     } else if (saved.kind === 'srow') {
       const list = cur.songs || []; const k = byKey(list, saved.match, saved.idx, true);
       const row = k >= 0 ? $(`[data-skind="song"] .srow[data-srow="${k}"]`, box) : null;
@@ -259,15 +279,18 @@
         if (saved.ctrl.self) to = row;
         else if (saved.ctrl.artist != null) to = $$('[data-artist-credit]', row).find((a) => a.dataset.artistCredit === saved.ctrl.artist) || $('[data-artist-credit]', row);
         else if (saved.ctrl.sel) to = $(saved.ctrl.sel, row);
-        if (!to || !to.getClientRects().length || to.disabled) to = $('[data-smore], [data-cmore]', row) || focusableIn(row);
+        if (!avail(to)) to = $$('[data-smore], [data-cmore]', row).find(avail) || focusableIn(row);
       } else {
         // (no longer among the songs shown: on to See all, or a ⋯. An Enter just then must not play another song)
-        const mores = $$('[data-skind="song"] .srow :is([data-smore], [data-cmore])', box).filter(shown);
-        to = $('[data-sallsongs]', box) || mores[Math.min(saved.idx, mores.length - 1)] || search;
+        const mores = $$('[data-skind="song"] .srow :is([data-smore], [data-cmore])', box).filter(avail);
+        to = (avail($('[data-sallsongs]', box)) && $('[data-sallsongs]', box)) || mores[Math.min(saved.idx, mores.length - 1)] || null;
+        if (!avail(to)) { to = null; head = secHead('[data-skind="song"]'); }
       }
     }
-    if (!to || !to.getClientRects().length) to = focusableIn(box) || search;
-    if (to) { if (to.matches(UNTAGGED)) keyable(to); to.focus({ preventScroll: true }); }
+    if (avail(to)) { if (to.matches(UNTAGGED)) keyable(to); to.focus({ preventScroll: true }); }
+    else if (head && shown(head)) focusPage(head);
+    else if (saved.kind === 'facet' || saved.kind === 'stag') { const fb = focusableIn(box) || search; fb.focus({ preventScroll: true }); }
+    else { const anyHead = $$('.section-head h3', box).find(shown); if (anyHead) focusPage(anyHead); else search.focus({ preventScroll: true }); }
   };
   const renderSearchBody = (run) => {
     if (!currentSearch(run)) return;

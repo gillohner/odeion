@@ -137,7 +137,7 @@
   const libraryRedraw = () => {
     // (the redraw below comes before the new song count, songsChanged)
     api('GET', '/info').then((i) => { state.info = i; watchScan(i); if (link.up) setConn('ok', nodeLabel()); songsChanged(); }).catch(() => {});
-    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) render();
+    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre', 'item'].includes(state.view)) render();
   };
   const libraryChangedNow = () => { libraryForget(); libraryRedraw(); };
   // The node says so after every write to the library (an import: once per file). A hidden tab
@@ -147,16 +147,26 @@
   const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genre'];
   // (by the page's own clock, which never goes back: a wall clock set back would hold every redraw)
   let libActed = -1000; let libLater = null; let libMissed = false; let libLastNav = 0;
+  const deferLibraryRedraw = (wait) => {
+    libLastNav = navGen;
+    if (!libLater) libLater = setTimeout(() => {
+      libLater = null;
+      if (libLastNav !== navGen) return;
+      if (document.visibilityState === 'hidden') { libMissed = true; return; }
+      if (state.view === 'item' && commentTyping()) { deferLibraryRedraw(3000); return; }
+      libActed = performance.now(); libraryRedraw();
+    }, wait);
+  };
   const onLibraryChanged = () => {
     libraryForget();
     if (document.visibilityState === 'hidden') { libMissed = true; return; }
-    if (!LIBRARY_LISTS.includes(state.view)) { libraryRedraw(); return; }
+    if (state.view === 'item' && commentTyping()) { deferLibraryRedraw(3000); return; }
+    if (!LIBRARY_LISTS.includes(state.view)) { clearTimeout(libLater); libLater = null; libraryRedraw(); return; }
     const wait = libActed + 1000 - performance.now();
-    if (wait <= 0) { libActed = performance.now(); libraryRedraw(); return; }
+    if (wait <= 0) { clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw(); return; }
     // (another page opened after the last change that waits: that page was drawn after it, nothing
     // is owed; a change that came once that page was open is still drawn)
-    libLastNav = navGen;
-    if (!libLater) libLater = setTimeout(() => { libLater = null; if (libLastNav !== navGen) return; if (document.visibilityState === 'hidden') { libMissed = true; return; } libActed = performance.now(); libraryRedraw(); }, wait);
+    deferLibraryRedraw(wait);
   };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible' || !libMissed) return; libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw(); });
   const applySnapshot = (ev) => {

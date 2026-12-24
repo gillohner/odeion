@@ -761,10 +761,13 @@
   // (an item's rating and notes are saved one after the other, each from what the one before came to: two
   // at once would each send the other's old value. They also go on when the page is left meanwhile)
   const reviewSaving = new Map(); // item -> { n: saves on their way, rates: of them stars, rating, text: as last saved, last }
+  const notesDrafts = new Map(); // item -> { open, text }
+  let reviewDraws = 0;
   let reviewKey = null; // (the item whose stars are on the page)
   let starBack = null; // { star, gen }: the star the focus comes back to with a save's redraw (it shows what is saved, not that star's value)
   const bindReviewRow = (ref, r) => {
     const stars = $('#stars'); if (!stars) return;
+    reviewDraws++;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
     reviewKey = key; if (!(reviewSaving.get(key) || { n: 1 }).n) reviewSaving.delete(key); // (drawn anew: the page has it)
     // (no notes while a star is saved: the redraw would take them)
@@ -786,12 +789,33 @@
       s.last = sent.catch(() => {});
       try { await sent; } catch (e) { act.stop(); notesOff(); toast(e.message, 'error'); return; }
       toast('Review saved');
-      if (gen !== navGen) {
-        // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
+      const catchUp = async () => {
         const same = () => state.view === 'item' && !!state.viewArg && state.viewArg.kind === k0 && state.viewArg.id === id0;
         if (same() && lastDrawing && lastDrawing.on) await lastDrawing.done;
-        if (same()) { const box = $('#notesedit'); if (box && !box.hidden) notesOff(); else render(); }
+        if (same()) {
+          if (!reviewSaving.has(key)) reviewSaving.set(key, s);
+          const navAt = navGen;
+          while (same() && navGen === navAt && (commentTyping() || document.activeElement === $('#notestext'))) {
+            notesOff();
+            await new Promise((res) => setTimeout(res, 250));
+          }
+          if (same() && navGen === navAt) render();
+        }
+      };
+      if (!rate && (notesDrafts.get(key) && notesDrafts.get(key).text.trim()) === val) {
+        notesDrafts.delete(key);
+      }
+      if (gen !== navGen) {
+        // (left and opened again meanwhile: that page may have been read before this was saved. Once it is drawn, it is drawn again)
+        await catchUp();
         return;
+      }
+      if (rate) {
+        notesOff();
+        const draw0 = reviewDraws;
+        while (gen === navGen && commentTyping()) await new Promise((res) => setTimeout(res, 250));
+        if (gen !== navGen) { act.stop(); await catchUp(); return; }
+        if (reviewDraws !== draw0) { act.stop(); return; }
       }
       // (outside the queue: a redraw of a page left meanwhile never ends)
       const back = { star, gen }; starBack = back; await Promise.resolve(render()).catch(() => {}); notesOff();
@@ -821,9 +845,18 @@
       more.onclick = () => { const open = notes.classList.toggle('clamp') === false; more.textContent = open ? 'Less' : 'More'; more.setAttribute('aria-expanded', String(open)); };
       syncMore(); if (window.ResizeObserver) new ResizeObserver(syncMore).observe(notes);
     }
-    const ed = $('#notesedit');
+    const ed = $('#notesedit'); const nt = $('#notestext');
+    const openNotes = (focus) => {
+      if (!ed) return;
+      ed.hidden = false; $('#notesbtn').hidden = true;
+      if (notes) { notes.hidden = true; more.hidden = true; }
+      if (focus && nt) nt.focus();
+    };
+    const draft = notesDrafts.get(key);
+    if (draft && draft.open && ed) { if (nt) nt.value = draft.text; openNotes(false); }
     if (ed) ed.onkeydown = (e) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
-    $('#notesbtn').onclick = () => { $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } $('#notestext').focus(); };
-    $('#notescancel').onclick = () => { const nt = $('#notestext'); if (nt) nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
-    $('#notessave').onclick = () => save('notes', $('#notestext').value.trim());
+    if (nt) nt.oninput = () => { notesDrafts.set(key, { open: true, text: nt.value }); };
+    $('#notesbtn').onclick = () => { notesDrafts.set(key, { open: true, text: nt ? nt.value : '' }); openNotes(true); };
+    $('#notescancel').onclick = () => { notesDrafts.delete(key); if (nt) nt.value = (r && r.text) || ''; ed.hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } $('#notesbtn').focus(); };
+    $('#notessave').onclick = () => save('notes', nt.value.trim());
   };

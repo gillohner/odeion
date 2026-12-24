@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Comments, ratings, notes, Search, and *Edit tags* keep your place across redraws.** Holding Enter on *Post* no longer adds blank lines to the emptied comment box, and a comment deleted during a page redraw stays gone. Rating a song or album keeps open note drafts, waits while you type a comment, and preserves notes saved while you stepped away. *Edit tags* on a song's or album's page updates it right away, and cancelling *Edit tags* while saving keeps your place in *My music*. When a Search result in focus disappears as more results arrive, focus moves to that section's heading (or *See all* / a song's ⋯) instead of the item now in its place, and disabled buttons are skipped. Tests: `tools/ui-comments-focus.js`, `tools/ui-dialog-submit-and-search-keys.js`, `tools/ui-search-redraw-focus-and-review.js`.
+
 ### 2026-12-24
 
 - **Posting or deleting a comment keeps the keyboard's place.** After a comment it is in the comment box again (on a phone, after a tap, on the heading, so the keyboard stays down). After deleting, it is on the next comment, or in the box when none is left, and *No comments yet* or *No replies yet* comes back. If the comments can't be read again, it is on Try again. Test: `tools/ui-comments-focus.js`.
