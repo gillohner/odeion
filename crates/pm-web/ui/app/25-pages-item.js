@@ -66,13 +66,14 @@
           // Pubky), never the page's guess. The page's on_pubky stands in only when it is that URI.
           const shownSong = !!songRef && !songOwn.needsMatch;
           const songUri = localRef ? songOwn.uri : songRef && songRef.uri;
+          const songUnmatched = kind === 'song' && localRef && songOwn.tags != null && !songUri;
           // Drawn again: the last answers this page had stand in until the new ones come (pubKey)
           if (!again || heroPub.page !== pageKey) heroPub = { page: pageKey, by: new Map() };
           const kept = heroPub.by;
           const pubKey = (g) => `${g.scope}|${refQs(g.ref)}`;
           // (kept: { ask, p }; p null when the newest answer said "no identity")
           const keptOf = (scope, ref) => { const k = kept.get(pubKey({ scope, ref })); return k && k.p; };
-          const pubFrom = (uri, scope, ref) => (uri && pg.on_pubky && pg.on_pubky.uri === uri ? { state: 'ok', tags: pg.on_pubky.tags || [], faces: pg.on_pubky.faces || {} } : keptOf(scope, ref) ? { ...keptOf(scope, ref), kept: true } : { state: 'loading', tags: [], faces: {} });
+          const pubFrom = (uri, scope, ref) => (uri && pg.on_pubky && pg.on_pubky.uri === uri ? { state: 'ok', tags: pg.on_pubky.tags || [], faces: pg.on_pubky.faces || {} } : scope === 'song' && songUnmatched ? { state: 'none', tags: [], faces: {}, unknown: true } : keptOf(scope, ref) ? { ...keptOf(scope, ref), kept: true } : { state: 'loading', tags: [], faces: {} });
           const linkName = pg.source || 'source';
           const tagGroups = !offers('tags') ? [] : [
             ...(shownSong ? [{ scope: 'song', name: `On this ${kind}`, ref: songRef, own: songOwn.tags, unread: !!songOwn.unread, pub: pubFrom(songUri, 'song', songRef) }] : []),
@@ -80,9 +81,15 @@
           ];
           const htKey = `${kind}:${id}:${++heroTagsGen}`;
           const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set() };
-          // No identity: say so; the owner's album leads to its folder in the matches to confirm
-          const unmatched = () => { ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.'; ht.match = kind === 'album' && !isListener() ? { label: 'Match this album to tag it', tracks: songs.map((t) => t.track_id).filter((x) => x != null) } : null; };
-          if (localRef && songOwn.needsMatch) unmatched();
+          // No identity: say so; the owner's album or song leads to matching it so it can be tagged
+          const unmatched = () => {
+            ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.';
+            ht.match = isListener() ? null
+              : kind === 'album' ? { label: 'Match this album to tag it', tracks: songs.map((t) => t.track_id).filter((x) => x != null) }
+              : kind === 'song' && target.track_id != null && isOwner() && offers('library-admin') ? { label: 'Match this song to publish tags', trackId: target.track_id, track: { id: target.track_id, title: pg.title, artists: pg.artist ? [{ name: pg.artist.name }] : [], duration_ms: pg.total_ms || 0 } }
+              : null;
+          };
+          if (localRef && (songOwn.needsMatch || songUnmatched)) unmatched();
           else if (!songRef && linkRef) ht.note = `Tags here go on this ${linkName} link only: no MusicBrainz ${kind} is known for it here.`;
           state.heroTagsOpen = { page: `${kind}:${id}`, set: ht.open };
           const favKey = pg.uri; const isFav = () => !!(state.favUris && ((favKey && state.favUris.has(favKey)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`)))); const fav = isFav();
@@ -301,7 +308,7 @@
                 // The same as the kept one already drawn: nothing to draw again
                 if (was.kept && JSON.stringify([was.state, was.tags, was.faces, !!was.unknown]) === JSON.stringify([p.state, p.tags, p.faces, !!p.unknown])) return;
                 // A library item with no identity, seen without own tags (a listener, or GET /tags failed)
-                if (p.unknown && g.scope === 'song' && localRef && !g.own) { ht.groups = ht.groups.filter((x) => x !== g); unmatched(); }
+                if (p.unknown && g.scope === 'song' && localRef && !g.own) { if (!g.unread) ht.groups = ht.groups.filter((x) => x !== g); unmatched(); }
                 return drawHeroTags(ht);
               });
             g.pubAsking = asking;
