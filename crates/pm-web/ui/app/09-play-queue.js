@@ -278,6 +278,7 @@
   }
   audio.addEventListener('progress', maybePreloadNext);
   audio.addEventListener('canplaythrough', maybePreloadNext);
+  audio.addEventListener('playing', maybePreloadNext);
   // The end of a song in this browser: repeat one replays synchronously on the same <audio>; next swaps any preloaded blob synchronously
   audio.addEventListener('ended', () => {
     const r = browserRepeat();
@@ -341,7 +342,14 @@
   const browserPause = () => { clearPreload(); if (cancelPickUp()) state.midRetry = null; audio.pause(); };
   // (a song brought back that hasn't opened, or one that couldn't play here: a seek moves the
   // place Play starts it from)
-  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } audio.currentTime = t; if (up) audio.play().catch(() => {}); };
+  const bufferedAt = (t) => {
+    if (String(audioEl.getAttribute('src') || '').startsWith('blob:')) return true;
+    const b = audioEl.buffered;
+    if (!b || !b.length) return false;
+    for (let k = 0; k < b.length; k++) if (t >= b.start(k) - 0.05 && t <= b.end(k) + 0.05) return true;
+    return false;
+  };
+  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } else if (!state.natOn && !state.ytOn && !bufferedAt(t)) clearPreload(); audio.currentTime = t; if (up) audio.play().catch(() => {}); };
   // Play on a song whose stream broke off opens it again where it was: at once when its pick-up is
   // still due (before, Play went on and the pick-up opened it a second time 1.5 s later), and when
   // the pick-up is off or used (a Pause or a failed Move in the wait: before, Play went on with the
@@ -371,8 +379,13 @@
     if (it && activeBlobUrl && audio.error) { it.moved = true; browserPlay(i, audio.currentTime || 0, press); return; }
     const at = m && m.it === it ? m.at : audio.error && audio.error.code !== 4 ? audio.currentTime : null;
     if (it && at != null) { it.moved = true; browserPlay(i, at, press); return; }
-    if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { it.moved = true; browserPlay(i, 0, press); return; }
-    audio.play().catch(() => {});
+    if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { it.moved = true; browserPlay(i, audio.currentTime || 0, press); return; }
+    audio.play().catch((e) => {
+      if (e && e.name === 'NotSupportedError' && activeBlobUrl && state.browserQueue[state.browserIndex] === it) {
+        it.moved = true;
+        browserPlay(state.browserIndex, audio.currentTime || 0, press);
+      }
+    });
   };
   // For tests (tools/ui-youtube.js, ui-safari-playback.js): queue items in the current zone, read/inspect browser engine
   window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }), queue: () => state.browserQueue };

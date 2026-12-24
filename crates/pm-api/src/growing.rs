@@ -590,7 +590,7 @@ impl Streams {
             if !ask.ahead {
                 let mut fetches = self.fetches.lock().expect("fetches");
                 fetches.running.retain(|k, f| {
-                    if k == ask.key || f.place.who != ask.who {
+                    if k == ask.key || f.place.who != ask.who || f.place.track == ask.track {
                         return true;
                     }
                     let only_its = f.left_by(pl);
@@ -2679,5 +2679,49 @@ mod tests {
             "newer choice of the same player must end its running preload at once"
         );
         assert!(!fd.given_up());
+
+        // 5) TIDAL official preview key "{key}/official" shares track "{track}" with live "{key}": live ask must not end the preload.
+        let go_e = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _rel_e = Release(go_e.clone());
+        let ge2 = go_e.clone();
+        let (fe, _rxe) = streams
+            .join_or_start(
+                Ask {
+                    key: "ann/e/official",
+                    track: "ann/e",
+                    ahead: true,
+                    player: Some("web-1"),
+                    seq: None,
+                    ..ask("ann", "ann/e/official")
+                },
+                move |f| {
+                    f.set_total(Some(1000));
+                    f.push(&[5u8; 500]);
+                    while !ge2.load(Ordering::SeqCst) && !f.given_up() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+        let _ = streams
+            .kept(
+                Ask {
+                    key: "ann/e",
+                    track: "ann/e",
+                    ahead: false,
+                    player: Some("web-1"),
+                    seq: Some(4),
+                    ..ask("ann", "ann/e")
+                },
+                || None,
+            )
+            .await;
+        assert!(
+            !fe.given_up(),
+            "live ask for same track must not cancel running /official preload"
+        );
     }
 }
