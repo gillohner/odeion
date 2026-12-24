@@ -106,6 +106,7 @@ async function openWebdav(page, at) {
   await tap('dialog[open] .choice', 'A WebDAV share');
   await page.locator('dialog[open] #wdurl').waitFor();
   await headingFirst(page, `${at} Add a WebDAV share`, 'wdurl');
+  await measure(page, `${at} Add a WebDAV share`);
   await page.screenshot({ path: path.join(SHOTS, `webdav-${at}.png`) });
   await page.locator('dialog[open] #wdurl').tap();
   await page.keyboard.type('https://nas.test/dav/');
@@ -297,6 +298,120 @@ async function auditFocusedReflow(browser) {
   }
 }
 
+// Connect your homeserver (listener) and A folder on Google Drive (owner): footer actions use
+// .dialog-actions (>= 44 px on phone), Open in Pubky Ring / Try again are >= 44 px on phone, and
+// keyboard retries on Try again keep focus inside the dialog instead of dropping to document.body.
+async function auditHomeserverAndDrive(browser) {
+  const ALICE = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+  let hsCalls = 0; let pollState = 'pending';
+  const hs = await fx.create(browser, 360, {
+    mobile: true,
+    fixtures: {
+      '/me': { body: { role: 'listener', key: ALICE, zones: null } },
+      '/favourites': { body: { uris: [], tracks: [], albums: [], artists: [], other: [], homeserver: { connected: false } } },
+    },
+  });
+  try {
+    await hs.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+    await hs.page.setViewportSize({ width: 360, height: 640 });
+    await hs.page.route('**/v1/me/homeserver/connect', async (r) => {
+      hsCalls++;
+      if (hsCalls <= 2) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Pubky Ring unavailable' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'hs1', url: 'pubkyring://auth?id=1', qr_svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' }) });
+    });
+    await hs.page.route('**/v1/me/homeserver/connect/poll?*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: pollState, reason: pollState === 'denied' ? 'Denied in Pubky Ring' : undefined }) }));
+
+    await fx.go(hs.page, '/favourites');
+    await hs.page.locator('[data-hsconnect]').tap();
+    await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
+    await measure(hs.page, '360-android Connect homeserver (error)');
+    const errAgainH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
+    check(errAgainH >= 44, `360-android Connect homeserver (error): Try again >= 44 px (${errAgainH.toFixed(1)})`);
+
+    // Keyboard retry fails again -> old button is replaced and focus moves to the new Try again
+    const oldAgain = await hs.page.locator('dialog[open] [data-hsagain]').evaluateHandle((b) => b);
+    await hs.page.locator('dialog[open] [data-hsagain]').focus();
+    await hs.page.keyboard.press('Enter');
+    await hs.page.waitForFunction((b) => !b.isConnected, oldAgain, { timeout: 3000 });
+    check(hsCalls === 2 && await hs.page.evaluate(() => document.activeElement?.matches('dialog[open] [data-hsagain]')), '360-android Connect homeserver: failed keyboard retry keeps focus on new Try again');
+
+    // Keyboard retry succeeds -> QR + Open in Pubky Ring >= 44 px, includes return URLs, and receives focus
+    await hs.page.keyboard.press('Enter');
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    await measure(hs.page, '360-android Connect homeserver (QR)');
+    await hs.page.screenshot({ path: path.join(SHOTS, 'after-homeserver-qr.png') });
+    const qrBtn = await hs.page.locator('dialog[open] .qrbox .btn').evaluate((b) => ({ h: b.getBoundingClientRect().height, focused: document.activeElement === b, href: b.getAttribute('href') || '' }));
+    check(qrBtn.h >= 44 && qrBtn.focused && /x-success=/.test(qrBtn.href), `360-android Connect homeserver (QR): Open in Pubky Ring >= 44 px, returns to app, and focused after retry (${JSON.stringify(qrBtn)})`);
+
+    // Large text in Connect homeserver (QR): Open in Pubky Ring wraps cleanly without overflowing the dialog
+    await hs.page.evaluate(() => document.documentElement.style.setProperty('--fs-md', '28px'));
+    const qrLarge = await hs.page.locator('dialog[open]').evaluate((d) => {
+      const b = d.querySelector('.qrbox .btn').getBoundingClientRect();
+      return { h: b.height, overflow: document.documentElement.scrollWidth > innerWidth || d.scrollWidth > d.clientWidth };
+    });
+    check(qrLarge.h >= 44 && !qrLarge.overflow, `360-android Connect homeserver (QR large text): no horizontal overflow (${JSON.stringify(qrLarge)})`);
+    await hs.page.evaluate(() => document.documentElement.style.removeProperty('--fs-md'));
+
+    // Denied poll -> Try again >= 44 px
+    pollState = 'denied';
+    await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
+    const deniedH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
+    check(deniedH >= 44, `360-android Connect homeserver (denied): Try again >= 44 px (${deniedH.toFixed(1)})`);
+    await tapEdge(hs.page, 'dialog[open] [data-hsclose]');
+    await closed(hs.page);
+  } finally { await hs.context.close(); }
+
+  // Desktop keeps compact Connect homeserver buttons (< 44 px)
+  const hsDesk = await fx.create(browser, 1280, {
+    fixtures: {
+      '/me': { body: { role: 'listener', key: ALICE, zones: null } },
+      '/favourites': { body: { uris: [], tracks: [], albums: [], artists: [], other: [], homeserver: { connected: false } } },
+      '/me/homeserver/connect': { body: { id: 'hs2', url: 'https://pubkyring.app/auth?id=2', qr_svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' } },
+      '/me/homeserver/connect/poll?id=hs2': { body: { state: 'pending' } },
+    },
+  });
+  try {
+    await fx.go(hsDesk.page, '/favourites');
+    await hsDesk.page.locator('[data-hsconnect]').click();
+    await hsDesk.page.locator('dialog[open] .qrbox .btn').waitFor();
+    const dHeights = await hsDesk.page.evaluate(() => ({
+      ring: document.querySelector('dialog[open] .qrbox .btn').getBoundingClientRect().height,
+      close: document.querySelector('dialog[open] [data-hsclose]').getBoundingClientRect().height,
+    }));
+    check(dHeights.ring < 44 && dHeights.close < 44, `1280 px desktop keeps compact Connect homeserver buttons (${JSON.stringify(dHeights)})`);
+    await hsDesk.page.keyboard.press('Escape');
+    await closed(hsDesk.page);
+  } finally { await hsDesk.context.close(); }
+
+  // Cloud drive folder picker dialog on phone
+  const drv = await fx.create(browser, 360, {
+    mobile: true,
+    fixtures: {
+      '/library/drives': { body: { providers: [{ id: 'google', name: 'Google Drive', configured: true, connected: true, user: 'alice@example.org' }], roots: [] } },
+    },
+  });
+  try {
+    await drv.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+    await drv.page.setViewportSize({ width: 360, height: 640 });
+    await drv.page.route('**/v1/library/drives/google/folders*', (r) => {
+      const parent = new URL(r.request().url()).searchParams.get('parent');
+      if (parent === 'f1') return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Drive unavailable' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'f1', name: 'Music' }]) });
+    });
+    await fx.go(drv.page, '/library/node');
+    await drv.page.locator('[data-dr-add="google"]').tap();
+    await drv.page.locator('dialog[open] [data-dfopen="0"]').waitFor();
+    await measure(drv.page, '360-android A folder on Google Drive');
+    await drv.page.screenshot({ path: path.join(SHOTS, 'after-drive-dialog.png') });
+    await drv.page.locator('dialog[open] [data-dfopen="0"]').tap();
+    await drv.page.locator('dialog[open] [data-dfretry]').waitFor();
+    const dfRetryH = await drv.page.locator('dialog[open] [data-dfretry]').evaluate((b) => b.getBoundingClientRect().height);
+    check(dfRetryH >= 44, `360-android A folder on Google Drive (error): Try again >= 44 px (${dfRetryH.toFixed(1)})`);
+    await tapEdge(drv.page, 'dialog[open] [data-dfclose]');
+    await closed(drv.page);
+  } finally { await drv.context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -397,6 +512,7 @@ async function auditFocusedReflow(browser) {
     await auditFocusedReflow(browser);
     await auditPickerKeys(browser);
     await auditFieldDialogKeys(browser);
+    await auditHomeserverAndDrive(browser);
     const { page, context } = await fx.create(browser, 599, { mobile: true });
     try {
       await fx.go(page, '/library');
