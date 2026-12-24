@@ -3326,29 +3326,37 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await pPlain.setViewportSize({ width: 390, height: 844 });
       await fx.go(pPlain, '/');
       const clearedGrpMark = await until(() => pPlain.evaluate(() => document.querySelector('#zonename')?.textContent === 'Downstairs' && localStorage.getItem('pm.zoneGroup') === null), 8000);
-      await until(() => presDonePlain >= 1 && presDonePlain === presReqPlain && pPlain.evaluate((n) => window.__plainPresHandled >= n, presDonePlain), 4000);
+      const presSnapOk = await until(() => presDonePlain >= 1 && presDonePlain === presReqPlain && pPlain.evaluate((n) => window.__plainPresHandled >= n, presDonePlain), 4000);
       const presBeforeRemove = presDonePlain;
       const handledBeforeRemove = await pPlain.evaluate(() => window.__plainPresHandled);
       plainZones = [s];
       if (wsPlain) wsPlain.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'downstairs' }));
-      await until(() => presDonePlain > presBeforeRemove && pPlain.evaluate((n) => window.__plainPresHandled > n, handledBeforeRemove), 4000);
+      const presRemoveOk = await until(() => presDonePlain > presBeforeRemove && pPlain.evaluate((n) => window.__plainPresHandled > n, handledBeforeRemove), 4000);
       const plainStateAfterRemove = await pPlain.evaluate(() => ({
         name: document.querySelector('#zonename')?.textContent || '',
         gone: localStorage.getItem('pm.zoneGone'),
         zone: localStorage.getItem('pm.zone'),
       }));
-      check(!!clearedGrpMark && plainStateAfterRemove.name === 'Downstairs (unavailable)' && !plainStateAfterRemove.gone && plainStateAfterRemove.zone === 'downstairs',
-        `FIX12 Item 3 [${ENGINE}]: plain zone with old group id clears group mark (${!!clearedGrpMark}) and says "${plainStateAfterRemove.name}" without ended (${JSON.stringify({ gone: plainStateAfterRemove.gone, zone: plainStateAfterRemove.zone })})`);
+      check(!!clearedGrpMark && !!presSnapOk && !!presRemoveOk && plainStateAfterRemove.name === 'Downstairs (unavailable)' && !plainStateAfterRemove.gone && plainStateAfterRemove.zone === 'downstairs',
+        `FIX12 Item 3 [${ENGINE}]: plain zone with old group id clears group mark (${!!clearedGrpMark}, snap=${!!presSnapOk}, rm=${!!presRemoveOk}) and says "${plainStateAfterRemove.name}" without ended (${JSON.stringify({ gone: plainStateAfterRemove.gone, zone: plainStateAfterRemove.zone })})`);
       await cPlain.close();
 
-      // 11h) FIX13 Item 1: pick This browser before first /zones answer updates pm.bar and sets zonePicked
+      // 11h) FIX13 Item 1 + FIX14 Item 8 (L1, L8): pick This browser before first /zones answer updates pm.bar and sets zonePicked
       let preZTrKitchen = 0;
+      let preZZonesAnswered = false;
+      let holdPreZZones = false;
+      let releasePreZZones = null;
       const { context: cPreZ, page: pPreZ } = await fx.create(browser, 390, {
         mobile: true,
         zone: null,
         fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
       });
       await cPreZ.addInitScript(() => {
+        window.__preZAudioPlay = 0;
+        HTMLAudioElement.prototype.play = function () {
+          window.__preZAudioPlay++;
+          return Promise.resolve();
+        };
         if (!sessionStorage.getItem('__f13_prez')) {
           sessionStorage.setItem('__f13_prez', '1');
           localStorage.setItem('pm.zone', 'kitchen');
@@ -3363,7 +3371,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           preZTrKitchen++;
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(k) });
         }
-        if (u.pathname === '/v1/zones') return new Promise(() => {});
+        if (u.pathname === '/v1/zones') {
+          if (holdPreZZones) {
+            return new Promise((res) => { releasePreZZones = res; }).then(() => {
+              preZZonesAnswered = true;
+              return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([k]) });
+            });
+          }
+          return new Promise(() => {});
+        }
         return r.fallback();
       });
       await cPreZ.routeWebSocket(/\/v1\/events/, (ws) => { ws.close(); });
@@ -3376,6 +3392,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => pPreZ.evaluate(() => !!document.querySelector('#zonepop:not([hidden]) [data-zone="browser"]')), 4000);
       await pPreZ.click('#zonepop [data-zone="browser"]');
       await until(() => pPreZ.evaluate(() => localStorage.getItem('pm.zone') === 'browser' && document.querySelector('#zonename')?.textContent === 'This browser'), 4000);
+      holdPreZZones = true;
       await fx.go(pPreZ, '/');
       await until(() => pPreZ.evaluate(() => !!window.pmPlayer && !document.querySelector('.player')?.dataset.stale), 8000);
       const preZReload = await pPreZ.evaluate(() => ({
@@ -3386,8 +3403,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         bar: JSON.parse(localStorage.getItem('pm.bar') || 'null'),
       }));
       await pPreZ.click('#toggle');
-      await sleep(150);
-      // Also verify state.zonePicked inside selectZone when storage refuses writes before /zones
+      const preZAudioPlay = await until(() => pPreZ.evaluate(() => (window.__preZAudioPlay >= 1 ? window.__preZAudioPlay : null)), 2000);
+      if (releasePreZZones) releasePreZZones();
+      await until(() => preZZonesAnswered, 2000);
+      await sleep(80);
+      check(preZReload.zoneName === 'This browser' && !preZReload.zoneName.includes('Kitchen') && preZReload.npTitle !== 'Kettle' && !preZReload.stale && preZReload.toggle === 'Play' && preZAudioPlay === 1 && preZTrKitchen === 0,
+        `safari-remote: pick before zones [${ENGINE}]: reload with /zones held shows "${preZReload.zoneName}" + ${preZReload.toggle}, audioPlay=${preZAudioPlay}, kitchenTr=${preZTrKitchen} (bar=${JSON.stringify(preZReload.bar)})`);
+      await cPreZ.close();
+
+      // Second half (L8: checked separately after first context closes): state.zonePicked when storage refuses writes before /zones
       const { context: cZp, page: pZp } = await fx.create(browser, 390, {
         mobile: true,
         zone: null,
@@ -3415,14 +3439,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         stale: !!document.querySelector('.player')?.dataset.stale,
       }));
       await cZp.close();
-      check(preZReload.zoneName === 'This browser' && !preZReload.zoneName.includes('Kitchen') && preZReload.npTitle !== 'Kettle' && !preZReload.stale && preZReload.toggle === 'Play' && preZTrKitchen === 0 && zpUi.zoneName === 'This browser' && !zpUi.stale,
-        `safari-remote: pick before zones [${ENGINE}]: reload with /zones held shows "${preZReload.zoneName}" + ${preZReload.toggle} (bar=${JSON.stringify(preZReload.bar)}, kitchenTr=${preZTrKitchen}, zpUi=${JSON.stringify(zpUi)})`);
-      await cPreZ.close();
+      check(zpUi.zoneName === 'This browser' && !zpUi.stale,
+        `safari-remote: pick before zones storage throw [${ENGINE}]: shows "${zpUi.zoneName}", stale=${zpUi.stale}`);
 
-      // 11i) FIX13 Item 2: Listen along saves pm.zone even when pm.zone differs from the current page zone
+      // 11i) FIX13 Item 2 + FIX14 Item 8 (L3): Listen along saves pm.zone even when pm.zone differs from the current page zone
       const ownZ13 = makeZone('own', 'Own Room', 'upnp:own', 'stopped', null);
       const aliceRoom = makeZone('alice-z', 'Alice Room', 'upnp:alice', 'playing', makeSong(221, 'Alice Song'));
-      const groupAlice = makeZone('group:alice', 'Alice + Kitchen', 'group:upnp:k+upnp:alice', 'playing', makeSong(230, 'Group Song'));
+      let groupSong = makeSong(230, 'Group Song');
+      const groupAliceBase = makeZone('group:alice', 'Alice + Kitchen', 'group:upnp:k+upnp:alice', 'playing', groupSong);
+      const currentGroupAlice = () => ({ ...groupAliceBase, now_playing: { ...groupAliceBase.now_playing, item: groupSong }, queue: [groupSong] });
       let joinedAlice = false;
       const { context: cAlongSave, page: pAlong1 } = await fx.create(browser, 1280, {
         mobile: false,
@@ -3445,7 +3470,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         const u = new URL(r.request().url());
         if (u.pathname === '/v1/presence/along' && r.request().method() === 'POST') {
           joinedAlice = true;
-          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(groupAlice) });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(currentGroupAlice()) });
         }
         if (u.pathname === '/v1/presence') {
           const list = joinedAlice
@@ -3454,13 +3479,13 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) });
         }
         if (u.pathname === '/v1/zones') {
-          const zs = joinedAlice ? [k, s, ownZ13, aliceRoom, groupAlice] : [k, s, ownZ13, aliceRoom];
+          const zs = joinedAlice ? [k, s, ownZ13, aliceRoom, currentGroupAlice()] : [k, s, ownZ13, aliceRoom];
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zs) });
         }
         return r.fallback();
       });
       await cAlongSave.routeWebSocket(/\/v1\/events/, (ws) => {
-        const zs = joinedAlice ? [k, s, ownZ13, aliceRoom, groupAlice] : [k, s, ownZ13, aliceRoom];
+        const zs = joinedAlice ? [k, s, ownZ13, aliceRoom, currentGroupAlice()] : [k, s, ownZ13, aliceRoom];
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f13along', library_rev: 0, zones: zs }));
       });
       await pAlong1.setViewportSize({ width: 1280, height: 800 });
@@ -3470,16 +3495,262 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => pAlong1.evaluate(() => !!document.querySelector('#h-listening [data-alongjoin]')), 8000);
       await pAlong1.click('#h-listening [data-alongjoin]');
       await until(() => pAlong1.evaluate(() => document.querySelector('#zonename')?.textContent === 'Alice + Kitchen' && !document.querySelector('#along')?.hidden), 8000);
+      groupSong = makeSong(231, 'Group Song Two');
       const pAlong2 = await cAlongSave.newPage();
       await pAlong2.setViewportSize({ width: 1280, height: 800 });
       await fx.go(pAlong2, '/');
       const along2State = await until(() => pAlong2.evaluate(() => {
         const t = document.querySelector('#np .np-title')?.textContent;
-        return t === 'Group Song' || t === 'Desk' ? document.querySelector('#zonename')?.textContent : null;
+        if (t !== 'Group Song Two' && t !== 'Desk') return null;
+        return {
+          title: t,
+          zoneName: document.querySelector('#zonename')?.textContent || '',
+          storedZone: localStorage.getItem('pm.zone'),
+        };
       }), 8000);
-      check(along2State === 'Alice + Kitchen',
-        `safari-remote: listen along saves [${ENGINE}]: Listen along from dashboard saves group:alice and new page opens on "${along2State}"`);
+      check(!!along2State && along2State.title === 'Group Song Two' && along2State.zoneName === 'Alice + Kitchen' && along2State.storedZone === 'group:alice',
+        `safari-remote: listen along saves [${ENGINE}]: Listen along from dashboard saves group:alice and new page opens on ${JSON.stringify(along2State)}`);
       await cAlongSave.close();
+
+      // 11j) FIX14 Item 1+6: tap during redraw (queue answer under #npzone, WS song change under Pause, synchronous sheet open, slide off)
+      {
+        const tapSong1 = makeSong(501, 'Tap Song One');
+        const qBefore = [tapSong1, makeSong(502, 'Queue Before')];
+        const qAfter = [tapSong1, makeSong(503, 'Queue After')];
+        let tapZone = makeZone('kitchen', 'Kitchen', 'upnp:kitchen', 'playing', tapSong1, { percent: 25, muted: false }, qBefore);
+        let holdNextQueue = false;
+        let queueReqArrived = false;
+        let releaseHeldQueue = null;
+        let wsTap = null;
+        const { context: cTap, page: pTap } = await fx.create(browser, 1280, {
+          mobile: false,
+          zone: 'kitchen',
+          fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
+        });
+        await cTap.addInitScript(() => {
+          window.__qTapHandled = 0;
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (...args) => {
+            const res = await origFetch(...args);
+            const url = String(args[0] && args[0].url ? args[0].url : args[0]);
+            if (url.includes('/v1/zones/kitchen/queue')) {
+              res.clone().text().finally(() => {
+                setTimeout(() => { window.__qTapHandled++; }, 0);
+              });
+            }
+            return res;
+          };
+        });
+        await cTap.route(/\/v1\/zones(\/kitchen\/queue)?$/, (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname === '/v1/zones/kitchen/queue') {
+            if (holdNextQueue) {
+              queueReqArrived = true;
+              holdNextQueue = false;
+              return new Promise((res) => { releaseHeldQueue = res; }).then(() => r.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify(qAfter),
+              }));
+            }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(qBefore) });
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([tapZone, s]) });
+        });
+        await cTap.routeWebSocket(/\/v1\/events/, (ws) => {
+          wsTap = ws;
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f14tap1', library_rev: 0, zones: [tapZone, s] }));
+        });
+        await pTap.setViewportSize({ width: 1280, height: 800 });
+        await fx.go(pTap, '/');
+        await until(() => pTap.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Tap Song One' && window.__qTapHandled >= 1), 8000);
+        await pTap.click('#np');
+        await until(() => pTap.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npzone') && /Queue Before/.test(document.querySelector('#nowplaying .np-queue')?.textContent || '')), 4000);
+        const qCountBeforeHold = await pTap.evaluate(() => window.__qTapHandled);
+        holdNextQueue = true;
+        tapZone = { ...tapZone, queue_version: 2, queue: qAfter };
+        if (wsTap) wsTap.send(JSON.stringify({ type: 'zone', seq: 1, state: tapZone }));
+        await until(() => queueReqArrived, 4000);
+        await pTap.evaluate(() => {
+          window.__npzoneEl = document.querySelector('#npzone');
+          window.__zonePopOpens = 0;
+          const zp = document.querySelector('#zonepop');
+          if (zp && !window.__zpObs) {
+            let wasHidden = zp.hidden;
+            window.__zpObs = new MutationObserver(() => {
+              if (wasHidden && !zp.hidden) window.__zonePopOpens++;
+              wasHidden = zp.hidden;
+            });
+            window.__zpObs.observe(zp, { attributes: true, attributeFilter: ['hidden'] });
+          }
+        });
+        const npZoneBox = await pTap.locator('#npzone').boundingBox();
+        await pTap.mouse.move(npZoneBox.x + npZoneBox.width / 2, npZoneBox.y + npZoneBox.height / 2);
+        await pTap.mouse.down();
+        if (releaseHeldQueue) releaseHeldQueue();
+        const qHandledWhileDown = await until(() => pTap.evaluate((n) => window.__qTapHandled > n, qCountBeforeHold), 4000);
+        const whileDownState = await pTap.evaluate(() => ({
+          connected: !!(window.__npzoneEl && window.__npzoneEl.isConnected),
+          queueText: document.querySelector('#nowplaying .np-queue')?.textContent || '',
+        }));
+        await pTap.mouse.up();
+        const popOpened = await until(() => pTap.evaluate(() => !document.querySelector('#zonepop')?.hidden), 4000);
+        await pTap.keyboard.press('Escape');
+        const popClosed = await until(() => pTap.evaluate(() => !!document.querySelector('#zonepop')?.hidden), 4000);
+        const afterZoneClose = await until(() => pTap.evaluate(() => {
+          const qt = document.querySelector('#nowplaying .np-queue')?.textContent || '';
+          return /Queue After/.test(qt) ? { qt, replaced: !(window.__npzoneEl && window.__npzoneEl.isConnected), opens: window.__zonePopOpens } : null;
+        }), 4000);
+        check(!!qHandledWhileDown && whileDownState.connected && /Queue Before/.test(whileDownState.queueText) && !!popOpened && !!popClosed && !!afterZoneClose && afterZoneClose.replaced && afterZoneClose.opens === 1,
+          `safari-remote: tap during redraw #npzone [${ENGINE}]: held=${JSON.stringify(whileDownState)}, pop=${!!popOpened}/${afterZoneClose?.opens}, after=${JSON.stringify(afterZoneClose)}`);
+        await cTap.close();
+
+        // Phone (390x844): Pause during WS song change, press ends before handler on sheet tap, and slide-off / 400 ms end
+        let phZone = makeZone('kitchen', 'Kitchen', 'upnp:kitchen', 'playing', makeSong(601, 'Alpha Song'));
+        let wsPhone = null;
+        const phoneTrPosts = [];
+        const { context: cPhTap, page: pPhTap } = await fx.create(browser, 390, {
+          mobile: true,
+          zone: 'kitchen',
+          fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
+        });
+        await cPhTap.route(/\/v1\/zones(\/.*)?$/, async (r) => {
+          const u = new URL(r.request().url());
+          const m = /^\/v1\/zones\/([^/]+)\/transport$/.exec(u.pathname);
+          if (m && r.request().method() === 'POST') {
+            const body = JSON.parse(r.request().postData() || '{}');
+            phoneTrPosts.push({ zone: decodeURIComponent(m[1]), action: body.action });
+            phZone = { ...phZone, transport: body.action === 'pause' ? 'paused' : 'playing' };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(phZone) });
+          }
+          if (u.pathname === '/v1/zones/kitchen/queue') {
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(phZone.queue) });
+          }
+          if (u.pathname === '/v1/zones') {
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([phZone, s]) });
+          }
+          return r.fallback();
+        });
+        await cPhTap.routeWebSocket(/\/v1\/events/, (ws) => {
+          wsPhone = ws;
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f14ph', library_rev: 0, zones: [phZone, s] }));
+        });
+        await pPhTap.setViewportSize({ width: 390, height: 844 });
+        await fx.go(pPhTap, '/');
+        await until(() => pPhTap.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Alpha Song'), 8000);
+        await pPhTap.click('#np');
+        await until(() => pPhTap.evaluate(() => document.querySelector('#nowplaying:not([hidden]) .np-titles h1')?.textContent === 'Alpha Song'), 4000);
+
+        // 1) Pause held during WS song change -> exactly 1 pause request to kitchen + Beta Song shown after
+        const toggleBox = await pPhTap.locator('#nowplaying .np-transport [data-npt="toggle"]').boundingBox();
+        await pPhTap.mouse.move(toggleBox.x + toggleBox.width / 2, toggleBox.y + toggleBox.height / 2);
+        await pPhTap.mouse.down();
+        phZone = { ...phZone, now_playing: { ...phZone.now_playing, item: makeSong(602, 'Beta Song') }, queue: [makeSong(602, 'Beta Song')] };
+        if (wsPhone) wsPhone.send(JSON.stringify({ type: 'zone', seq: 1, state: phZone }));
+        const barSawBeta = await until(() => pPhTap.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Beta Song'), 4000);
+        const titleStillAlpha = await pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent);
+        await pPhTap.mouse.up();
+        const pauseActedAndRedrew = await until(() => phoneTrPosts.length >= 1 && pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent === 'Beta Song'), 4000);
+        check(!!barSawBeta && titleStillAlpha === 'Alpha Song' && !!pauseActedAndRedrew && phoneTrPosts.length === 1 && phoneTrPosts[0].zone === 'kitchen' && phoneTrPosts[0].action === 'pause',
+          `safari-remote: tap during redraw Pause [${ENGINE}]: held="${titleStillAlpha}", posts=${JSON.stringify(phoneTrPosts)}, betaShown=${!!pauseActedAndRedrew}`);
+
+        // Restore playing state for subsequent checks
+        phZone = { ...phZone, transport: 'playing' };
+        if (wsPhone) wsPhone.send(JSON.stringify({ type: 'zone', seq: 2, state: phZone }));
+        await until(() => pPhTap.evaluate(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.getAttribute('aria-label') === 'Pause'), 4000);
+
+        // 2) Press ends in capture before control's own handler (synchronous sheet open + focus in click turn)
+        await pPhTap.evaluate(() => {
+          window.__syncClickState = null;
+          const ov = document.querySelector('#nowplaying');
+          const once = () => {
+            ov.removeEventListener('click', once, false);
+            const sh = document.querySelector('#npbsheet');
+            window.__syncClickState = {
+              sheetHidden: sh ? sh.hidden : null,
+              activeSheet: document.activeElement?.closest?.('.np-sheet-tabs [data-npsheet]')?.getAttribute('data-npsheet') || null,
+            };
+          };
+          ov.addEventListener('click', once, false);
+        });
+        const lyrBox = await pPhTap.locator('#nowplaying .np-dock [data-npsheet="lyrics"]').boundingBox();
+        await pPhTap.mouse.move(lyrBox.x + lyrBox.width / 2, lyrBox.y + lyrBox.height / 2);
+        await pPhTap.mouse.down();
+        await pPhTap.mouse.up();
+        const syncClickState = await until(() => pPhTap.evaluate(() => window.__syncClickState), 4000);
+        check(!!syncClickState && syncClickState.sheetHidden === false && syncClickState.activeSheet === 'lyrics',
+          `safari-remote: tap during redraw press ends before handler [${ENGINE}]: ${JSON.stringify(syncClickState)}`);
+        await pPhTap.click('#npgrab');
+        await until(() => pPhTap.evaluate(() => !!document.querySelector('#npbsheet')?.hidden), 4000);
+
+        // 3) Slide off: nothing sent, owed redraw arrives; also 400 ms no-click pointerup flush before 3 s maxTimer
+        const postsBeforeSlide = phoneTrPosts.length;
+        const tBox2 = await pPhTap.locator('#nowplaying .np-transport [data-npt="toggle"]').boundingBox();
+        await pPhTap.mouse.move(tBox2.x + tBox2.width / 2, tBox2.y + tBox2.height / 2);
+        await pPhTap.mouse.down();
+        phZone = { ...phZone, now_playing: { ...phZone.now_playing, item: makeSong(603, 'Gamma Song') }, queue: [makeSong(603, 'Gamma Song')] };
+        if (wsPhone) wsPhone.send(JSON.stringify({ type: 'zone', seq: 3, state: phZone }));
+        await until(() => pPhTap.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Gamma Song'), 4000);
+        const heldGamma = await pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent);
+        await pPhTap.mouse.move(5, 5);
+        await pPhTap.mouse.up();
+        const gammaRedrawn = await until(() => pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent === 'Gamma Song'), 1500);
+        // No-click pointerup flush (e.g. touch scroll/drag suppresses click): must draw within 1000 ms (400 ms timer, well before 3000 ms maxTimer)
+        await pPhTap.evaluate(() => {
+          const b = document.querySelector('#nowplaying .np-transport [data-npt="toggle"]');
+          b.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true, pointerId: 77, button: 0, bubbles: true }));
+        });
+        phZone = { ...phZone, now_playing: { ...phZone.now_playing, item: makeSong(604, 'Delta Song') }, queue: [makeSong(604, 'Delta Song')] };
+        if (wsPhone) wsPhone.send(JSON.stringify({ type: 'zone', seq: 4, state: phZone }));
+        await until(() => pPhTap.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Delta Song'), 4000);
+        const heldDelta = await pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent);
+        await pPhTap.evaluate(() => {
+          document.body.dispatchEvent(new PointerEvent('pointerup', { isPrimary: true, pointerId: 77, button: 0, bubbles: true }));
+        });
+        const deltaRedrawn = await until(() => pPhTap.evaluate(() => document.querySelector('#nowplaying .np-titles h1')?.textContent === 'Delta Song'), 1000);
+        check(heldGamma === 'Beta Song' && !!gammaRedrawn && heldDelta === 'Gamma Song' && !!deltaRedrawn && phoneTrPosts.length === postsBeforeSlide,
+          `safari-remote: tap during redraw slide off [${ENGINE}]: heldGamma="${heldGamma}", gammaRedrawn=${!!gammaRedrawn}, heldDelta="${heldDelta}", deltaRedrawn=${!!deltaRedrawn}, posts=${phoneTrPosts.length - postsBeforeSlide}`);
+        await cPhTap.close();
+      }
+
+      // 11k) FIX14 Item 2+7: Kitchen playing, YouTube song menu -> Play next -> "Play in This browser" updates bar
+      {
+        const ELSE = 'https://open.spotify.com/track/123';
+        const ytZone = makeZone('kitchen', 'Kitchen', 'upnp:kitchen', 'playing', makeSong(701, 'Kitchen Song'));
+        const { context: cYt, page: pYt } = await fx.create(browser, 1280, {
+          mobile: false,
+          zone: 'kitchen',
+          fixtures: {
+            '/me': { body: { role: 'owner', key: null, zones: null } },
+            '/presence': { body: [] },
+            '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } },
+            '/discover/play': { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: 'youtube:video:dQw4w9WgXcQ', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } },
+          },
+        });
+        await cYt.route(/\/v1\/zones$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([ytZone]) }));
+        await cYt.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'f14yt', library_rev: 0, zones: [ytZone] }));
+        });
+        await pYt.setViewportSize({ width: 1280, height: 800 });
+        await fx.go(pYt, '/home/trending-songs');
+        const ytReady = await until(() => pYt.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen' && document.querySelector('#np .np-title')?.textContent === 'Kitchen Song' && !!document.querySelector('[data-srow] [data-smore]')), 8000);
+        if (!ytReady) throw new Error(`ytReady timed out: ${await pYt.evaluate(() => document.body.innerText.slice(0, 300))}`);
+        await pYt.click('[data-srow] [data-smore]');
+        await pYt.getByRole('menuitem', { name: 'Play next' }).click();
+        await pYt.getByRole('menuitem', { name: 'Play in This browser' }).click();
+        const ytBar = await until(() => pYt.evaluate(() => {
+          if (document.querySelector('#zonename')?.textContent !== 'This browser') return null;
+          return {
+            zoneName: document.querySelector('#zonename')?.textContent || '',
+            npTitle: document.querySelector('#np .np-title')?.textContent || '',
+            toggle: document.querySelector('#toggle')?.getAttribute('aria-label') || '',
+            stored: localStorage.getItem('pm.zone'),
+          };
+        }), 4000);
+        check(!!ytBar && ytBar.zoneName === 'This browser' && !ytBar.npTitle.includes('Kitchen Song') && ytBar.toggle === 'Play' && ytBar.stored === 'browser',
+          `safari-remote: YouTube Play next then Play in This browser [${ENGINE}]: ${JSON.stringify(ytBar)}`);
+        await cYt.close();
+      }
     }
   } finally {
     await browser.close();

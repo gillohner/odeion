@@ -19,6 +19,8 @@
     placeConnbar();
     { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     if (open) return;
+    endNpPress(false);
+    state.npNeedsRedraw = false;
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
     if (npCompact()) state.npSheet = null;
@@ -277,8 +279,40 @@
     if (overlay.hidden) return;
     if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
   };
+  let npPress = null;
+  const endNpPress = (flush = false) => {
+    if (!npPress) return;
+    clearTimeout(npPress.waitTimer);
+    clearTimeout(npPress.maxTimer);
+    npPress = null;
+    if (flush && !overlay.hidden && state.npNeedsRedraw) renderNowPlaying();
+  };
+  overlay.addEventListener('pointerdown', (e) => {
+    if (overlay.hidden || !e.isPrimary || e.button !== 0) return;
+    const hit = e.target && e.target.closest && e.target.closest('button, a[href], [role="button"]');
+    if (!hit || !overlay.contains(hit)) return;
+    endNpPress(false);
+    const id = e.pointerId;
+    npPress = { id, waitTimer: null, maxTimer: setTimeout(() => endNpPress(true), 3000) };
+  }, true);
+  overlay.addEventListener('click', () => {
+    if (!npPress) return;
+    endNpPress(false);
+    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) renderNowPlaying(); }, 0);
+  }, true);
+  document.addEventListener('pointerup', (e) => {
+    if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
+    if (npPress.waitTimer == null) npPress.waitTimer = setTimeout(() => endNpPress(true), 400);
+  }, true);
+  document.addEventListener('pointercancel', (e) => {
+    if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
+    endNpPress(true);
+  }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) endNpPress(true);
+  });
   const renderNowPlaying = () => {
-    if (!overlay.hidden && $('#npseek[data-dragging], #npvol[data-dragging]', overlay)) { state.npNeedsRedraw = true; return; }
+    if (!overlay.hidden && (npPress || $('#npseek[data-dragging], #npvol[data-dragging]', overlay))) { state.npNeedsRedraw = true; return; }
     state.npNeedsRedraw = false;
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
@@ -706,13 +740,17 @@
     const z = currentZone(); const np = z && z.now_playing; const s = $('#npseek');
     // (opened with nothing playing, it is drawn again when a song starts: this browser's zone sends no event for it)
     if (np && !s) { renderNowPlaying(); return; }
-    if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if (!np || !s || s.dataset.dragging) return;
-    if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying(); }
+    if (!npOnSong() || np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying(); }
+    if (state.npNeedsRedraw && (!npOnSong() || np.stream_title !== renderNowPlaying.lastTitle)) return;
+    if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if ((z.transport || '') !== (overlay.dataset.transport || '')) {
-      overlay.dataset.transport = z.transport || '';
-      const playing = z.transport === 'playing';
-      $$('[data-npt="toggle"]', overlay).forEach((b) => { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); const ic = $('.ic', b); if (ic) ic.classList.add('swap'); });
+      if (npPress) { state.npNeedsRedraw = true; }
+      else {
+        overlay.dataset.transport = z.transport || '';
+        const playing = z.transport === 'playing';
+        $$('[data-npt="toggle"]', overlay).forEach((b) => { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); const ic = $('.ic', b); if (ic) ic.classList.add('swap'); });
+      }
     }
     s.value = np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0; setFill(s);
     const p = $('#nppos'); if (p) p.textContent = fmt(np.position_ms);

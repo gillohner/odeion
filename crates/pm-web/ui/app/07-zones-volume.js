@@ -473,10 +473,10 @@
         localStorage.removeItem('pm.zoneGroup');
         localStorage.removeItem('pm.zonePicked');
         localStorage.setItem('pm.zone', id);
+        if (prevSaved !== id) barKeep({ zone: id === BROWSER ? hereName() : zName, title: '', sub: '', transport: 'stopped' });
         if (id !== BROWSER && zName) localStorage.setItem('pm.zoneName', zName);
         if (id !== BROWSER && isGrp) localStorage.setItem('pm.zoneGroup', id);
         if (explicit && id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
-        if (prevSaved !== id) barKeep({ zone: id === BROWSER ? hereName() : zName, title: '', sub: '', transport: 'stopped' });
       }
     } catch { /* storage unavailable */ }
   };
@@ -969,7 +969,7 @@
     if (ytLeftOut(qitems, o)) {
       const rest = qitems.filter((q) => !ytOf(q.uri));
       if (!rest.length) {
-        showMenu(document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#zonebtn'), [{ title: `YouTube plays only ${hereOnly()}` }, { label: `Play ${hereOnly()}`, icon: 'zone', run: () => { selectZone(BROWSER, true); renderZoneName(); playSourceItems(qitems, replace, at, { ...o, turn: undefined, mode: undefined, ask: undefined }); } }]);
+        showMenu(document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#zonebtn'), [{ title: `YouTube plays only ${hereOnly()}` }, { label: `Play ${hereOnly()}`, icon: 'zone', run: () => { selectZone(BROWSER, true); renderZoneName(); renderBar(); refreshQueue(); playSourceItems(qitems, replace, at, { ...o, turn: undefined, mode: undefined, ask: undefined }); } }]);
         return false;
       }
       toast(`${countOf(qitems.length - rest.length, 'YouTube items')} left out: YouTube plays only ${hereOnly()}`);

@@ -147,7 +147,7 @@ const hasBrowser = (t) => /\bbrowser\b/i.test(t);
   // browser", "other browsers", "every browser of yours") are not guarded words.
   const srcText = require('./ui-src').appJs(path.join(REPO, 'crates/pm-web/static')).toString('utf8');
   const lines = srcText.split('\n');
-  const HELPER = /const (hereName|hereIn|hereOnly|playedBy|decodedBy|decodeNote|wordHere) =/;
+  const HELPER = /const (hereName|hereIn|hereOnly|playedBy|decodedBy|decodeNote|wordHere|isHereLabel) =/;
   const PHRASES = [/\b(this|the|in a)(\s|&nbsp;|\u00a0)browser\b/gi, /['"`>\s·]Browser\b/g];
   const bad = [];
   let inBlock = false; // the file's head comment runs over several lines without a leading *

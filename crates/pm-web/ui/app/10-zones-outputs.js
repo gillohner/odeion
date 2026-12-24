@@ -381,7 +381,7 @@
     const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
     const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
     const queueChanged = zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
-    if (reason === 'wake' || reason === 'snapshot' || zoneChanged || (cur && queueChanged)) {
+    if (reason === 'wake' || reason === 'snapshot' || zoneChanged || (prevActive && !cur) || (cur && queueChanged)) {
       refreshQueue(queueChanged || state.view === 'queue');
     }
     renderBar();
@@ -490,9 +490,12 @@
     try {
       // (a node that takes it and never answers doesn't keep every Listen along waiting: 15 s, as Leave)
       const ac = new AbortController(); ac.signal.why = new Error('The node didn’t answer, so you may be listening along already. Look again in a moment.');
-      await whenConnected(); cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
+      await whenConnected();
+      if (signedOut() || accountForgotten) return;
+      cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
       const zs = await api('POST', '/presence/along', { key: l.key, zone }, { signal: ac.signal });
       clearTimeout(cut);
+      if (signedOut() || accountForgotten) return;
       state.zones[zs.id] = zs; selectZone(zs.id, true);
       renderZoneName(); renderBar(); refreshQueue();
       toast(`Listening along with ${personName(l)}`);
@@ -506,6 +509,7 @@
       }
     } catch (e) {
       state.joiningAlong = null;
+      if (signedOut() || accountForgotten) return;
       renderListening(still() ? l.key : null);
       // Someone else's music plays on that zone: pick another of yours
       if (e.status === 409 && /someone else/i.test(e.raw || e.message)) {
@@ -518,6 +522,7 @@
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
     } finally {
       clearTimeout(cut);
+      state.joiningAlong = null;
       if (tracker) tracker.stop();
     }
   };

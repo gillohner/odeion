@@ -834,6 +834,7 @@
         if (!groupMemberIds(ev.state).length) {
           if (state.removedGroups) state.removedGroups.delete(ev.state.id);
           if (ev.state.id === state.zoneChoice.zone) state.zoneChoice.group = false;
+          try { if (safeGetStorage('pm.zoneGroup') === ev.state.id) localStorage.removeItem('pm.zoneGroup'); } catch {}
         }
         barSame = !!old && ev.state.id !== state.zone && state.view !== 'dashboard';
         syncVolumeSliders(nextZone);
