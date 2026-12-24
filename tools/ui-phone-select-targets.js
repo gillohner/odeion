@@ -173,9 +173,11 @@ const boxReach = (page, sel) => page.evaluate((s) => {
           const s0Now = await boxReach(page, '#plsongs [data-srow="0"] .selbox'); // (reading row 2 scrolled the page)
           await page.mouse.click(s0Now.pt.x, s0Now.pt.y);
           check(await page.locator('#plsongs [data-srow="0"] .selbox input').isChecked(), `${cfg.name}: tapping top edge of song .selbox ticks song 0`);
+          check((await page.locator('.selbar .selcount').textContent()).trim() === '1 song selected', `${cfg.name}: 1 song selected says "1 song selected"`);
           const s2Now = await boxReach(page, '#plsongs [data-srow="2"] .selbox');
           await page.mouse.click(s2Now.pt.x, s2Now.pt.y);
           check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: tapping top edge of card .selbox ticks card 2`);
+          check((await page.locator('.selbar .selcount').textContent()).trim() === '2 items selected', `${cfg.name}: song + link selected says "2 items selected"`);
           // Uncheck card 2 via row tap
           await page.locator('#plsongs [data-srow="2"] .grow').click();
           check(!(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked()), `${cfg.name}: tapping card row in Select unticks card 2`);
@@ -186,9 +188,12 @@ const boxReach = (page, sel) => page.evaluate((s) => {
         // Tap card row to select it, verify count updates, and verify More button still does not toggle selection
         await page.locator('#plsongs [data-srow="2"] .grow').click();
         check(await page.locator('#plsongs [data-srow="2"] .selbox input').isChecked(), `${cfg.name}: tapping card row in Select mode ticks its checkbox`);
-        const wantCount = cfg.phone || cfg.coarse ? '2 songs selected' : '1 song selected';
-        const gotCount = (await page.locator('.selbar .selcount').textContent()).trim();
-        check(gotCount === wantCount, `${cfg.name}: Select bar count updates after card tap ("${gotCount}")`);
+        const wantCount = (cfg.phone || cfg.coarse) ? '2 items selected' : '1 item selected';
+        check((await page.locator('.selbar .selcount').textContent()).trim() === wantCount, `${cfg.name}: link selection count says "${wantCount}"`);
+        if (cfg.phone || cfg.coarse) {
+          await page.locator('#plsongs [data-srow="0"] .selbox input').uncheck();
+          check((await page.locator('.selbar .selcount').textContent()).trim() === '1 item selected', `${cfg.name}: 1 link alone says "1 item selected"`);
+        }
         // (on a phone, and up to 720 px, Open and More step aside while selecting)
         if (cfg.phone || cfg.w <= 720) check(!(await page.locator('#plsongs [data-srow="2"] [data-cmore]').isVisible()), `${cfg.name}: a card's More steps aside while selecting`);
         else {

@@ -17,7 +17,7 @@ const until = async (fn, ms = 6000) => { const end = Date.now() + ms; for (;;) {
 
 const rec = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
 const REL = '1a5b6a49-4c4f-4d18-9e3d-1c4d1b0a7a3e';
-const songs = [1, 2, 3].map((i) => ({ no: i, title: `Song ${i}`, artist: 'Band', artist_id: 'lib-31', duration_ms: 200000 + i * 1000, uri: null, track_id: 100 + i, id: `lib-${100 + i}`, page: `lib-${100 + i}` }));
+const songs = [1, 2, 3].map((i) => ({ no: i, title: `Song ${i}`, artist: 'Band', artist_id: 'lib-31', duration_ms: 200000 + i * 1000, uri: null, track_id: 100 + i, id: `mb-${rec(100 + i)}`, page: null }));
 const base = { uri: null, source: 'library', source_id: '7', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false, albums: [], versions: [], also_on: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library', image: null, tags: [], about: [], about_text: null, image_credit: null };
 const album = { ...base, kind: 'album', id: 'lib-7', target: { album_id: 7 }, title: 'Album', artist: { name: 'Band', id: 'lib-31' }, album: null, year: 2001, songs };
 const track = (id, no) => ({ id, title: `Song ${no}`, artists: [{ id: 31, name: 'Band' }], track_no: no, disc_no: null, duration_ms: 200000 + no * 1000, file: { path: `/music/Band/Album/0${no} Song ${no}.flac` } });

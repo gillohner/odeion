@@ -20,11 +20,17 @@ const matched = { ...fx.track, canonical: [{ kind: 'recording', mbid: fx.track.m
 const unmatched = { ...fx.track, id: 2, title: 'Not matched yet', mbid: null, canonical_uri: null, canonical: [] };
 const tracks = [matched, unmatched];
 const albumPage = { kind: 'album', id: 'lib-7', uri: null, target: {}, title: 'Journey', artist: { name: 'Sefa', id: 'lib-11' }, album: null, year: 2020, image: null, source: 'library', source_id: '7', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false,
-  songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', artist_id: 'lib-11', album_id: 'lib-7', duration_ms: 240000, uri: 'track:1', track_id: 1, id: 'lib-1', page: 'lib-1' }], total_ms: 240000, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' };
+  songs: [
+    { no: 1, title: fx.track.title, artist: 'Sefa', artist_id: 'lib-11', album_id: 'lib-7', duration_ms: 240000, uri: 'track:1', track_id: 1, id: `mb-${fx.track.mbid}`, page: null },
+    { no: 2, title: 'Not matched yet', artist: 'Sefa', artist_id: 'lib-11', album_id: 'lib-7', duration_ms: 240000, uri: 'track:2', track_id: 2, id: 'lib-2', page: null },
+  ], total_ms: 480000, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' };
 const fixtures = {
   '/library/tracks': { body: { tracks, next: null } },
   '/library/tracks/1': { body: matched },
   '/library/tracks/2': { body: unmatched },
+  '/library/tracks/2/candidates': { body: { needs_contact: false, suggestions: [] } },
+  '/item/song/lib-2': { body: fx.itemPage('song', 'lib-2', tracks) },
+  '/item/song/lib-2/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
   '/item/album/lib-7': { body: albumPage },
   '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
 };
@@ -82,11 +88,31 @@ async function run(browser, width) {
     assert.ok(both.length >= 8, `${width}: the two menus share most actions (${both.length})`);
     await close(page);
 
+    // 3b. An album's unmatched song row ⋯ (itemMenu without o.kind) offers Which song is this?…, never Wrong match?…
+    await page.click('#isongs [data-smore="1"]', { force: true });
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+    const ail = (await menu(page)).map((m) => m.label);
+    assert.ok(ail.includes('Which song is this?…') && !ail.includes('Wrong match?…') && inOrder(ail), `${width}: album unmatched row ⋯ offers Which song is this?… without Wrong match?… (${ail.join(' · ')})`);
+    await close(page);
+
     // 4. The album's own ⋯: Copy link has the copy icon too
     await page.click('#imore');
     await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     assert.equal((await menu(page)).find((m) => m.label === 'Copy link')?.icon, 'copy', `${width}: the album's Copy link has the copy icon`);
     await close(page);
+
+    // 5. An unmatched library song's own page ⋯ (itemMenu) offers Which song is this?…, never Wrong match?…
+    await fx.go(page, '/song/lib-2');
+    await page.waitForSelector('#imore');
+    await page.click('#imore');
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+    const ul = (await menu(page)).map((m) => m.label);
+    assert.ok(ul.includes('Which song is this?…') && !ul.includes('Wrong match?…') && inOrder(ul), `${width}: unmatched song page ⋯ offers Which song is this?… without Wrong match?… (${ul.join(' · ')})`);
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?…' }).click();
+    await page.waitForSelector('dialog[open]');
+    assert.match(await page.locator('dialog[open] h2').textContent(), /Which song is this\?/, `${width}: itemMenu Which song is this?… opens lookup dialog`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 2000 }).catch(() => {});
 
     await fx.cleanCopy(page);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);

@@ -93,7 +93,7 @@ async function run(browser, width) {
         const bar = document.querySelector('.selbar .selcount');
         return { selecting: sec.classList.contains('selecting'), checked: !!(cb && cb.checked), count: bar ? bar.textContent.trim() : null };
       });
-      check(sel.selecting && sel.checked && sel.count === '1 song selected', `${at} collection card long-press starts Select and ticks card (${JSON.stringify(sel)})`);
+      check(sel.selecting && sel.checked && sel.count === '1 item selected', `${at} collection card long-press starts Select and ticks card (${JSON.stringify(sel)})`);
       await page.screenshot({ path: path.join(SHOTS, `card-select-${width}.png`) });
       await page.click('.selbar [data-sel="cancel"]');
       await page.waitForTimeout(100);

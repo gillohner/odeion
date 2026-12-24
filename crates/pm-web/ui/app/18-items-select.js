@@ -108,9 +108,16 @@
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
+  let playlistsSeq = 0;
+  const setPlaylists = (list) => { playlistsSeq++; state.playlists = list; state.playlistsFailed = false; };
   const readPlaylists = async (again) => {
     if (state.playlists.length && !again) return;
-    try { state.playlists = await api('GET', '/playlists'); state.playlistsFailed = false; } catch { state.playlistsFailed = true; }
+    const seq = ++playlistsSeq;
+    try {
+      const list = await api('GET', '/playlists');
+      if (seq !== playlistsSeq) return;
+      state.playlists = list; state.playlistsFailed = false;
+    } catch { if (seq === playlistsSeq) state.playlistsFailed = true; }
   };
   // The ⋯ menu, the same on a page's hero and on every song row.
   // "Add to playlist…" (UX review #3): one dialog instead of every playlist in the menu: a search
@@ -245,6 +252,8 @@
     // (a service's song can have neither a page nor an id here: nothing to tag, bookmark or keep in a collection; the rest of the menu stays)
     const songUri = song ? song.page || (song.id ? uriOf('song', song.id) : null) : null;
     const tagTarget = o.target || (song && song.track_id != null ? { track_id: song.track_id } : song ? (songUri ? { uri: songUri } : null) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
+    const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
+    const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
     const keepItemFocus = (fn) => keepMenuRowFocus(anchorEl, { tid: song && song.track_id != null ? song.track_id : null }, fn);
     showMenu(anchorEl, [{ title: songTitle(o) },
       { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, anchorEl, o.fallback) },
@@ -278,9 +287,9 @@
       // The owner's library: edit tags on the node (Your library › Node library); taking a song out is last
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => keepItemFocus(() => editAlbumTags(Number(o.path.split('-').pop()), o.title)) }] : []),
-      ...(isOwner() && offers('library-admin') && o.identify ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepItemFocus(o.identify) }] : []),
+      ...(isOwner() && offers('library-admin') && identifyRun ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepItemFocus(identifyRun) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs
-      ...(isOwner() && offers('library-admin') && !o.identify && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
+      ...(isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
       ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
@@ -551,7 +560,8 @@
       const act = (what, cls, ic, label, short) => `<button class="btn sm${cls}" data-sel="${what}" ${short ? `aria-label="${label}"` : ''} ${sel.size ? '' : 'disabled'}>${icon(ic)}${short ? `<span class="sel-long">${label}</span><span class="sel-short">${short}</span>` : `<span>${label}</span>`}</button>`;
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, 'songs')} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      const selNoun = picked.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const trackSelFocus = () => {
         const had = !!selBar && selBar.contains(document.activeElement);
         const gen = navGen; let acted = false; const ctl = new AbortController();
@@ -616,7 +626,7 @@
         // than handing its ticks to the half-changed list)
         // (a failure part way ends Select: the ticks no longer point at the same songs; the list is
         // drawn again by opts.remove)
-        if (what === 'remove') { const tf = trackSelFocus(); const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a), tf); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; const held = !!(opts.held && opts.held()); if (!held) { tf.stop(); job.held.forEach((x) => { x.inert = false; }); } const after = !held && tf.ok() ? (opts.afterRemove || true) : false; if (selOn() && selNow.sel === sel) endSelect(false, after); else if (after && !signedOut() && !accountForgotten && lostFocus()) { if (typeof after === 'function') after(); else focusSelReturn(null, job.where, job.page); } } }
+        if (what === 'remove') { const tf = trackSelFocus(); const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a), tf, selNoun); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; const held = !!(opts.held && opts.held()); if (!held) { tf.stop(); job.held.forEach((x) => { x.inert = false; }); } const after = !held && tf.ok() ? (opts.afterRemove || true) : false; if (selOn() && selNow.sel === sel) endSelect(false, after); else if (after && !signedOut() && !accountForgotten && lostFocus()) { if (typeof after === 'function') after(); else focusSelReturn(null, job.where, job.page); } } }
       });
       if ((selRemoving && selRemoving.sel === sel) || (opts.held && opts.held())) $$('button', selBar).forEach((b) => { b.disabled = true; });
       for (const job of selBusy.values()) {

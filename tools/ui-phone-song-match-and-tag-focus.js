@@ -104,7 +104,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
             target: { track_id: 1 }, uri: matched || linkOnly ? CANON : null, song_uri: matched || linkOnly ? CANON : null,
             title: fx.track.title, artist: { name: 'Sefa, Dr. Peacock', id: 'lib-11' }, album: { name: 'Journey', id: 'lib-7' },
             year: 2024, image: null, plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' },
-            total_ms: 240000, songs: [], albums: [], versions: [], also_on: [], open_on: [], connect: [], related: [], concerts: [], about: [], section: 'tracks',
+            total_ms: 240000, songs: [{ id: matched || linkOnly ? 'mb-' + CANON.split('/').pop() : 'lib-1', track_id: 1, title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: 240000, no: 1 }], albums: [], versions: [], also_on: [], open_on: [], connect: [], related: [], concerts: [], about: [], section: 'tracks',
           },
         });
       });
@@ -260,12 +260,20 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       check(await page.evaluate(() => !!document.activeElement?.matches('#main [data-failed] [data-retry]')), `${cfg.name}: post-match render() failure focuses Try again without TypeError`);
       itemFail = false;
 
-      // 9. Left while MusicBrainz is asked and opened again: the pick says so and that page loses its Match too
+      // 9. Left while MusicBrainz is asked and opened again: Match pressed again joins the in-flight ask (no double dialog), and pick removes Match
       matched = false;
       await fx.go(page, '/tracks');
       const open = () => page.evaluate(() => { history.pushState(null, '', '/song/lib-1'); dispatchEvent(new PopStateEvent('popstate')); });
       await open();
       await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      // Also check #imore offers Which song is this?…, never Wrong match?…
+      await page.locator('#imore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 8000 });
+      const moreLabels = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+      check(moreLabels.some((t) => t.trim() === 'Which song is this?…') && !moreLabels.some((t) => t.trim() === 'Wrong match?…'), `${cfg.name}: unmatched song #imore offers Which song is this?… without Wrong match?…`);
+      await page.keyboard.press('Escape');
+      await page.locator('.popover.menu').waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+
       const calls = candCalls; let free; candGate = new Promise((r) => { free = r; });
       await page.locator('#hmatch [data-htag-match]').click();
       await asked(calls + 1);
@@ -273,13 +281,33 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
       await page.goForward();
       await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      const busyOnReopen = await page.locator('#hmatch [data-htag-match]').getAttribute('aria-busy');
+      await page.locator('#hmatch [data-htag-match]').click({ force: true });
+      await sleep(100);
+      check(busyOnReopen === 'true' && candCalls === calls + 1, `${cfg.name}: reopening song and pressing Match again joins in-flight ask without sending a second lookup (${busyOnReopen}, calls ${candCalls} vs ${calls + 1})`);
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       const toasted = page.waitForFunction(() => { const t = document.querySelector('#toast').textContent; return /^Identified: /.test(t) && t; }, null, { timeout: 20000 }).then((h) => h.jsonValue(), () => '');
       free(); candGate = null;
+      await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+      check((await page.locator('dialog[open]').count()) === 1, `${cfg.name}: only one Which song is this? dialog opens`);
       await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
       const gone = await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false);
       const said = await toasted;
       check(gone && /^Identified: /.test(said), `${cfg.name}: a match made after leaving and coming back is said, and Match goes (${gone}, "${said}")`);
+
+      // 10. Left while MusicBrainz is asked and stayed on another page: dialog does not open over the other page
+      matched = false;
+      await fx.go(page, '/tracks');
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      const calls10 = candCalls; let free10; candGate = new Promise((r) => { free10 = r; });
+      await page.locator('#hmatch [data-htag-match]').click();
+      await asked(calls10 + 1);
+      await page.goBack();
+      await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
+      free10(); candGate = null;
+      await sleep(150);
+      check((await page.locator('dialog[open]').count()) === 0 && await page.evaluate(() => location.pathname === '/tracks'), `${cfg.name}: lookup finished after leaving song does not open dialog over /tracks`);
 
       check(state.errors.length === 0, `${cfg.name}: no page errors (${state.errors.join('; ')})`);
       await context.close();

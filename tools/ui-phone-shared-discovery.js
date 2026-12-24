@@ -551,11 +551,12 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       });
       await page.locator('#h-new [data-tileplay="1"]').tap();
       check(!!(await until(async () => slowAsked)), `${label} superseded shared collection Play: the first Play asks for its collection`);
+      // (attach before the second Play so an early abort of the first read is never missed on slow runs)
+      const reached = (e) => page.waitForEvent(e, { predicate: (q) => slowRoute.test(q.url()), timeout: 20000 }).then(() => true, () => false);
+      const over = Promise.race([reached('requestfinished'), reached('requestfailed')]);
       await page.locator('#h-new [data-tileplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)), `${label} superseded shared collection Play: newer Play starts playback`);
       // (the late answer has reached the page, or its request was ended, and what it starts has run)
-      const reached = (e) => page.waitForEvent(e, { predicate: (q) => slowRoute.test(q.url()), timeout: 10000 }).then(() => true, () => false);
-      const over = Promise.race([reached('requestfinished'), reached('requestfailed')]);
       letSlow();
       check(await over, `${label} superseded shared collection Play: its late answer reached the page`);
       await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 100); }));
@@ -571,23 +572,26 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
 
     // 3. A phone without a node as it is today (CAPABILITIES in crates/pm-offline/src/phone/mod.rs): no collections, no
     // /discover/describe, so every bookmark is only its link.
-    // A song's link keeps its page and plays from it; any other link opens its site
+    // A song's or album's link keeps its own page and plays from it; any other link opens its site
     {
-      const label = '360-phone-alone'; const SONG = 'https://tidal.com/track/12345';
-      const links = { body: { uris: [SONG, POD_URL, POST_URI], tracks: [], albums: [], artists: [], other: [SONG, POD_URL, POST_URI] } };
+      const label = '360-phone-alone'; const SONG = 'https://tidal.com/track/12345'; const ALBUM = 'https://tidal.com/album/98765'; const QOBUZ_ALB = 'https://open.qobuz.com/album/abc123def';
+      const links = { body: { uris: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB], tracks: [], albums: [], artists: [], other: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB] } };
+      const qobuzId = 'u-' + Buffer.from(QOBUZ_ALB).toString('base64url');
       const { context, page, state } = await fx.create(browser, 360, {
         mobile: true, touch: true,
         fixtures: {
           '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'service-downloads'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
           '/bookmarks': links, '/favourites': links,
           '/item/song/tidal-12345': { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), id: 'tidal-12345' } },
+          '/item/album/tidal-98765': { body: { ...fx.itemPage('album', 'lib-7', [fx.track]), id: 'tidal-98765' } },
+          [`/item/album/${qobuzId}`]: { body: { ...fx.itemPage('album', 'lib-7', [fx.track]), id: qobuzId } },
         },
       });
       await startEmpty(context);
       await context.route('**/v1/discover/describe', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'This needs an Odeion node' }) }));
       await page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
       await fx.go(page, '/favourites');
-      await page.waitForSelector('#favother [data-ditem="2"]');
+      await page.waitForSelector('#favother [data-ditem="4"]');
       await nothingYet(page, label);
       await page.locator('#favother [data-dplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)) && state.hits.some((h) => h.v === '/item/song/tidal-12345'), `${label} Play on a bookmarked TIDAL song plays it from its page`);
@@ -601,9 +605,18 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), POD_URL))), `${label} another link opens its site`);
       await page.locator('#favother [data-ditem="2"] .name').tap();
       check(!!(await until(() => page.evaluate(() => /Nothing to open here/.test(document.querySelector('#toast').textContent)))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} a collection's link, which this phone can't open, says so`);
+      await page.locator('#favother [data-ditem="3"] .name').tap();
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/album/tidal-98765'))), `${label} a bookmarked TIDAL album opens its album page here (${await page.evaluate(() => location.pathname)})`);
+      check((await page.evaluate(() => window.__opened)).length === 1, `${label} and no site beside it (${await page.evaluate(() => window.__opened.join(', '))})`);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="4"]');
+      await page.locator('#favother [data-ditem="4"] .name').tap();
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/album/${id}`, qobuzId))), `${label} a bookmarked Qobuz album opens its album page here (${await page.evaluate(() => location.pathname)})`);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="0"]');
       await page.locator('#favother [data-ditem="0"] .name').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/song/tidal-12345'))), `${label} a bookmarked TIDAL song opens its page here (${await page.evaluate(() => location.pathname)})`);
-      check((await page.evaluate(() => window.__opened)).length === 1, `${label} and no site beside it (${await page.evaluate(() => window.__opened.join(', '))})`);
+      check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening the song opens no site beside it`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
