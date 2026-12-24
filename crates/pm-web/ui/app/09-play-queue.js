@@ -451,7 +451,7 @@
   // the zone's repeat and radio stay
   const loadZoneQueue = async (items, shuffle, o = {}) => {
     const zid = zoneOf(o);
-    if (!needZone(zid)) return false;
+    if (!needZone(zid, { play: true })) return false;
     const index = shuffle ? Math.floor(Math.random() * items.length) : 0;
     const wait = startWait('play', zid, items[index].title || '', true, true);
     const mine = o.mode || askMode(shufflePending, zid, shuffle);
@@ -490,7 +490,7 @@
     }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, o);
     const zid = zoneOf(o);
-    if (!needZone(zid)) return false;
+    if (!needZone(zid, { play: true })) return false;
     const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
@@ -692,7 +692,7 @@
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
     const zid = state.zone;
-    if (!needZone(zid)) return;
+    if (!needZone(zid, { play: true })) return;
     askQueue(zid);
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
@@ -779,7 +779,7 @@
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
       const zid = state.zone;
-      if (!needZone(zid)) return;
+      if (!needZone(zid, { play: true })) return;
       askQueue(zid);
       const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)

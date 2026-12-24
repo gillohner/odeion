@@ -313,8 +313,8 @@
       try { localStorage.setItem('pm.alongHome', g.your_zone); } catch { /* storage unavailable */ }
     }
     let to = null;
-    if (target && state.zones[target] && state.zone !== target && (state.zone === (g && g.your_zone) || !state.zones[state.zone])) to = target;
-    else if (!g && !state.zones[state.zone] && home && state.zones[home]) to = home;
+    if (target && state.zones[target] && state.zone !== target && (state.zone === (g && g.your_zone) || (!state.zones[state.zone] && (!state.zone || isGroupZone(state.zone))))) to = target;
+    else if (!g && !state.zones[state.zone] && (!state.zone || isGroupZone(state.zone)) && home && state.zones[home]) to = home;
     if (to) selectZone(to, false);
     const onGroupNow = !!(state.zone && !isBrowser() && state.zones[state.zone] && isGroupZone(state.zone, state.zones[state.zone]));
     // Keep pm.alongHome while the listen-along group still exists in state.zones even if stopped.
@@ -328,26 +328,37 @@
   // (each read numbered: an older answer landing after a newer one, or after Leave was answered, is
   // dropped, so it can't bring Leave back until the next read; one dropped for a newer read is done
   // once that one is, so a caller that waits for it sees the newer answer applied)
-  let alongReads = 0; let alongNewest = null;
+  let alongReads = 0; let alongNewest = null; let alongInFlight = false;
   const refreshAlong = (opts = null) => {
     if (signedOut() || isOffline() || phoneMode() || !offers('along')) return Promise.resolve();
+    if (opts && opts.ifIdle && alongInFlight && alongNewest) return alongNewest.p;
     const n = ++alongReads; alongNewest = { n, p: readAlong(n, opts) }; return alongNewest.p;
   };
   const readAlong = async (n, opts = null) => {
+    alongInFlight = true;
     try {
       const ls = await apiTimed('GET', '/presence');
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
-      if (state.presenceVisible == null && state.me) state.presenceVisible = (await apiTimed('GET', '/me/presence').catch(() => ({}))).visible ?? null;
-    } catch {
-      const home = state.alongHome || safeGetStorage('pm.alongHome') || null;
-      if (!isBrowser() && state.zone && !state.zones[state.zone] && home && state.zones[home]) {
-        selectZone(home, false);
-        state.along = null; state.hosting = null; state.alongHome = null;
-        try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
-        if (!(opts && opts.quiet)) { renderZoneName(); renderBar(); refreshQueue(); }
+      if (state.presenceVisible == null && state.me) {
+        apiTimed('GET', '/me/presence').then((v) => { if (v && 'visible' in v) state.presenceVisible = v.visible; }).catch(() => {});
       }
+    } catch {
+      if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
+      const home = state.alongHome || safeGetStorage('pm.alongHome') || null;
+      const moved = !isBrowser() && state.zone && !state.zones[state.zone] && isGroupZone(state.zone) && home && state.zones[home];
+      state.along = null; state.hosting = null;
+      if (moved) {
+        selectZone(home, false);
+        state.alongHome = null;
+        try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
+      }
+      renderAlong();
+      if (moved && !(opts && opts.quiet)) { renderZoneName(); renderBar(); refreshQueue(); }
+      renderListening();
       return;
+    } finally {
+      if (n === alongReads) alongInFlight = false;
     }
     renderAlong(); followAlong(!!(opts && opts.quiet)); renderListening();
   };
@@ -403,14 +414,14 @@
         refreshAlong({ quiet: true }).finally(() => {
           if (pendingGroupPresence === req) pendingGroupPresence = null;
           if (state.alongPending === req) state.alongPending = null;
-          if ((state.userZonePickSeq || 0) !== req.pick0 || state.zones[req.zid]) return;
+          if (signedOut() || accountForgotten || (state.userZonePickSeq || 0) !== req.pick0 || state.zones[req.zid]) return;
           const bEnsure = state.zone;
           if (state.zone === req.zid) ensureZone();
           applyZoneSyncUi({ prevZoneId: req.zid, oldZones: null, reason: 'presence', beforeEnsure: bEnsure });
         });
       }
     } else if (needPresence || reason === 'snapshot' || reason === 'wake' || reason === 'connect' || reason === 'zone_removed') {
-      refreshAlong();
+      refreshAlong({ ifIdle: reason === 'poll' || reason === 'fallback' || reason === 'reconnect' });
     }
     return true;
   };

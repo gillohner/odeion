@@ -296,109 +296,133 @@
   const safeGetStorage = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const phoneRemoteMode = () => typeof shellMode === 'function' && shellMode() === 'phone' && !isOffline() && !phoneMode();
   const browserPlaying = () => isBrowser() && ((!audio.paused && !audio.ended) || !!state.natOn || !!state.ytOn || !!(state.starting && state.starting.zone === BROWSER));
-  const pickNodeZone = () => {
-    // Only auto-pick a room for someone who never had (or just lost) a zone in this browser.
-    if (state.zoneGroupGone || safeGetStorage('pm.zoneGone')) return null;
-    const zs = Object.values(state.zones || {}).filter((z) => (state.devOutputs || !devOutput(z.output)) && zoneOpen(z) && !ownZoneHidden(z));
-    if (!zs.length) return null;
-    const saved = safeGetStorage('pm.zone');
-    const wanted = state.wantedZone || (saved && saved !== BROWSER ? saved : '');
-    const wantedZone = wanted ? zs.find((z) => z.id === wanted) : null;
-    if (wantedZone) return wantedZone.id;
-    const playing = zs.find((z) => z.transport === 'playing');
-    if (playing) return playing.id;
-    const paused = zs.find((z) => z.transport === 'paused');
-    if (paused) return paused.id;
-    return zs[0].id;
-  };
   const isGroupZone = (zid, oldZ = null) => !!(
     (oldZ && groupMemberIds(oldZ).length)
     || isGroupId(zid)
     || safeGetStorage('pm.zoneGroup') === zid
     || (state.removedGroups && state.removedGroups.has(zid))
   );
+  // One pure zone-selection rule (no DOM, no storage, no writes). `ensureZone` only calls it and applies the answer.
+  const resolveZone = ({
+    phone = false,
+    zones = {},
+    storedZone = '',
+    storedZoneName = '',
+    storedIsGroup = false,
+    storedGone = '',
+    browserPicked = false,
+    browserIsPlaying = false,
+    alongGroup = '',
+    ownZone = '',
+    devOutputs = false,
+    usableZones = null,
+    canPick = null,
+  } = {}) => {
+    const zMap = zones || {};
+    const playable = canPick || ((z) => (devOutputs || !devOutput(z.output)));
+    // 1. This browser was picked by the person, or is playing: This browser.
+    if (browserIsPlaying || browserPicked) {
+      return { zone: BROWSER, why: browserIsPlaying ? 'browser-playing' : 'browser-picked', save: false };
+    }
+    // 2. The stored zone is on the node: that zone, whatever its output is and whoever chose it.
+    if (storedZone && storedZone !== BROWSER && zMap[storedZone]) {
+      return { zone: storedZone, name: zMap[storedZone].name, why: 'stored', save: false };
+    }
+    // Desktop keeps main's behavior (This browser when missing or nothing stored) for display only: never writes storage.
+    if (!phone) {
+      return { zone: BROWSER, why: storedZone && storedZone !== BROWSER ? 'desktop-missing' : 'desktop-default', save: false };
+    }
+    // 3. Stored zone is missing and was a group: replacing group, else own zone, else none ("<name> ended").
+    if (storedZone && storedZone !== BROWSER && storedIsGroup) {
+      if (alongGroup && zMap[alongGroup]) {
+        const rz = zMap[alongGroup];
+        return { zone: alongGroup, name: rz.name, why: 'group-replaced', save: true, isGroup: !!(groupMemberIds(rz).length || isGroupId(alongGroup)) };
+      }
+      if (ownZone && zMap[ownZone]) {
+        const oz = zMap[ownZone];
+        return { zone: ownZone, name: oz.name, why: 'group-own-zone', save: true, isGroup: !!(groupMemberIds(oz).length || isGroupId(ownZone)) };
+      }
+      const goneName = storedZoneName || 'That group';
+      return { zone: '', why: 'group-ended', goneName, storeGone: goneName, save: true };
+    }
+    // 4. Stored zone is missing and was no group: it stays, shown as unavailable.
+    if (storedZone && storedZone !== BROWSER) {
+      return { zone: storedZone, name: storedZoneName, why: 'stored-unavailable', save: false };
+    }
+    // 5. A group ended earlier (the stored mark): none, until a pick.
+    if (storedGone) {
+      return { zone: '', why: 'gone-mark', goneName: storedGone, save: false };
+    }
+    // 6. Nothing was ever stored: choose one (playing, paused, first) and store it at once.
+    const zs = usableZones || Object.values(zMap).filter((z) => z && z.id !== BROWSER && playable(z));
+    const best = zs.find((z) => z.transport === 'playing') || zs.find((z) => z.transport === 'paused') || zs[0];
+    if (best) {
+      return { zone: best.id, name: best.name, why: 'auto-pick', save: true, isGroup: !!(groupMemberIds(best).length || isGroupId(best.id)) };
+    }
+    return { zone: BROWSER, why: 'no-usable-zone', save: false };
+  };
+  window.pmZones = { resolve: resolveZone };
   const ensureZone = () => {
     if (!state.zonesSeen) return;
-    if (phoneRemoteMode()) {
-      const saved = safeGetStorage('pm.zone');
-      const explicitBrowser = state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || saved === BROWSER;
-      if (!state.zone || isBrowser()) {
-        if (explicitBrowser || browserPlaying()) { if (!state.zone) state.zone = BROWSER; return; }
-        const goneSaved = state.zoneGroupGone || safeGetStorage('pm.zoneGone') || '';
-        if (goneSaved) { state.zoneGroupGone = goneSaved; state.zone = ''; return; }
-        if (state.wantedZone && state.zones[state.wantedZone]) {
-          state.zone = state.wantedZone;
-          state.wantedZoneName = state.zones[state.wantedZone].name;
-          queueShown();
-          return;
+    const prevZone = state.zone;
+    const zones = state.zones || {};
+    const saved = safeGetStorage('pm.zone') || '';
+    const storedZone = saved || state.wantedZone || (!isBrowser() ? state.zone : '');
+    const storedZoneName = (storedZone && storedZone === saved && safeGetStorage('pm.zoneName')) || state.wantedZoneName || (!storedZone || storedZone === saved ? barKept().zone : '') || '';
+    const storedGone = state.zoneGroupGone || safeGetStorage('pm.zoneGone') || '';
+    const res = resolveZone({
+      phone: phoneRemoteMode(),
+      zones,
+      storedZone,
+      storedZoneName,
+      storedIsGroup: !!(storedZone && storedZone !== BROWSER && isGroupZone(storedZone)),
+      storedGone,
+      browserPicked: !!(state.browserPicked || safeGetStorage('pm.zonePicked') === BROWSER || saved === BROWSER),
+      browserIsPlaying: browserPlaying(),
+      alongGroup: (state.along && state.along.zone && state.along.zone.id) || (state.hosting && state.hosting.zone && state.hosting.zone.id) || '',
+      ownZone: (state.along && state.along.your_zone) || (state.hosting && state.hosting.your_zone) || state.alongHome || safeGetStorage('pm.alongHome') || '',
+      devOutputs: !!state.devOutputs,
+      canPick: (z) => (state.devOutputs || !devOutput(z.output)) && zoneOpen(z) && !ownZoneHidden(z),
+    });
+    if (res.why === 'group-ended') {
+      if (state.wantedZone === storedZone) state.wantedZone = '';
+      try {
+        if (safeGetStorage('pm.zone') === storedZone) {
+          localStorage.removeItem('pm.zone');
+          localStorage.removeItem('pm.zoneName');
         }
-        const best = pickNodeZone();
-        if (best) {
-          state.zone = best;
-          if (!state.wantedZone) state.wantedZone = best;
-          const bz = state.zones[best];
-          if (bz) state.wantedZoneName = state.wantedZoneName || bz.name;
-          queueShown();
-          return;
-        }
-        if (state.wantedZone) { state.zone = state.wantedZone; queueShown(); return; }
-        // If the node has no usable speaker zones (e.g. only Null output), allow This browser.
-        const usable = Object.values(state.zones || {}).filter((z) => (state.devOutputs || !devOutput(z.output)) && zoneOpen(z) && !ownZoneHidden(z));
-        if (!usable.length) { state.zone = BROWSER; return; }
-        state.zone = '';
-        return;
+        if (safeGetStorage('pm.zoneGroup') === storedZone) localStorage.removeItem('pm.zoneGroup');
+        localStorage.setItem('pm.zoneGone', res.storeGone);
+      } catch {}
+      state.zone = '';
+      state.wantedZoneName = '';
+      state.zoneGroupGone = res.goneName;
+    } else if (res.save && res.zone) {
+      selectZone(res.zone, false, true);
+    } else {
+      state.zone = res.zone;
+      if (res.why === 'stored' || res.why === 'stored-unavailable') {
+        state.wantedZone = res.zone;
+        if (res.name) state.wantedZoneName = res.name;
+      } else if (res.why === 'gone-mark') {
+        state.zoneGroupGone = res.goneName;
       }
-      if (state.wantedZone && state.wantedZone !== state.zone && state.zones[state.wantedZone] && !state.along && !state.hosting) {
-        state.zone = state.wantedZone;
-        state.wantedZoneName = state.zones[state.wantedZone].name;
-        queueShown();
-        return;
-      }
-      const cur = state.zones[state.zone];
-      if (cur && (isListener() || ((state.devOutputs || !devOutput(cur.output)) && zoneOpen(cur) && !ownZoneHidden(cur)))) {
-        if (!state.wantedZone && saved === state.zone) state.wantedZone = state.zone;
-        if (state.zone === state.wantedZone || !state.wantedZone) state.wantedZoneName = cur.name;
-        return;
-      }
-      if (!cur) {
-        if (isGroupZone(state.zone)) {
-          // When the group you are on goes and neither a replacement group nor your own zone exists,
-          // move nowhere (never to another person's playing or first speaker), say so, and ask on press.
-          const goneName = state.wantedZoneName || 'That group';
-          if (state.wantedZone === state.zone) state.wantedZone = '';
-          try {
-            if (safeGetStorage('pm.zone') === state.zone) localStorage.removeItem('pm.zone');
-            if (safeGetStorage('pm.zoneGroup') === state.zone) localStorage.removeItem('pm.zoneGroup');
-            localStorage.setItem('pm.zoneGone', goneName);
-          } catch {}
-          state.zone = '';
-          state.wantedZoneName = '';
-          state.zoneGroupGone = goneName;
-          queueShown();
-          return;
-        }
-        if (state.zone && !state.wantedZone && saved === state.zone) state.wantedZone = state.zone;
-        // Keep picked zone selected and shown as unavailable so it restores automatically when it returns.
-        queueShown();
-        return;
-      }
-      const best = pickNodeZone();
-      if (best) { state.zone = best; queueShown(); }
-      return;
     }
-    if (browserPlaying()) return;
-    if (!isBrowser() && !state.zones[state.zone]) { state.zone = BROWSER; queueShown(); }
+    if (state.zone !== prevZone) queueShown();
   };
   const selectZone = (id, explicit = true, save = true) => {
     state.zone = id;
     state.zoneGroupGone = '';
     if (explicit) state.userZonePickSeq = (state.userZonePickSeq || 0) + 1;
+    const sz = state.zones && state.zones[id];
+    const zName = (sz && sz.name) || (id === state.wantedZone ? state.wantedZoneName : '') || '';
     try {
       if (save) {
         localStorage.removeItem('pm.zoneGone');
         localStorage.setItem('pm.zone', id);
-        const sz = state.zones && state.zones[id];
-        if (sz && groupMemberIds(sz).length) localStorage.setItem('pm.zoneGroup', id);
+        if (id !== BROWSER && zName) localStorage.setItem('pm.zoneName', zName);
+        else localStorage.removeItem('pm.zoneName');
+        if (id !== BROWSER && ((sz && groupMemberIds(sz).length) || isGroupId(id))) localStorage.setItem('pm.zoneGroup', id);
         else localStorage.removeItem('pm.zoneGroup');
         if (explicit) {
           if (id === BROWSER) localStorage.setItem('pm.zonePicked', BROWSER);
@@ -411,7 +435,7 @@
     if (id !== BROWSER) {
       state.browserPicked = false;
       state.wantedZone = id;
-      state.wantedZoneName = (state.zones && state.zones[id] && state.zones[id].name) || state.wantedZoneName;
+      if (zName) state.wantedZoneName = zName;
     }
     if (explicit) state.browserPicked = id === BROWSER;
   };
@@ -425,7 +449,13 @@
   const renderZoneName = () => {
     if (!isBrowser() && typeof clearPreload === 'function') clearPreload();
     const z = currentZone();
-    if (z && state.zonesSeen) { barKeep({ zone: z.name }); if (z.id === state.zone) state.wantedZoneName = z.name; }
+    if (z && state.zonesSeen) {
+      barKeep({ zone: z.name });
+      if (z.id === state.zone) {
+        state.wantedZoneName = z.name;
+        try { if (safeGetStorage('pm.zone') === z.id && safeGetStorage('pm.zoneName') !== z.name) localStorage.setItem('pm.zoneName', z.name); } catch {}
+      }
+    }
     else if (!z && state.zonesSeen && state.zoneGroupGone && !state.zone) barKeep({ zone: '' });
     const unavail = !z && state.zonesSeen && state.zone && !isBrowser();
     const gone = !z && state.zonesSeen && !state.zone && !!state.zoneGroupGone;
@@ -885,7 +915,12 @@
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
-  const needZone = (zid) => {
+  const needZone = (zid, { play = false } = {}) => {
+    if (!state.zonesSeen) {
+      if (play && zid && zid !== BROWSER) return true;
+      toast('Still connecting to the node. Try again in a moment.');
+      return false;
+    }
     if (state.zones[zid]) return true;
     toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play');
     openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
@@ -919,7 +954,7 @@
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
     const zid = zoneOf(o);
-    if (!needZone(zid)) return false;
+    if (!needZone(zid, { play: true })) return false;
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;

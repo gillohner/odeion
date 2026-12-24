@@ -680,7 +680,7 @@
       } else { try { state.me = await api('GET', '/me'); } catch (e) { if (e.status !== 404) throw e; state.me = { role: 'owner' }; } }
       document.body.classList.toggle('listener', isListener());
       drawMe().catch(() => {});
-      if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong();
+      if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong({ ifIdle: true });
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
       if (isOwner()) {

@@ -77,9 +77,10 @@ cookie proxy, not with each proxy product.
   node for the current zone and track over HTTP right away and checks the live event socket; if
   event sockets cannot open on a tunnel, it falls back to periodic HTTP polling so controls stay
   responsive without reloading the page.
-- **Remembered speaker zone**: on a phone, the app keeps your last used speaker zone (and will not
-  switch itself to **This browser** on its own). If a cached track is drawn before the node
-  answers, it is marked **Last known** until live state arrives.
+- **Remembered speaker zone**: on a phone, the app keeps your last used speaker zone (including
+  a speaker zone chosen for you on first open, and will not switch itself to **This browser** or
+  another person’s room on its own). If a cached track is drawn before the node answers, it is
+  marked **Last known** until live state arrives.
 - **Volume safety & iOS hardware keys**: in Now playing and the volume popover, `−` / `+` step
   buttons allow small adjustments and first touches on the slider track do not jump volume. When
   you explicitly play on **This browser** on iPhone or iPad, Safari treats `audio.volume` as

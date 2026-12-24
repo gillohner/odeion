@@ -8,7 +8,7 @@
   // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
-  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.zoneGroup', 'pm.zoneGone', 'pm.alongHome', 'pm.zonePicked', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
+  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.zoneName', 'pm.zoneGroup', 'pm.zoneGone', 'pm.alongHome', 'pm.zonePicked', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
   // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
   // polls the same sign-in instead of starting another (never put in the address). Kept only once
   // Ring was opened from here: a page loaded again before that shows every way to log in.
