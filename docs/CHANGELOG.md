@@ -6,6 +6,18 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Play on a collection in the list, and on a song in *My music*, turns right away until the music starts,** also when *My music* is drawn again while it saves. When you play something else meanwhile, the slow answer to the first press no longer takes over the queue or shows a message. A big collection has 2 minutes to find its songs. Tests: `tools/ui-play-starting.js`, `tools/ui-copy-jobs-retry.js`.
+- **An older Play that turns out empty says nothing any more once you have started something else,** on Home without a node and for your streaming services. Tests: `tools/ui-play-starting.js`, `tools/ui-service-library-focus.js`.
+- **In Albums, *Try again* waits 15 seconds at most for your bookmarks.** If they arrive later, they are listed then. Test: `tools/ui-library-sort.js`.
+- **On a tag's page, the focus stays where you click** when you take a tag off right after closing a menu. Test: `tools/ui-tag-retry-focus.js`.
+- **The ⋯ menu of a song without a match offers *Which song is this?…*,** not *Wrong match?…*. *Match* pressed again after you left the song and came back waits for the lookup that is already running, and its question never opens over another page. A lookup without an answer ends after a minute, and when MusicBrainz finds nothing you can search it by hand from there. Tests: `tools/ui-song-menus.js`, `tools/ui-phone-song-match-and-tag-focus.js`.
+- **A collection saved with *Save a copy* is in *Add to collection* at once,** next to the ones you had. Test: `tools/ui-phone-shared-copy.js`.
+- **Select says *items* when a link or an album is among the rows you picked.** Test: `tools/ui-phone-select-targets.js`.
+- **On a phone without a node, a bookmarked album link opens the album's page.** Test: `tools/ui-phone-shared-discovery.js`.
+- **On a person's page, *Recently tagged* opens collections and links too.** Some rows led to an empty song page. Test: `tools/ui-phone-recently-tagged-and-track-reach.js`.
+- **On a phone, the dot before *more* in a song's sources stays on the same line as the word.** Test: `tools/ui-phone-recently-tagged-and-track-reach.js`.
+- **On a tablet, a tap between two rows of chips no longer picks the wrong one.** Test: `tools/ui-phone-recently-tagged-and-track-reach.js`.
+- **The *Tag* dialog on a phone has full-size buttons and fits a narrow screen,** and long names in *Your tags* wrap. Test: `tools/ui-phone-tagdlg-and-yourtags.js`.
 - **The menu is the same on a computer and on a phone: Home, Discover, Collections, Library and, with a node, Zones.** (People the owner added have no *Home*, and the app without a node has no *Collections* yet.) *Discover* is the search page. Albums, Artists, Songs, Bookmarks, Genres and Radio are in *Library*, the queue is in *Now playing*, and the streaming services moved from *Sources* to *Settings › Music services*. Old addresses and links still open the right page. Test: `tools/ui-simple-ux-places.js`.
 - **Settings has five pages at most:** *Account*, *Music services*, *Playback*, *This device* and, for the owner, *This node*. What is rarely needed is under *Advanced* on the page it belongs to. In the app without a node you can now choose which service plays first when a song is on both; Home and Discover follow it. Tests: `tools/ui-simple-ux-places.js`, `crates/pm-api/tests/pages.rs`.
 - **A new node starts with one card, *Connect your music*:** TIDAL, Qobuz or a folder. After that, *Get started* shows the next step instead of all of them at once; speakers and your Pubky account come with the last one. Test: `tools/ui-simple-ux-places.js`.
