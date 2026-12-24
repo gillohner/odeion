@@ -6,6 +6,9 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Playing or queuing an album with Spotify Connect handles mixed and unaddressed tracks cleanly.** *Play next* and *Add to queue* on a mixed page add your library songs and note how many Spotify-only songs were left out, and pressing a song without an address no longer sends Spotify URIs to a speaker's queue. Test: `tools/ui-item-radio-zone.js`.
+- **The library scan spinner in the top bar no longer restarts every 2 seconds** while a scan continues across polls. Test: `tools/ui-topbar.js`.
+
 - **Posting or deleting a comment keeps the keyboard's place.** After a comment it is in the comment box again (on a phone, after a tap, on the heading, so the keyboard stays down). After deleting, it is on the next comment, or in the box when none is left, and *No comments yet* or *No replies yet* comes back. If the comments can't be read again, it is on Try again. Test: `tools/ui-comments-focus.js`.
 - **Dialogs keep what you typed when saving fails.** *Post about this*, *Edit tags*, *Rename album*, *Rename collection*, the collection's description and *Add a folder* stay open until the node has saved. A post, a name or a folder left empty says so and puts you back in the field. *Add a folder* that you cancelled no longer opens Node library later. Test: `tools/ui-dialog-submit-and-search-keys.js`.
 - **In Search, the up arrow from the search box goes to the last result.** The highlight goes when you leave the box, and typing with an input method (Japanese, Chinese) no longer moves it. Test: `tools/ui-dialog-submit-and-search-keys.js`.

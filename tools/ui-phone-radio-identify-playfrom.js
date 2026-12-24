@@ -91,7 +91,7 @@ async function testRadio(browser, label, width, opts = {}) {
       probe.style.cssText = 'position:absolute;visibility:hidden;width:calc(160px + 19ch)';
       list.appendChild(probe);
       const switchW = probe.getBoundingClientRect().width;
-      const listW = list.getBoundingClientRect().width;
+      const listW = list.clientWidth;
       probe.remove();
       const rows = [...document.querySelectorAll('[data-st-row]')];
       const overflow = tooWide();

@@ -185,7 +185,12 @@
   };
   // Scan indicator: while the node says it is scanning, poll /info until it is done.
   let scanTimer = null;
-  const showScanning = (on) => { $('#status').innerHTML = on ? `<span class="scanning" title="Scanning library…"><span class="spin"></span><span class="scan-text">Scanning library…</span></span>` : ''; };
+  const showScanning = (on) => {
+    const st = $('#status'); if (!st) return;
+    const next = !!on;
+    if (next === !!st.querySelector('.scanning')) return;
+    st.innerHTML = next ? '<span class="scanning" title="Scanning library…"><span class="spin"></span><span class="scan-text">Scanning library…</span></span>' : '';
+  };
   // ---- identify library (Settings card and the review view) ----
   let idTimer = null; let idRenderGen = 0; // an older card draw that answers last is dropped
   // A run's identified songs by method: " (9 by album, 3 by fingerprint)"
