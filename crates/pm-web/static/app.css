@@ -2679,7 +2679,8 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .chip.tag-sugg { border-style: dashed; }
 .chip.tag-sugg .tag-plus { margin-right: 3px; opacity: .75; }
 .chip.tag-sugg-mine { border-style: solid; }
-.np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; }
+.np-tagform .taginput { min-width: 0; }
 .np-tagsugg { width: 100%; margin-top: var(--sp-2); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
@@ -2694,7 +2695,8 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .yourtag-open .name { font-weight: var(--fw-medium); }
 .yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
 .danger-text { color: var(--danger, #e05252); }
-html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn) { min-height: 44px; }
+html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
+html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 @media (max-width: 720px) {
   .yourtag-row { flex-wrap: wrap; }
@@ -3906,6 +3908,7 @@ html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-sa
 @media (pointer: coarse) {
   html[data-shell="phone"] .chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win, .facets, .zc-ways) .chip::before { inset: -4px; }
   html[data-shell="phone"] .chips:is(.layoutswitch, .themeswitch) .chip::before { inset: -3px; }
+  html[data-shell="phone"] .np-tagsugg .chip::before { content: none; }
 }
 
 /* ---- skip link ---- */
