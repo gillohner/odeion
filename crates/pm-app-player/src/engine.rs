@@ -131,6 +131,8 @@ struct Opening {
 #[derive(Debug, Default, Clone)]
 struct Page {
     url: Option<String>,
+    /// Previous `url` held while a stopped/idle `load()` tentatively shows its URL during Phase 1.
+    opening_prev_url: Option<Option<String>>,
     /// The zone's queue id of `url`.
     current: Option<u64>,
     /// Active open/switch state until the new song sounds or exits.
@@ -242,6 +244,21 @@ impl Page {
                     self.current = Some(id);
                     self.advanced += 1;
                     self.heard_at = 0;
+                    // Keep the player active (`opening`) until `TrackStarted` / `now_playing` confirms
+                    // the next item instead of flashing `Stopped` between `TrackEnded` and `TrackStarted`.
+                    if !self.loading
+                        && !self.hold
+                        && self.error.is_none()
+                        && self.taken_at.is_none()
+                        && self.broke_at.is_none()
+                    {
+                        self.opening = Some(Opening {
+                            generation: self.generation,
+                            replacing: true,
+                            item_id: Some(id),
+                            zone_at: None,
+                        });
+                    }
                     // (a load under way keeps what the page said comes after its song)
                     if !self.loading {
                         self.want_ahead = None;
@@ -519,9 +536,9 @@ impl AppPlayer {
     /// (the node busy, the network gone; or another load or a stop overtook this one).
     pub fn load(&self, url: &str, at_ms: u64, ahead: Option<&str>) -> Result<(), LoadError> {
         let cancel = crate::range::Cancel::new();
-        let z_playing = self
-            .zone_state()
-            .is_some_and(|s| s.transport == Transport::Playing);
+        let z = self.zone_state();
+        let z_playing = z.as_ref().is_some_and(|s| s.transport == Transport::Playing);
+        let z_stopped = z.as_ref().is_none_or(|s| s.transport == Transport::Stopped);
         let mine = {
             let mut p = self.page();
             p.focus_resume = false;
@@ -543,6 +560,15 @@ impl AppPlayer {
             p.loading = true;
             p.hold = false;
             p.want_ahead = ahead.map(str::to_string);
+            if !replacing && z_stopped && p.taken_at.is_none() && p.broke_at.is_none() {
+                p.current = None;
+                let prev = p.url.replace(url.to_string());
+                if p.opening_prev_url.is_none() {
+                    p.opening_prev_url = Some(prev);
+                }
+            } else {
+                p.opening_prev_url = None;
+            }
             p.opening = Some(Opening {
                 generation: mine,
                 replacing,
@@ -570,6 +596,9 @@ impl AppPlayer {
                 if p.opening.as_ref().is_some_and(|o| o.generation == mine) {
                     p.opening = None;
                 }
+                if let Some(prev) = p.opening_prev_url.take() {
+                    p.url = prev;
+                }
                 drop(p);
                 self.changed(true);
                 return Err(LoadError {
@@ -582,6 +611,7 @@ impl AppPlayer {
                 // The page shows this song now: what played before stops (the page tries again)
                 tracing::info!("the app's player: the song didn't open: {message}");
                 p.opening = None;
+                p.opening_prev_url = None;
                 p.cancelled_item = None;
                 p.url = None;
                 p.current = None;
@@ -605,6 +635,7 @@ impl AppPlayer {
         self.inner.sources.cancel_zone_opens();
         self.inner.sources.ready(url, source);
         let replacing = p.opening.as_ref().is_some_and(|o| o.replacing);
+        p.opening_prev_url = None;
         p.cancelled_item = None;
         p.error = None;
         p.refused = None;
@@ -852,6 +883,7 @@ impl AppPlayer {
             p.loading = false;
             p.hold = false;
             p.opening = None;
+            p.opening_prev_url = None;
             p.want_ahead = None;
             p.ahead = None;
             p.broke_at = None;
@@ -885,6 +917,7 @@ impl AppPlayer {
             p.cancelled_item = None;
             p.loading = false;
             p.opening = None;
+            p.opening_prev_url = None;
             p.taken_at = Some(at);
             p.focus_resume = false;
             p.error = Some(TAKEN_BY_NODE.into());
@@ -2919,5 +2952,75 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
         stalled_stop.store(true, Ordering::SeqCst);
         p.stop();
+    }
+
+    /// Advancing gaplessly into an `ahead` song keeps the player active (`Playing` or `opening`)
+    /// between `TrackEnded` and `TrackStarted` instead of flashing `Stopped`.
+    #[test]
+    fn gapless_advance_to_ahead_song_never_reports_stopped() {
+        let (a, _) = wav_bytes(44_100, 16, 22_050, 1); // 0.5 s
+        let (b, _) = wav_bytes(44_100, 16, 44_100 * 2, 2); // 2 s
+        let (ua, _) = serve(a, "audio/wav", Mode::default());
+        let (ub, _) = serve(
+            b,
+            "audio/wav",
+            Mode {
+                delay_ms: 1_200,
+                ..Mode::default()
+            },
+        );
+        let p = AppPlayer::new(Arc::new(NullOutput::realtime()), OutputOwner::new());
+        let seen = recorder(&p);
+        p.load(&ua, 0, Some(&ub)).unwrap();
+        let st = wait(&p, "ahead song playing", |s| {
+            s.url.as_deref() == Some(ub.as_str())
+                && s.transport == Transport::Playing
+                && s.now_playing.is_some()
+        });
+        assert!(!st.opening && st.advanced == 1, "{st:?}");
+        p.stop();
+
+        let updates = seen.lock().unwrap();
+        assert!(
+            updates
+                .first()
+                .is_some_and(|s| s.opening && s.url.as_deref() == Some(ua.as_str())),
+            "initial non-replacing load must name its own url while opening: {:?}",
+            updates.first()
+        );
+        let started_a = updates
+            .iter()
+            .position(|s| s.url.as_deref() == Some(ua.as_str()) && s.transport == Transport::Playing)
+            .expect("first song played");
+        let reached_b = updates
+            .iter()
+            .position(|s| s.url.as_deref() == Some(ub.as_str()) && s.now_playing.is_some())
+            .expect("second song played");
+        let transition = &updates[started_a..=reached_b];
+        assert!(
+            transition
+                .iter()
+                .all(|s| s.transport == Transport::Playing || s.opening),
+            "gapless handoff dropped playing/opening: {transition:?}"
+        );
+        drop(updates);
+
+        // Concurrent non-replacing slow load overtaken by a refused load restores pre-load URL (None).
+        let (uslow, _) = serve(
+            vec![0; 128],
+            "audio/wav",
+            Mode {
+                delay_ms: 400,
+                ..Mode::default()
+            },
+        );
+        let (uref, _) = serve(b"<html>no</html>".to_vec(), "text/html", Mode::default());
+        let p2 = p.clone();
+        let uslow2 = uslow.clone();
+        let h = std::thread::spawn(move || p2.load(&uslow2, 0, None));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(p.load(&uref, 0, None).unwrap_err().refused);
+        assert!(h.join().unwrap().unwrap_err().overtaken);
+        assert_eq!(p.status().url, None);
     }
 }
