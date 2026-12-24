@@ -508,8 +508,20 @@
       const nb = $('#htags'); const to = nb && pick && pick(nb);
       if (to) to.focus({ preventScroll: true });
     };
-    return { active, clear, done };
+    return { gen, active, clear, done };
   };
+  // (the newest draw, looked at again every 100 ms: one that started later and is done first ends
+  // the wait, while the older one's read is still on its way; another page opened ends it too)
+  const latestDraw = (gen) => new Promise((res) => {
+    const seen = new Set(); const over = new Set(); let t = 0;
+    const look = () => {
+      clearTimeout(t); const d = lastDrawing;
+      if (gen !== navGen || !d || over.has(d)) { res(); return; }
+      if (!seen.has(d)) { seen.add(d); d.done.then(() => { over.add(d); look(); }); }
+      t = setTimeout(look, 100);
+    };
+    look();
+  });
   const openHeroAdd = async (box, ht, b, focus = true) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
@@ -530,7 +542,8 @@
         await api('PUT', '/tags', { ...g.ref, label });
         markTagNoticeSeen(); invalidateTagCaches();
         heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label.toLowerCase()}`);
-        await render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+        render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+        await latestDraw(tr.gen);
         tr.done((nb) => $(`[data-htag-plus="${g.scope}"]`, nb) || $(`[data-htag-more="${g.scope}"]`, nb) || $(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
       } catch (er) {
         heroSending.delete(dk); toast(er.message, 'error');
@@ -565,35 +578,38 @@
     $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
     $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
     const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
-    $$('[data-htag-del]', box).forEach((b) => b.onclick = async () => {
+    const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+    $$('[data-htag-del]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
       const g = groupOf(b.dataset.htagDel); if (!g || b.disabled) return;
       const idx = Math.max(0, $$(`[data-htag-del="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await del(g.ref, b.dataset.label); await render();
+        await del(g.ref, b.dataset.label); render().catch(() => {});
+        await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-del="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb); });
       } catch (er) {
         if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
         else tr.done((nb) => firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(b.dataset.label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
         toast(er.message, 'error');
       }
-    });
+    }; });
     // A move writes the other URI first: when that fails, the tag stays where it was
-    $$('[data-htag-move]', box).forEach((b) => b.onclick = async () => {
+    $$('[data-htag-move]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
       const g = groupOf(b.dataset.htagMove); const to = ht.groups.find((x) => x !== g); const label = b.dataset.label; if (!g || !to || b.disabled) return;
       const idx = Math.max(0, $$(`[data-htag-move="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); await render();
+        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render().catch(() => {});
+        await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });
       } catch (er) {
         if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
         else tr.done((nb) => firstShown(`[data-htag-move="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
         toast(er.message, 'error');
       }
-    });
+    }; });
     // Opening the input is at once: the suggestions it reads after aren't the button's to wait for
-    $$('[data-htag-plus]', box).forEach((b) => b.onclick = () => { openHeroAdd(box, ht, b); });
+    $$('[data-htag-plus]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = () => { openHeroAdd(box, ht, b); }; });
     // Try again on your tags draws the page again. It spins until the page's latest draw is done (a
     // second redraw meanwhile, a rating saved, ends the first one early). A Try again drawn while it
     // waits (Pubky's late answer draws the group again), or the other group's (the same read brings
@@ -605,10 +621,11 @@
       const scope = b.dataset.htagRetry; const page = ht.page; const rk = page;
       const waiting = () => { const fl = heroRetrying.get(rk); return fl && fl.gen === navGen ? fl : null; };
       const was = waiting(); if (was) busy(b, () => was.p);
+      b.onkeydown = noRepeat;
       b.onclick = () => {
         const fl = waiting(); if (fl) return fl.p;
         const had = document.activeElement === b; const gen = navGen; const sig = navCtl.signal;
-        let acted = false; const mine = () => { acted = true; };
+        let acted = false; const mine = (e) => { if (!e.repeat) acted = true; };
         for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, mine, { capture: true, passive: true, signal: sig });
         const mark = { gen };
         const place = () => {
@@ -620,19 +637,7 @@
           if (to) to.focus({ preventScroll: true });
         };
         render();
-        // (the newest draw, looked at again every 100 ms: one that started later and is done first ends
-        // the wait, while the older one's read is still on its way; another page opened ends it too)
-        const latest = () => new Promise((res) => {
-          const seen = new Set(); const over = new Set(); let t = 0;
-          const look = () => {
-            clearTimeout(t); const d = lastDrawing;
-            if (gen !== navGen || over.has(d)) { res(); return; }
-            if (!seen.has(d)) { seen.add(d); d.done.then(() => { over.add(d); look(); }); }
-            t = setTimeout(look, 100);
-          };
-          look();
-        });
-        mark.p = latest().then(place, place);
+        mark.p = latestDraw(gen).then(place, place);
         heroRetrying.set(rk, mark);
         // (the other group's Try again on screen waits with it, its Pubky one too: the read asks Pubky again)
         $$('[data-htag-retry], [data-htag-pubretry]', box).forEach((x) => { if (x !== b) busy(x, () => mark.p); });
@@ -646,6 +651,7 @@
       const g = groupOf(b.dataset.htagPubretry); if (!g) return;
       const pageRead = () => { const fl = heroRetrying.get(ht.page); return fl && fl.gen === navGen ? fl.p : null; };
       const on = g.pubAsking || pageRead(); if (on) busy(b, () => on);
+      b.onkeydown = noRepeat;
       b.onclick = () => g.pubAsking || pageRead() || (ht.askPub ? ht.askPub(g) : undefined);
     });
     const m = $('[data-htag-match]', box); if (m) m.onclick = () => setView('identify', { tracks: ht.match.tracks });

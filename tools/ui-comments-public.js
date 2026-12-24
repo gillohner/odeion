@@ -67,6 +67,31 @@ const described = async (page, loc) => {
           await page.screenshot({ path: path.join(SHOTS, `${name}-${width}.png`) });
         } finally { await context.close(); }
       }
+      // A thread of 20 replies or more goes up after your own reply (API lists 20 at most)
+      {
+        const at = `${width} long-thread`;
+        const longReplies = Array.from({ length: 20 }, (_, i) => ({ post: `pubky://${ME}/pub/social/v1/posts/r${i}`, id: `r${i}`, author: ME, content: `Reply ${i}`, at: Date.now() - 1000, replies: 0, mine: true, parent: one.post }));
+        const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
+        await page.route(/\/v1\/comments(\?.*)?$/, (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && u.searchParams.get('post')) return r.fulfill({ json: { parent: one.post, comments: longReplies, indexed: true } });
+          if (req.method() === 'GET') return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 20 }], indexed: true } });
+          if (req.method() === 'POST') return r.fulfill({ json: { post: `pubky://${ME}/pub/social/v1/posts/rnew`, id: 'rnew', author: ME, content: 'Reply 21', at: Date.now(), replies: 0, mine: true } });
+          return r.fallback();
+        });
+        try {
+          await fx.go(page, '/song/lib-1');
+          const sec = page.locator('#icomments');
+          await sec.locator('[data-creplies]').first().waitFor();
+          await sec.locator('[data-creply]').first().click();
+          await sec.locator('.comment-sub textarea').fill('Reply 21');
+          await sec.locator('.comment-sub button').click();
+          await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+          const label = await sec.locator('[data-creplies]').first().textContent();
+          check(label.trim() === '21 replies', `${at}: 20-reply thread increments count after posting a reply ("${label.trim()}")`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
+        } finally { await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'comments-public: ok');

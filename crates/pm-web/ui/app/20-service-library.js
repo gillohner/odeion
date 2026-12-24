@@ -397,11 +397,34 @@
       else if (j.state === 'failed') toast(`“${j.title}” could not be downloaded${j.error ? `: ${j.error}` : ''}`, 'error');
     }
   };
+  const svcDlPopupOpen = () => transients.some((t) => t.open()) || !!$('dialog[open]') || pressing > 0;
+  let svcDlClosedObs = null; let svcDlWaitTimer = null;
+  const stopSvcDlWait = () => { if (svcDlClosedObs) { svcDlClosedObs.disconnect(); svcDlClosedObs = null; } if (svcDlWaitTimer) { clearInterval(svcDlWaitTimer); svcDlWaitTimer = null; } };
+  const redrawSvcDlDone = () => {
+    svcDlHadDone = false;
+    Promise.resolve(render()).then(() => { if (keyedLast && lostFocus()) focusPage(); });
+  };
+  const waitSvcDlClosed = () => {
+    if (svcDlClosedObs) return;
+    const check = () => {
+      if (!phoneMode() || state.view !== 'downloads') { svcDlHadDone = false; stopSvcDlWait(); return; }
+      if (svcDlWatch) { stopSvcDlWait(); return; }
+      if (svcDlPopupOpen()) return;
+      stopSvcDlWait();
+      if (svcDlHadDone) redrawSvcDlDone();
+    };
+    svcDlClosedObs = new MutationObserver(check);
+    svcDlClosedObs.observe(document.body, { childList: true, attributes: true, attributeFilter: ['hidden', 'open', 'aria-busy'], subtree: true });
+    svcDlWaitTimer = setInterval(check, 250);
+  };
   const settleSvcDlWatch = (jobs) => {
     if (jobs.some((j) => j.state === 'running' || j.state === 'queued')) return;
     if (svcDlWatch) { clearInterval(svcDlWatch); svcDlWatch = null; }
-    const hadDone = svcDlHadDone; svcDlHadDone = false;
-    if (hadDone && phoneMode() && state.view === 'downloads') Promise.resolve(render()).then(() => { if (keyedLast && lostFocus()) focusPage(); });
+    if (!svcDlHadDone) return;
+    if (!phoneMode() || state.view !== 'downloads') { svcDlHadDone = false; stopSvcDlWait(); return; }
+    if (svcDlPopupOpen()) { waitSvcDlClosed(); return; }
+    stopSvcDlWait();
+    redrawSvcDlDone();
   };
   const refreshSvcDl = async (focusOpts = {}) => {
     const g = ++svcDlGen;
