@@ -149,14 +149,17 @@
   // What a re-render keeps: the sheet's scroll and the focused control
   const npKeep = () => {
     const a = document.activeElement; const body = $('.np-sheet-body', overlay);
-    let focus = null;
+    let focus = null; let sel = null;
     if (a && overlay.contains(a)) {
       const where = a.closest('.np-dock') ? '.np-dock ' : a.closest('.np-sheet-tabs') ? '.np-sheet-tabs ' : a.closest('.np-tabs') ? '.np-tabs ' : a.closest('.np-strip') ? '.np-strip ' : a.closest('.np-transport') ? '.np-transport ' : '';
-      if (a.id) focus = '#' + a.id;
-      else for (const k of ['npsheet', 'npqi', 'npt']) if (a.dataset && a.dataset[k] != null) { focus = `${where}[data-${k}="${a.dataset[k]}"]`; break; }
+      if (a.id) { focus = '#' + CSS.escape(a.id); if (a.id === 'nptagadd') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection || 'none']; }
+      else if (a.hasAttribute('data-hsconnect')) focus = '[data-hsconnect]';
+      else for (const [attr, prop] of [['npsheet', 'npsheet'], ['npqi', 'npqi'], ['npt', 'npt'], ['nptagrm', 'nptagrm'], ['np-tag', 'npTag'], ['tsugg', 'tsugg'], ['npswitch', 'npswitch'], ['lnudge', 'lnudge']]) {
+        if (a.dataset && a.dataset[prop] != null) { focus = `${where}[data-${attr}="${CSS.escape(a.dataset[prop])}"]`; break; }
+      }
     }
     const lines = $('.lyric-lines', overlay);
-    return { sheet: overlay.dataset.sheet || '', scroll: body ? body.scrollTop : 0, lyric: lines ? lines.scrollTop : 0, focus, inside: !!a && overlay.contains(a) };
+    return { sheet: overlay.dataset.sheet || '', scroll: body ? body.scrollTop : 0, lyric: lines ? lines.scrollTop : 0, focus, sel, inside: !!a && overlay.contains(a) };
   };
   // The sheet over a phone's player is a layer of its own for back: back closes it first, then Now playing
   const npSheetTr = { layer: true, open: () => !overlay.hidden && npCompact() && !!state.npSheet && !!$('.np-bsheet:not([hidden])', overlay), close: () => closeNpSheet(true) };
@@ -462,8 +465,10 @@
     const qf = $('#npqfull'); if (qf) qf.onclick = () => setView('queue');
     overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; npDrawn = { zone: z.id, id: it.id, uri: it.uri || '' }; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
     // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
-    const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : keep.focus;
-    state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus };
+    const pendingWant = !wasIdle && !keep.focus && (!document.activeElement || document.activeElement === document.body) && state.npWant && state.npWant.focus && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
+    const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : (keep.focus || (pendingWant && pendingWant.focus) || null);
+    const sel = keep.focus ? (keep.sel || null) : (pendingWant && pendingWant.sel) || null;
+    state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel };
     npRestore();
     if ((sheet === 'sources' || (one && sheet === 'more')) && songPage) fillNpSources(songPage, gen);
     // Back closes an open sheet first: its layer is registered whenever one shows (a resize into the
@@ -505,7 +510,17 @@
     const body = $('.np-sheet-body', overlay); if (body && w.scroll != null && body.scrollHeight - body.clientHeight >= w.scroll) { body.scrollTop = w.scroll; w.scroll = null; }
     const lines = $('.lyric-lines', overlay); if (lines && w.lyric != null) { lines.scrollTop = w.lyric; w.lyric = null; }
     const free = !document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement); // never take focus someone has moved since
-    if (w.focus && free) { const f = $(w.focus, overlay); if (f) { f.focus({ preventScroll: true }); if (f.id === 'nptagadd') f.setSelectionRange(f.value.length, f.value.length); w.focus = null; } }
+    if (w.focus && free) {
+      const f = $(w.focus, overlay);
+      if (f) {
+        f.focus({ preventScroll: true });
+        if (f.id === 'nptagadd') {
+          if (w.sel) { try { f.setSelectionRange(...w.sel); } catch { /* no caret */ } }
+          else f.setSelectionRange(f.value.length, f.value.length);
+        }
+        w.focus = null;
+      }
+    }
   };
   // A change of arrangement (rotating a phone, resizing a window) redraws an open Now playing (a
   // resize that keeps it moves the open tab's line by npTabSized, as the tabs rewrap)
