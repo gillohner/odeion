@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Play on an album tile, a song row or the player stays visible and clearly spinning while its music starts.** Before, moving the pointer off a tile or song row hid its spinner on desktop, and on filled or service-tinted Play buttons the spinner's turning part blended into the button's colour. Test: `tools/ui-play-starting.js`.
+
 ### 2026-12-24
 
 - **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.
