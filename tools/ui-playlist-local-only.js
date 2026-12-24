@@ -44,6 +44,115 @@ const look = () => {
   };
 };
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 6000) => { const end = Date.now() + ms; for (;;) { if (await fn()) return true; if (Date.now() > end) return false; await sleep(50); } };
+const REC1 = '11111111-1111-4111-8111-111111111111';
+const REC_URI = `https://musicbrainz.org/recording/${REC1}`;
+const menuLabels = (page) => page.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
+const openMenuByKey = async (page, sel) => {
+  await page.locator(sel).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+};
+const pickWhichSongMenu = async (page) => {
+  const idx = await page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].findIndex((b) => /Which song is this/.test(b.textContent)));
+  if (idx < 0) return false;
+  for (let i = 0; i < idx; i++) await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  return true;
+};
+
+async function checkLocalMenuAndIdentify(browser) {
+  for (const [width, phone] of [[1280, false], [412, true]]) {
+    const tag = `${width} menu`;
+    // 1. Owner menu labels on #pllocal vs listener exclusion
+    for (const role of ['owner', 'listener']) {
+      const { context, page } = await fx.create(browser, width, { role, fixtures, collections: cases.map((c) => c.summary), ...(phone ? { mobile: true, touch: true } : {}) });
+      const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+      await fx.go(page, '/playlist/mx');
+      await page.waitForSelector('#pllocal [data-smore="0"]');
+      await page.click('#pllocal [data-smore="0"]', { force: true });
+      await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+      const labels = await menuLabels(page);
+      if (role === 'owner') {
+        const w = labels.indexOf('Which song is this?…');
+        const ed = labels.indexOf('Edit tags…');
+        const cp = labels.indexOf('Copy link');
+        check(w > ed && w < cp, `${tag} (${role}): #pllocal offers Which song is this?… between Edit tags… and Copy link (${labels.join(' | ')})`);
+        check(!labels.includes('Wrong match?…'), `${tag} (${role}): #pllocal omits Wrong match?…`);
+      } else {
+        check(!labels.includes('Which song is this?…') && !labels.includes('Wrong match?…'), `${tag} (${role}): listener sees neither match item (${labels.join(' | ')})`);
+      }
+      check(!errors.length, `${tag} (${role}): no page errors`);
+      await context.close();
+    }
+
+    // 2. Keyboard cancel keeps focus on #pllocal [data-smore="0"]; identify promotes to #plsongs and focuses promoted song
+    let promoted = false;
+    let delayPlaylist = false;
+    const promotedTrack = { ...local[0], title: 'Matched Tape 1', mbid: REC1, canonical_uri: REC_URI };
+    const dynFixtures = {
+      ...fixtures,
+      '/library/tracks/101/candidates': { body: { track: local[0], needs_contact: false, found: [], suggestions: [{ id: 1, recording_mbid: REC1, title: 'Matched Tape 1', artist: 'Sefa', release_title: 'Journey', score: 0.96 }] } },
+      '/library/suggestions/1/accept': { body: { ...promotedTrack, canonical: [{ kind: 'recording', mbid: REC1 }] } },
+      '/playlists/lo': { get body() { return promoted ? listOf('lo', [promotedTrack], local.slice(1)).fixtures['/playlists/lo'].body : fixtures['/playlists/lo'].body; } },
+      '/playlists/lo/play-from': { get body() { return pfOf(promoted ? [promotedTrack] : []); } },
+    };
+    const { context, page, state } = await fx.create(browser, width, { fixtures: dynFixtures, delay: (v) => (v === '/playlists/lo' && delayPlaylist ? 250 : 0), collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+    await fx.go(page, '/playlist/lo');
+    await page.waitForSelector('#pllocal [data-smore="0"]');
+
+    // Cancel via Escape restores focus to #pllocal [data-smore="0"]
+    await openMenuByKey(page, '#pllocal [data-smore="0"]');
+    check(await pickWhichSongMenu(page), `${tag}: keyboard opens Which song is this?…`);
+    await page.waitForSelector('dialog[open]');
+    await page.keyboard.press('Escape');
+    check(await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && document.activeElement?.matches('#pllocal [data-smore="0"]'))), `${tag}: cancelling Which song is this?… restores focus to #pllocal More`);
+
+    // Accept suggestion promotes track 101 to #plsongs and moves focus onto it
+    await openMenuByKey(page, '#pllocal [data-smore="0"]');
+    check(await pickWhichSongMenu(page), `${tag}: keyboard re-opens Which song is this?…`);
+    await page.waitForSelector('dialog[open] .choice.primary');
+    promoted = true;
+    await page.keyboard.press('Enter');
+    const acceptHit = await until(() => state.hits.some((h) => h.v === '/library/suggestions/1/accept' && h.m === 'POST'));
+    check(acceptHit, `${tag}: accepting suggestion calls POST /library/suggestions/1/accept`);
+    const promotedFocus = await until(() => page.evaluate((isPhone) => {
+      const a = document.activeElement;
+      const row = document.querySelector('#plsongs [data-tid="101"]');
+      if (!a || !row || !row.contains(a)) return false;
+      return isPhone ? a.matches('[data-smore]') : a.matches('[data-ssong]');
+    }, phone));
+    check(promotedFocus, `${tag}: focus moves onto promoted row 101 in #plsongs (${phone ? '[data-smore]' : '[data-ssong]'})`);
+    const postCounts = await page.evaluate(() => ({ songs: document.querySelectorAll('#plsongs .srow').length, local: document.querySelectorAll('#pllocal .srow').length }));
+    check(postCounts.songs === 1 && postCounts.local === 2, `${tag}: track 101 moved from On this node only (${postCounts.local}) to Songs (${postCounts.songs})`);
+    check(!errors.length, `${tag}: no page errors during identify`);
+    await context.close();
+
+    // 3. User-acted-elsewhere guard during slow playlist re-render after identify
+    promoted = false;
+    delayPlaylist = false;
+    const { context: c2, page: p2 } = await fx.create(browser, width, { fixtures: dynFixtures, delay: (v) => (v === '/playlists/lo' && delayPlaylist ? 250 : 0), collections: [cases[0].summary], ...(phone ? { mobile: true, touch: true } : {}) });
+    await fx.go(p2, '/playlist/lo');
+    await p2.waitForSelector('#pllocal [data-smore="0"]');
+    await openMenuByKey(p2, '#pllocal [data-smore="0"]');
+    await pickWhichSongMenu(p2);
+    await p2.waitForSelector('dialog[open] .choice.primary');
+    promoted = true;
+    delayPlaylist = true;
+    await p2.keyboard.press('Enter');
+    await until(() => p2.evaluate(() => !document.querySelector('dialog[open]')));
+    await p2.locator('#plmore').focus();
+    await p2.keyboard.press('Shift');
+    await until(() => p2.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 1));
+    await sleep(80);
+    const stayedOnMore = await p2.evaluate(() => document.activeElement?.id === 'plmore');
+    check(stayedOnMore, `${tag}: focus stays on #plmore when user acted during slow redraw`);
+    await c2.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -74,6 +183,7 @@ const look = () => {
       check(!errors.length, `${width}: no page errors${errors.length ? ` (${errors.join('; ')})` : ''}`);
       await context.close();
     }
+    await checkLocalMenuAndIdentify(browser);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

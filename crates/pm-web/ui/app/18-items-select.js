@@ -165,6 +165,49 @@
     };
     showFieldDialog(d, $('#ppq', d), { submit });
   }); };
+  const identifyLocalItem = async (anchorEl, song) => {
+    const had = document.activeElement === anchorEl;
+    const gen = navGen;
+    const sig = navCtl && navCtl.signal;
+    let acted = false;
+    const mark = (e) => { if (!e.repeat && !(e.target && e.target.closest && e.target.closest('dialog[open]'))) acted = true; };
+    if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: sig });
+    try {
+      const done = await whichSong({ id: song.track_id, title: song.title, artists: song.artists || (song.artist ? [{ name: song.artist }] : []), duration_ms: song.duration_ms });
+      if (!done) {
+        if (had && !acted && gen === navGen && lostFocus() && anchorEl.isConnected) anchorEl.focus({ preventScroll: true });
+        return;
+      }
+      toast(`Identified: ${songTitle(done)}`);
+      if (gen !== navGen) return;
+      if (state.view === 'playlist') state.plPf = null;
+      await render();
+      if (had && !acted && gen === navGen) {
+        const tid = CSS.escape(String(done.id));
+        const pagePath = trackHasId(done) ? pathFor('item', { kind: 'song', id: trackPageId(done) }) : null;
+        const vis = (el) => !!el && el.getClientRects().length > 0;
+        const pick = (row) => {
+          if (!row) return null;
+          const s = $('[data-ssong]', row);
+          if (s && s.tabIndex >= 0 && vis(s)) return s;
+          const m = $('[data-smore]', row);
+          return vis(m) ? m : null;
+        };
+        const promotedLink = pagePath && $$('#plsongs a[data-ssong]', main).find((a) => a.getAttribute('href') === pagePath)?.closest('[data-srow]');
+        const promoted = $(`#plsongs [data-tid="${tid}"], #plsongs [data-np="track:${tid}"]`, main) || promotedLink;
+        // plFocusIn keeps focus inside #pllocal when a track moves out of #pllocal; follow it into #plsongs
+        const to = pick(promoted)
+          || (lostFocus() && (pick($(`#pllocal [data-tid="${tid}"]`, main))
+            || $$('#pllocal [data-smore]', main).find(vis)
+            || (vis($('#plsongs .section-head h3', main)) ? $('#plsongs .section-head h3', main) : null)
+            || (vis($('#plmore', main)) ? $('#plmore', main) : null)
+            || (vis(anchorEl) ? anchorEl : null)));
+        if (to) { if (to.tagName === 'H3') focusPage(to); else to.focus({ preventScroll: true }); }
+      }
+    } finally {
+      for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
+    }
+  };
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
@@ -215,8 +258,9 @@
       // The owner's library: edit tags on the node (Your library › Node library); taking a song out is last
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(song.track_id) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => editAlbumTags(Number(o.path.split('-').pop()), o.title) }] : []),
+      ...(isOwner() && offers('library-admin') && o.unmatched && song && song.track_id != null ? [{ label: 'Which song is this?…', icon: 'search', run: () => identifyLocalItem(anchorEl, song) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs
-      ...(isOwner() && offers('library-admin') && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
+      ...(isOwner() && offers('library-admin') && !o.unmatched && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
       ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => startUpload({ track_ids: trackIds }) }] : []),
@@ -623,7 +667,7 @@
     $$('[data-ssong]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'song', id: all[Number(a.dataset.ssong)].id }); });
     hydrateArtistCredits(box);
     $$('[data-salbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: all[Number(a.dataset.salbum)].album_id }); });
-    $$('[data-smore]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const t = all[Number(b.dataset.smore)]; itemMenu(b, { title: t.title, songs: [t], plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(Number(b.dataset.smore), b.closest('.srow')) : [] }); });
+    $$('[data-smore]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const t = all[Number(b.dataset.smore)]; itemMenu(b, { title: t.title, songs: [t], unmatched: !!(ctx.unmatched || (t && t.unmatched)), plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(Number(b.dataset.smore), b.closest('.srow')) : [] }); });
   };
   // One tile for albums and artists: click opens the item page, the hover Play plays it.
   // Tiles while a grid loads: the same grid, square covers and the two text lines a tile has

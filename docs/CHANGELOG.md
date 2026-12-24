@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Collections let you identify node-only songs right from their menu.** Songs under "On this node only" now offer "Which song is this?…" instead of "Wrong match?…", promote into the synced Songs list once matched, and keep or advance the keyboard's place when you cancel or identify. Test: `tools/ui-playlist-local-only.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
