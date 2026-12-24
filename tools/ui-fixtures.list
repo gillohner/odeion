@@ -381,3 +381,4 @@ ui-dialog-submit-and-search-keys.js dialog-submit-and-search-keys-shots
 ui-search-redraw-focus-and-review.js search-redraw-focus-review-shots
 ui-phone-track-menu-focus.js phone-track-menu-focus-shots
 ui-phone-sources-and-bulk-tag.js phone-sources-and-bulk-tag-shots
+ui-tag-retry-focus.js tag-retry-focus-shots

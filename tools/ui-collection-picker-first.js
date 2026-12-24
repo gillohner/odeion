@@ -96,6 +96,107 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         const bar = await page.evaluate(() => document.querySelector('dialog[open] [data-ppnew]').textContent.trim());
         check(bar === 'New collection', `${at} selection bar: a plain New collection ("${bar}")`);
         await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 5. adding to an existing collection updates state.playlists (count + recent order)
+        const cOlder = { ...fx.summary, id: 'c1', name: 'Older mix', items: 2, updated_at: 100 };
+        const cNewer = { ...fx.summary, id: 'c2', name: 'Newer mix', items: 5, updated_at: 200 };
+        state.collections = [cOlder, cNewer];
+        state.fixtures['/playlists/c1/items'] = { body: { summary: { ...cOlder, items: 3, updated_at: 300 } } };
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        // c2 ("Newer mix", updated_at 200) is first (ppi=0), c1 ("Older mix", updated_at 100) is second (ppi=1)
+        await tap('dialog[open] [data-ppi="1"]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForTimeout(200);
+        // Reopen picker without navigating to /playlists: c1 should now be first with 3 items
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const refreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
+        check(refreshed.length === 2 && refreshed[0].name === 'Older mix' && /3 items/.test(refreshed[0].sub), `${at} add updates picker count and recent order (${JSON.stringify(refreshed)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 6. Select -> Add to collection... also updates state.playlists (count + recent order)
+        state.fixtures['/playlists/c2/items'] = { body: { summary: { ...cNewer, items: 6, updated_at: 400 } } };
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await tap('#isongs [data-selstart]');
+        await page.locator('#isongs .selbox input').first().check();
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const newerBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Newer mix' }).first();
+        await (phone ? newerBtn.tap() : newerBtn.click());
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForTimeout(200);
+        await tap('#isongs [data-selstart]');
+        await page.locator('#isongs .selbox input').first().check();
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const selRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
+        check(selRefreshed.length === 2 && selRefreshed[0].name === 'Newer mix' && /6 items/.test(selRefreshed[0].sub), `${at} Select add updates picker count and recent order (${JSON.stringify(selRefreshed)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 7. Partial failure in Select -> Add to collection... (track_ids succeeds, uris fails) still updates summary
+        const mixedA = { ...fx.track, id: 1, title: 'Local Song', album: { id: 8, title: 'Mixed Album' }, mbid: null, canonical_uri: null };
+        state.fixtures['/item/album/lib-8'] = {
+          body: {
+            ...fx.itemPage('album', 'lib-8', [mixedA]),
+            songs: [
+              { no: 1, title: 'Local Song', artist: 'Sefa', duration_ms: 240000, track_id: 1, id: 'lib-1', versions: [] },
+              { no: 2, title: 'Stream Song', artist: 'Sefa', duration_ms: 240000, track_id: null, page: 'https://tidal.com/track/999', id: 'tidal-999', versions: [] },
+            ],
+          },
+        };
+        let postsC1 = 0;
+        await page.route('**/v1/playlists/c1/items', async (r) => {
+          postsC1++;
+          if (postsC1 === 1) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...cOlder, items: 4, updated_at: 500 } }) });
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Failed uris' }) });
+        });
+        await fx.go(page, '/album/lib-8');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await tap('#isongs [data-selstart]');
+        await page.locator('#isongs .selbox input').nth(0).check();
+        await page.locator('#isongs .selbox input').nth(1).check();
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const olderBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Older mix' }).first();
+        await (phone ? olderBtn.tap() : olderBtn.click());
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForTimeout(200);
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const partialRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
+        check(partialRefreshed.length === 2 && partialRefreshed[0].name === 'Older mix' && /4 items/.test(partialRefreshed[0].sub), `${at} partial Select add updates picker count and recent order (${JSON.stringify(partialRefreshed)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 8. Fallback when POST .../items omits summary: postPlaylistItems awaits GET /playlists refresh
+        state.collections = [{ ...cOlder, items: 4, updated_at: 500 }, { ...cNewer, items: 6, updated_at: 400 }];
+        await page.route('**/v1/playlists/c2/items', async (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) }));
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        state.collections = [{ ...cOlder, items: 4, updated_at: 500 }, { ...cNewer, items: 7, updated_at: 600 }];
+        const fbBtn = page.locator('dialog[open] [data-ppi]', { hasText: 'Newer mix' }).first();
+        await (phone ? fbBtn.tap() : fbBtn.click());
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const fbRefreshed = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
+        check(fbRefreshed.length === 2 && fbRefreshed[0].name === 'Newer mix' && /7 items/.test(fbRefreshed[0].sub), `${at} summary-less POST awaits /playlists refresh (${JSON.stringify(fbRefreshed)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
         await fx.cleanCopy(page);
         check(!state.errors.length, `${at} no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
