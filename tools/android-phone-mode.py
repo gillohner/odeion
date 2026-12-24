@@ -807,6 +807,22 @@ def fetched_stamp(tid, text):
     return stamp(m.group(1)) if m else None
 
 
+def open_album(album_title, track_title):
+    """Wait for an album page to open and reveal `track_title` (scrolling past top banners if needed)."""
+    until(
+        f"{track_title} or Play on {album_title}",
+        lambda: find(row_named(track_title))
+        or (find(labelled(album_title)) and find(lambda n: 'resource-id="iplay"' in n)),
+        timeout=60,
+    )
+    for _ in range(2):
+        if find(row_named(track_title)):
+            return
+        adb("shell", "input", "swipe", "160", "420", "160", "260", "400")
+        time.sleep(1.0)
+    until(f"{track_title} on {album_title}", lambda: find(row_named(track_title)), timeout=60)
+
+
 def run_slow_load_bg(label, tid, track_title, album_title, search_term, expect_playing_before, shot_name):
     with STATE_LOCK:
         already_started = tid in PLAYBACKINFO_STARTED or tid in MEDIA_FINISHED
@@ -824,7 +840,7 @@ def run_slow_load_bg(label, tid, track_title, album_title, search_term, expect_p
     search_for(search_term)
     into_view(labelled(album_title), f"{album_title} in search results")
     tap(labelled(album_title), album_title)
-    until(f"{track_title} on {album_title}", lambda: find(row_named(track_title)), timeout=60)
+    open_album(album_title, track_title)
     into_view(labelled("Play"), f"Play on {album_title}")
     if expect_playing_before:
         last_states = [m.group(1) for m in NATIVE.finditer(logcat())]
@@ -1005,7 +1021,7 @@ def run():
         search_for("Steady")
         into_view(labelled("Steady Tap Album"), "Steady Tap Album in search results")
         tap(labelled("Steady Tap Album"), "Steady Tap Album")
-        until("Steady Tap Song on Steady Tap Album", lambda: find(row_named(TRACK_STEADY[1])), timeout=60)
+        open_album("Steady Tap Album", TRACK_STEADY[1])
         mark_steady = len(logcat())
         into_view(labelled("Play"), "Play on Steady Tap Album")
         tap(labelled("Play"), "Play on Steady Tap Album")
@@ -1218,6 +1234,24 @@ def self_test():
     paeth_dec = png_pixels(paeth_png)
     assert paeth_dec == (2, 2, [[(0, 0, 0), (10, 0, 0)], [(30, 0, 0), (30, 0, 0)]]), paeth_dec
     assert ocr_nodes(b"bad") == []
+    # open_album() scrolls past top banners when Play is visible in OCR mode before tracks appear
+    swipes = []
+    real_open = (g["adb"], g["log"], time.sleep)
+    def fake_open_adb(*args, check=True):
+        if args[:3] == ("shell", "input", "swipe"):
+            swipes.append(args)
+            return ""
+        if args[:2] == ("exec-out", "cat"):
+            if swipes:
+                return '<node text="Slow Switch Song" resource-id="" bounds="[57,360][200,380]" />'
+            return '<node text="Slow Switch Album" resource-id="" bounds="[142,269][248,308]" /><node text="Play" resource-id="iplay" bounds="[14,405][92,448]" />'
+        return ""
+    g["adb"], g["log"], time.sleep = fake_open_adb, (lambda m: None), (lambda s: None)
+    try:
+        open_album("Slow Switch Album", "Slow Switch Song")
+    finally:
+        g["adb"], g["log"], time.sleep = real_open
+    assert len(swipes) == 1, swipes
     if shutil.which("tesseract"):
         ocr = ocr_nodes(syn_png)
         assert any('package="ocr"' in n for n in ocr), ocr
