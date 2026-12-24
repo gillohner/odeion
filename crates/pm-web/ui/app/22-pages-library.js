@@ -776,7 +776,7 @@
           if (listStale('genre', mine)) return; // (an older answer after a newer one)
           pageShown.genre = mine;
           const place = redrawing('genre') ? keepPlace() : null;
-          main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay">${icon('play')} Play all</button>${d.tracks.length > 1 ? `<button class="btn" id="gshuffle">${icon('shuffle')} Shuffle</button>` : ''}</div></div>`
+          main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay"${d.tracks.length ? '' : ' disabled'}>${icon('play')} Play all</button>${d.tracks.length > 1 ? `<button class="btn" id="gshuffle">${icon('shuffle')} Shuffle</button>` : ''}</div></div>`
             + (d.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(d.albums)}</section>` : '')
             + `<section class="section" id="gsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(d.tracks, { key: 'genre' })}</section>`;
           lists.genre = d.tracks;

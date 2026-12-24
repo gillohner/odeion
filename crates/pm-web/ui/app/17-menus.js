@@ -21,7 +21,9 @@
     return !!c;
   };
   // (a song or album name in a row is a link for the keyboard and Ctrl+click; right-click or a long press there is still the row's menu)
-  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && row.querySelector('[data-smore], [data-act="more"]'); if (!more || e.target.closest('input, textarea, a[href]:not([data-act="song"], [data-act="album"], [data-ssong], [data-salbum])')) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
+  const moreOf = (row) => row.querySelector('[data-smore], [data-cmore], [data-act="more"]');
+  const NOT_ROW_PRESS = 'input, textarea, a[href]:not([data-act="song"], [data-act="album"], [data-ssong], [data-salbum])';
+  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && moreOf(row); if (!more || e.target.closest(NOT_ROW_PRESS)) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
   // Song rows on touch screens (docs/ux/responsive.md, build step 3): swipe right to play next, left to
   // add to a playlist (the owner's choice); a long press opens the row's menu, also where the browser
   // sends no contextmenu (iOS). Each runs the row's own ⋯ menu, so every kind of song row behaves alike.
@@ -31,23 +33,22 @@
     // the click a long press leaves on release (iOS) must not play the row
     document.addEventListener('click', (e) => {
       // the click iOS sends on releasing a long press: whatever is under the finger then (a row, the menu sheet)
-      if (e.isTrusted && (Date.now() - longEnd < 400 || (Date.now() - lastLong < 1500 && e.target.closest && e.target.closest('.srow, .track, [data-srow]') && !e.target.closest('[data-smore], [data-act="more"]')))) { e.preventDefault(); e.stopImmediatePropagation(); lastLong = 0; longEnd = 0; }
+      if (e.isTrusted && (Date.now() - longEnd < 400 || (Date.now() - lastLong < 1500 && e.target.closest && e.target.closest('.srow, .track, [data-srow]') && !e.target.closest('[data-smore], [data-cmore], [data-act="more"]')))) { e.preventDefault(); e.stopImmediatePropagation(); lastLong = 0; longEnd = 0; }
     }, true);
     const ROWS = '.srow, .track, [data-srow]';
-    const moreOf = (row) => row.querySelector('[data-smore], [data-act="more"]');
     const reset = (row) => { row.style.transform = ''; row.classList.remove('swiping', 'swipe-ready'); delete row.dataset.swipeLabel; };
     document.addEventListener('touchstart', (e) => {
       if (sw) { clearTimeout(sw.timer); if (sw.on) reset(sw.row); }
       const row = e.target.closest && e.target.closest(ROWS);
-      if (!row || e.touches.length !== 1 || e.target.closest('input, textarea, [data-qgrip], [draggable="true"]') || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
+      if (!row || e.touches.length !== 1 || e.target.closest(`${NOT_ROW_PRESS}, [data-qgrip], [draggable="true"]`) || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
       const t = e.touches[0];
-      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false };
+      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
       sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) moreOf(row).click(); } }, 600);
     }, { passive: true });
     document.addEventListener('touchmove', (e) => {
       if (!sw) return; const t = e.touches[0]; const dx = t.clientX - sw.x; const dy = t.clientY - sw.y;
       if (!sw.dir && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) { sw.moved = true; sw.dir = Math.abs(dx) > Math.abs(dy) * 1.5 ? 'x' : 'y'; } // locked on the first move
-      if (sw.dir !== 'x') return;
+      if (sw.dir !== 'x' || sw.noSwipe) return;
       if (!sw.on) { sw.on = true; sw.row.classList.add('swiping'); }
       sw.dx = Math.max(-140, Math.min(140, dx));
       sw.row.style.transform = `translateX(${sw.dx}px)`;

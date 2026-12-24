@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **On a phone, long-pressing link rows in a collection now selects them, and Add to collection answers ArrowDown right away.** Long-pressing a link or post row in a collection enters Select mode with that row ticked (or opens its `⋯` menu when Select is hidden or on a shared collection), without sliding the row sideways; pressing Down arrow from the Add to collection heading moves straight to New collection; picking a device from a collection’s Play on button saves that choice; and an empty genre disables Play all. Test: `tools/ui-phone-card-longpress-and-picker.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
