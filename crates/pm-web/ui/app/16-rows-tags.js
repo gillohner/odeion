@@ -578,14 +578,15 @@
     const close = () => { pickingSugg = false; heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
-    const submitLabel = async (label) => {
+    const submitLabel = async (raw, fromSugg = false) => {
       pickingSugg = false;
+      const label = cleanTag(raw); if (!label) return;
       const at = document.activeElement; const tr = trackHeroFocus(suggEl.contains(at) ? at : inp, ht.page);
-      inp.disabled = true; heroDrafts.set(dk, label); heroSending.add(dk);
+      inp.disabled = true; if (!fromSugg && inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(dk);
       try {
         await api('PUT', '/tags', { ...g.ref, label });
         markTagNoticeSeen(); invalidateTagCaches();
-        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label.toLowerCase()}`);
+        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label}`);
         render().then(() => heldDrawn(ht), () => heldDrawn(ht));
         await latestDraw(tr.gen);
         tr.done((nb) => heroAddFocus(nb, g.scope));
@@ -603,15 +604,17 @@
       await submitLabel(inp.value.trim());
     };
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
+    const own = new Set((g.own || []).map((t) => cleanTag(t.label)));
+    const notOwn = (l) => l.filter((s) => !own.has(cleanTag(s.label)));
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
-    const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
+    const fill = () => { const dl = $('#htagsugg', box); if (dl) dl.innerHTML = [...new Set([...here, ...(tagLabels.mine || [])])].filter((l) => !own.has(cleanTag(l))).slice(0, 200).map((l) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
       const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
       if (suggEl.isConnected && sug) {
-        suggEl.innerHTML = tagSuggestionsHtml(sug);
-        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl));
+        suggEl.innerHTML = tagSuggestionsHtml({ mine: notOwn(sug.mine || []), following: notOwn(sug.following || []), genres: notOwn(sug.genres || []) });
+        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl, true));
       }
     }
   };
