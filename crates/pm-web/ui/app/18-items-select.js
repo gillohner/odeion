@@ -174,18 +174,50 @@
     };
     showFieldDialog(d, $('#ppq', d), { submit });
   }); };
+  // Split rows into library track ids and canonical/page URIs for Add to collection…
+  const collectionItems = (rows, fallbackUri = null) => {
+    const list = rows || [];
+    const lib = list.filter((t) => t && t.track_id != null).map((t) => ({ id: t.track_id, local: typeof t.id === 'number' ? !trackHasId(t) : (!t.id || /^lib-\d+$/.test(String(t.id))) }));
+    const trackIds = lib.map((t) => t.id);
+    const uriRows = list.filter((t) => t && t.track_id == null);
+    const rowUris = uriRows.map((t) => t.page || (t.id && (uriOf('song', t.id) || null))).filter(Boolean);
+    const usedFallback = !lib.length && !rowUris.length && !!fallbackUri;
+    const uris = usedFallback ? [fallbackUri] : rowUris;
+    const added = trackIds.length + uris.length;
+    const skippedRows = usedFallback ? [] : uriRows.filter((t) => !(t.page || (t.id && uriOf('song', t.id))));
+    const skipped = skippedRows.length;
+    const itemNoun = (xs) => (xs.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs');
+    const noun = usedFallback ? 'items' : itemNoun(list.filter((t) => t && (t.track_id != null || t.page || (t.id && uriOf('song', t.id)))));
+    const localN = lib.filter((t) => t.local).length;
+    const stay = localN ? `${localN === added ? (added === 1 ? 'It stays' : 'They stay') : `${localN} ${localN === 1 ? 'stays' : 'stay'}`} on this node until you pick which song ${localN === 1 ? 'it is' : 'each is'} (the ?)` : '';
+    const skip = skipped ? `${countOf(skipped, itemNoun(skippedRows))} ${skipped === 1 ? 'has' : 'have'} no address yet and ${skipped === 1 ? 'was' : 'were'} left out` : '';
+    const extra = [stay, skip].filter(Boolean).join('. ');
+    return { lib, trackIds, uris, added, skipped, noun, note: extra ? `. ${extra}.` : '' };
+  };
+  const postColBody = (col, extra = {}) => ({
+    ...extra,
+    ...(col.trackIds.length ? { track_ids: col.trackIds } : {}),
+    ...(col.uris.length ? { uris: col.uris } : {}),
+  });
+  const addCollectionItems = async (pl, col, fromSelect = false) => {
+    await postPlaylistItems(pl.id, postColBody(col));
+    const to = pl.name ? `“${pl.name}”` : 'collection';
+    const head = !fromSelect && col.added === 1 && !col.skipped ? `Added to ${to}` : `${countOf(col.added, col.noun)} added to ${to}`;
+    toast(head + col.note);
+  };
+  const createCollectionWith = async (name, col) => {
+    await api('POST', '/playlists', postColBody(col, { name }));
+    state.playlists = await api('GET', '/playlists');
+    toast(`Created “${name}”${col.note}`);
+  };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
   const canBeTagged = (rows) => (rows || []).filter((t) => !t.card || t.canTag);
   const itemMenu = async (anchorEl, o) => {
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
     if (signedOut() || accountForgotten) return;
-    const uris = (o.songs || []).map((t) => t.page || (t.id && (uriOf('song', t.id) || null))).filter(Boolean);
-    // A library song's page id is lib-<n> until it is matched (trackPageId)
-    const libSongs = (o.songs || []).filter((t) => t.track_id != null).map((t) => ({ id: t.track_id, local: !t.id || /^lib-\d+$/.test(String(t.id)) }));
-    const trackIds = libSongs.map((t) => t.id);
-    // All of them library songs: they go in by track id (and the toast can tell which are matched)
-    const byIds = trackIds.length > 0 && trackIds.length === (o.songs || []).length;
+    const col = collectionItems(o.songs, o.uri);
+    const trackIds = col.trackIds;
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;
     // What only a song's menu has (its Download, Bookmarks, Start radio, its page, Edit tags…, Remove from library):
     // an album, artist or collection page with one song keeps its own menu (o.kind), as with two;
@@ -194,7 +226,7 @@
     const singleFav = !!(song && songFav(song));
     // The page you are on: no "Go to" it
     const onThis = (kind, pid) => state.view === 'item' && state.viewArg && state.viewArg.kind === kind && (state.viewArg.id === pid);
-    const addTo = (pl) => (byIds ? addToPlaylist(pl, libSongs, null) : addToPlaylist(pl, [], uris.length ? uris : o.uri ? [o.uri] : []));
+    const addTo = async (pl) => { try { await addCollectionItems(pl, col); } catch (e) { toast(e.message, 'error'); } };
     // (a service's song can have neither a page nor an id here: nothing to tag, bookmark or keep in a collection; the rest of the menu stays)
     const songUri = song ? song.page || (song.id ? uriOf('song', song.id) : null) : null;
     const tagTarget = o.target || (song && song.track_id != null ? { track_id: song.track_id } : song ? (songUri ? { uri: songUri } : null) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
@@ -202,7 +234,7 @@
     showMenu(anchorEl, [{ title: songTitle(o) },
       { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, anchorEl, o.fallback) },
       { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, anchorEl, o.fallback) },
-      ...(offers('collections') && (byIds || uris.length || o.uri || !(o.songs || []).length) ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await api('POST', '/playlists', byIds ? { name, track_ids: trackIds } : { name, uris: uris.length ? uris : o.uri ? [o.uri] : [] }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”` + (byIds ? stayNote(libSongs) : '')); } catch (e) { toast(e.message, 'error'); } })) }] : []),
+      ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } })) }] : []),
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
@@ -551,16 +583,18 @@
         if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
+            const col = collectionItems(picked);
+            if (!col.added) { toast(`Nothing here can be added to a collection: ${picked.length === 1 ? 'this song has' : 'these songs have'} no address yet`); return; }
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
-            const ids = picked.filter((t) => t.track_id != null).map((t) => t.track_id); const uris = picked.filter((t) => t.track_id == null).map((t) => t.page || (t.id && uriOf('song', t.id))).filter(Boolean);
-            const add = async (pl) => { try { if (ids.length) await postPlaylistItems(pl.id, { track_ids: ids }); if (uris.length) await postPlaylistItems(pl.id, { uris }); toast(`${countOf(picked.length, 'songs')} added to “${pl.name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
-            return playlistPicker(add, 'New collection', async (name) => { try { await api('POST', '/playlists', { name, track_ids: ids, uris }); state.playlists = await api('GET', '/playlists'); toast(`Created “${name}”`); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
+            const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
+            return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const didTag = await openTagDialog(toTag, countOf(toTag.length, 'songs'));
+            const tagNoun = toTag.some((t) => t && (t.card || t.canTag || t.kind === 'album' || t.kind === 'artist')) ? 'items' : 'songs';
+            const didTag = await openTagDialog(toTag, countOf(toTag.length, tagNoun));
             if (didTag) closeSame(job);
           }, false);
         }

@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Add to collection… from Select and list menus handles unaddressed and mixed songs cleanly.** Selecting only songs without an address yet explains why they can't be added instead of creating an empty collection or claiming they were added; mixed lists add the addressable ones, include both unmatched library songs and service songs together, and say what stays on the node or was left out. The Tag dialog says *items* instead of *songs* when an album is among what you tag. Tests: `tools/ui-select-one-row.js`, `tools/ui-tagging-one-tap.js`.
+
 ### 2026-12-24
 
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
