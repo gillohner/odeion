@@ -42,14 +42,14 @@ TRACKS = [
     (1002, "Second Fixture Song", 14),
     (1003, "Third Slow Stream", 14),
     (1004, "Fourth Carry On", 25),
-    (1005, "Fifth Steady Song", 60),
+    (1005, "Fifth Steady Song", 180),
 ]
 ALBUM_IDLE = 502
 TRACK_IDLE = (2001, "Slow Idle Song", 35)
 ALBUM_SWITCH = 503
 TRACK_SWITCH = (2002, "Slow Switch Song", 40)
 ALBUM_STEADY = 504
-TRACK_STEADY = (2004, "Steady Tap Song", 60)
+TRACK_STEADY = (2004, "Steady Tap Song", 180)
 ALBUM_TAP = 505
 TRACK_TAP = (2003, "Slow Tap Song", 40)
 SLOW_LOAD_DELAY = 12.5
@@ -334,9 +334,72 @@ def ui_nodes(evidence=False):
     return nodes
 
 
+def bounds_of(node):
+    m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+    return tuple(map(int, m.groups())) if m else None
+
+
 def center(node):
-    x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+    x1, y1, x2, y2 = bounds_of(node)
     return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def recents_card(nodes):
+    """Odeion's task card bounds in Recents Overview, preferring `:id/task` / `:id/snapshot`."""
+    matches = []
+    for n in nodes:
+        if f'package="{PKG}"' in n:
+            continue
+        vals = [html.unescape(v) for v in re.findall(r'\s(?:content-desc|text)="([^"]*)"', n)]
+        if not any(v == "Odeion" or v.startswith("Odeion,") for v in vals):
+            continue
+        b = bounds_of(n)
+        if not b or b[2] <= b[0] or b[3] <= b[1]:
+            continue
+        priority = 0 if (":id/task" in n or ":id/snapshot" in n) else 1
+        matches.append((priority, b))
+    return min(matches, key=lambda item: item[0])[1] if matches else None
+
+
+def dismiss_from_recents(w, h):
+    """Dismiss the app from Recents Overview via card bounds, falling back to Clear all or center swipe."""
+    def clear_all_node(nodes):
+        return next((n for n in nodes if ":id/clear_all" in n or labelled("Clear all")(n)), None)
+
+    def swipe_target(nodes, start_ratio, top_y, duration_ms):
+        card = recents_card(nodes)
+        if card:
+            x1, y1, x2, y2 = card
+            cx = (x1 + x2) // 2
+            y0 = y1 + ((y2 - y1) * start_ratio) // 6
+            yt = top_y(y1)
+        else:
+            cx = w // 2
+            y0 = (h * start_ratio) // 6
+            yt = h // 6 if duration_ms == 200 else 0
+        adb("shell", "input", "swipe", str(cx), str(y0), str(cx), str(yt), str(duration_ms))
+
+    swipe_target(ui_nodes(), 4, lambda y1: max(0, y1 - 80), 200)
+    time.sleep(4)
+    fg_after = service_foreground()
+    log(f"BG-C after swipe: fg={fg_after}, players={players()}")
+    if fg_after:
+        nodes = ui_nodes()
+        if recents_card(nodes):
+            swipe_target(nodes, 3, lambda _: 0, 150)
+        elif (btn := clear_all_node(nodes)):
+            adb("shell", "input", "tap", *map(str, center(btn)))
+        else:
+            swipe_target(nodes, 3, lambda _: 0, 150)
+        time.sleep(3)
+        fg_after = service_foreground()
+        log(f"BG-C after second attempt: fg={fg_after}, players={players()}")
+    if fg_after and (btn := clear_all_node(ui_nodes())):
+        adb("shell", "input", "tap", *map(str, center(btn)))
+        time.sleep(3)
+        fg_after = service_foreground()
+        log(f"BG-C after Clear all: fg={fg_after}, players={players()}")
+    return fg_after
 
 
 def find(pred):
@@ -768,16 +831,7 @@ def run():
         w, h = (int(sz.group(1)), int(sz.group(2))) if sz else (1080, 1920)
         adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
         time.sleep(1.5)
-        adb("shell", "input", "swipe", str(w // 2), str((h * 2) // 3), str(w // 2), str(h // 6), "200")
-        time.sleep(4)
-        fg_after = service_foreground()
-        log(f"BG-C after swipe: fg={fg_after}, players={players()}")
-        if fg_after:
-            # Swipe coordinates vary across AOSP launchers; check recents/force? Try clearing recent card once more
-            adb("shell", "input", "swipe", str(w // 2), str(h // 2), str(w // 2), "0", "150")
-            time.sleep(3)
-            fg_after = service_foreground()
-            log(f"BG-C after second swipe: fg={fg_after}, players={players()}")
+        fg_after = dismiss_from_recents(w, h)
         if fg_after and RECENTS_OPTIONAL and any(f'package="{PKG}"' in n for n in ui_nodes()):
             log("BG-C: Recents Overview unavailable on this test image (--recents-optional); skipping recents check")
         else:
@@ -900,6 +954,12 @@ def self_test():
     assert said == "the app itself is not responding (\"Odeion isn't responding\")" and taps == [], (said, taps)
     nodes, taps = on_screens([anr("Odeion isn't responding"), page], lambda: ui_nodes(evidence=True))
     assert any("Odeion" in n for n in nodes) and taps == [], "the failure's evidence keeps the app's own dialog"
+    recents_nodes = [
+        '<node index="0" text="Clear all" resource-id="com.google.android.apps.nexuslauncher:id/clear_all" package="com.google.android.apps.nexuslauncher" bounds="[33,280][129,328]" />',
+        '<node index="1" text="" resource-id="com.google.android.apps.nexuslauncher:id/task" package="com.google.android.apps.nexuslauncher" content-desc="Odeion" bounds="[178,52][320,492]" />',
+    ]
+    assert recents_card(recents_nodes) == (178, 52, 320, 492), recents_card(recents_nodes)
+    assert recents_card(['<node package="to.synonym.pubkymusic" content-desc="Odeion" bounds="[0,0][320,640]" />']) is None
     print("android-phone-mode self-test: ok")
 
 
