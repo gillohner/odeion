@@ -540,6 +540,7 @@
         // Picked cards (web pages, posts) don't play: the songs among the picked ones do
         const songsPicked = picked.filter((t) => !t.card);
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
+        if (what === 'tag' && !songsPicked.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
         if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
         if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
         if (what === 'playlist') {
@@ -553,7 +554,7 @@
         }
         if (what === 'tag') {
           return runSel('tag', e, async (job) => {
-            const didTag = await openTagDialog(picked, countOf(picked.length, 'songs'));
+            const didTag = await openTagDialog(songsPicked, countOf(songsPicked.length, 'songs'));
             if (didTag) closeSame(job);
           }, false);
         }

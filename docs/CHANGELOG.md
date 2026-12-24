@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Tagging selected songs no longer claims success when saving fails, and Match and Genres keep keyboard focus.** Tagging songs from Select warns when no tag is typed, keeps your selection open with the error when tagging fails, reports partial failures and skipped songs, and skips links or posts that cannot be tagged. Matching an unmatched song row updates its song link and moves keyboard focus there, and retrying unreadable Pubky tags on Genres keeps focus on the heading when no tags or publish switch are shown. Tests: `tools/ui-genre-select.js`, `tools/ui-genres-publish.js`, `tools/ui-select-one-row.js`.
+
 ### 2026-12-23
 
 - **Bookmarks › From other services can be queued from a row's menu.** *Play next* and *Add to queue* are there for music, and *Copy link* gives the link of the song's page on your node. *Open album* opens the album (it led to an unknown page), and when no service of yours plays the song, the menu to connect one opens at the row. Test: `tools/ui-bookmarks-other-menu.js`.

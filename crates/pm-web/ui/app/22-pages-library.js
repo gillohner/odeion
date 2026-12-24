@@ -750,8 +750,10 @@
               const at = a && box.contains(a) ? (a.dataset.mytag != null ? `[data-mytag="${CSS.escape(a.dataset.mytag)}"]` : a.matches('[data-retry]') ? '[data-retry]' : null) : null;
               box.innerHTML = draw(box); openTags();
               const r = $('[data-retry]', box); if (r) r.onclick = (ev) => busy(r, readMine, ev);
-              // (the chip or Try again it was on gone: the first chip, else the switch below, not the page)
-              const f = at && ($(at, box) || $('[data-mytag]', box) || $('#genretags', main)); if (f) f.focus();
+              // (the chip or Try again it was on gone: the first chip, else the switch below, else the section heading)
+              const f = at && ($(at, box) || $('[data-mytag]', box) || $('#genretags', main));
+              if (f) f.focus();
+              else if (at) focusPage(box.closest('.section')?.querySelector('h3') || pageHeading());
             };
             // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
             return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
