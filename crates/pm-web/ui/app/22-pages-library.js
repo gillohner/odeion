@@ -795,9 +795,21 @@
           // once that read is in (thrown away for each newer one, a read slower than the changes
           // come would never show)
           // (a read of an earlier visit, cut off when another page was opened, never ends: it doesn't count)
-          if (again && songsReading && songsReading.nav === navGen) { songsReading.again = true; return; }
+          if (again && songsReading && songsReading.nav === navGen) {
+            if (!songsReading.again) {
+              songsReading.again = true;
+              songsReading.againP = new Promise((res) => { songsReading.againRes = res; });
+            }
+            return songsReading.againP;
+          }
           if (!again) { loading(); songsReading = null; }
-          const drawn = ++songsDraw; const reading = again ? (songsReading = { again: false, nav: navGen }) : null;
+          const drawn = ++songsDraw; const reading = again ? (songsReading = { again: false, nav: navGen, againP: null, againRes: null }) : null;
+          const finishAgain = () => {
+            const res = reading && reading.againRes;
+            if (!res) return;
+            if (state.view === 'tracks') Promise.resolve(render()).then(res, res);
+            else res();
+          };
           drawStale = () => drawn < songsShown || state.view !== 'tracks';
           // Pages from the node as the list scrolls; the filter is a library search on the node.
           const PAGE = 300;
@@ -825,14 +837,14 @@
           } catch (e) {
             // Drawn again in place and the read failed: the page stays as it is and says why (the
             // error page would take the list and its place); a change that waited is read a second later
-            if (!reading || drawStale()) throw e;
+            if (!reading || drawStale()) { if (reading && reading.againRes) reading.againRes(); throw e; }
             toast(e.message, 'error');
-            if (reading.again) setTimeout(() => { if (state.view === 'tracks') render(); }, 1000);
+            if (reading.again) setTimeout(finishAgain, 1000);
             return;
           } finally { if (reading && songsReading === reading) songsReading = null; }
           // (a newer draw is on the page, or another page: this answer is not put in; a change
           // that waited for this read is drawn by a read of its own)
-          if (drawStale()) { if (reading && reading.again && state.view === 'tracks') setTimeout(() => { if (state.view === 'tracks') render(); }); return; }
+          if (drawStale()) { if (reading && reading.again) setTimeout(finishAgain); else if (reading && reading.againRes) reading.againRes(); return; }
           songsShown = drawn;
           // (in place whenever Songs is on the page by now, also when an older read drew it meanwhile)
           const inPlace = redrawing('tracks');
@@ -936,7 +948,7 @@
             const f = $('#filter', main);
             if (oldFilter && f && f.value && document.activeElement === f) { try { f.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection || 'none'); } catch { /* no caret */ } }
           }
-          if (reading && reading.again) setTimeout(() => { if (state.view === 'tracks') render(); });
+          if (reading && reading.again) setTimeout(finishAgain);
           break;
         }
         case 'search': {

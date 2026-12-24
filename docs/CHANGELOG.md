@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-23
 
+- **Song row menus keep the keyboard's place when you bookmark, collect, edit, match or remove a song.** Across Songs, Bookmarks, Queue, Album, Search and collections, opening a dialog or removing a song from its row menu now keeps focus on the song or moves it to the next visible item instead of dropping to the page. Test: `tools/ui-phone-track-menu-focus.js`.
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.
 - **Cancel ends a TIDAL or Qobuz download that is still waiting for its turn.** A download lets a song that is loading go first, for up to a minute.
 - **Move from Roon says what is in now.** The summary counts bookmarks, tags and collections, and says when nothing was imported for the options you ticked, or because songs need identifying first. The warning about an import whose answer got lost stays when you leave Import and come back, and is read aloud. Tests: `tools/ui-roon-import.js`, `tools/ui-roon-announce.js`.

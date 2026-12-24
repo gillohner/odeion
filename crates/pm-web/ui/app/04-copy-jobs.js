@@ -423,7 +423,7 @@
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
       if (!ok) return;
-      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; now.load(); } catch (er) { toast(er.message, 'error'); }
+      try { await api('DELETE', '/pubky/files', { paths: [f.path] }); toast('Deleted'); const now = state.mineSt; now.local = null; now.loaded = false; return now.load(); } catch (er) { toast(er.message, 'error'); }
     };
     const draw = () => {
       st.at = Date.now(); st.loaded = true;
@@ -440,8 +440,8 @@
         + (loose.length ? `<section class="section"><div class="section-head"><h3>${loose.every((f) => f.removed) ? 'Not in the library' : 'Being added'}</h3></div><div class="list">${loose.map((f) => looseRow(f, files.indexOf(f))).join('')}</div></section>` : '')
         + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
       $$('[data-mplay]', list).forEach((b) => b.onclick = async () => { b.classList.add('starting'); const ask = pressAsk(); try { await playTracks([await api('GET', `/library/tracks/${b.dataset.mplay}`)], true, 'end', { ask }); } catch (er) { toast(er.message, 'error'); } finally { b.classList.remove('starting'); } });
-      $$('[data-mdel]', list).forEach((b) => b.onclick = () => delFile(files[Number(b.dataset.mdel)]));
-      $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(f.song.id) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => delFile(f) }]); });
+      $$('[data-mdel]', list).forEach((b) => b.onclick = () => keepMenuRowFocus(b, {}, () => delFile(files[Number(b.dataset.mdel)])));
+      $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => keepMenuRowFocus(b, {}, () => editTrackTags(f.song.id)) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => keepMenuRowFocus(b, {}, () => delFile(f)) }]); });
       const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true); };
       $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());
@@ -469,7 +469,7 @@
       }
     };
     // (`again`: the page drawn again, as it is every 3 s while saving: it waits for the answer asked before)
-    const load = async (more, again) => {
+    const runLoad = async (more, again) => {
       const gen = ++st.gen; st.err = null;
       if (!more) st.moreAt = null;
       // A node before paging sent every file: page and search here, no new request
@@ -487,9 +487,14 @@
       }
       if (gen !== st.gen || !box.isConnected) return;
       // Every file came (a node before paging, or one page holds them all): search and page here
-      if (!more && !st.q && r.files.length >= (r.count ?? r.files.length)) { st.local = r.files; load(); return; }
+      if (!more && !st.q && r.files.length >= (r.count ?? r.files.length)) { st.local = r.files; return load(); }
       st.files = more ? st.files.concat(r.files) : r.files; st.count = r.count ?? st.files.length; st.bytes = r.bytes ?? st.files.reduce((n, f) => n + (f.size || 0), 0);
       draw();
+    };
+    const load = (more, again) => {
+      const p = runLoad(more, again).finally(() => { if (st.loadP === p) st.loadP = null; });
+      st.loadP = p;
+      return p;
     };
     // (typed and asked over a redraw of the page: the newest list asks, and the words typed stay)
     st.load = load;

@@ -147,7 +147,7 @@
         { title: itemName(it) },
         { label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) },
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', { id: it.in_library.album.id }) : toast('No album for this song') }] : []),
-        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: async () => {
+        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, async () => {
           if (it.in_library && it.in_library.id != null) {
             await readPlaylists();
             if (signedOut() || accountForgotten) return;
@@ -156,20 +156,10 @@
             });
           }
           return uriMenu(b, [it.uri || it.page], itemName(it));
-        } }] : []),
-        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: async () => {
-          // (after a click or key of theirs meanwhile the focus stays where they went)
-          const hadFocus = document.activeElement === b; let acted = false; const mark = (ev) => { if (!ev.repeat) acted = true; };
-          if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true });
-          try {
-            if (!(await setFavourite(favRef, !isRowFav))) return;
-            await render();
-            if (hadFocus && !acted && state.view === 'favourites' && lostFocus()) {
-              const to = ['#favother [data-dmore]', '#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown);
-              if (to) { if (to.tagName === 'H2') focusPage(to); else to.focus({ preventScroll: true }); }
-            }
-          } catch (er) { toast(er.message, 'error'); } finally { for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true }); }
-        } }] : []),
+        }) }] : []),
+        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
+          try { if (await setFavourite(favRef, !isRowFav)) await render(); } catch (er) { toast(er.message, 'error'); }
+        }) }] : []),
         ...(it.playable ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => discoverPlay(it) }] : []),
         ...(it.also_on || []).filter((v) => v.uri).map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v) })),
         { label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(it.uri) },
