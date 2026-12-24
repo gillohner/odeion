@@ -215,6 +215,8 @@
           const plRead = ++plDraws; // (plWrite: a change's hold ends with a draw that read after it)
           const plId = state.viewArg;
           if (state.plPfRetry && (state.plPfRetry.id !== plId || state.plPfRetry.gen !== navGen)) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; }
+          const plChipOf = () => { const c = state.plFilterFocus; return c && c.id === plId && c.gen === navGen ? c : null; };
+          if (state.plFilterFocus && !plChipOf()) { state.plFilterFocus.act.stop(); state.plFilterFocus = null; }
           const plMine = ++plGen; drawStale = () => plMine !== plGen || state.view !== 'playlist' || state.viewArg !== plId;
           // (under a hold: a read that doesn't answer ends in Try again after 15 s, plHolds; the
           // Pubky user's question gives up after 15 s of its own and the read goes on without it,
@@ -249,6 +251,7 @@
           try { d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone); } catch (e) {
             if (drawStale()) throw e;
             const pfRetry = state.plPfRetry && state.plPfRetry.id === plId && state.plPfRetry.gen === navGen ? state.plPfRetry : null;
+            const chipWas = plChipOf(); if (chipWas) { state.plFilterFocus = null; chipWas.act.stop(); }
             // A collection the node doesn't have (deleted here or on another device, an old link or
             // bookmark) says so in words, not "no playlist 7", with Back to Collections and no Try
             // again: asking again can't bring it back. Any other failure keeps its Try again. (Drawn
@@ -260,7 +263,7 @@
             const held = plHolds.get(plId); plHolds.delete(plId);
             const at = document.activeElement; const onPage = main.contains(at) && at !== main;
             const heldOk = !!held && !!held.focus && (!held.focus.tf || (held.focus.tf.stop(), held.focus.tf.ok()));
-            const had = onPage || ((retry || heldOk) && (!at || at === document.body || at === main));
+            const had = onPage || ((retry || heldOk || (!!chipWas && !chipWas.act.acted())) && (!at || at === document.body || at === main));
             state.drawnPage = null; if (state.placeHold) state.placeHold();
             main.innerHTML = backBtn('playlists', 'Collections') + '<div class="notice" role="status" data-gone>This collection isn’t here any more.</div>';
             if (had) $('[data-back]', main).focus({ preventScroll: true });
@@ -398,11 +401,15 @@
           // before keepPlace, which ends an earlier redraw's hold: its spacer going can scroll the page)
           const seenWas = (f) => { if (!f || f.song == null) return false; const j = plPlaceOf(plKeysOf(f.box), f.song, f.copy); const row = j < 0 ? null : $(`#${f.box} [data-srow="${j}"]`, main); return !!row && row.getClientRects().length > 0 && inSight(row); };
           const rowSeen = seenWas(rowWas); const heldWas = plHolds.get(plId); const heldSeen = !again || (!!heldWas && seenWas(heldWas.from || heldWas.focus));
-          const place = again ? keepPlace(!!rowWas && rowWas.song != null) : null;
+          // (a source chip with the focus, the chips being read again: it is kept for the draw that has them)
+          const onChip = !!rowWas && rowWas.song == null && /^button\[data-pfilter/.test(rowWas.sel);
+          if (pfPending && onChip) { const c = plChipOf(); if (c) c.act.stop(); state.plFilterFocus = { id: plId, gen: navGen, f: rowWas, act: watchAct() }; }
+          const plOwned = !!rowWas && (rowWas.song != null || (!pfPending && onChip));
+          const place = again ? keepPlace(plOwned) : null;
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${cardCount ? ` · ${countOf(cardCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay">${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" role="status">${sharingNote}</p></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" role="status">${sharingNote}</p></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings)
             + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', mine ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
@@ -478,7 +485,7 @@
             return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle });
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
-          stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
+          if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
           { const sh = $('#plshuffle'); if (sh) sh.onclick = (e) => playAll(true, e.currentTarget); }
           $('#plzone').onclick = (e) => showMenu(e.currentTarget, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', run: () => { state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* */ } renderZoneName(); renderBar(); if (isBrowser()) playAll(false); else playPlaylist(d.summary.id); } }))]);
           // Name and description (second review: a playlist couldn't be renamed or described)
@@ -616,16 +623,21 @@
               let rows = shown(f.box); let row;
               if (rows.length) { const at = f.was ? plPlaceOf(f.was, f.song, f.copy) : -1; row = rows[Math.min(Math.max(at, 0), rows.length - 1)]; } else { rows = shown(f.box === 'pllocal' ? 'plsongs' : 'pllocal'); row = f.box === 'pllocal' ? rows[rows.length - 1] : rows[0]; }
               const m = row && $(PL_MORE, row); if (can(m)) return { b: m };
-              const h = $('#plsongs .section-head h3', main); if (h && h.getClientRects().length) { h.tabIndex = -1; return { b: h }; }
+              const h = $('#plsongs .section-head h3', main); if (h && h.getClientRects().length) return { b: h, page: true };
               const pm = $('#plmore', main); return can(pm) ? { b: pm } : null;
             };
             const box = $(`#${f.box}`, main); if (!box) return across();
             if (f.song == null) {
-              let b = $$(f.sel, box)[f.i]; if (!can(b) && f.alt) b = $(f.alt, box);
+              const chip = /^button\[data-pfilter/.test(f.sel); // (a source chip gone: "N songs", else a song's ⋯)
+              let b = $$(f.sel, box)[f.i];
+              // (Select on a list of one row by now: it shows again, with the focus, as in keepPlace)
+              if (b && !f.alt && b.matches('.selstart.selone') && !b.disabled && !b.closest('[inert]') && b.getClientRects().length > 0) { b.classList.remove('selone'); return { b }; }
+              if (!can(b) && f.alt) b = $$(f.alt, box).find(can);
+              if (!can(b) && chip) b = $$('.plsummary [data-pfilter]', box).find(can) || $$(PL_MORE, box).find(can);
               if (can(b)) return { b };
-              if (!f.after) return null;
-              const locEl = $('#pllocal', main); const loc = locEl && $(PL_MORE, locEl); if (can(loc)) return { b: loc };
-              const h = $('#plsongs .section-head h3', main); if (can(h)) { h.tabIndex = -1; return { b: h }; }
+              if (!f.after && !chip) return null;
+              const loc = $$('#pllocal [data-smore], #pllocal [data-cmore]', main).find(can); if (loc) return { b: loc };
+              const h = $('#plsongs .section-head h3', main); if (can(h)) return { b: h, page: true };
               const more = $('#plmore', main); return can(more) ? { b: more } : null;
             }
             const keys = f.box === 'pllocal' ? localKeys : d.playlist.items.map((it) => it.uri);
@@ -658,11 +670,18 @@
               if (to) { if (to.tagName === 'H3') focusPage(to); else to.focus({ preventScroll: true }); }
             }
           }
-          const give = heldFocus || (rowWas && rowWas.song != null ? rowWas : null);
+          // (a source chip that had the focus before the chips were read again, gone now)
+          let chipWas = null;
+          if (!pfPending && !pfReadAgain && !plHolds.has(plId)) { const c = plChipOf(); if (c) { state.plFilterFocus = null; c.act.stop(); if (!c.act.acted() && nowhere()) chipWas = c.f; } }
+          const give = heldFocus || (!pfReadAgain && !plHolds.has(plId) && plOwned ? rowWas : null) || chipWas;
           const giveOk = !give || !give.tf || (give.tf.stop(), give.tf.ok());
           // (passed on to another song, or its song moved far up or down the list by another device, it
           // is scrolled into sight when the row it was on was in sight: preventScroll keeps the place
           // otherwise. Not a control of the list itself, a chip: it was never followed)
-          if (give && giveOk && nowhere()) { const to = plFocusIn(give); if (to) { to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } }
+          if (give && giveOk && nowhere()) {
+            if (chipWas && state.placeHold) state.placeHold();
+            const to = plFocusIn(give);
+            if (to) { if (to.page) focusPage(to.b); else to.b.focus({ preventScroll: true }); if (give.song != null && (heldFocus ? heldSeen : rowSeen) && !inSight(to.b)) to.b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); }
+          }
           break;
         }
