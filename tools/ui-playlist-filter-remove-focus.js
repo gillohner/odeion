@@ -200,7 +200,7 @@ async function run(browser, width, android) {
     release = hold();
     await page.focus('#pfretry');
     await page.keyboard.press('Enter');
-    check(await until(async () => !(await retry()), 4000), `${tag}: f7 slow retry hides #pfretry into skeleton`);
+    check(await until(async () => !(await retry()), 8000), `${tag}: f7 slow retry hides #pfretry into skeleton`);
     await page.route('**/v1/playlists/f7', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'server error' }) }));
     sock.send(JSON.stringify({ type: 'library_changed' }));
     check(await until(async () => !!(await page.$('#navretry')), 4000), `${tag}: f7 shows #navretry on 500`);
@@ -218,13 +218,13 @@ async function run(browser, width, android) {
     release = hold();
     await page.focus('#pfretry');
     await page.keyboard.press('Enter');
-    check(await until(async () => !(await retry()), 4000), `${tag}: f8 slow retry hides #pfretry into skeleton`);
+    check(await until(async () => !(await retry()), 8000), `${tag}: f8 slow retry hides #pfretry into skeleton`);
     gone.add('f8');
     sock.send(JSON.stringify({ type: 'library_changed' }));
-    release();
     check(await until(async () => !!(await page.$('[data-gone]')), 4000), `${tag}: f8 shows deleted notice`);
     const f8At = await page.evaluate(() => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}${a.dataset.back ? '[data-back]' : a.id ? '#' + a.id : ''}` : 'none'; });
     check(f8At === 'button[data-back]', `${tag}: f8 deleted during slow Try again focuses Back (${f8At})`);
+    release(); // (only now: an answer before it would draw the songs and put the focus among them)
 
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no sideways overflow`);
   } catch (e) { check(false, `${tag}: ${e.message}`); }

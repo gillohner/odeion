@@ -49,7 +49,7 @@
           const block = (label, h, body) => `<div class="set-row set-block">${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
           const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
           const mark = (x) => `<span class="src-mark" style="background:hsl(${hue(x.id)} 45% 34%)" aria-hidden="true">${esc((x.name || x.id).replace(/^Your /, '').slice(0, 1).toUpperCase())}</span>`;
-          const srcThumb = (title, img, fallback = true) => (img ? `<span class="thumbwrap">${rowMono(title)}<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove"></span>` : fallback ? `<span class="thumbwrap">${rowMono(title)}</span>` : '');
+          const srcThumb = (title, img) => `<span class="thumbwrap">${rowMono(title)}${img ? `<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
           const srcSwitch = (x, where) => `<input type="checkbox" class="switch" role="switch" data-src-on="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="${esc(x.name)}${where}">`;
           const tabRow = (x) => { const st = srcState(x); return `<div class="src-tabrow ${x.enabled ? '' : 'off'}"><button class="set-tab ${active === x.id ? 'on' : ''}" id="srctab-${esc(x.id)}" ${active === x.id ? 'aria-current="page"' : ''} data-srctab="${esc(x.id)}">${mark(x)}<span class="src-tname"><span class="src-t1">${esc(x.name)}</span>${x.sign_in ? `<span class="src-tsub" title="${esc(x.sign_in)}">${esc(x.sign_in)}</span>` : ''}</span><span class="src-dot ${st.cls}" title="${esc(st.label)}"></span><span class="sr-only">${esc(st.label)}</span>${icon('chevron', 'ic chev')}</button>${x.id === 'library' ? '<span class="src-noswitch" aria-hidden="true"></span>' : srcSwitch(x, ' on')}</div>`; };
           const lib = { id: 'library', name: 'Your library', status: 'ready', enabled: true };
@@ -348,16 +348,12 @@
           const jfo = $('#jfout'); if (jfo) jfo.onclick = async () => { try { await api('DELETE', '/sources/jellyfin/server'); state.sources = null; toast('Signed out of Jellyfin'); render(); } catch (e) { toast(e.message, 'error'); } };
           const importServerPl = async (b, path) => {
             const had = document.activeElement === b; const gen = navGen;
-            let acted = false;
-            const mark = (e) => { if (!e.repeat && !(e.target instanceof Element && e.target.closest('[data-jfpl], [data-subpl]') === b)) acted = true; };
-            if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
-            b.disabled = true;
+            const act = watchAct(had, b); b.disabled = true;
             try { const r = await api('POST', path); state.playlists = await api('GET', '/playlists'); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} without an id skipped` : ''}`); }
             catch (e) { toast(e.message, 'error'); }
             finally {
-              if (had) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
-              b.disabled = false;
-              if (had && !acted && gen === navGen && b.isConnected && lostFocus()) b.focus({ preventScroll: true });
+              act.stop(); b.disabled = false;
+              if (had && !act.acted() && gen === navGen && b.isConnected && lostFocus()) b.focus({ preventScroll: true });
             }
           };
           $$('[data-jfpl]', main).forEach((b) => b.onclick = () => importServerPl(b, `/sources/jellyfin/playlists/${encodeURIComponent(b.dataset.jfpl)}/import`));
@@ -376,7 +372,7 @@
                 const hit = (h) => `<div class="list-row clickable" data-sitem="${esc(h.id)}">${srcThumb(h.title, h.image)}<div class="grow"><div class="name">${esc(h.title)}${h.library_track_id || h.library_album_id ? ' <span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc([h.creator, h.year].filter(Boolean).join(' · '))}</div></div><span class="muted small">${esc(homeKind(h))}</span><button class="icon-btn" data-splay="${esc(h.id)}" title="Play on Spotify" aria-label="Play ${h.kind === 'album' ? `the album ${esc(h.title || '')}`.trim() : esc(h.title || 'this')} on Spotify">${icon('play')}</button></div>`;
                 box.innerHTML = `<section class="section"><div class="section-head"><h3>Your devices</h3><span class="muted small">Spotify Connect</span></div>${devs.length ? `<div class="chips">${devs.map((d) => `<span class="chip ${d.is_active ? 'on' : ''}">${esc(d.name)} <span class="muted">${esc(d.type)}${d.is_active ? ' · active' : ''}</span></span>`).join('')}</div>` : devs.failed ? failedHtml({ message: `Couldn’t read your Spotify devices: ${devs.failed.message}` }, 'spdevretry') : '<p class="muted small">No Spotify device online. Open Spotify on a phone, computer or speaker and it appears here.</p>'}</section>
                   <section class="section"><div class="section-head"><h3>Your library</h3><span class="muted small">${countOf(tracks.length, 'songs')} · ${countOf(albums.length, 'albums')}</span><button class="btn sm" id="spotfav" title="Bookmark them here too, by ISRC where Spotify has one">${icon('heart')} Import as bookmarks</button></div>${albums.length || tracks.length ? `<div class="list">${albums.slice(0, 20).map(hit).join('')}${tracks.slice(0, 50).map(hit).join('')}</div>` : '<p class="muted">Nothing saved on Spotify yet.</p>'}</section>
-                  <section class="section"><div class="section-head"><h3>Your playlists</h3><span class="muted small">import one as a private Pubky collection</span></div>${pls.length ? `<div class="list">${pls.map((p) => `<div class="list-row">${srcThumb(p.name, p.image, false)}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${countOf(p.items, 'songs')}${p.description ? ' · ' + esc(p.description) : ''}</div></div><button class="btn sm" data-spl="${esc(p.id)}" aria-label="Import ${esc(p.name || 'playlist')}" ${importing.has(`spotify:${p.id}`) ? 'disabled' : ''}>${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted">No playlists on Spotify.</p>'}</section>`;
+                  <section class="section"><div class="section-head"><h3>Your playlists</h3><span class="muted small">import one as a private Pubky collection</span></div>${pls.length ? `<div class="list">${pls.map((p) => `<div class="list-row">${srcThumb(p.name, p.image)}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${countOf(p.items, 'songs')}${p.description ? ' · ' + esc(p.description) : ''}</div></div><button class="btn sm" data-spl="${esc(p.id)}" aria-label="Import ${esc(p.name || 'playlist')}" ${importing.has(`spotify:${p.id}`) ? 'disabled' : ''}>${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted">No playlists on Spotify.</p>'}</section>`;
                 $$('[data-sitem]', box).forEach((b) => b.onclick = () => setView('source-item', { source: 'spotify', id: b.dataset.sitem }));
                 $$('[data-splay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); spotifyPlay([b.dataset.splay], b, pressAsk()); });
                 { const dr = $('#spdevretry', box); if (dr) dr.onclick = (ev) => busy(dr, () => render(), ev); }

@@ -34,6 +34,12 @@ const until = async (fn, ms = 6000) => {
   }
 };
 
+// `sel` drawn anew: the element there now is marked, and a later one has no mark
+const mark = (page, sel) => page.evaluate((q) => { document.querySelector(q).dataset.before = ''; }, sel);
+const redrawn = (page, sel) => page.waitForSelector(`${sel}:not([data-before])`, { state: 'attached', timeout: 15000 });
+// Every cover asked for and none left: each failed one is taken off its initials (lazy ones load in sight)
+const coversGone = (page, box) => until(() => page.evaluate((q) => { const i = document.querySelector(`${q} .list-row img`); if (i) i.scrollIntoView({ block: 'center', behavior: 'instant' }); return !i; }, box), 10000);
+
 const PK1 = 'pk' + 'a'.repeat(50);
 
 (async () => {
@@ -53,6 +59,8 @@ const PK1 = 'pk' + 'a'.repeat(50);
 
       let holdImport = null;
       let releaseImport = null;
+      let imports = [];
+      let bulkFail = false;
 
       const fixtures = {
         '/pubky': { body: { user: { pubky: PK1, name: 'Alice' } } },
@@ -73,7 +81,6 @@ const PK1 = 'pk' + 'a'.repeat(50);
             tracks: [{ id: 'track:2', kind: 'track', title: 'Road Home', creator: 'Sefa', year: 2024, image: '/v1/missing-tidal-2.jpg' }],
           },
         },
-        '/sources/tidal/playlists/tp1/import': { body: { playlist: { summary: { id: 'c1', name: 'Hardstyle Mix' } }, imported: 14, kept: 0, skipped: 0 } },
         '/sources/soundcloud/playlists/scp1/import': { body: { playlist: { summary: { id: 'c3', name: 'Cloud Set' } }, imported: 5, kept: 0, skipped: 0 } },
         '/sources/spotify/status': { body: { signed_in: true } },
         '/sources/spotify/signin': { body: { ways: [], in_use: { way: 'app' }, details: { status: { signed_in: true, configured: true } } } },
@@ -88,7 +95,6 @@ const PK1 = 'pk' + 'a'.repeat(50);
         '/sources/bandcamp/downloads': { body: [] },
         '/sources/subsonic/server': { body: { connected: true, user: 'alice', name: 'Navidrome', url: 'https://music.example.org' } },
         '/sources/subsonic/playlists': { body: [{ id: 'sub1', name: 'Subsonic Mix', songs: 6 }] },
-        '/sources/subsonic/playlists/sub1/import': { body: { playlist: { summary: { id: 'c4', name: 'Subsonic Mix' } }, imported: 6, skipped: 0 } },
         '/play-order': { body: { order: ['library', 'tidal'], services: [] } },
         '/playlists': { body: [] },
         '/me/music': { body: { files: [], count: 0, bytes: 0 } },
@@ -106,6 +112,14 @@ const PK1 = 'pk' + 'a'.repeat(50);
           body: JSON.stringify({ playlist: { summary: { id: 'c2', name: 'Spotify Mix' } }, imported: 10, kept: 0, skipped: 0 }),
         });
       });
+
+      for (const [path1, name, n] of [['tidal/playlists/tp1', 'Hardstyle Mix', 14], ['subsonic/playlists/sub1', 'Subsonic Mix', 6]]) {
+        await page.route(`**/v1/sources/${path1}/import*`, async (r) => {
+          imports.push(path1);
+          if (holdImport) await holdImport;
+          await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: { summary: { id: 'c1', name } }, imported: n, kept: 0, skipped: 0 }) });
+        });
+      }
 
       await page.route('**/v1/sources/tidal/playlists', async (r) => {
         if (holdPls) await holdPls;
@@ -131,6 +145,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
         const body = JSON.parse(r.request().postData() || '{}');
         bulkCalls.push(body.label || '');
         if (holdBulk) await holdBulk;
+        if (bulkFail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'tags are locked' }) });
         await r.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -160,12 +175,14 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.waitForSelector('[data-tpl="tp2"]');
       await sleep(150);
       await page.focus('[data-tpl="tp2"]');
+      await mark(page, '[data-tpl="tp2"]');
       releasePls();
       holdPls = null;
-      await sleep(150);
+      await redrawn(page, '[data-tpl="tp2"]');
       const tidalBgFocus = await page.evaluate(() => document.activeElement?.dataset?.tpl || null);
       check(tidalBgFocus === 'tp2', `${cfg.label} TIDAL: background playlists refresh preserves focus on [data-tpl="tp2"] (got ${tidalBgFocus})`);
 
+      check(await coversGone(page, '#tidalmine'), `${cfg.label} TIDAL: a cover that doesn't load is taken away`);
       const tidalStats = await page.evaluate(() => {
         const imgs = [...document.querySelectorAll('#tidalmine img')];
         const broken = imgs.filter((i) => i.complete && i.naturalWidth === 0).length;
@@ -185,8 +202,14 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.focus('[data-tpl="tp1"]');
       await page.keyboard.press('Enter');
       await page.waitForSelector('dialog[open]');
+      holdImport = new Promise((res) => { releaseImport = res; });
       await page.keyboard.press('Enter');
-      const tp1Focused = await until(() => page.evaluate(() => document.activeElement?.dataset?.tpl === 'tp1'));
+      check(await until(() => imports.includes('tidal/playlists/tp1') && page.evaluate(() => document.querySelector('[data-tpl="tp1"]').disabled && document.activeElement === document.body)), `${cfg.label} TIDAL: Import is off while it runs`);
+      await mark(page, '[data-tpl="tp1"]');
+      releaseImport();
+      holdImport = null;
+      await redrawn(page, '[data-tpl="tp1"]');
+      const tp1Focused = await until(() => page.evaluate(() => document.activeElement?.dataset?.tpl === 'tp1' && !document.activeElement.disabled));
       check(!!tp1Focused, `${cfg.label} TIDAL: focus returns to [data-tpl="tp1"] after Import dialog + drawPls()`);
       await page.locator('#tidalmine').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(SHOTS, `after-sources-tidal-${cfg.label}.png`) });
@@ -199,7 +222,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
       ]) {
         await fx.go(page, `/sources/${svc}`);
         await page.waitForSelector(sel);
-        await sleep(150);
+        check(await coversGone(page, '#main'), `${cfg.label} ${svc}: a cover that doesn't load is taken away`);
         const s = await page.evaluate(({ sel: sSel }) => {
           const imgs = [...document.querySelectorAll('#main img')];
           const broken = imgs.filter((i) => i.complete && i.naturalWidth === 0).length;
@@ -231,7 +254,8 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.click('[data-spl="sp1"]');
       await page.waitForSelector('dialog[open]');
       await page.keyboard.press('Enter');
-      await sleep(80);
+      await page.waitForSelector('dialog[open]', { state: 'detached' });
+      await page.waitForSelector('[data-spl="sp1"]:disabled');
       if (cfg.mobile) { await page.click('[data-src-back]'); await page.waitForSelector('[data-srctab="tidal"]'); }
       await page.click('[data-srctab="tidal"]');
       await page.waitForSelector('#tidalmine');
@@ -265,8 +289,9 @@ const PK1 = 'pk' + 'a'.repeat(50);
       const gotEnter = await until(() => page.evaluate(() => /#chillout: 2 songs tagged/.test(document.querySelector('#bulkout')?.textContent || '')));
       check(gotEnter && bulkCalls.join(',') === 'chillout', `${cfg.label} Tag my library: Enter in #bulklabel submits (${bulkCalls.join(',')})`);
 
-      // Wait through a savePoll redraw (3 s): #bulkout text stays
-      await sleep(3300);
+      // The next redraw of the page (every 3 s while saving): #bulkout text stays
+      await mark(page, '#bulkout');
+      await redrawn(page, '#bulkout');
       const keptOut = await page.evaluate(() => document.querySelector('#bulkout')?.textContent || '');
       check(/#chillout: 2 songs tagged/.test(keptOut), `${cfg.label} Tag my library: #bulkout survives savePoll redraw (${JSON.stringify(keptOut)})`);
 
@@ -279,7 +304,10 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await sleep(100);
       // Clicking a second time on #bulktag after a savePoll redraw keeps .is-busy and .is-spinning active
       await page.click('#bulktag', { force: true }).catch(() => {});
-      await sleep(3300); // savePoll redraws while POST /tags/bulk is in flight
+      await mark(page, '#bulktag');
+      await redrawn(page, '#bulktag'); // (while POST /tags/bulk is in flight)
+      const redrawnFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      check(redrawnFocus === 'bulktag', `${cfg.label} Tag my library: the redrawn #bulktag has the focus (${redrawnFocus})`); // (before the click below, which would give it back)
       await page.click('#bulktag', { force: true }).catch(() => {});
       await sleep(50);
       const midState = await page.evaluate(() => {
@@ -298,6 +326,20 @@ const PK1 = 'pk' + 'a'.repeat(50);
       const doneFocus = await until(() => page.evaluate(() => document.activeElement?.id === 'bulktag' && document.querySelector('#bulktag')?.getAttribute('aria-disabled') !== 'true' && /#ambient: 2 songs tagged/.test(document.querySelector('#bulkout')?.textContent || '')));
       check(!!doneFocus, `${cfg.label} Tag my library: #bulktag re-enables, updates #bulkout, and keeps focus after in-flight redraw`);
 
+      // One that fails says so, and the button can be pressed again
+      bulkFail = true;
+      await page.focus('#bulktag');
+      await page.keyboard.press('Enter');
+      const failedBulk = await until(() => page.evaluate(() => /tags are locked/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#bulktag')?.getAttribute('aria-disabled') !== 'true' && !document.querySelector('#bulktag').classList.contains('is-busy') && document.activeElement?.id === 'bulktag' && !document.querySelector('#bulkout').textContent));
+      bulkFail = false;
+      check(!!failedBulk, `${cfg.label} Tag my library: a failure is said, #bulktag is ready again and keeps focus`);
+
+      // Enter that picks an input method's word doesn't tag
+      bulkCalls = [];
+      await page.evaluate(() => { const i = document.querySelector('#bulklabel'); i.focus(); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })); });
+      await sleep(100);
+      check(bulkCalls.length === 0, `${cfg.label} Tag my library: Enter while an input method composes sends nothing (${bulkCalls.join(',')})`);
+
       // Clicking blank space while POST /tags/bulk is in flight does not pull focus back onto #bulktag
       holdBulk = new Promise((res) => { releaseBulk = res; });
       await page.focus('#bulktag');
@@ -308,6 +350,25 @@ const PK1 = 'pk' + 'a'.repeat(50);
       holdBulk = null;
       const stayedBlurred = await until(() => page.evaluate(() => document.querySelector('#bulktag')?.getAttribute('aria-disabled') !== 'true'));
       const afterBlurId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      // One that ends while another page is open says its result there
+      holdBulk = new Promise((res) => { releaseBulk = res; });
+      bulkCalls = [];
+      await page.click('#bulktag');
+      await until(() => bulkCalls.length === 1);
+      await page.evaluate(() => { const st = { v: 'tracks' }; history.pushState(st, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });
+      await page.waitForSelector('#bulktag', { state: 'detached' });
+      releaseBulk();
+      holdBulk = null;
+      check(!!(await until(() => page.evaluate(() => /#ambient: 2 songs tagged/.test(document.querySelector('#toast')?.textContent || '')))), `${cfg.label} Tag my library: done while another page is open, a message says so (${await page.evaluate(() => document.querySelector('#toast')?.textContent || '')})`);
+      await page.evaluate(() => { const st = { v: 'library' }; history.pushState(st, '', '/library'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });
+      await page.waitForSelector('#bulktag');
+      await page.click('#bulktag');
+      check(!!(await until(() => page.evaluate(() => /songs tagged/.test(document.querySelector('#bulkout')?.textContent || '')))), `${cfg.label} Tag my library: tagged once more`);
+      // (a new visit starts without the last result)
+      await page.evaluate(() => { for (const st of [{ v: 'tracks' }, { v: 'library' }]) { history.pushState(st, '', `/${st.v}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); } });
+      await page.waitForSelector('#bulkout', { state: 'attached' }); // (empty, it has no height)
+      const freshOut = await page.evaluate(() => document.querySelector('#bulkout').textContent);
+      check(freshOut === '', `${cfg.label} Tag my library: opened anew, the last result is gone (${JSON.stringify(freshOut)})`);
       check(stayedBlurred && afterBlurId !== 'bulktag', `${cfg.label} Tag my library: clicking blank space mid-flight does not steal focus back to #bulktag (active=${afterBlurId})`);
 
       const libOv = await page.evaluate(() => ({
@@ -357,6 +418,17 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.keyboard.press('Enter');
       const subKept = await until(() => page.evaluate(() => document.activeElement?.dataset?.subpl === 'sub1' && !document.querySelector('[data-subpl="sub1"]').disabled));
       check(!!subKept, `${cfg.label} subsonic: focus returns to [data-subpl="sub1"] after Import`);
+      // (not after a click elsewhere while it ran)
+      imports = [];
+      holdImport = new Promise((res) => { releaseImport = res; });
+      await page.keyboard.press('Enter');
+      await until(() => imports.length === 1 && page.evaluate(() => document.activeElement === document.body));
+      await page.mouse.click(4, 200);
+      releaseImport();
+      holdImport = null;
+      await until(() => page.evaluate(() => !document.querySelector('[data-subpl="sub1"]').disabled));
+      const subAway = await page.evaluate(() => document.activeElement?.dataset?.subpl || null);
+      check(imports.length === 1 && subAway === null, `${cfg.label} subsonic: a click elsewhere meanwhile keeps the focus away from Import (${subAway})`);
 
       // TIDAL: Escape/Cancel on Import dialog after background drawPls() still returns focus to replacement [data-tpl]
       holdPls = new Promise((res) => { releasePls = res; });
@@ -365,9 +437,10 @@ const PK1 = 'pk' + 'a'.repeat(50);
       await page.focus('[data-tpl="tp2"]');
       await page.keyboard.press('Enter');
       await page.waitForSelector('dialog[open]');
+      await mark(page, '[data-tpl="tp2"]');
       releasePls();
       holdPls = null;
-      await sleep(150);
+      await redrawn(page, '[data-tpl="tp2"]');
       await page.keyboard.press('Escape');
       const tp2CancelFocus = await until(() => page.evaluate(() => document.activeElement?.dataset?.tpl === 'tp2'));
       check(!!tp2CancelFocus, `${cfg.label} TIDAL: cancelling Import after background drawPls() restores focus to replacement [data-tpl="tp2"]`);

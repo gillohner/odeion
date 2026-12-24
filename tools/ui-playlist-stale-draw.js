@@ -54,14 +54,14 @@ const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/jso
       const { page, state } = await fx.create(browser, width, { mobile });
       // The server's lists, each GET answered with the list as it was when asked; `hold`: the next
       // GET of that path waits for its release
-      const lists = { c1: ['A', 'X', 'B', 'A'], c2: ['C'], c3: ['B', 'X'], c4: ['P', 'Q', 'A'], c5: ['A', 'X', 'B'], c6: ['P', 'Q', 'P'], c7: ['P', 'Q', 'A'], c8: ['P', 'Q', 'A'], c9: ['P', 'Q', 'A'], c10: ['Y', 'P', 'Q'], c11: ['P', 'Q', 'A'], c12: ['Y', 'P', 'Q'], c13: ['A', 'X', 'B', 'C'], c14: ['Y', 'P', 'Q'], c15: ['Y', 'P'], c16: ['A'], c17: ['A', 'X', 'B'], c18: ['C'], c19: ['X'], c20: ['C'], c21: ['X'], c22: ['P', 'Q', 'A'], c23: ['A', 'X', 'B'], c24: ['A', 'X', 'B'] };
-      const names = { c1: 'Road trip', c2: 'Quiet hours', c3: 'Long drive', c4: 'Streamed', c5: 'Slow sources', c6: 'Twice', c7: 'Moved meanwhile', c8: 'Other names', c9: 'Moved twice', c10: 'Swapped', c11: 'Slow other names', c12: 'Added meanwhile', c13: 'Turned round', c14: 'Moved under the focus', c15: 'All swapped', c16: 'Replaced twice', c17: 'Other names moved', c18: 'Back and changed', c19: 'Back to Xylo', c20: 'Back and forth', c21: 'Back, then off again', c22: 'Other names reordered', c23: 'Moved before the read', c24: 'Moved before a slow read' };
+      const lists = { c1: ['A', 'X', 'B', 'A'], c2: ['C'], c3: ['B', 'X'], c4: ['P', 'Q', 'A'], c5: ['A', 'X', 'B'], c6: ['P', 'Q', 'P'], c7: ['P', 'Q', 'A'], c8: ['P', 'Q', 'A'], c9: ['P', 'Q', 'A'], c10: ['Y', 'P', 'Q'], c11: ['P', 'Q', 'A'], c12: ['Y', 'P', 'Q'], c13: ['A', 'X', 'B', 'C'], c14: ['Y', 'P', 'Q'], c15: ['Y', 'P'], c16: ['A'], c17: ['A', 'X', 'B'], c18: ['C'], c19: ['X'], c20: ['C'], c21: ['X'], c22: ['P', 'Q', 'A'], c23: ['A', 'X', 'B'], c24: ['A', 'X', 'B'], c25: ['A', 'X', 'B'], c26: ['A', 'X', 'B'], c27: ['P', 'Q', 'A'] };
+      const names = { c1: 'Road trip', c2: 'Quiet hours', c3: 'Long drive', c4: 'Streamed', c5: 'Slow sources', c6: 'Twice', c7: 'Moved meanwhile', c8: 'Other names', c9: 'Moved twice', c10: 'Swapped', c11: 'Slow other names', c12: 'Added meanwhile', c13: 'Turned round', c14: 'Moved under the focus', c15: 'All swapped', c16: 'Replaced twice', c17: 'Other names moved', c18: 'Back and changed', c19: 'Back to Xylo', c20: 'Back and forth', c21: 'Back, then off again', c22: 'Other names reordered', c23: 'Moved before the read', c24: 'Moved before a slow read', c25: 'Late answer of an older draw', c26: 'Late answer over an error', c27: 'Late answer that fits' };
       const hold = {}; const deletes = []; const asks = [];
       // (`fresh`: the held GET answers with the list as it is when released)
       const gate = (key, fail, fresh) => { let open; const p = new Promise((res) => { open = res; }); hold[key] = { p, fail, fresh }; return open; };
       let socket = null;
       await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
-      await page.route(/\/v1\/playlists\/(c1|c2|c3|c4|c5|c6|c7|c8|c9|c10|c11|c12|c13|c14|c15|c16|c17|c18|c19|c20|c21|c22|c23|c24)(\/.*)?$/, async (r) => {
+      await page.route(/\/v1\/playlists\/(c1|c2|c3|c4|c5|c6|c7|c8|c9|c10|c11|c12|c13|c14|c15|c16|c17|c18|c19|c20|c21|c22|c23|c24|c25|c26|c27)(\/.*)?$/, async (r) => {
         const u = new URL(r.request().url()); const m = r.request().method();
         const [, , , id, ...rest] = u.pathname.split('/'); const sub = rest.join('/');
         if (m === 'DELETE' && sub.startsWith('items/')) { const k = Number(sub.split('/')[1]); deletes.push(k); lists[id].splice(k, 1); return json(r, {}); }
@@ -669,6 +669,46 @@ const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/jso
           check(await settled(['Xylo', 'Alpha', 'Bravo']) && JSON.stringify(lists[id]) === '["X","A","B"]', `${width}: then the list shows as the node has it, every song still there (${await order()}, server ${lists[id]})`);
           const alphaRm = await page.evaluate(() => { const b = [...document.querySelectorAll('#plsongs [data-rm]')].find((x) => /Alpha/.test(x.getAttribute('aria-label') || '')); return b ? b.dataset.rm : null; });
           check(alphaRm === '1', `${width}: and Alpha's × is for place 1, where the node has it (${alphaRm})`);
+        }
+
+        // 12n. As the late one of 12m, but the page was drawn again meanwhile, with an answer of its own:
+        // the older draw's answer, for a list moved since, holds the rows, and the read it asks for
+        // ends that hold (that newer draw read before the hold, so it can't)
+        {
+          const releasePf = gate('c25/play-from', false, true); const asked = asks.length;
+          await goPl('c25');
+          await until(async () => JSON.stringify(await order()) === '["Alpha","Xylo","Bravo"]' && (await page.locator('#plsongs .srcchip.wait').count()) === 3, 5000);
+          socket.send(JSON.stringify({ type: 'library_changed' }));
+          check(await until(async () => asks.slice(asked).filter((x) => x === 'c25/play-from').length === 2 && (await page.locator('#plsongs .srcchip.wait').count()) === 0, 5000), `${width}: drawn again meanwhile, with its own answer (${asks.slice(asked)})`);
+          lists.c25 = ['X', 'A', 'B'];
+          releasePf();
+          check(await settled(['Xylo', 'Alpha', 'Bravo']) && !(await inertNow()), `${width}: an older draw's late answer for a moved list: read again, and the rows take presses (${await order()}, inert ${await inertNow()})`);
+          // The same, the newer draw having ended in Try again: that stays, with its focus
+          const releasePf2 = gate('c26/play-from', false, true);
+          await goPl('c26');
+          await until(async () => JSON.stringify(await order()) === '["Alpha","Xylo","Bravo"]' && (await page.locator('#plsongs .srcchip.wait').count()) === 3, 5000);
+          gate('c26', true)(); // (the next read of it fails)
+          socket.send(JSON.stringify({ type: 'library_changed' }));
+          await page.waitForSelector('#navretry'); await page.focus('#navretry');
+          lists.c26 = ['X', 'A', 'B']; const asked2 = asks.length;
+          const answered = page.waitForResponse((r) => r.url().includes('/playlists/c26/play-from'));
+          releasePf2(); await answered; await sleep(400);
+          const at = await page.evaluate(() => document.activeElement && document.activeElement.id);
+          check(at === 'navretry' && !asks.slice(asked2).includes('c26'), `${width}: an older draw's late answer leaves the newer one's Try again (focus on ${at}, asked ${asks.slice(asked2)})`);
+        }
+
+        // 12o. And one that fits the list fills the chips, though the newer draw still waits for its own
+        {
+          const first = gate('c27/play-from'); const asked = asks.length;
+          await goPl('c27');
+          await until(async () => (await order()).length === 3 && (await page.locator('#plsongs .srcchip.wait').count()) === 3, 5000);
+          check(asks.slice(asked).filter((x) => x === 'c27/play-from').length === 1, `${width}: a slow collection is drawn while it asks where its songs play`);
+          const second = gate('c27/play-from');
+          socket.send(JSON.stringify({ type: 'library_changed' }));
+          check(await until(async () => asks.slice(asked).filter((x) => x === 'c27/play-from').length === 2, 5000), `${width}: a slow collection drawn again asks where its songs play once more`);
+          first();
+          check(await settled(['Papa', 'Quebec', 'Alpha']), `${width}: an older draw's answer that fits is shown while the newer one waits (${await order()}, ${await page.locator('#plsongs .srcchip.wait').count()} waiting)`);
+          second();
         }
 
         // 13. The same other names, each answer slower than the 1.2 s wait: still asked at most twice

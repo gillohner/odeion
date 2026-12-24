@@ -528,24 +528,18 @@
       if (keep && cur && lostFocus()) cur.focus({ preventScroll: true });
       return keep;
     }
-    let acted = false;
-    const mark = (e) => {
-      const btn = e.target instanceof Element && e.target.closest('[data-spl], [data-scpl], [data-tpl]');
-      if (!e.repeat && btn !== b && !(btn && attr && btn.getAttribute(attr) === String(id))) acted = true;
-    };
-    if (had) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+    const act = watchAct(had, attr ? `[${attr}="${CSS.escape(String(id))}"]` : b);
     importing.add(key); b.disabled = true; matches().forEach((x) => { x.disabled = true; });
     try { const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`); state.playlists = await api('GET', '/playlists'); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`); }
     catch (e) { toast(e.message, 'error'); }
     finally {
-      if (had) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
-      importing.delete(key); b.disabled = false;
+      act.stop(); importing.delete(key); b.disabled = false;
       matches().forEach((x) => { x.disabled = false; });
       const cur = curBtn();
-      if (had && !acted && gen === navGen && cur && lostFocus()) cur.focus({ preventScroll: true });
+      if (had && !act.acted() && gen === navGen && cur && lostFocus()) cur.focus({ preventScroll: true });
     }
     const cur = curBtn();
-    return !!(had && !acted && gen === navGen && (!cur || document.activeElement === cur || lostFocus()));
+    return !!(had && !act.acted() && gen === navGen && (!cur || document.activeElement === cur || lostFocus()));
   };
   // Theme: System (no attribute), or Light/Dark kept in this browser (index.html applies it early).
   const themePref = () => { try { return localStorage.getItem('pm.theme') || 'system'; } catch { return 'system'; } };

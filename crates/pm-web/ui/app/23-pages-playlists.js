@@ -315,8 +315,10 @@
           // (a slow answer asked after the read that doesn't fit marks the next draw's read the same way.
           // One asked before the read that doesn't fit, dropped above, holds the rows too: the list
           // changed between the two, and which came first isn't known, so the rows on screen may go by
-          // places the node no longer has. The read it asks for ends the hold, plWrite)
-          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (here && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (here && !drawStale()) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
+          // places the node no longer has. The read it asks for ends the hold, plWrite. All this also when a
+          // newer draw came meanwhile, but only with the rows on screen: where that draw ended in Try again,
+          // or in a collection that is gone, that stays)
+          if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; const rows = here && !!$('#plsongs', main); if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (rows && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (rows) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
           state.itemTitle = d.summary.name;
           // Each song as it plays here: the library file, a service, or unavailable (play_from.rs).
           // (a song listed twice: its k-th copy takes the earlier answer's k-th copy, each place its own pin)
@@ -498,8 +500,9 @@
           const deleteCollection = async () => {
             try {
               await api('DELETE', `/playlists/${d.summary.id}`);
+              state.playlists = state.playlists.filter((p) => p.id !== d.summary.id); // (Add to collection… lists these)
               toast('Collection deleted');
-              if (state.view === 'playlist' && state.viewArg === plId) setView('playlists');
+              if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render();
               return true;
             } catch (er) {
               toast(er.message, 'error');

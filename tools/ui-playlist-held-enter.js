@@ -37,7 +37,7 @@ async function run(browser, width, android) {
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
   const lists = { h1: ['A', 'B', 'C', 'D', 'E'], h2: ['A'], h3: [], h4: ['A', 'B'] };
   const locals = { h1: [], h2: ['F', 'G'], h3: ['F', 'G'], h4: [] };
-  const writes = [];
+  const writes = []; const gone = new Set();
   let delFail = false; let delHold = null; let delCalls = 0;
   await page.route('**/v1/pubky', (r) => json(r, { user: null, sync: { running: false } }));
   await page.route('**/v1/storage', (r) => json(r, { homeserver: { mode: 'none' }, saving: { state: 'saved' } }));
@@ -46,13 +46,13 @@ async function run(browser, width, android) {
     const [, , , id, ...rest] = u.pathname.split('/'); const sub = rest.join('/');
     if (m === 'DELETE' && sub.startsWith('items/')) { const k = Number(sub.split('/')[1]); writes.push(`${id} DELETE ${k}`); lists[id].splice(k, 1); return json(r, {}); }
     if (m === 'DELETE' && sub.startsWith('local/')) { const k = Number(sub.split('/')[1]); writes.push(`${id} DELETE local ${k}`); locals[id].splice(k, 1); return json(r, {}); }
-    if (m === 'DELETE' && !sub) { delCalls++; if (delHold) await delHold; if (delFail) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver unreachable' }) }); writes.push(`${id} DELETE collection`); return json(r, {}); }
+    if (m === 'DELETE' && !sub) { delCalls++; if (delHold) await delHold; if (delFail) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver unreachable' }) }); writes.push(`${id} DELETE collection`); gone.add(id); return json(r, {}); }
     if (m !== 'GET') { writes.push(`${id} ${m} ${sub}`); return r.fallback(); }
     if (sub === 'play-from') return json(r, pfOf(lists[id]));
     if (!sub) return json(r, detailOf(id, lists[id], locals[id]));
     return r.fallback();
   });
-  await page.route('**/v1/playlists', (r) => (r.request().method() === 'GET' ? json(r, Object.keys(NAMES).map((id) => sum(id, lists[id].length + locals[id].length))) : r.fallback()));
+  await page.route('**/v1/playlists', (r) => (r.request().method() === 'GET' ? json(r, Object.keys(NAMES).filter((id) => !gone.has(id)).map((id) => sum(id, lists[id].length + locals[id].length))) : r.fallback()));
   const all = () => page.evaluate(() => [...document.querySelectorAll('#plsongs .srow, #pllocal .srow')].map((row) => row.querySelector('.name').textContent.trim().split(/\s/)[0]).join(','));
   const focused = () => page.evaluate(() => {
     const a = document.activeElement; const row = a && a.closest && a.closest('#plsongs .srow, #pllocal .srow');
@@ -180,27 +180,58 @@ async function run(browser, width, android) {
     check(!deletes('h4').length, `${tag}: the collection isn't deleted (${deletes('h4').join('; ') || 'nothing sent'})`);
     await page.screenshot({ path: path.join(SHOTS, `${tag}-delete-held.png`) });
 
-    if (await del.isVisible().catch(() => false)) {
-      // 6. Failed confirm disarms Delete immediately, and navigating away while DELETE is in flight isn't hijacked back to /playlists
-      await until(async () => !/Really delete/.test(await del.textContent()), 4000);
-      await del.click();
-      check(await until(async () => /Really delete/.test(await del.textContent()), 1000), `${tag}: Delete arms on first click`);
-      delFail = true; delCalls = 0;
-      await del.click();
-      check(await until(async () => delCalls === 1 && await page.evaluate(() => { const b = document.querySelector('#pldel'); return !!b && !b.dataset.armed && !/Really delete/.test(b.textContent) && !b.hasAttribute('aria-busy'); }), 800), `${tag}: failed Delete disarms back to Delete immediately`);
-      delFail = false;
-      let releaseDel; delHold = new Promise((res) => { releaseDel = res; });
-      await del.click();
-      check(await until(async () => /Really delete/.test(await del.textContent()), 1000), `${tag}: Delete arms again`);
-      await del.click();
-      await until(async () => await page.evaluate(() => !!document.querySelector('#pldel[aria-busy="true"]')), 2000);
-      await page.click('.nav-item[data-view="tracks"]');
-      await until(() => page.evaluate(() => location.pathname === '/tracks'), 3000);
-      releaseDel(); delHold = null;
-      check(await until(async () => deletes('h4').includes('h4 DELETE collection'), 3000), `${tag}: collection delete finishes`);
-      await sleep(150);
-      check(await page.evaluate(() => location.pathname === '/tracks'), `${tag}: navigating away while Delete is in flight stays on /tracks`);
+    // 6. Delete, for real: one that fails leaves the button as it was, at once; and a page opened
+    // while it is on its way stays (it was taken back to Collections), where the collection isn't
+    // offered any more in Add to collection…
+    const toastSays = (t) => until(() => page.evaluate((x) => (document.querySelector('#toast')?.textContent || '').includes(x), t), 8000);
+    // (a dialog just closed takes its history entry away first)
+    const settledHistory = () => until(() => page.evaluate(() => !document.querySelector('dialog[open]') && !history.state?.transient));
+    const goTo = async (v) => { await settledHistory(); await page.evaluate((x) => { const st = { v: x }; history.pushState(st, '', `/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, v); };
+    const wide = await del.isVisible().catch(() => false);
+    check(wide === !phone, `${tag}: Delete beside Play ${phone ? 'is in the ⋯ menu' : 'shows'}`);
+    // (your collections known to the page, as after a visit there)
+    await goTo('playlists'); await page.waitForSelector('#main [data-pl="h4"]');
+    check(await open('h4', 'Alpha,Bravo'), `${tag}: the collection opens again`);
+    // (both presses in one go: on a slow machine more than the 3 s can pass between two calls)
+    const askDelete = async () => {
+      if (wide) { await page.evaluate(async () => { const b = document.querySelector('#pldel'); b.click(); await new Promise((r) => setTimeout(r, 0)); b.click(); }); return; }
+      await page.locator('#plmore').click();
+      await page.locator('.popover.menu .pop-item', { hasText: 'Delete collection' }).click();
+      await page.locator('dialog[open] .choice.primary').click();
+    };
+    delFail = true; delCalls = 0;
+    await askDelete();
+    check(await toastSays('homeserver unreachable'), `${tag}: a Delete that fails says why`);
+    if (wide) {
+      // (read in the page as the error is said, so a slow machine can't let the button's 3 s pass)
+      const b = await page.evaluate(() => { const x = document.querySelector('#pldel'); return { armed: !!x.dataset.armed, text: x.textContent.trim(), ms: Math.round(performance.now()) }; });
+      check(!b.armed && b.text === 'Delete', `${tag}: and the button asks again from the start (${JSON.stringify(b)})`);
     }
+    check(delCalls === 1 && await page.evaluate(() => location.pathname) === '/playlist/h4', `${tag}: the collection stays open (${delCalls} sent)`);
+    delFail = false; delCalls = 0;
+    let releaseDel; delHold = new Promise((res) => { releaseDel = res; });
+    await askDelete();
+    check(await until(async () => delCalls === 1, 5000), `${tag}: Delete sent once more (${delCalls})`);
+    await goTo('tracks'); await page.waitForSelector('#main .track [data-act="more"]');
+    releaseDel(); delHold = null;
+    check(await toastSays('Collection deleted'), `${tag}: deleted while Songs is open`);
+    check(await page.evaluate(() => location.pathname) === '/tracks', `${tag}: Songs stays open (${await page.evaluate(() => location.pathname)})`);
+    await page.locator('#main .track [data-act="more"]').first().click();
+    await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
+    await page.waitForSelector('dialog[open] [data-ppi]');
+    const offered = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi] .name')].map((x) => x.textContent.trim()));
+    check(offered.length === 3 && !offered.includes(NAMES.h4), `${tag}: Add to collection… no longer offers it (${offered.join(', ')})`);
+    await page.keyboard.press('Escape');
+    // (Collections itself opened meanwhile, its list read before the node had deleted it)
+    await settledHistory();
+    await page.evaluate(() => { const st = { v: 'playlist', arg: 'h2' }; history.pushState(st, '', '/playlist/h2'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });
+    check(await until(async () => (await page.textContent('main h1').catch(() => '')) === NAMES.h2 && await page.locator('#plmore').isVisible(), 5000), `${tag}: another collection opens`);
+    delCalls = 0; delHold = new Promise((res) => { releaseDel = res; });
+    await askDelete();
+    await until(async () => delCalls === 1, 5000);
+    await goTo('playlists'); await page.waitForSelector('#main [data-pl="h2"]');
+    releaseDel(); delHold = null;
+    check(await until(async () => (await page.locator('#main [data-pl="h2"]').count()) === 0 && (await page.locator('#main [data-pl="h1"]').count()) === 1, 5000), `${tag}: Collections, opened meanwhile, drops it from its list`);
 
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tag}: no sideways overflow`);
     check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);

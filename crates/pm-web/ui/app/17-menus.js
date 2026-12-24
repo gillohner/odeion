@@ -225,8 +225,12 @@
     const place = async () => {
       try {
         if (!keyedLast) return;
-        while (lastDrawing && lastDrawing.on) await lastDrawing.done.catch(() => {});
-        if (view === 'favourites' && state.view === 'favourites' && state.favOther) await state.favOther.catch(() => {});
+        // (From other services is read after the page is drawn; the page drawn again meanwhile reads it anew)
+        for (let p = null; ;) {
+          while (lastDrawing && lastDrawing.on) await lastDrawing.done.catch(() => {});
+          if (view !== 'favourites' || state.view !== 'favourites' || !state.favOther || state.favOther === p) break;
+          p = state.favOther; await p.catch(() => {});
+        }
         while (view === 'library' && state.view === 'library' && state.mineSt && state.mineSt.loadP) { const p = state.mineSt.loadP; await p.catch(() => {}); if (!state.mineSt || state.mineSt.loadP === p) break; }
       } finally { act.stop(); }
       if (!keyedLast || act.acted() || navGen !== gen || !lostFocus()) return;

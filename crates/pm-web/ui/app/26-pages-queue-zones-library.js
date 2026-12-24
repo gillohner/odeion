@@ -398,23 +398,21 @@
           return (async () => {
             const hadFocus = document.activeElement === bt;
             const gen = navGen;
-            let acted = false;
-            const mark = (e) => { if (!e.repeat && !(e.target instanceof Element && e.target.closest('#bulktag'))) acted = true; };
-            if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+            const act = watchAct(hadFocus, '#bulktag');
             state.bulkTagBusy = true;
             const bo0 = $('#bulkout', main); if (bo0) bo0.textContent = '';
             try {
               const r = await api('POST', '/tags/bulk', { label });
               const bo = state.view === 'library' && (!state.viewArg || state.viewArg === 'mine') && $('#bulkout', main);
-              if (bo) bo.textContent = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`;
+              const said = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`;
+              if (bo) bo.textContent = said; else toast(said);
             } catch (e) { toast(e.message, 'error'); }
             finally {
-              if (hadFocus) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
-              state.bulkTagBusy = false;
+              act.stop(); state.bulkTagBusy = false;
               const curBt = $('#bulktag', main);
               if (curBt) {
                 if (curBt !== bt) { curBt.removeAttribute('aria-busy'); curBt.removeAttribute('aria-disabled'); curBt.classList.remove('is-busy', 'is-spinning'); }
-                if (hadFocus && !acted && gen === navGen && lostFocus()) curBt.focus({ preventScroll: true });
+                if (hadFocus && !act.acted() && gen === navGen && lostFocus()) curBt.focus({ preventScroll: true });
               }
             }
           })();
