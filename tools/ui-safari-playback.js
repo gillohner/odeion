@@ -87,6 +87,8 @@ function createLocalNode() {
     head15mBytesSent: 0,
     holdHttpTrack8: false,
     releaseHttpTrack8: null,
+    holdLiveTrack2: false,
+    releaseLiveTrack2: null,
     corruptHttpStarted: false,
     abortedPreloads: [],
     aheadMode: new Map(), // trackId -> 'html' | 'empty' | 'corrupt' | 'head15m' | 'wav20m' | 'slow'
@@ -233,6 +235,16 @@ function createLocalNode() {
         };
         req.on('close', onAbort);
         res.on('close', onAbort);
+        return;
+      }
+      if (tid === 2 && ahead !== '1' && state.holdLiveTrack2) {
+        state.releaseLiveTrack2 = () => {
+          state.releaseLiveTrack2 = null;
+          if (!res.destroyed && !res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'private, no-store', 'content-length': String(wavNext.length) });
+            res.end(wavNext);
+          }
+        };
         return;
       }
       if (tid === 8 && ahead !== '1' && state.holdHttpTrack8) {
@@ -500,9 +512,9 @@ function createLocalNode() {
 
       // Wait for natural ended -> swaps single <audio> synchronously onto preloaded blob: URL in the same ended turn
       const swappedToTrack2 = await until(async () => page.evaluate(() => {
-        const a = document.querySelector('#browser');
         const n = window.pmPlayer.now();
-        return n.index === 1 && a && a.src.startsWith('blob:') && window.__swapInSameEndedTurn && window.__playEvents.some((e) => e.src.startsWith('blob:')) ? a.src : null;
+        const ev = window.__playEvents.find((e) => e.src.startsWith('blob:'));
+        return n.index === 1 && window.__swapInSameEndedTurn && ev ? ev.src : null;
       }), 8000);
       const swapSameTurn = await page.evaluate(() => window.__swapInSameEndedTurn);
       const t2HitsAfterEnd = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file');
@@ -552,6 +564,7 @@ function createLocalNode() {
         `Part 2 c4 [${ENGINE}]: seek after queue end (src=${srcBeforeEmptySeek}) does not carry into next song start (startAt=${freshPlayEvt?.time})`);
 
       // Play after end-of-queue replays via HTTP without extra history, and (FIX9 #3) seek on empty src after blob end keeps seek target on Play
+      const histBeforeT401Play = srv.historyPosts.filter((h) => h.body?.track_id === 4).length;
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 401, uri: 'track:4', track_id: 4, title: 'Track Four Blob End', duration_ms: 5000 },
@@ -559,6 +572,7 @@ function createLocalNode() {
       const t401Swapped = await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:')), 8000);
       await page.evaluate(() => { const a = document.querySelector('#browser'); a.dispatchEvent(new Event('ended')); });
       const end401Revoked = await until(() => page.evaluate(() => !document.querySelector('#browser').getAttribute('src')), 4000);
+      await until(() => srv.historyPosts.filter((h) => h.body?.track_id === 4).length >= histBeforeT401Play + 2, 2000);
       const histBeforeBlobEndReplay = srv.historyPosts.filter((h) => h.body?.track_id === 4).length;
       await page.evaluate(() => {
         window.__playEvents = [];
@@ -745,11 +759,12 @@ function createLocalNode() {
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 403, uri: 'track:4', track_id: 4, title: 'Track Four Early Play', duration_ms: 5000 },
       ]);
-      await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:')), 8000);
+      const blobReadyForEarly = await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:')), 8000);
       await page.click('#toggle'); // Pause on active blob
+      let earlyErrHttp = null;
       await page.evaluate(() => {
         const a = document.querySelector('#browser');
-        const origPlay = a.play.bind(a);
+        window.__origAudioPlayEarly = a.play.bind(a);
         window.__playEvents = [];
         let rejectOnce = true;
         a.play = () => {
@@ -757,16 +772,23 @@ function createLocalNode() {
             rejectOnce = false;
             return Promise.reject(new DOMException('cannot decode yet', 'NotSupportedError'));
           }
-          return origPlay();
+          return window.__origAudioPlayEarly();
         };
       });
-      await page.click('#toggle'); // Resume while a.error is still null -> NotSupportedError catch falls back to HTTP
-      const earlyErrHttp = await until(() => page.evaluate(() => {
-        const a = document.querySelector('#browser');
-        return a && /\/v1\/library\/tracks\/4\/file/.test(a.getAttribute('src') || '') && window.__playEvents.some((e) => /\/v1\/library\/tracks\/4\/file/.test(e.src));
-      }), 4000);
-      check(!!earlyErrHttp,
-        `Part 2 [${ENGINE}]: Play on broken blob before audio.error populates falls back to HTTP on NotSupportedError`);
+      try {
+        await page.click('#toggle'); // Resume while a.error is still null -> NotSupportedError catch falls back to HTTP
+        earlyErrHttp = await until(() => page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          return a && /\/v1\/library\/tracks\/4\/file/.test(a.getAttribute('src') || '') && window.__playEvents.some((e) => /\/v1\/library\/tracks\/4\/file/.test(e.src));
+        }), 4000);
+      } finally {
+        await page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          if (window.__origAudioPlayEarly) { a.play = window.__origAudioPlayEarly; window.__origAudioPlayEarly = null; }
+        });
+      }
+      check(!!blobReadyForEarly && !!earlyErrHttp,
+        `Part 2 [${ENGINE}]: Play on broken blob before audio.error populates falls back to HTTP on NotSupportedError (blob=${!!blobReadyForEarly}, http=${!!earlyErrHttp})`);
 
       // c3 + d4: 5 s Track 4 first -> preloaded 5 s Track 4 (id: 402) breaks mid-song -> picks up from HTTP URL, and browserSeek during due pickup also switches off blob: to HTTP URL
       await page.evaluate((q) => window.pmPlayer.play(q), [
@@ -824,8 +846,11 @@ function createLocalNode() {
       // Toggle shuffle -> revokes preload
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="shuffle"]');
-      const createdBeforeShuf = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await page.evaluate((q) => window.pmPlayer.play(q), [
+      const createdBeforeShuf = await page.evaluate((q) => {
+        const n = window.__blobUrlsCreated.length;
+        window.pmPlayer.play(q);
+        return n;
+      }, [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
         { id: 1, uri: 'track:1', track_id: 1, title: 'Track One', duration_ms: 800 },
@@ -934,12 +959,21 @@ function createLocalNode() {
       await until(() => srv.hits.slice(hitsBeforeNextSkip).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="next"]');
-      await page.click('#nowplaying [data-npt="next"]');
-      const abortedOnNext = await until(() => srv.abortedPreloads.includes(2), 3000);
-      const t2LiveAfterNext = await until(() => {
-        const arr = srv.hits.slice(hitsBeforeNextSkip).filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead !== '1');
-        return arr.length >= 1 ? arr : null;
-      }, 3000);
+      srv.holdLiveTrack2 = true;
+      let abortedOnNext = null;
+      let t2LiveAfterNext = null;
+      try {
+        await page.click('#nowplaying [data-npt="next"]');
+        // Preload must cancel immediately on skip even while Track 2 live HTTP headers are still held (networkState === 2)
+        abortedOnNext = await until(() => srv.abortedPreloads.includes(2), 2500);
+        t2LiveAfterNext = await until(() => {
+          const arr = srv.hits.slice(hitsBeforeNextSkip).filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead !== '1');
+          return arr.length >= 1 ? arr : null;
+        }, 3000);
+      } finally {
+        srv.holdLiveTrack2 = false;
+        if (srv.releaseLiveTrack2) srv.releaseLiveTrack2();
+      }
       await sleep(80);
       const t2LiveCount = srv.hits.slice(hitsBeforeNextSkip).filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead !== '1').length;
       check(!!abortedOnNext && !!t2LiveAfterNext && t2LiveCount === 1,
@@ -968,7 +1002,9 @@ function createLocalNode() {
       srv.holdHttpTrack8 = false;
       if (srv.releaseHttpTrack8) srv.releaseHttpTrack8();
       const rowSwitched = await until(() => page.evaluate(() => window.pmPlayer.now().index === 2 && /\/v1\/library\/tracks\/8\/file/.test(window.pmPlayer.now().src)), 3000);
-      check(!!abortedOnRow && !!rowSwitched, `Part 2 [${ENGINE}]: tapping 3rd song row mid-preload cancels slow preload (${!!abortedOnRow}, asked=${!!rowPreAsked}) and plays 3rd song`);
+      await sleep(80);
+      const t8LiveCount = srv.hits.slice(hitsBeforeRowSkip).filter((h) => h.path === '/v1/library/tracks/8/file' && h.ahead !== '1').length;
+      check(!!abortedOnRow && !!rowSwitched && t8LiveCount === 1, `Part 2 [${ENGINE}]: tapping 3rd song row mid-preload cancels slow preload (${!!abortedOnRow}, asked=${!!rowPreAsked}) and plays 3rd song (${t8LiveCount} live req)`);
 
       // FIX9 #1 (browserSeek): partway-buffered song [2.0..5.0] keeps preload on seek inside [2.0..5.0], cancels preload on seek before buffered range
       srv.abortedPreloads.length = 0;
@@ -990,14 +1026,18 @@ function createLocalNode() {
       const abortedInsideBuf = srv.abortedPreloads.includes(2);
       await page.mouse.click(seekBoxPartway.x + seekBoxPartway.width * 0.1, seekBoxPartway.y + seekBoxPartway.height / 2); // ~0.5 s (outside [2.0..5.0])
       const abortedOutsideBuf = await until(() => srv.abortedPreloads.includes(2), 3000);
+      const t2AheadCountSeek = srv.hits.slice(hitsBeforeSeekClear).filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1').length;
+      // Pause and remove faked buffered before closing so no extra Track 2 preload can bleed into the Zone change step
+      await page.click('#nowplaying [data-npt="toggle"]');
+      await page.waitForFunction(() => document.querySelector('#browser')?.paused === true);
       await page.keyboard.press('Escape');
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
       await page.evaluate(() => { delete document.querySelector('#browser').buffered; });
-      check(!abortedInsideBuf && !!abortedOutsideBuf,
-        `Part 2 [${ENGINE}]: seek inside buffered [2..5s] keeps preload (aborted=${abortedInsideBuf}), seek before buffered cancels preload (aborted=${!!abortedOutsideBuf})`);
+      await sleep(80);
+      check(!abortedInsideBuf && !!abortedOutsideBuf && t2AheadCountSeek === 1,
+        `Part 2 [${ENGINE}]: seek inside buffered [2..5s] keeps preload (aborted=${abortedInsideBuf}), seek before buffered cancels preload (aborted=${!!abortedOutsideBuf}, ahead=${t2AheadCountSeek})`);
 
       // 3) Zone switch mid-preload (navigate to Zones first so clicking [data-zsel="z1"] hits directly without navigation delay)
-      srv.abortedPreloads.length = 0;
       await page.click('.bnav[data-bnav="zones"]');
       await page.waitForSelector('[data-zsel="z1"]');
       const hitsBeforeZoneAbort = srv.hits.length;
@@ -1005,7 +1045,8 @@ function createLocalNode() {
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Slow', duration_ms: 800 },
       ]);
-      await until(() => srv.hits.slice(hitsBeforeZoneAbort).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      const zonePreAsked = await until(() => srv.hits.slice(hitsBeforeZoneAbort).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      srv.abortedPreloads.length = 0;
       const pickZoneCard = async (id) => {
         const picked = await until(() => page.evaluate((z) => {
           const b = document.querySelector(`[data-zsel="${z}"]`);
@@ -1016,14 +1057,17 @@ function createLocalNode() {
       };
       await pickZoneCard('z1');
       const abortedOnZone = await until(() => srv.abortedPreloads.includes(2), 3000);
-      check(!!abortedOnZone, `Part 2 [${ENGINE}]: Zone change mid-preload cancels reader/request on server`);
+      check(!!zonePreAsked && !!abortedOnZone, `Part 2 [${ENGINE}]: Zone change mid-preload cancels reader/request on server (asked=${!!zonePreAsked}, aborted=${!!abortedOnZone})`);
       srv.aheadMode.delete(2);
       await pickZoneCard('browser');
       await sleep(100);
 
       // Pause clears already-ready preloaded blob too
-      const createdBeforePause = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await page.evaluate((q) => window.pmPlayer.play(q), [
+      const createdBeforePause = await page.evaluate((q) => {
+        const n = window.__blobUrlsCreated.length;
+        window.pmPlayer.play(q);
+        return n;
+      }, [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
       ]);
@@ -1036,8 +1080,11 @@ function createLocalNode() {
         `Part 2 [${ENGINE}]: Pause revokes ready preloaded blob (${revokedBeforePause} -> ${revokedAfterPause})`);
 
       // Switching zone away from "This browser" revokes ready preloaded blob
-      const createdBeforeZone = await page.evaluate(() => window.__blobUrlsCreated.length);
-      await page.evaluate((q) => window.pmPlayer.play(q), [
+      const createdBeforeZone = await page.evaluate((q) => {
+        const n = window.__blobUrlsCreated.length;
+        window.pmPlayer.play(q);
+        return n;
+      }, [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two', duration_ms: 800 },
       ]);
