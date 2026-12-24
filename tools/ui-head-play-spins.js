@@ -249,8 +249,9 @@ const watchSpins = () => {
           await page.evaluate(() => { window.__spins = []; });
           const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/[1-6]$/.test(h.v) && h.at >= t0).length;
           await page.click('#shplay');
-          // (Old 2 playing, before the reads are all in: a slow runner whose Old 1 ended late tries again)
-          const old2 = await page.waitForFunction(() => /\/tracks\/102\/file/.test(document.querySelector('audio').getAttribute('src') || '') && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0, null, { timeout: 4000 }).then(() => true, () => false);
+          // (Old 2 playing, before the reads are all in: a slow runner whose Old 1 ended late tries again.
+          // Its place in the old queue says so, not its address: a song read ahead plays from a blob:)
+          const old2 = await page.waitForFunction(() => pmPlayer.now().index === 1 && pmPlayer.queue()[1].uri === 'track:102' && /\/tracks\/102\/file|^blob:/.test(document.querySelector('audio').getAttribute('src') || '') && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0, null, { timeout: 4000 }).then(() => true, () => false);
           const mid = await page.evaluate(() => ({ spin: document.querySelector('#shplay').classList.contains('starting'), wait: document.querySelector('.player .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
           const early = !asked;
           if (!old2 || !early) { if (n < 3) { again = true; continue; } }
