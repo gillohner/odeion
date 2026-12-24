@@ -326,19 +326,49 @@ async function auditHomeserverAndDrive(browser) {
 
     await fx.go(hs.page, '/favourites');
     await hs.page.locator('[data-hsconnect]').tap();
+    await hs.page.locator('dialog[open] h2').waitFor();
+    const hsHeadFirst = await hs.page.evaluate(() => ({
+      h2Focused: document.activeElement?.matches('dialog[open] h2[tabindex="-1"]'),
+      h2Top: document.querySelector('dialog[open] h2').getBoundingClientRect().top,
+    }));
+    check(hsHeadFirst.h2Focused && hsHeadFirst.h2Top >= 0, `360-android Connect homeserver: opens with h2[tabindex=-1] focused and in view (${JSON.stringify(hsHeadFirst)})`);
     await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
     await measure(hs.page, '360-android Connect homeserver (error)');
     const errAgainH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
     check(errAgainH >= 44, `360-android Connect homeserver (error): Try again >= 44 px (${errAgainH.toFixed(1)})`);
 
-    // Keyboard retry fails again -> old button is replaced and focus moves to the new Try again
+    // Keyboard retry fails again (held Enter fires only once) -> old button is replaced and focus moves to the new Try again
     const oldAgain = await hs.page.locator('dialog[open] [data-hsagain]').evaluateHandle((b) => b);
     await hs.page.locator('dialog[open] [data-hsagain]').focus();
-    await hs.page.keyboard.press('Enter');
+    const callsBeforeHold = hsCalls;
+    await hs.page.keyboard.down('Enter');
+    for (let k = 0; k < 4; k++) { await hs.page.keyboard.down('Enter'); await hs.page.waitForTimeout(40); }
+    await hs.page.keyboard.up('Enter');
     await hs.page.waitForFunction((b) => !b.isConnected, oldAgain, { timeout: 3000 });
-    check(hsCalls === 2 && await hs.page.evaluate(() => document.activeElement?.matches('dialog[open] [data-hsagain]')), '360-android Connect homeserver: failed keyboard retry keeps focus on new Try again');
+    await hs.page.waitForTimeout(150);
+    check(hsCalls === callsBeforeHold + 1 && await hs.page.evaluate(() => document.activeElement?.matches('dialog[open] [data-hsagain]')), `360-android Connect homeserver: held Enter on Try again sends once and keeps focus on new Try again (${hsCalls - callsBeforeHold})`);
 
-    // Keyboard retry succeeds -> QR + Open in Pubky Ring >= 44 px, includes return URLs, and receives focus
+    // Focus moved to Not now while Try again runs stays on Not now when QR/error arrives
+    let holdHsRetry = null;
+    await hs.page.route('**/v1/me/homeserver/connect', async (r) => {
+      if (holdHsRetry) await holdHsRetry;
+      return r.fallback();
+    });
+    let relHsRetry; holdHsRetry = new Promise((res) => { relHsRetry = res; });
+    await hs.page.locator('dialog[open] [data-hsagain]').focus();
+    await hs.page.keyboard.press('Enter');
+    await hs.page.locator('dialog[open] [data-hsclose]').focus();
+    relHsRetry(); holdHsRetry = null;
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    check(await hs.page.evaluate(() => document.activeElement?.hasAttribute('data-hsclose')), '360-android Connect homeserver: focus moved to Not now while Try again runs stays on Not now');
+
+    // Keyboard retry after denied keeps focus on QR button (Open in Pubky Ring >= 44 px, includes return URLs)
+    pollState = 'denied';
+    await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
+    const deniedH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
+    check(deniedH >= 44, `360-android Connect homeserver (denied): Try again >= 44 px (${deniedH.toFixed(1)})`);
+    pollState = 'pending';
+    await hs.page.locator('dialog[open] [data-hsagain]').focus();
     await hs.page.keyboard.press('Enter');
     await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
     await measure(hs.page, '360-android Connect homeserver (QR)');
@@ -355,26 +385,49 @@ async function auditHomeserverAndDrive(browser) {
     check(qrLarge.h >= 44 && !qrLarge.overflow, `360-android Connect homeserver (QR large text): no horizontal overflow (${JSON.stringify(qrLarge)})`);
     await hs.page.evaluate(() => document.documentElement.style.removeProperty('--fs-md'));
 
-    // Denied poll -> Try again >= 44 px
-    pollState = 'denied';
-    await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
-    const deniedH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
-    check(deniedH >= 44, `360-android Connect homeserver (denied): Try again >= 44 px (${deniedH.toFixed(1)})`);
-
     // Ended long before its 10 minutes (another tab asked again): it says so and asks nothing by itself
-    pollState = 'pending';
-    await hs.page.locator('dialog[open] [data-hsagain]').tap();
-    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
     const asks = hsCalls; pollState = 'expired';
     const ended = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 8000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
     check(/has ended/.test(ended) && hsCalls === asks, `360-android Connect homeserver: a request that ended early isn't asked again by itself (${hsCalls - asks} more, "${ended}")`);
-    // A failure the node says once: its reason is shown, not the second window
+
+    // A 502 followed by pending clears why so a later expiry before 9 min says "has ended", not the stale 502 message
+    pollState = 'failed';
+    await hs.page.locator('dialog[open] [data-hsagain]').tap();
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    await hs.page.waitForFunction(() => !!document.querySelector('dialog[open] [data-hsagain]'), null, { timeout: 10000 }).catch(() => {});
+    // Now run 502 -> pending -> expired on a fresh attempt
+    pollState = 'failed_once_then_pending';
+    let failedOnce = false;
+    await hs.page.route('**/v1/me/homeserver/connect/poll?*', (r) => {
+      if (pollState === 'failed_once_then_pending') {
+        if (!failedOnce) { failedOnce = true; return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'transient gateway' }) }); }
+        pollState = 'pending';
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'pending' }) });
+      }
+      return r.fallback();
+    });
+    await hs.page.locator('dialog[open] [data-hsagain]').tap();
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    await hs.page.waitForTimeout(5500); // 2s initial + 3s after 502 -> pending clears why
+    pollState = 'expired';
+    const afterPending = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 8000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
+    check(/has ended/.test(afterPending) && !/transient gateway/i.test(afterPending), `360-android Connect homeserver: 502 followed by pending clears why ("${afterPending}")`);
+
+    // After the 9th minute: expired without why auto-restarts; a 502 failure after 9 minutes says why instead of restarting
     pollState = 'pending';
     await hs.page.locator('dialog[open] [data-hsagain]').tap();
     await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    const callsBefore9m = hsCalls;
+    await hs.page.evaluate(() => { window.__origDateNow = Date.now; const off = 9 * 60 * 1000 + 5000; Date.now = () => window.__origDateNow() + off; });
+    pollState = 'expired';
+    const t9 = Date.now();
+    while (hsCalls <= callsBefore9m && Date.now() - t9 < 6000) await hs.page.waitForTimeout(100);
+    await hs.page.waitForTimeout(300);
+    check(hsCalls > callsBefore9m && await hs.page.locator('dialog[open] .qrbox .btn').isVisible(), `360-android Connect homeserver: expired after 9 min auto-restarts (${hsCalls - callsBefore9m} new)`);
     pollState = 'failed';
-    const why = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 12000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
-    check(/relay took too long/i.test(why), `360-android Connect homeserver: a failed approval says why ("${why}")`);
+    const why9m = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 12000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
+    await hs.page.evaluate(() => { if (window.__origDateNow) { Date.now = window.__origDateNow; delete window.__origDateNow; } });
+    check(/relay took too long/i.test(why9m), `360-android Connect homeserver: 502 failure after 9 min says why instead of restarting ("${why9m}")`);
     await tapEdge(hs.page, 'dialog[open] [data-hsclose]');
     await closed(hs.page);
   } finally { await hs.context.close(); }
@@ -411,20 +464,35 @@ async function auditHomeserverAndDrive(browser) {
   try {
     await drv.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
     await drv.page.setViewportSize({ width: 360, height: 640 });
+    let dfFails = 0;
     await drv.page.route('**/v1/library/drives/google/folders*', (r) => {
       const parent = new URL(r.request().url()).searchParams.get('parent');
-      if (parent === 'f1') return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Drive unavailable' }) });
+      if (parent === 'f1') { dfFails++; return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Drive unavailable' }) }); }
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'f1', name: 'Music' }]) });
     });
     await fx.go(drv.page, '/library/node');
     await drv.page.locator('[data-dr-add="google"]').tap();
     await drv.page.locator('dialog[open] [data-dfopen="0"]').waitFor();
+    const dfHeadFirst = await drv.page.evaluate(() => ({
+      h2Focused: document.activeElement?.matches('dialog[open] h2[tabindex="-1"]'),
+      h2Top: document.querySelector('dialog[open] h2').getBoundingClientRect().top,
+    }));
+    check(dfHeadFirst.h2Focused && dfHeadFirst.h2Top >= 0, `360-android A folder on Google Drive: opens with h2[tabindex=-1] focused and in view (${JSON.stringify(dfHeadFirst)})`);
     await measure(drv.page, '360-android A folder on Google Drive');
     await drv.page.screenshot({ path: path.join(SHOTS, 'after-drive-dialog.png') });
     await drv.page.locator('dialog[open] [data-dfopen="0"]').tap();
     await drv.page.locator('dialog[open] [data-dfretry]').waitFor();
     const dfRetryH = await drv.page.locator('dialog[open] [data-dfretry]').evaluate((b) => b.getBoundingClientRect().height);
     check(dfRetryH >= 44, `360-android A folder on Google Drive (error): Try again >= 44 px (${dfRetryH.toFixed(1)})`);
+    const oldDfRetry = await drv.page.locator('dialog[open] [data-dfretry]').evaluateHandle((b) => b);
+    await drv.page.locator('dialog[open] [data-dfretry]').focus();
+    const dfBeforeHold = dfFails;
+    await drv.page.keyboard.down('Enter');
+    for (let k = 0; k < 4; k++) { await drv.page.keyboard.down('Enter'); await drv.page.waitForTimeout(40); }
+    await drv.page.keyboard.up('Enter');
+    await drv.page.waitForFunction((b) => !b.isConnected, oldDfRetry, { timeout: 3000 });
+    await drv.page.waitForTimeout(150);
+    check(dfFails === dfBeforeHold + 1, `360-android A folder on Google Drive: held Enter on Try again sends once (${dfFails - dfBeforeHold})`);
     await tapEdge(drv.page, 'dialog[open] [data-dfclose]');
     await closed(drv.page);
   } finally { await drv.context.close(); }
@@ -586,6 +654,24 @@ async function auditHomeserverAndDrive(browser) {
         await w.page.locator('dialog[open] #wdurl').waitFor();
         check(await w.page.evaluate(() => document.activeElement.id === 'wdurl'), `${width} px: Add a WebDAV share opens with the focus in Folder address`);
       } finally { await w.context.close(); }
+    }
+    // Back while Edit tags is fetching initial track info leaves /tracks and never opens the dialog on the previous page
+    {
+      const bt = await fx.create(browser, 360, { mobile: true, fixtures });
+      try {
+        let relEdit; const holdEdit = new Promise((res) => { relEdit = res; });
+        await bt.page.route('**/v1/library/tracks/1/edit', async (r) => { await holdEdit; return r.fallback(); });
+        await fx.go(bt.page, '/library');
+        await fx.go(bt.page, '/tracks');
+        await bt.page.locator('.track [data-act="more"]').first().tap();
+        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
+        await bt.page.goBack();
+        await bt.page.waitForFunction(() => location.pathname === '/library', null, { timeout: 3000 });
+        relEdit();
+        await bt.page.waitForTimeout(300);
+        const stay = await bt.page.evaluate(() => ({ path: location.pathname, dialogs: document.querySelectorAll('dialog[open]').length }));
+        check(stay.path === '/library' && stay.dialogs === 0, `360 phone: Back while Edit tags loads leaves /tracks without opening dialog (${JSON.stringify(stay)})`);
+      } finally { await bt.context.close(); }
     }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed; ${failed} failed`);

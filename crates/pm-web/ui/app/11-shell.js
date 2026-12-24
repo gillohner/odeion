@@ -143,14 +143,15 @@
   // back skip the page's entry and leave the page: on Android to the app's connect page, which
   // connects again and registers the phone's player once more (TASK-android-back-reregister-1111).
   const pushTransient = (layer) => {
-    // (a layer opened again while its last entry is still being popped: its own entry once that is done)
-    if (layer && selfPop && popPending) { popPending.then(() => { if (transients.some((t) => t.layer && t.open())) pushTransient(true); }); return; }
+    // (a transient opened again while its last entry is still being popped: its own entry once that is done)
+    if (selfPop && popPending) { popPending.then(() => { if (transients.some((t) => (!layer || t.layer) && t.open())) pushTransient(layer); }); return; }
     const s = history.state || {}; if (s.transient && (!layer || s.layer)) return; try { history.pushState({ ...s, transient: true, layer: !!(layer && s.transient) }, '', location.pathname + location.search); } catch { /* sandboxed */ }
   };
   // Popping is asynchronous: a page opened right after waits for it (setView), or the pop would undo it.
   // `layer`: only a layer's own entry (its layer closed, what is under it stays); otherwise once all are
   // closed, past a layer's entry too.
   const popTransient = (layer) => {
+    if (selfPop && popPending) { popPending.then(() => { if (!layer || !transients.some((t) => t.layer && t.open())) popTransient(layer); }); return; }
     const s = history.state || {};
     if (selfPop || !s.transient || (layer ? !s.layer : transients.some((t) => t.open()))) return;
     selfPop = true; popPending = new Promise((r) => { popResolve = r; setTimeout(() => { popPending = null; popResolve = null; r(); }, 600); });

@@ -154,9 +154,9 @@
     if (open) html += '</div>';
     menuEl.innerHTML = html;
     if (note) menuEl.setAttribute('aria-describedby', note); else menuEl.removeAttribute('aria-describedby');
-    // The item runs first: a page it opens replaces the transient entry; otherwise it is popped. The menu
-    // closes at once, so the control that opened it (its ⋯) shows the progress until the item is done.
-    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); Promise.resolve(busy(anchor, () => items[Number(b.dataset.mi)].run())).catch(() => {}).finally(popTransient); });
+    // The item runs first: a page it opens replaces the transient entry; otherwise the menu's entry is
+    // popped when the menu closes so Back while async work runs leaves the page instead of burning on it.
+    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); const p = busy(anchor, () => items[Number(b.dataset.mi)].run()); popTransient(); Promise.resolve(p).catch(() => {}); });
     menuEl.hidden = false; menuSaid(true); pushTransient();
     const r = anchor.getBoundingClientRect(); const mw = 280;
     // Phones: a sheet from the bottom, not a dropdown that runs off the screen (UX review #3)
@@ -206,8 +206,9 @@
   };
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.
   const uriMenu = async (anchor, uris, name) => {
+    const gen = navGen;
     await readPlaylists();
-    if (signedOut() || accountForgotten) return;
+    if (gen !== navGen || signedOut() || accountForgotten) return;
     return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await api('POST', '/playlists', { name: n, uris }); await askPlaylists(); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;

@@ -117,7 +117,9 @@
     showFieldDialog(d, $('[data-k]', d), { submit: () => $('[data-save]', d).click() });
   });
   const editTrackTags = async (id) => {
+    const gen = navGen;
     let cur; try { cur = await api('GET', `/library/tracks/${id}/edit`); } catch (e) { return toast(e.message, 'error'); }
+    if (gen !== navGen) return;
     let closed = false;
     await editTagsDialog(cur, async (val) => {
       if (val.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, val);

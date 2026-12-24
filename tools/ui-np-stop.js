@@ -392,6 +392,44 @@ const zoneSwitchRow = async (browser, width) => {
   } finally { await context.close(); }
 };
 
+// Closing a sheet over Now playing right before Now playing closes (session ends) leaves no transient history step.
+const sheetCloseEnd = async (browser, width) => {
+  const zones = [kitchen()];
+  const { context, page, state } = await fx.create(browser, width, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => {
+    ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+  });
+  const tag = `${width} sheet close end`;
+  try {
+    await fx.go(page, '/albums');
+    await page.waitForSelector('#np .np-art', { timeout: 8000 });
+    await page.waitForTimeout(200);
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.click('.np-dock [data-npsheet="queue"]');
+    await page.waitForSelector('#nowplaying .np-bsheet:not([hidden])', { timeout: 3000 });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => { document.querySelector('#npgrab').click(); document.querySelector('#npclose').click(); });
+    await page.waitForSelector('#nowplaying', { state: 'hidden', timeout: 3000 });
+    await sleep(400);
+    const st = await page.evaluate(() => history.state);
+    check(!(st && st.transient), `${tag}: closing a sheet right before Now playing closes leaves no transient history entry (${JSON.stringify(st)})`);
+
+    // Opening a page from a sheet (#npqfull) replaces Now playing's entry so one Back returns to /albums
+    await page.locator('#np .np-art').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titles h1', { timeout: 4000 });
+    await page.click('.np-dock [data-npsheet="queue"]');
+    await page.waitForSelector('#npqfull', { timeout: 3000 });
+    await page.click('#npqfull');
+    await until(() => page.evaluate(() => location.pathname === '/queue'), 3000);
+    await page.goBack();
+    const backAlbums = await until(() => page.evaluate(() => location.pathname === '/albums' && !(history.state && history.state.transient)), 3000);
+    check(!!backAlbums, `${tag}: Back from a page opened inside a phone sheet returns to /albums in one step (${new URL(page.url()).pathname})`);
+    check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -402,6 +440,7 @@ const zoneSwitchRow = async (browser, width) => {
     await seekHold(browser, 1280);
     await seekHold(browser, 412);
     await zoneSwitchRow(browser, 1280);
+    await sheetCloseEnd(browser, 412);
   } finally {
     await browser.close();
   }

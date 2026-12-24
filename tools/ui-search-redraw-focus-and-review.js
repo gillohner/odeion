@@ -593,6 +593,36 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(await page.evaluate(() => !document.getElementById('notesedit').hidden && document.getElementById('notestext').value === 'Open draft'), `${tag}: away rating catch-up preserves open #notesedit draft (guard)`);
         await page.click('#notescancel');
 
+        // 3h. Cancel in #notesedit while a star save is in flight keeps focus inside #stars instead of body
+        let relHoldStar; putGate = new Promise((res) => { relHoldStar = res; });
+        const putsBeforeCancel = putCalls;
+        await page.click('#notesbtn');
+        await page.click('#stars [data-rate="6"]');
+        await until(() => putCalls === putsBeforeCancel + 1);
+        await page.click('#notescancel');
+        const cancelFocus = await page.evaluate(() => ({
+          hidden: document.getElementById('notesedit').hidden,
+          btnDisabled: document.getElementById('notesbtn').disabled,
+          inStars: !!document.activeElement?.closest('#stars'),
+          id: document.activeElement?.id || document.activeElement?.tagName,
+        }));
+        check(cancelFocus.hidden && cancelFocus.btnDisabled && cancelFocus.inStars, `${tag}: Cancel in notes box while star save is in flight moves focus to #stars (${JSON.stringify(cancelFocus)})`);
+        putGate = null; relHoldStar();
+        await quiet();
+
+        // 3i. Star/note save when item becomes 404 gone meanwhile moves focus to [data-back] (even if focus fell off #stars before redraw)
+        let relGonePut; putGate = new Promise((res) => { relGonePut = res; });
+        const putsBeforeGone = putCalls;
+        await page.focus('#stars [data-rate="8"]');
+        await page.keyboard.press('Enter');
+        await until(() => putCalls === putsBeforeGone + 1);
+        await page.evaluate(() => document.activeElement?.blur?.());
+        await page.route(/\/v1\/item\/album\/lib-7$/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found' }) }));
+        putGate = null; relGonePut();
+        const goneFocus = await until(() => page.evaluate(() => document.querySelector('[data-gone]') && document.activeElement?.matches('[data-back]') ? 'back' : null));
+        check(goneFocus === 'back', `${tag}: star save on 404 gone item moves focus to [data-back] (${goneFocus})`);
+        await page.unroute(/\/v1\/item\/album\/lib-7$/);
+
         await page.screenshot({ path: path.join(SHOTS, `review-failed-${tag}.png`) });
 
         check(!state.errors.length, `${tag}: no page errors in Review`);

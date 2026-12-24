@@ -29,6 +29,17 @@ const COLLS_ONE = {
   items: [{ id: '0035WKVKQDHSP', author: ALICE, name: 'Ambient favourites', mine: true }],
 };
 const CONCERT = [{ title: 'Live in Utrecht', description: 'Sat 20:00', site: 'example.com', page: 'https://example.com/concert' }];
+const CONCERTS_TWO = [
+  ...CONCERT,
+  { title: 'Festival in Ghent', description: 'Sun 21:00', site: 'example.com', page: 'https://example.com/ghent' },
+];
+const COLLS_PREPEND = {
+  count: 3,
+  items: [
+    { id: '0035WKVKQDHXX', author: ALICE, name: 'Added first', mine: false },
+    ...COLLS_TWO.items,
+  ],
+};
 
 const SIZES = [
   ['360-phone', 360, 640, true, false],
@@ -145,6 +156,39 @@ const SIZES = [
       }));
       check(shrunkFocus === '0', `${label}: shrinking In collections moves focus to remaining [data-icoll="0"] (${shrunkFocus})`);
 
+      // 3b. Reordering / prepending In collections & Upcoming concerts keeps focus on the same item by identity
+      extrasStatus = 200;
+      curExtras = { similar: [], related: [], concerts: CONCERTS_TWO, collections: COLLS_TWO };
+      const c2Before2 = extrasCalls;
+      await page.evaluate(() => document.querySelector('#ifav').click());
+      check(!!(await until(async () => extrasCalls > c2Before2 && (await page.locator('#icollections [data-icoll]').count()) === 2 && (await page.locator('#iconcerts [data-iconcert]').count()) === 2)), `${label}: both collections and concerts are loaded for reorder check`);
+      await page.locator('#icollections [data-icoll="1"]').focus();
+      extrasGate = gate();
+      curExtras = { similar: [], related: [], concerts: CONCERTS_TWO, collections: COLLS_PREPEND };
+      const preBefore = extrasCalls;
+      await page.evaluate(() => document.querySelector('#ifav').click());
+      await until(() => extrasCalls > preBefore);
+      const gPre = extrasGate; extrasGate = null; gPre.resolve();
+      const collIdFocus = await until(() => page.evaluate(() => {
+        if (document.querySelectorAll('#icollections [data-icoll]').length !== 3) return null;
+        return { idx: document.activeElement?.dataset?.icoll || null, text: document.activeElement?.textContent || '' };
+      }));
+      check(collIdFocus && collIdFocus.idx === '2' && /Late night/.test(collIdFocus.text), `${label}: prepending to In collections keeps focus on Late night at [data-icoll="2"] (${JSON.stringify(collIdFocus)})`);
+
+      await page.locator('#iconcerts [data-iconcert="0"]').focus();
+      extrasGate = gate();
+      curExtras = { similar: [], related: [], concerts: [CONCERTS_TWO[1], CONCERTS_TWO[0]], collections: COLLS_PREPEND };
+      const conBefore = extrasCalls;
+      await page.evaluate(() => document.querySelector('#ifav').click());
+      await until(() => extrasCalls > conBefore);
+      const gCon = extrasGate; extrasGate = null; gCon.resolve();
+      const concertIdFocus = await until(() => page.evaluate(() => {
+        const rows = document.querySelectorAll('#iconcerts [data-iconcert]');
+        if (rows.length !== 2 || !/Festival in Ghent/.test(rows[0].textContent || '')) return null;
+        return { idx: document.activeElement?.dataset?.iconcert || null, text: document.activeElement?.textContent || '' };
+      }));
+      check(concertIdFocus && concertIdFocus.idx === '1' && /Live in Utrecht/.test(concertIdFocus.text), `${label}: reordering Upcoming concerts keeps focus on Live in Utrecht (${JSON.stringify(concertIdFocus)})`);
+
       // 4. Focus [data-icoll="0"], then remove all collections on redraw -> focus moves to #imore (never document.body)
       await page.locator('#icollections [data-icoll="0"]').focus();
       extrasGate = gate();
@@ -172,6 +216,39 @@ const SIZES = [
         return document.activeElement?.id || document.activeElement?.tagName || 'none';
       }));
       check(goneConcertsFocus === 'imore', `${label}: removing Upcoming concerts while focused falls back to #imore (${goneConcertsFocus})`);
+
+      // 6. about_pending arriving with an article keeps Details toggled and About blurb expanded
+      let pendingItem = true;
+      await page.route('**/v1/item/song/lib-pending', (r) => r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          ...baseSong,
+          id: 'lib-pending',
+          about_pending: pendingItem,
+          about_text: pendingItem
+            ? { text: 'Initial article '.repeat(40), lang: 'en', source: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Test' }
+            : { text: 'Updated longer article from open sources '.repeat(40), lang: 'en', source: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Test' },
+          about: pendingItem
+            ? baseSong.about
+            : [...baseSong.about, { label: 'Discogs', value: 'release-2', href: 'https://www.discogs.com/release/2', kind: 'ref' }],
+        }),
+      }));
+      await page.route('**/v1/item/song/lib-pending/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ similar: [], related: [], concerts: [], collections: { count: 0, items: [] } }) }));
+      await fx.go(page, '/song/lib-pending');
+      await page.waitForSelector('#iblurbmore');
+      await page.click('#iblurbmore');
+      const pendDet0 = await page.evaluate(() => !!document.querySelector('#idetails')?.open);
+      const wantPendDet = !pendDet0;
+      await page.locator('#idetails > summary').scrollIntoViewIfNeeded();
+      await page.click('#idetails > summary');
+      pendingItem = false;
+      const aboutSettled = await until(() => page.evaluate(() => /Updated longer article/.test(document.querySelector('#iblurb')?.textContent || '')), 7000);
+      const pendState = await page.evaluate(() => ({
+        blurbOpen: !document.querySelector('#iblurb')?.classList.contains('clamp') && document.querySelector('#iblurbmore')?.textContent === 'Less',
+        detailsOpen: !!document.querySelector('#idetails')?.open,
+        hasDiscogs: /Discogs/.test(document.querySelector('#idetails')?.textContent || ''),
+      }));
+      check(!!aboutSettled && pendState.blurbOpen && pendState.detailsOpen === wantPendDet && pendState.hasDiscogs, `${label}: about_pending article update keeps About expanded and Details toggled (${JSON.stringify(pendState)}, want ${wantPendDet})`);
 
       await fx.cleanCopy(page);
       check(!state.errors.length, `${label}: zero page errors (${state.errors.join(' | ') || 'none'})`);
