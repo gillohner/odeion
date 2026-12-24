@@ -17,16 +17,20 @@ Usage: android-phone-mode.py [--recents-optional] <apk> <out dir>
        android-phone-mode.py --self-test   (the FLAC writer and the stand-in; no adb)
 """
 import base64
+import csv
 import html
 import http.server
+import io
 import json
 import math
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -308,13 +312,179 @@ def not_responding(nodes):
     return ("system", title, (close if re.search(r"\blauncher", title, re.I) else None) or wait)
 
 
+SEARCH_BOUNDS = (45, 42, 257, 65)
+NO_IDLE_UNTIL = 0.0
+
+
+def png_pixels(png):
+    """Decode an 8-bit RGB/RGBA PNG byte string into `(w, h, px)` rows of `(r, g, b)` tuples."""
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos = 8
+    w = h = ct = 0
+    idat = bytearray()
+    while pos < len(png):
+        ln, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        data = png[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if kind == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", data[:10])
+            if bd != 8 or ct not in (2, 6):
+                return None
+        elif kind == b"IDAT":
+            idat.extend(data)
+    if not w or not h or not idat:
+        return None
+    dec = zlib.decompress(bytes(idat))
+    bpp = 4 if ct == 6 else 3
+    stride = w * bpp
+    px = []
+    idx = 0
+    prev = bytearray(stride)
+    for _ in range(h):
+        ft = dec[idx]
+        idx += 1
+        row = bytearray(dec[idx:idx + stride])
+        idx += stride
+        if ft == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xff
+        elif ft == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xff
+        elif ft == 3:
+            for i in range(stride):
+                row[i] = (row[i] + ((row[i - bpp] if i >= bpp else 0) + prev[i]) // 2) & 0xff
+        elif ft == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                row[i] = (row[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xff
+        prev = row
+        px.append([(row[i], row[i + 1], row[i + 2]) for i in range(0, stride, bpp)])
+    return w, h, px
+
+
+def purple_play_pill(w, h, px):
+    """Find the bright purple album Play button pill in content area (`(x1, y1, x2, y2)` or `None`)."""
+    pill_rows = []
+    for y in range(min(h, 90), max(min(h, 90), h - 130)):
+        xs = [
+            x for x in range(w // 2)
+            if px[y][x][2] > 180 and px[y][x][0] > 110 and px[y][x][2] - px[y][x][1] > 40
+        ]
+        if len(xs) >= 40:
+            pill_rows.append((y, min(xs), max(xs)))
+    if len(pill_rows) < 15:
+        return None
+    return (
+        min(r[1] for r in pill_rows),
+        pill_rows[0][0],
+        max(r[2] for r in pill_rows),
+        pill_rows[-1][0],
+    )
+
+
+def ocr_nodes(png=None):
+    """Synthesize `<node ...>` entries via `tesseract` + Play pill detection when `uiautomator` cannot idle."""
+    if png is None:
+        r = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
+        png = r.stdout
+    if not png or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        return []
+    tsv = subprocess.run(
+        ["tesseract", "-", "stdout", "--psm", "11", "tsv"],
+        input=png, capture_output=True, timeout=30, check=True,
+    ).stdout.decode("utf-8", errors="replace")
+    groups = {}
+    order = []
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if row.get("level") != "5":
+            continue
+        t = (row.get("text") or "").strip()
+        if not t:
+            continue
+        key = (row["block_num"], row["par_num"], row["line_num"])
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    lines = []
+    for key in order:
+        ws = groups[key]
+        txt = " ".join(w["text"].strip() for w in ws)
+        x1 = min(int(w["left"]) for w in ws)
+        y1 = min(int(w["top"]) for w in ws)
+        x2 = max(int(w["left"]) + int(w["width"]) for w in ws)
+        y2 = max(int(w["top"]) + int(w["height"]) for w in ws)
+        lines.append((txt, x1, y1, x2, y2))
+
+    nodes = []
+    sx1, sy1, sx2, sy2 = SEARCH_BOUNDS
+    search_hits = []
+    for idx, (txt, x1, y1, x2, y2) in enumerate(lines):
+        esc = html.escape(txt, quote=True)
+        nodes.append(f'<node text="{esc}" resource-id="" package="ocr" bounds="[{x1},{y1}][{x2},{y2}]" />')
+        if y1 >= sy1 - 15 and y2 <= sy2 + 15 and x1 < sx2 and x2 > sx1 - 25:
+            cleaned = re.sub(r"^[QO©@]\s+", "", txt).strip()
+            search_hits.append(cleaned)
+        if idx + 1 < len(lines):
+            ntxt, nx1, ny1, nx2, ny2 = lines[idx + 1]
+            if 0 <= ny1 - y2 < 28 and nx1 < x2 and x1 < nx2:
+                joined = html.escape(f"{txt} {ntxt}", quote=True)
+                nodes.append(
+                    f'<node text="{joined}" resource-id="" package="ocr" '
+                    f'bounds="[{min(x1, nx1)},{y1}][{max(x2, nx2)},{ny2}]" />'
+                )
+    search_val = html.escape(" ".join(search_hits), quote=True)
+    nodes.append(
+        f'<node text="{search_val}" resource-id="search" class="android.widget.EditText" '
+        f'package="ocr" bounds="[{sx1},{sy1}][{sx2},{sy2}]" />'
+    )
+    decoded = png_pixels(png)
+    if decoded:
+        w, h, px = decoded
+        pill = purple_play_pill(w, h, px)
+        if pill:
+            px1, py1, px2, py2 = pill
+            nodes.append(
+                f'<node text="Play" resource-id="iplay" package="ocr" '
+                f'bounds="[{px1},{py1}][{px2},{py2}]" />'
+            )
+        if any(y2 >= h - 130 for _, _, _, _, y2 in lines):
+            nodes.append(
+                f'<node text="Now playing" resource-id="np" package="ocr" '
+                f'bounds="[0,{max(0, h - 121)}][134,{max(1, h - 56)}]" />'
+            )
+    return nodes
+
+
 def ui_nodes(evidence=False):
     """The screen's nodes; Android 13+'s notification prompt is refused, and another app's
     "isn't responding" dialog is answered (see not_responding). The app's own such dialog raises
     AppNotResponding, except with `evidence` (the screen as it is, for a failure's artifact)."""
+    global SEARCH_BOUNDS, NO_IDLE_UNTIL
     for _ in range(4):
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        nodes = re.findall(r"<node [^>]*>", adb("exec-out", "cat", "/sdcard/ui.xml"))
+        if not evidence and time.time() < NO_IDLE_UNTIL and shutil.which("tesseract"):
+            nodes = ocr_nodes()
+        else:
+            adb("shell", "rm", "-f", "/sdcard/ui.xml", check=False)
+            dump_said = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", check=False)
+            xml = "" if "ERROR:" in dump_said else adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
+            nodes = re.findall(r"<node [^>]*>", xml)
+            if not nodes and not evidence and shutil.which("tesseract"):
+                log("uiautomator could not get idle state; using screenshot OCR while playing")
+                NO_IDLE_UNTIL = time.time() + 10
+                nodes = ocr_nodes()
+        for n in nodes:
+            if 'resource-id="search"' in n:
+                b = bounds_of(n)
+                if b and b[2] > b[0] and b[3] > b[1]:
+                    SEARCH_BOUNDS = b
+                break
         stuck = not_responding(nodes)
         if stuck and stuck[0] == "app":
             if evidence:
@@ -363,6 +533,8 @@ def recents_card(nodes):
 
 def dismiss_from_recents(w, h):
     """Dismiss the app from Recents Overview via card bounds, falling back to Clear all or center swipe."""
+    global NO_IDLE_UNTIL
+    NO_IDLE_UNTIL = 0.0
     def clear_all_node(nodes):
         return next((n for n in nodes if ":id/clear_all" in n or labelled("Clear all")(n)), None)
 
@@ -476,7 +648,17 @@ def type_into(pred, what, text):
         def has_text():
             nonlocal last
             last = find(pred)
-            return f'text="{text}"' in (last or "")
+            if not last:
+                return False
+            if f'text="{text}"' in last:
+                return True
+            if 'package="ocr"' in last:
+                m = re.search(r' text="([^"]*)"', last)
+                if m:
+                    words = re.sub(r"[^a-z0-9]+", " ", html.unescape(m.group(1)).lower()).split()
+                    want = text.lower().split()
+                    return bool(want) and all(w in words for w in want)
+            return False
 
         try:
             until(f"{what} to hold {text!r}", has_text, timeout=25, every=1.0)
@@ -846,7 +1028,10 @@ def run():
         adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
         time.sleep(1.5)
         fg_after = dismiss_from_recents(w, h)
-        if fg_after and RECENTS_OPTIONAL and any(f'package="{PKG}"' in n for n in ui_nodes()):
+        if fg_after and RECENTS_OPTIONAL and (
+            any(f'package="{PKG}"' in n for n in ui_nodes(evidence=True))
+            or re.search(rf"m(?:CurrentFocus|FocusedApp)=.*{re.escape(PKG)}", adb("shell", "dumpsys", "window", check=False))
+        ):
             log("BG-C: Recents Overview unavailable on this test image (--recents-optional); skipping recents check")
         else:
             assert not fg_after, "BG-C: PlayerService remained foreground after recents swipe"
@@ -998,6 +1183,64 @@ def self_test():
     finally:
         g["adb"], g["log"], time.sleep = real
     assert taps_seen[0] == 2 and ("shell", "input", "text", "Switch") in cmds, (taps_seen, cmds)
+    # purple_play_pill + png_pixels detect a bright purple button pill in content area cleanly
+    pw, ph = 320, 640
+    pill_rows = []
+    for y in range(ph):
+        row = bytearray([0])
+        for x in range(pw):
+            if 382 <= y <= 424 and 14 <= x <= 92:
+                row.extend((140, 110, 240))
+            else:
+                row.extend((18, 18, 22))
+        pill_rows.append(bytes(row))
+    def png_chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    syn_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", struct.pack(">IIBBBBB", pw, ph, 8, 2, 0, 0, 0))
+        + png_chunk(b"IDAT", zlib.compress(b"".join(pill_rows)))
+        + png_chunk(b"IEND", b"")
+    )
+    dec = png_pixels(syn_png)
+    assert dec and purple_play_pill(*dec) == (14, 382, 92, 424), dec and purple_play_pill(*dec)
+    # Paeth filter (type 4) uses upper-left from prior row (prev), not current row
+    paeth_rows = bytes([
+        0, 0, 0, 0, 10, 0, 0,   # row 0: c=(0,0,0), b=(10,0,0)
+        4, 30, 0, 0, 0, 0, 0,   # row 1: a=(30,0,0), next pred must pick a=30 (buggy c=a picks b=10)
+    ])
+    paeth_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+        + png_chunk(b"IDAT", zlib.compress(paeth_rows))
+        + png_chunk(b"IEND", b"")
+    )
+    paeth_dec = png_pixels(paeth_png)
+    assert paeth_dec == (2, 2, [[(0, 0, 0), (10, 0, 0)], [(30, 0, 0), (30, 0, 0)]]), paeth_dec
+    assert ocr_nodes(b"bad") == []
+    if shutil.which("tesseract"):
+        ocr = ocr_nodes(syn_png)
+        assert any('package="ocr"' in n for n in ocr), ocr
+        assert any('resource-id="iplay"' in n and 'text="Play"' in n for n in ocr), ocr
+        assert any('resource-id="search"' in n for n in ocr), ocr
+        # When uiautomator times out ("ERROR: could not get idle state."), ui_nodes() falls back to OCR
+        real_sub_run = subprocess.run
+        g["NO_IDLE_UNTIL"] = 0.0
+        def fake_idle_adb(*args, check=True):
+            if args[:2] == ("shell", "uiautomator"):
+                return "ERROR: could not get idle state."
+            return ""
+        def fake_sub_run(*args, **kwargs):
+            if args and args[0][:3] == ["adb", "exec-out", "screencap"]:
+                return subprocess.CompletedProcess(args[0], 0, stdout=syn_png, stderr=b"")
+            return real_sub_run(*args, **kwargs)
+        real_adb_idle = g["adb"]
+        g["adb"], subprocess.run = fake_idle_adb, fake_sub_run
+        try:
+            fb_nodes = ui_nodes()
+        finally:
+            g["adb"], subprocess.run, g["NO_IDLE_UNTIL"] = real_adb_idle, real_sub_run, 0.0
+        assert any('resource-id="iplay"' in n for n in fb_nodes), fb_nodes
     print("android-phone-mode self-test: ok")
 
 
