@@ -384,3 +384,4 @@ ui-phone-sources-and-bulk-tag.js phone-sources-and-bulk-tag-shots
 ui-tag-retry-focus.js tag-retry-focus-shots
 ui-item-match-and-relretry-focus.js item-match-and-relretry-shots
 ui-phone-shared-discovery.js phone-shared-discovery-shots
+ui-phone-card-longpress-and-picker.js phone-card-longpress-and-picker-shots

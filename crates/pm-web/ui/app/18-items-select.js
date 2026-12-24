@@ -157,12 +157,12 @@
       const list = [...(!$('#ppfail', d).hidden ? [$('[data-ppretry]', d)].filter(Boolean) : []), ...$$('#pplist button', d)];
       if (!list.length) return;
       const cur = document.activeElement;
-      if (cur === inp && e.key === 'ArrowDown') { e.preventDefault(); list[0].focus(); return; }
+      if ((cur === inp || cur === $('h2', d)) && e.key === 'ArrowDown') { e.preventDefault(); list[0].focus(); return; }
       const i = list.indexOf(cur); if (i < 0) return;
       e.preventDefault();
       if (e.key === 'ArrowUp') { if (i === 0) inp.focus(); else list[i - 1].focus(); }
       else if (i < list.length - 1) list[i + 1].focus();
-    });
+    }, true);
     const submit = () => {
       const q = $('#ppq', d).value.trim();
       const rows = $$('[data-ppi]', d); const newBtn = $('[data-ppnew]', d);
